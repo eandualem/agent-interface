@@ -696,6 +696,16 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
     def documents_run(ui):
         ui.feed("/api/documents?", "Documents")
         ui.shot("00-documents")
+        # The button that orders the list has no words: it is left of Add document.
+        add = ui.find("Add", min_x=W // 2, max_y=110)
+        if add:
+            ui.click_at(add["left"] - 50, ui.middle(add)[1])
+            if not ui.poll(lambda: ui.find("Writer", min_x=W // 2, max_y=H // 2), 15):
+                print("missing the order's menu")
+            ui.shot("00b-documents-order")
+            ui.key("Escape")
+        else:
+            print("missing Add document")
         doc1_since = len(requests)
         if not ui.open_record("sandboxed", "/api/documents/3", exact=True):
             return

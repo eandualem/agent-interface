@@ -12,7 +12,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
-use super::{Next, Videos};
+use super::{Next, Videos, listing::Menu};
 use crate::desktop::{
     design::{colors, tokens},
     icons, settings, zoom,
@@ -69,6 +69,8 @@ pub enum Step {
     Wait(Duration),
     /// Mark the videos held as [`Setup::new`] says.
     Mark,
+    /// Open the menu that orders the list, or close it.
+    Menu,
     /// Search for this.
     Search(String),
     /// Press this key, such as `down`.
@@ -157,6 +159,10 @@ pub fn run(source: Arc<dyn Source>, setup: Setup, mut step: impl FnMut(&Look) ->
                                 .filter(|(place, _)| (setup.new)(*place))
                                 .map(|(_, record)| record.video_id.clone())
                                 .collect();
+                            cx.notify();
+                        }),
+                        Step::Menu => videos.update(cx, |videos, cx| {
+                            videos.list.toggle(Menu::Sort);
                             cx.notify();
                         }),
                         Step::Search(query) => videos.update(cx, |videos, cx| {

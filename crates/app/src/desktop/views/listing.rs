@@ -905,6 +905,7 @@ pub(super) fn order_button<V: 'static>(
     let (t, c) = (tokens(), colors());
     let label = filter.sort.0.label(filter.sort.1);
     let mut button = ui::icon_button(id, "arrow-up-down")
+        .debug_selector(move || id.into())
         .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
         .on_click(cx.listener(move |view, _, _, cx| {
             list(view).toggle(Menu::Sort);
@@ -935,6 +936,7 @@ pub(super) fn order_button<V: 'static>(
                     sort.label(reversed),
                     None,
                 )
+                .debug_selector(move || sort.label(reversed).into())
                 .on_click(cx.listener(move |view, _, _, cx| {
                     cx.stop_propagation();
                     pick(view, order, cx);

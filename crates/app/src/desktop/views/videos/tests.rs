@@ -342,3 +342,38 @@ fn trying_again_brings_back_the_list_and_who_made_it(cx: &mut gpui::TestAppConte
         view.held.records.len() == 3 && view.authors.as_ref().is_some_and(|all| all.len() == 1)
     });
 }
+
+#[gpui::test]
+fn the_order_menu_takes_a_click_on_each_order_and_on_the_one_in_use(cx: &mut gpui::TestAppContext) {
+    let source = Arc::new(Shelf {
+        records: shelf(3).into(),
+        ..Shelf::default()
+    });
+    let (view, cx) = open(cx, source);
+    let click = |what: &'static str, cx: &mut gpui::VisualTestContext| {
+        until(cx, &view, "a draw", |_| true);
+        let shown = cx.debug_bounds(what);
+        let shown = shown.unwrap_or_else(|| panic!("{what} is not shown"));
+        cx.simulate_click(shown.center(), Default::default());
+    };
+    for (label, reversed, first) in [
+        ("Oldest first", true, 1),
+        // Ticked now: it only closes the menu.
+        ("Oldest first", true, 1),
+        ("Newest first", false, 3),
+    ] {
+        click("videos-sort", cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.list.menu, Some(listing::Menu::Sort))
+        });
+        click(label, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.list.menu, None, "{label}");
+            assert_eq!(view.list.sort, (Sort::Newest, reversed));
+        });
+        until(cx, &view, label, |view| {
+            let records = &view.held.records;
+            records.first().is_some_and(|record| record.id == first)
+        });
+    }
+}
