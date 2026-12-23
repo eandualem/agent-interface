@@ -239,6 +239,26 @@ fn a_copy_below_is_taken_out_and_never_the_line_it_was_made_of() {
     }
 }
 
+/// It can be any of the equal lines, though one of these is another by now.
+#[test]
+fn a_line_the_disk_has_put_back_is_seen_past_another_change() {
+    let text = "a\nx\nx\nx\nb\n";
+    let mut open = open(text);
+    let deleted = Typed {
+        edits: vec![(2..4, String::new())],
+        selection: Selection::at(2),
+        kind: Kind::Command,
+    };
+    open.change(HEIGHTS, &deleted);
+    arrive(&mut open, text);
+    // The person looks around in between, so each text counts.
+    open.select(HEIGHTS, Selection::at(0));
+    arrive(&mut open, "a\ny\nx\nx\nb\n");
+    let undone = open.undo(HEIGHTS);
+    let wanted = (Err(Unmade::Touched), "a\ny\nx\nx\nb\n");
+    assert_eq!((undone, all(&open).as_str()), wanted);
+}
+
 #[test]
 fn a_step_that_stays_keeps_those_before_it_in_its_lines() {
     let mut open = open("a\nb\nc\n");

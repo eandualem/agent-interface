@@ -90,7 +90,6 @@ impl Edited {
         if touched(at).is_some_and(|other| other.is_above(&own, text)) {
             at += 1;
         }
-        let is_known = |other: &Touched| !own.shares_place(other);
         let last = at.checked_sub(1).and_then(&mut touched);
         let next = touched(at);
         // Lines that this step makes of one come back around another that reads
@@ -98,10 +97,22 @@ impl Edited {
         let is_among = added.as_ref().is_some_and(|added| !added.old.is_empty())
             && last.as_ref().and_then(Touched::last_place) == Some(own.lines.start)
             && next.as_ref().and_then(Touched::first_place) == Some(own.lines.end);
-        let is_apart = last.is_none_or(|other| other.is_above(&own, text) && is_known(&other))
-            && next.is_none_or(|other| own.is_above(&other, text) && is_known(&other));
+        let is_apart = last.is_none_or(|other| other.is_above(&own, text))
+            && next.is_none_or(|other| own.is_above(&other, text));
+        if is_among || !is_apart {
+            return None;
+        }
+        let shares_place = own.places.as_ref().is_some_and(|places| {
+            // Not only of those beside this one: lines put in further on can
+            // belong here, if all lines up to there read like them.
+            let (first, last) = (text.start_of(places.first), text.start_of(places.last));
+            let from = others.partition_point(|other| other.before.start < first);
+            let to = others.partition_point(|other| other.before.start <= last);
+            let mut near = from.min(at.saturating_sub(1))..to.max(at + 1);
+            near.any(|at| touched(at).is_some_and(|other| own.shares_place(&other)))
+        });
         let is_there = || added.is_some_and(|added| self.is_there(&added, other));
-        (is_apart && !is_among && !is_there()).then_some(at)
+        (!shares_place && !is_there()).then_some(at)
     }
 
     /// The lines a change is in, of the text before and of the one after. There
