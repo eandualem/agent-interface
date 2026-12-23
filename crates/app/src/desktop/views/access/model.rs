@@ -219,10 +219,12 @@ fn merge_overview(
     if !stale && record.ssh_last_refusal.is_none() {
         record.ssh_last_refusal = shown.ssh_last_refusal.take();
     }
-    // The list never carries these launch settings, at any revision.
+    // The list never carries these settings, at any revision.
     if !stale {
         record.extras = std::mem::take(&mut shown.extras);
         record.development_access = shown.development_access.take();
+        // It names the revision it was read at, not the list's newer one.
+        record.swarm_access = shown.swarm_access.take();
     }
     // Nor does the list carry SSH grants, which only a detail or change reply
     // names. Either raises the revision, so the record is read again.
@@ -518,6 +520,13 @@ pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'stati
                 .zip(new.development_access.as_ref())
                 .is_some_and(|(old, new)| old.enabled != new.enabled),
             "its development access",
+        ),
+        (
+            old.swarm_access
+                .as_ref()
+                .zip(new.swarm_access.as_ref())
+                .is_some_and(|(old, new)| new.differs(old)),
+            "what its swarms start with",
         ),
     ]
     .into_iter()
@@ -901,6 +910,7 @@ impl Model {
             agent.access.restart_context = None;
             agent.access.extras.clear();
             agent.access.development_access = None;
+            agent.access.swarm_access = None;
             agent.access.mark_incomplete();
             let entry = self.applied_seq.entry(name.to_owned()).or_insert(0);
             *entry = (*entry).max(seq);

@@ -137,6 +137,15 @@ capabilities. It opens no network listener and runs no daemon of its own.
     Core 0.5.2 adds none. Tools can use existing access, including the private
     home and temporary folder. This setting grants no approval to run outside
     the sandbox.
+  - **What an agent's swarms begin with.** Members of a swarm take over nothing
+    from the agent that starts it. The root owner can set, on that agent, the
+    Development access, folders to read and repositories (**Read** or **Read +
+    issues**) that each member of its later swarms begins with. Whoever can make
+    that agent start a swarm can put these to use, so give what any of its
+    swarms may have. Core refuses anything wider, and a later change takes
+    nothing from a swarm already running. Interface replaces the setting only at
+    the revision it read it at, so a change made elsewhere is refused and shown
+    rather than overwritten, and sends a grant it can't read back unchanged.
   - **Commands outside the sandbox.** Only the root owner can authorize Core to run
     commands for an agent using the target machine's sign-ins. The agent
     receives the output. A tool can also execute code from an agent-writable
