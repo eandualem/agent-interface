@@ -3164,11 +3164,11 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `files`, `file`, `next_file`, `reading`, and `surface`) is state
-of the pane, with a memory per repository (the worktree last open) and per
-worktree (mode, file, line, open folders). The pane shows what `Repositories`
-holds: only the store decides which answer is newer, by one number shared by all
-reads and by the repository the changes were read against
+`list`, `open`, `workers`, `files`, `file`, `next_file`, `reading`, and
+`surface`) is state of the pane, with a memory per repository (the worktree last
+open) and per worktree (mode, file, line, open folders). The pane shows what
+`Repositories` holds: only the store decides which answer is newer, by one number
+shared by all reads and by the repository the changes were read against
 (`accept_worktree_answer`).
 Scan and pane both deliver an `Arc<WorktreeRead>`, the changes with the rows of
 Changed already built on the worker. The pane has two worktree jobs, both

@@ -32,12 +32,14 @@ mod repositories;
 mod surface;
 #[cfg(test)]
 mod test_support;
+mod workers;
 
 use file::{File, Step};
 use list::format_count;
 use open::*;
 use repositories::*;
 pub(super) use repositories::{Repositories, shared};
+use workers::*;
 
 // ---------------------------------------------------------------- Code pane
 

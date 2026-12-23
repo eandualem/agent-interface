@@ -31,7 +31,7 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Context, Entity, Global, Task};
 
 #[cfg(test)]
-use super::open::ReadGate;
+use super::workers::ReadGate;
 use super::*;
 use crate::desktop::agent_status::LocalAgent;
 
