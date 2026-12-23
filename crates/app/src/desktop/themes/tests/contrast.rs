@@ -123,17 +123,15 @@ const NOT_YET: &str = "
     github-light code: added line 4.45, removed line 4.40, inline code 4.42
     gruvbox-dark accent_text: lifted surface 3.92, quick surface 4.12, menu 3.79, accent tint 3.98
     gruvbox-dark accent_text: tint on raised 3.53, tint at foot 2.75
-    gruvbox-dark attention: foot 2.86, menu 2.97
     gruvbox-dark attention_text: lifted surface 3.81, quick surface 4.00, menu 3.68, menu row 2.96
     gruvbox-dark code_number: added word 2.73
     gruvbox-dark info: lifted surface 3.92, quick surface 4.12, added line 4.24, added word 2.53
     gruvbox-dark muted: lifted surface 4.11, quick surface 4.32, lifted selected 3.21
     gruvbox-dark muted: quick selected 3.36, menu 3.67, menu row 2.95, added line 4.11
     gruvbox-dark muted: added word 2.45
-    gruvbox-dark on_attention: attention 4.29
     gruvbox-dark text_2: added word 3.97
-    gruvbox-dark violet: surface 3.48, added line 2.70, removed line 3.06, added word 1.61
-    gruvbox-dark violet: removed word 2.17, quick surface 2.62
+    gruvbox-dark violet: surface 3.48, added line 2.70, removed line 3.02, added word 1.61
+    gruvbox-dark violet: removed word 2.09, quick surface 2.62
     nord accent_text: lifted surface 4.40, menu 4.31, tint on raised 4.17, tint at foot 3.32
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.11
     nord attention_text: lifted surface 3.74, quick surface 3.92, menu 3.66, menu row 2.98
@@ -162,24 +160,19 @@ const NOT_YET: &str = "
     one-dark text_2: menu row 3.77, added word 2.71, removed word 3.45
     one-dark violet: surface 4.05, added line 3.11, removed line 3.45, added word 1.87
     one-dark violet: removed word 2.38
-    one-light accent: foot 2.95, apart from info 2.67
-    one-light accent_text: surface 3.88, raised 4.01, chrome 3.07, foot 2.86, menu 4.01
-    one-light accent_text: accent tint 3.36, tint on raised 3.47, tint at foot 2.54
-    one-light attention: chrome 2.78, foot 2.59
-    one-light attention_text: attention tint 4.27
+    one-light accent: apart from info 3.58
+    one-light accent_text: surface 3.88, raised 4.01, chrome 3.07, foot 2.85, menu 4.01
+    one-light accent_text: accent tint 3.34, tint on raised 3.45, tint at foot 2.51
+    one-light attention_text: attention tint 4.21
     one-light code: lifted panel 4.38
     one-light info: surface 3.88, added line 3.48, removed line 3.49, added word 2.79
     one-light info: removed word 2.75
-    one-light ok: surface 3.07, raised 3.18, chrome 2.43, foot 2.26, added line 2.76
-    one-light on_accent: accent 4.01
-    one-light on_attention: attention 3.51
+    one-light ok: surface 3.07, raised 3.18, chrome 2.43, foot 2.25, added line 2.76
     solarized-dark accent_text: surface 4.08, lifted surface 3.40, quick surface 3.51, raised 3.77
     solarized-dark accent_text: foot 3.23, menu 3.23, menu row 2.80, accent tint 3.30
     solarized-dark accent_text: tint on raised 3.06, tint at foot 2.66
-    solarized-dark attention: lifted surface 2.71, quick surface 2.79, chrome 2.84, foot 2.57
-    solarized-dark attention: menu 2.57
     solarized-dark attention_text: surface 4.47, lifted surface 3.73, quick surface 3.85
-    solarized-dark attention_text: raised 4.13, menu 3.54, attention tint 4.30
+    solarized-dark attention_text: raised 4.13, menu 3.54, attention tint 4.13
     solarized-dark code: added line 3.95, removed line 4.49, added word 2.73, inline code 4.32
     solarized-dark code: lifted inline code 3.60, quick inline code 3.72
     solarized-dark info: surface 4.08, lifted surface 3.40, quick surface 3.51, added line 3.45
@@ -187,16 +180,14 @@ const NOT_YET: &str = "
     solarized-dark muted: lifted surface 4.05, quick surface 4.18, lifted selected 3.44, menu 3.76
     solarized-dark muted: added line 4.01, added word 2.77
     solarized-dark ok: lifted surface 3.90, quick surface 4.03, raised 4.33
-    solarized-dark on_attention: attention 3.25
     solarized-dark selected: hover 1.02
     solarized-dark text: lifted selected 4.18, quick selected 4.31, menu row 4.04
     solarized-dark text: window chosen 4.45
     solarized-dark text_2: lifted selected 4.14, quick selected 4.27, menu row 4.00, added word 3.41
     solarized-dark violet: surface 3.30, added line 2.79, removed line 3.17, added word 1.93
     solarized-dark violet: removed word 2.60, quick surface 2.84
-    solarized-light accent: surface 2.98, chrome 2.60, foot 2.45
-    solarized-light accent_text: surface 3.41, raised 3.62, chrome 2.98, foot 2.80, menu 3.62
-    solarized-light accent_text: accent tint 3.03, tint on raised 3.20, tint at foot 2.54
+    solarized-light accent_text: surface 3.41, raised 3.62, chrome 2.98, foot 2.79, menu 3.62
+    solarized-light accent_text: accent tint 2.95, tint on raised 3.12, tint at foot 2.45
     solarized-light attention_text: attention tint 4.00
     solarized-light code: surface 4.27, added line 3.71, removed line 3.76, added word 2.76
     solarized-light code: removed word 2.83, inline code 4.00, lifted panel 3.76
@@ -204,13 +195,11 @@ const NOT_YET: &str = "
     solarized-light info: removed word 2.26
     solarized-light muted: surface 4.30, selected 3.40, added line 3.73, removed line 3.78
     solarized-light muted: added word 2.78, removed word 2.84
-    solarized-light on_accent: accent 2.98
     solarized-light text: selected 4.36, window chosen 4.30, segment chosen 4.34
     solarized-light text_2: selected 4.36, added word 3.56, removed word 3.64
     solarized-light violet: surface 4.21, added line 3.66, removed line 3.71, added word 2.73
     solarized-light violet: removed word 2.79
-    tokyo-night accent: surface 2.56, lifted surface 2.12, quick surface 2.20, chrome 2.24
-    tokyo-night accent: foot 2.14, menu 1.95
+    tokyo-night accent: menu 2.84
     tokyo-night muted: surface 4.42, lifted surface 3.92, quick surface 4.07, lifted selected 3.22
     tokyo-night muted: quick selected 3.34, menu 3.37, menu row 2.83, added line 3.67
     tokyo-night muted: removed line 3.88

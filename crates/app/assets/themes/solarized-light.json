@@ -17,12 +17,12 @@
     "text_2": "#53676e",
     "muted": "#637880",
     "faint": "#7c8888",
-    "accent": "#b58900",
+    "accent": "#947000",
     "accent_text": "#268bd2",
-    "on_accent": "#fdf6e3",
-    "accent_soft": "#b589001f",
-    "focus": "#b58900",
-    "focus_halo": "#b589001a",
+    "on_accent": "#ffffff",
+    "accent_soft": "#9470001f",
+    "focus": "#947000",
+    "focus_halo": "#9470001a",
     "attention": "#dc322f",
     "attention_text": "#d32f2c",
     "on_attention": "#fefcf4",
@@ -41,7 +41,8 @@
     "mark_glyph": "#e7e8eb",
     "mark_eye": "#e8a85f",
     "mark_glow": "#e8a85f8c",
-    "pane_dim": 0.8
+    "pane_dim": 0.8,
+    "chrome_fade": 0.06
   },
   "terminal": {
     "text": "#657b83",
