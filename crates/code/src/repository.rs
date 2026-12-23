@@ -105,7 +105,13 @@ impl Repository {
 pub fn stamp(place: &Place) -> RepoStamp {
     let mut entries = BTreeMap::new();
     let common = &place.common;
-    record_meta(&mut entries, common.join("HEAD"));
+    let main_head = common.join("HEAD");
+    record_meta(&mut entries, main_head.clone());
+    if let Some(target) = symref_target(&main_head)
+        && let Some(branch) = target.strip_prefix("refs/heads/")
+    {
+        record_meta(&mut entries, common.join("refs/remotes/origin").join(branch));
+    }
     record_meta(&mut entries, common.join("packed-refs"));
     record_meta(&mut entries, common.join("reftable/tables.list"));
     record_meta(&mut entries, common.join("refs"));
@@ -209,21 +215,26 @@ pub fn read_with_timeout(
     let raw_worktrees = parse_worktrees(&wt_out.stdout)?;
 
     // 2. Local branches and origin default ref in one for-each-ref call.
-    let ref_out = git::run_status(
-        &place.top,
-        &[
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(subject)%00%(symref)%00",
-            "refs/heads",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/main",
-            "refs/remotes/origin/master",
-            "refs/remotes/origin/trunk",
-            "refs/remotes/origin/develop",
-        ],
-        &options,
-        until,
-    )?;
+    let main_branch = raw_worktrees
+        .first()
+        .and_then(|wt| wt.branch.as_deref());
+    let main_origin_ref = main_branch
+        .filter(|b| !matches!(*b, "main" | "master" | "trunk" | "develop"))
+        .map(|b| format!("refs/remotes/origin/{b}"));
+    let mut ref_args = vec![
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(subject)%00%(symref)%00",
+        "refs/heads",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+        "refs/remotes/origin/trunk",
+        "refs/remotes/origin/develop",
+    ];
+    if let Some(extra) = main_origin_ref.as_deref() {
+        ref_args.push(extra);
+    }
+    let ref_out = git::run_status(&place.top, &ref_args, &options, until)?;
     if !ref_out.success() {
         return Err(ReadError::Unchanged);
     }
@@ -239,9 +250,6 @@ pub fn read_with_timeout(
         .iter()
         .map(|b| (b.name.as_str(), b))
         .collect();
-    let main_branch = raw_worktrees
-        .first()
-        .and_then(|wt| wt.branch.as_deref());
 
     let (default_branch, default_remote_oid) =
         if let Some((sym_short, oid)) = parsed_refs.origin_head.as_ref() {
@@ -926,5 +934,70 @@ mod tests {
         let parsed = parse_worktrees(raw).unwrap();
         assert_eq!(parsed.len(), 1);
         assert!(parsed[0].branch.as_deref().unwrap().starts_with("feat-"));
+    }
+
+    #[test]
+    fn custom_main_branch_reads_and_stamps_its_origin_ref_without_origin_head() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dir = root.join("custom-default");
+        fs::create_dir(&dir).unwrap();
+        run_git(&dir, &["init", "-q", "-b", "release/stable"]);
+        fs::write(dir.join("base.txt"), "v1\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "v1"]);
+        let stale_local = run_git(&dir, &["rev-parse", "HEAD"]);
+
+        // Simulate a newer upstream commit on origin/release/stable while local
+        // release/stable stays behind (and no refs/remotes/origin/HEAD exists).
+        fs::write(dir.join("other.txt"), "upstream\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "upstream"]);
+        let upstream = run_git(&dir, &["rev-parse", "HEAD"]);
+        run_git(
+            &dir,
+            &["update-ref", "refs/remotes/origin/release/stable", &upstream],
+        );
+
+        // Create a feature worktree off upstream, then reset local release/stable back.
+        let feat = root.join("feat-wt");
+        run_git(
+            &dir,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat/mine",
+                feat.to_str().unwrap(),
+                &upstream,
+            ],
+        );
+        fs::write(feat.join("mine.txt"), "mine\n").unwrap();
+        run_git(&feat, &["add", "-A"]);
+        run_git(&feat, &["commit", "-qm", "mine"]);
+        run_git(&dir, &["reset", "-q", "--hard", &stale_local]);
+
+        let p = place::find(&dir).unwrap();
+        let s1 = stamp(&p);
+        let before = git::spawned_count();
+        let repo = read(&p, &later()).unwrap();
+        assert_eq!(git::spawned_count() - before, 2);
+        assert_eq!(repo.default_branch.as_deref(), Some("release/stable"));
+        assert_eq!(repo.default_local_oid.as_deref(), Some(stale_local.as_str()));
+        assert_eq!(repo.default_remote_oid.as_deref(), Some(upstream.as_str()));
+
+        // Feature worktree diffs against upstream (not stale_local), so
+        // other.txt is NOT counted as our change.
+        let feat_wt = repo.worktrees.iter().find(|w| w.top == feat).unwrap();
+        let ch = crate::changes::read(&repo, feat_wt, None, &later()).unwrap();
+        assert_eq!(ch.base.as_deref(), Some(upstream.as_str()));
+        assert_eq!(ch.files.len(), 1);
+        assert_eq!(ch.files[0].path, "mine.txt");
+
+        // Updating refs/remotes/origin/release/stable changes the stamp.
+        let origin_ref = p.common.join("refs/remotes/origin/release/stable");
+        fs::write(&origin_ref, format!("{stale_local}\n\n")).unwrap();
+        assert_ne!(s1, stamp(&p));
     }
 }
