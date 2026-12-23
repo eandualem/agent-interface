@@ -1526,11 +1526,12 @@ during a bulk edit does so when you click **Done**. An open agent is never
 folded away under **N more**. When the quick view is
 narrow, the list and the chosen agent take turns: choose one to open it, and
 **Agents** or Escape returns to the list. Choose an agent to see its access
-on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
+on cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 **Sandbox**; **CAN REACH** holds **GitHub**, **Folders**, **Browsers**,
 **Docker and SSH**, **Approved commands**, **Development tools** and **CLI
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
-when it holds grants this version can't change). Each row says what it holds,
+when it holds grants this version can't change). **ITS SWARMS** holds **New
+swarms**, when Agent Interface Core offers it. Each row says what it holds,
 with a note beside it: **Folders** names the first folder with its level and how
 many more there are, a folder whose grant doesn't hold yet first, **Browsers**
 the first browser with its sites. A note is
@@ -1606,6 +1607,8 @@ The **Sandbox** row and the **CAN REACH** card show the agent's own access.
 - **CLI extras** are things an agent's CLI brings along by itself: **Hosted
   connectors**, **Account-synced skills**, **Built-in skills** and **Plugin
   tools**. See [Allow or limit CLI extras](#allow-or-limit-cli-extras).
+- **New swarms** sets what the swarms this agent starts begin with. See
+  [Give an agent's swarms tools and folders](#give-an-agents-swarms-tools-and-folders).
 
 Under **Approved commands**, **Recent runs** shows the newest runs first.
 Choose **Show older** to read further back. An exit code of zero means success.
@@ -1714,6 +1717,34 @@ want to.
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
+
+### Give an agent's swarms tools and folders
+
+The members of a swarm start with no tools and no folders beyond their own
+work, whatever the agent that starts them has. If an agent's swarms always need
+the same ones, set it once on that agent: in **Access → Agents**, choose it and
+open **New swarms**. A swarm and its members have no setting of their own here.
+
+- **Development tools** lets each member read and run the installed developer
+  tools, as the switch of that name does for one agent.
+- **Add a folder** gives a folder to read. Choose **External, read-only** for one
+  outside the profile's Dedicated Workspace Root.
+- **Add a repository** gives **Read**, or **Read + issues** to write issues and
+  comments too. No swarm starts with more than that.
+
+A change reaches only the swarms the agent starts after it. The agent itself
+gets nothing by it, and swarms already running keep what they have. Only the
+profile owner can change it. When Agent Interface Core refuses a change, the row
+says why, shows what is still saved and keeps what you typed. If the agent's
+access changed elsewhere first, nothing is overwritten: the row shows the
+setting as it is now, and you can make your change again.
+
+Core checks every grant again on each change. One it no longer accepts, such as
+a folder on a machine that left the profile or outside a Dedicated Workspace
+Root that changed since, holds up all other changes, even removing a second one
+like it. **Remove all** then clears the list at once and
+leaves **Development tools** as it is. A grant that this version can't read is
+listed, and stays unless you choose **Remove all**.
 
 ### Allow or limit CLI extras
 
@@ -2849,7 +2880,8 @@ go to the next change and the one before, and past the last or the first one to
 the next changed file or the one before. Under **Changed**, a row below the last
 change names the next file; click it to go there. After a click on a file the
 keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
-scroll, and Cmd+A and Cmd+C (Ctrl on Linux) select all of it and copy. Code
+scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
+on Linux) select all of it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. Empty, deleted,
 missing, binary, oversized, submodule, and symlinked files, and those that are

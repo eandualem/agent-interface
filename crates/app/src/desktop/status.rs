@@ -1222,7 +1222,7 @@ impl Browser {
         let mut menu = ui::menu().min_w(width);
         for state in PresenceState::ALL {
             let (label, meaning) = presence_words(state);
-            let check = ui::icon("check", t.size.menu_icon, c.accent);
+            let check = ui::tick(t.size.menu_icon);
             menu = menu.child(
                 div()
                     .id(SharedString::from(format!("presence-{label}")))

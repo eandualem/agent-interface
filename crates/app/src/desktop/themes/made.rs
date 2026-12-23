@@ -18,6 +18,7 @@ use crate::desktop::{
 
 const SURFACE: &str = "color.surface";
 const TEXT: &str = "color.text";
+const MUTED: &str = "color.muted";
 const TERMINAL_GROUND: &str = "terminal.background";
 const TERMINAL_TEXT: &str = "terminal.text";
 /// The contrast words need on what they stand on.
@@ -25,23 +26,39 @@ const READS: f32 = 4.5;
 /// The contrast that leaves half a terminal's pair as it is beside the half a
 /// file chose: a dim text chosen on purpose must not move the ground.
 const STAYS: f32 = 3.0;
-/// What the code view's words stand on: the pane and its changed lines.
-const CODE: &[&str] = &[SURFACE, "color.added_wash", "color.removed_wash"];
 
+/// What a colour is drawn on, and the contrast it needs there.
+type Grounds = &'static [(&'static str, f32)];
+const PANE: Grounds = &[(SURFACE, READS)];
+/// What the code view's words stand on: the pane and its changed lines.
+const CODE: Grounds = &[
+    (SURFACE, READS),
+    ("color.added_wash", READS),
+    ("color.removed_wash", READS),
+];
 /// The window at its foot, where it has faded toward the accent. No token.
 const FOOT: &str = "the window's foot";
 /// What unselected names stand on: the pane, and the window from top to foot.
-const NAMES: &[&str] = &[SURFACE, "color.chrome", FOOT];
+const NAMES: Grounds = &[(SURFACE, READS), ("color.chrome", READS), (FOOT, READS)];
+/// What quiet shapes stand on, as an idle agent's ring in the panel, and a
+/// code view's line numbers, on changed lines too. These need less than a
+/// word; Light's own have this at the window's foot and on the washes.
+const SHAPES: Grounds = &[
+    (SURFACE, 3.0),
+    (FOOT, 2.4),
+    ("color.added_wash", 2.9),
+    ("color.removed_wash", 2.9),
+];
 
 /// How one colour is made.
 pub(super) struct Rule {
     /// Its token, such as `color.menu`.
     name: &'static str,
     how: How,
-    /// What it must read on, if words are drawn in it. Until it does, a step
-    /// goes on toward the text; any other colour keeps its hue and becomes
-    /// lighter in a dark theme, darker in a light one.
-    on: &'static [&'static str],
+    /// What it must stand out on, if words or shapes are drawn in it. Until
+    /// it does, a step goes on toward the text; any other colour keeps its
+    /// hue and becomes lighter in a dark theme, darker in a light one.
+    on: Grounds,
 }
 
 /// Where two are named, the first is for a dark theme, the second for a light
@@ -82,7 +99,7 @@ const fn rule(name: &'static str, how: How) -> Rule {
     Rule { name, how, on: &[] }
 }
 
-const fn words(on: &'static [&'static str], rule: Rule) -> Rule {
+const fn words(on: Grounds, rule: Rule) -> Rule {
     Rule { on, ..rule }
 }
 
@@ -112,20 +129,20 @@ const RULES: &[Rule] = &[
     step("color.line", 0.05, 0.11),
     step("color.line_strong", 0.11, 0.18),
     words(NAMES, step("color.text_2", 0.84, 0.84)),
-    words(&[SURFACE], step("color.muted", 0.66, 0.7)),
-    step("color.faint", 0.44, 0.5),
-    words(&[SURFACE], like("color.accent_text", "color.accent")),
+    words(PANE, step(MUTED, 0.66, 0.7)),
+    words(PANE, like("color.accent_text", "color.accent")),
     rule("color.on_accent", How::On("color.accent")),
     like("color.accent_soft", "color.accent"),
     like("color.focus", "color.accent"),
     like("color.focus_halo", "color.accent"),
-    words(&[SURFACE], like("color.attention_text", "color.attention")),
+    words(PANE, like("color.attention_text", "color.attention")),
     rule("color.on_attention", How::On("color.attention")),
     like("color.attention_soft", "color.attention"),
     like("color.added_wash", "color.ok"),
     like("color.added_strong", "color.ok"),
     like("color.removed_wash", "color.attention"),
     like("color.removed_strong", "color.attention"),
+    words(SHAPES, step("color.faint", 0.44, 0.5)),
     words(CODE, like("color.code_string", "color.green")),
     words(
         CODE,
@@ -150,11 +167,23 @@ impl Rule {
             How::Window => vec!["color.ground", SURFACE, TEXT],
         };
         // A step follows the surface and the text alone: text_2 must read on
-        // the window too, but an accent of its own leaves it as it was.
+        // the window too, but an accent of its own leaves it as it was, unless
+        // it no longer reads there (see `limits`).
         if !matches!(self.how, How::Step(..)) {
-            sources.extend(self.on);
+            sources.extend(self.on.iter().map(|&(ground, _)| ground));
         }
         sources
+    }
+
+    /// The tokens `read` holds the colour against. Where one of them changed
+    /// and no source did, a parent's colour is read again, not made anew.
+    fn limits(&self) -> Vec<&'static str> {
+        let grounds = self.on.iter().flat_map(|&(ground, _)| match ground {
+            FOOT => vec!["color.chrome", "color.accent", "color.chrome_fade"],
+            ground => vec![ground],
+        });
+        let end = (self.on == SHAPES).then_some(MUTED);
+        grounds.chain(end).collect()
     }
 
     /// The colour as `table`'s others make it.
@@ -200,22 +229,34 @@ impl Rule {
     }
 
     /// `words` as they read on everything they stand on: the first step
-    /// that does, toward the text or lighter or darker (see `on`).
+    /// that does, toward the text or lighter or darker (see `on`). Shapes end
+    /// at the muted, also where they start beyond it.
     fn read(&self, table: &Table, words: Rgba) -> Option<Rgba> {
         // A tint is no word's colour, and `mix` would take its alpha away.
         if self.on.is_empty() {
             return Some(words);
         }
         let surface = colour(table, SURFACE)?;
-        let grounds: Vec<Rgba> = self
+        let grounds: Vec<(Rgba, f32)> = self
             .on
             .iter()
-            .map(|ground| match *ground {
-                FOOT => foot(table),
-                ground => Some(over(colour(table, ground)?, surface)),
+            .map(|&(ground, least)| {
+                let ground = match ground {
+                    FOOT => foot(table)?,
+                    ground => over(colour(table, ground)?, surface),
+                };
+                Some((ground, least))
             })
             .collect::<Option<_>>()?;
         let end = match self.how {
+            // Disabled words are drawn as shapes are: never past the muted.
+            How::Step(..) if self.on == SHAPES => {
+                let muted = colour(table, MUTED)?;
+                if contrast(words, surface) >= contrast(muted, surface) {
+                    return Some(muted);
+                }
+                muted
+            }
             How::Step(..) => colour(table, TEXT)?,
             _ if is_light(table, SURFACE, TEXT) => gpui::rgb(0x000000),
             _ => gpui::rgb(0xffffff),
@@ -226,7 +267,7 @@ impl Rule {
             .find(|step| {
                 grounds
                     .iter()
-                    .all(|ground| contrast(*step, *ground) >= READS)
+                    .all(|(ground, least)| contrast(*step, *ground) >= *least)
             })
             .or(Some(end))
     }
@@ -250,18 +291,25 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
 }
 
 /// Make the `open` colours a theme did not set (`own` holds those it did)
-/// wherever one they are made from changed. A terminal's ground and text are a
-/// pair: where a file chose one, the other changes only if it reads with it,
-/// and a pair this theme changed reads in the end unless files chose both.
+/// wherever one they are made from changed. Where only what they are drawn on
+/// did, they move if they no longer show there. A terminal's ground and text
+/// are a pair: where a file chose one, the other changes only if it reads with
+/// it, and a pair this theme changed reads in the end unless files chose both.
 pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
     let light = is_light(table, SURFACE, TEXT);
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
     let chosen = |name: &str| own.contains(name) || !open.iter().any(|rule| rule.name == name);
     for rule in open {
-        let sources = rule.sources(light);
-        if own.contains(rule.name) || !sources.iter().any(|from| changed.contains(from)) {
-            continue;
-        }
+        let any = |names: &[&str]| names.iter().any(|name| changed.contains(name));
+        let made = if own.contains(rule.name) {
+            None
+        } else if any(&rule.sources(light)) {
+            rule.make(table)
+        } else if any(&rule.limits()) {
+            colour(table, rule.name).and_then(|words| rule.read(table, words))
+        } else {
+            None
+        };
         let half = match rule.name {
             TERMINAL_GROUND => Some(TERMINAL_TEXT),
             TERMINAL_TEXT => Some(TERMINAL_GROUND),
@@ -269,7 +317,7 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
         }
         .filter(|half| chosen(half))
         .and_then(|half| colour(table, half));
-        if let Some(made) = rule.make(table)
+        if let Some(made) = made
             && half.is_none_or(|half| contrast(made, half) >= READS)
         {
             put(table, rule.name, made);
@@ -310,10 +358,12 @@ fn pair(table: &mut Table, kept: &str, other: &str, own: &str, least: f32) {
     }
 }
 
-/// Make the code colours an import found read on the pane and on changed
-/// lines, whose grounds may be made here and unknown to the theme's author.
-pub(super) fn read_code(table: &mut Table) {
-    for rule in RULES.iter().filter(|rule| rule.on == CODE) {
+/// Make the code colours and the quiet shapes an import found stand out where
+/// they are drawn: on changed lines and on the window, whose grounds may be
+/// made here and unknown to the theme's author.
+pub(super) fn read_import(table: &mut Table) {
+    let drawn = |rule: &&Rule| rule.on == CODE || rule.on == SHAPES;
+    for rule in RULES.iter().filter(drawn) {
         if let Some(words) = colour(table, rule.name).and_then(|words| rule.read(table, words)) {
             put(table, rule.name, words);
         }

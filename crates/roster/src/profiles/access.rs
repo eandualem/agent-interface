@@ -6,7 +6,8 @@
 //! `POST .../grant`, `DELETE .../grants/{id}`,
 //! `PUT .../mode` after `GET .../mode/preflight`,
 //! `PUT .../unsandboxed-skip-prompts`, `PUT .../extras/{category}`,
-//! `PUT .../development-access`, `POST /api/access/bulk`, and the role with
+//! `PUT .../development-access`, `PUT .../swarm-access` ([`SwarmAccess`]),
+//! `POST /api/access/bulk`, and the role with
 //! `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
 //!
 //! Core judges every change and replies with the record as it holds it
@@ -18,6 +19,9 @@ use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
+
+mod swarms;
+pub use swarms::{SwarmAccess, SwarmGrant};
 
 /// The access record's schema this version reads and writes; a record of
 /// another schema is shown read-only.
@@ -1023,6 +1027,10 @@ pub struct AgentAccess {
     /// Only in the agent's own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub development_access: Option<Box<DevelopmentAccess>>,
+    /// What the swarms it starts from now on begin with, only in the agent's
+    /// own record. Missing or unreadable means unknown.
+    #[serde(deserialize_with = "crate::lenient_object")]
+    pub swarm_access: Option<Box<SwarmAccess>>,
     /// Whether every part the record needs was read, of its own type.
     #[serde(skip)]
     complete: bool,
@@ -1061,6 +1069,9 @@ impl<'de> Deserialize<'de> for AgentAccess {
         let complete = Required::deserialize(&value).is_ok();
         let mut access = AgentAccess::deserialize(value).map_err(serde::de::Error::custom)?;
         access.complete = complete;
+        if let Some(swarms) = &mut access.swarm_access {
+            swarms.revision = access.revision;
+        }
         Ok(access)
     }
 }

@@ -899,6 +899,35 @@ access or a CLI extra. A manager with revocation authority over the agent can
 also disable either. Both changes take effect at the next start. The restart
 guard echoes Core's pending changes, including the category for each extra.
 
+`swarm_access_v1` adds `swarm_access` to the agent's own record and mutation
+replies: the Development access, folders to read and repositories that the
+members of the swarms it starts from now on begin with. `access/swarms.rs`
+reads and sends it. The setting says nothing of the agent itself and takes no
+part in the restart guard. `PUT /api/agents/{name}/swarm-access` replaces all of
+it, so each grant keeps the JSON it came as beside what was read of it, and
+goes back so: a grant or field of a later Core survives a change of another
+part. A setting that is missing, or whose
+switch or list is unreadable, is not known and never sent. The setting keeps
+the revision of the record it came in, and a change names that one, not the
+record's: `GET /api/agents` raises the record's revision without carrying the
+setting, and an old setting sent at the newer revision would overwrite a
+change made elsewhere with no `409 stale_revision`. Without the token the
+client refuses the write locally.
+
+`views/access/swarms.rs` draws it as **New swarms** in the detail of any agent
+that is not itself a swarm's. Each control sends the whole setting it was drawn
+from with one part changed. It adds with the forms that Folders and GitHub have:
+`views/access/adding.rs` names each form (`Slot`), what it offers and the grant
+it makes. A form for swarms asks nothing of the agent's own grants or
+repositories, as Core alone judges what a swarm may have. Core checks every
+grant anew on each change and refuses all for one, so a saved folder whose
+machine left the profile blocks every change that keeps it: **Remove all** sends
+an empty list. A refusal stands in the row (`Pane::swarm_error`) until the next
+change, in Core's words, as only they say which grant it was. For
+`outside_workspace_root`, whose message names a field of the request, the pane's
+own words name the folder that Core quotes. An overview keeps the setting shown, and as it depends on no machine, so
+does a failed read.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -2656,6 +2685,11 @@ build-time advisory exception are described below.
 - **`memchr` 2.8.3:** Unlicense OR MIT. Fast byte searches in the `tmux`
   control-mode decoder, `term`'s escape-sequence scanning, `code-text`'s colouring, and `app`'s
   Document marker precheck and HTML tag-boundary scanning.
+- **`regex` 1.13.1:** MIT OR Apache-2.0, pinned exactly. Finds plain text,
+  whole words and regular expressions in `code`'s searches. It never
+  backtracks, so one find takes time in proportion to the length of its line,
+  and between two finds a search can be stopped. GPUI already brings this
+  version, so it adds no package.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
   `term`, `tmux` and `code-text`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
@@ -3166,6 +3200,30 @@ network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
 
+`matcher::Matcher` says which lines of a text hold what a person looks for:
+plain text or a regular expression, with or without regard to capital letters,
+and only as a whole word if asked. It is made for the search in the open file
+and the one in all files, so that both find the same. It looks at one line at
+a time and without its ending, so no expression reaches over a line. An
+expression can read a long line to its end for each find, so the `Until` is
+looked at after each of them; one find alone cannot be broken off. A byte order
+mark counts as the first character of its line, so `^using` does not find the
+first line of a file that begins with one.
+
+`search::search` looks with it in many files of a worktree. The caller names
+them from the tree it already has (`FileTree::files`), so a search starts no
+Git process and looks in no ignored file; what is marked deleted is not among
+them, as it can still be on disk and ignored. At most four threads, there only
+while it runs, read the files side by side; a file's lines are handed out in
+the order the files were named, so what is on screen only grows at its end. A
+file is opened by `changes::open_inside_worktree`, never through a link, and is
+text by the same measure as in the open file (`code-text`'s `reading`); larger
+than `git::BIG` it is left out. A search gives at most 10,000 lines and says
+when there are more, shortens a long line to the part around its first mark,
+and is cancelled through its `Until`, which is looked at before each file, for
+each MB and after each find. `cargo run --release -p agent-interface-code
+--example search_bench` measures it on 50,000 files.
+
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
@@ -3200,11 +3258,11 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `files`, `file`, `next_file`, `reading`, and `surface`) is state
-of the pane, with a memory per repository (the worktree last open) and per
-worktree (mode, file, line, open folders). The pane shows what `Repositories`
-holds: only the store decides which answer is newer, by one number shared by all
-reads and by the repository the changes were read against
+`list`, `open`, `workers`, `files`, `file`, `next_file`, `reading`, and
+`surface`) is state of the pane, with a memory per repository (the worktree last
+open) and per worktree (mode, file, line, open folders). The pane shows what
+`Repositories` holds: only the store decides which answer is newer, by one number
+shared by all reads and by the repository the changes were read against
 (`accept_worktree_answer`).
 Scan and pane both deliver an `Arc<WorktreeRead>`, the changes with the rows of
 Changed already built on the worker. The pane has two worktree jobs, both
@@ -3239,11 +3297,12 @@ there is no text either. A read belongs to one `Job`. Opening another file
 drops it, which stops the thread, and no answer of it is taken after that. The
 old view can still be seen then, but its steps count for nothing. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line, and all views of a pane share one focus
-handle, so the keyboard stays in the code. Words stand in place of what cannot
-be shown, and the line is kept until there is a text again. They also stand in
-place of a view without one row (`Surface::is_blank`), as of an emptied file
-under All files: that view stays, and Changed shows the lines taken out again.
+makes a new view at the same line and as far sideways, and all views of a pane
+share one focus handle, so the keyboard stays in the code. Words stand in place
+of what cannot be shown, and the line is kept until there is a text again. They
+also stand in place of a view without one row (`Surface::is_blank`), as of an
+emptied file under All files: that view stays, and Changed shows the lines taken
+out again.
 
 A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
@@ -3279,8 +3338,9 @@ reads the colours, of the text before those of the base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
 the next one waits for it, while colours stop at once. The first frame waits up
-to 30 ms for the changes and the colours of both texts, so most files come up once
-and as they stay, and a long one shows its text first.
+to 30 ms for the changes and the colours of both texts, and for the longest line
+in a view that begins sideways, so most files come up once and as they stay, and
+a long one shows its text first.
 
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and
