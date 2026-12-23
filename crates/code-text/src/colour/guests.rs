@@ -46,10 +46,14 @@ impl Guests {
     }
 
     pub(super) fn keep(&mut self, kept: u32) {
+        self.keep_at(self.depth(), kept);
+    }
+
+    /// The same for the language `depth` guests deep, whose own guest stays.
+    fn keep_at(&mut self, depth: usize, kept: u32) {
         debug_assert!(kept <= u32::MAX >> KEPT);
-        let depth = self.depth();
         if let Some(host) = self.0.get_mut(depth) {
-            *host = kept << KEPT;
+            *host = kept << KEPT | *host & GUEST;
         }
     }
 
@@ -115,6 +119,9 @@ pub(super) fn line_starts(
             }
             break;
         }
+        // The host may have noted something in this line.
+        let kept = after.state.guests.kept();
+        place.state.guests.keep_at(depth, kept);
     }
     from
 }

@@ -32,12 +32,11 @@ const COMMENT: (&[u8], &[u8]) = (b"<!--", b"-->");
 /// Markdown in another, all of them are among what the view sees of a line.
 const MARKS: usize = AHEAD / 4;
 
-/// The margin of a list item after a quote in it, until its next line with text
-/// tells it again.
-const UNKNOWN: usize = 0xff;
-
 /// The most quote marks that are counted.
 const QUOTES: usize = 15;
+
+/// The furthest right a margin is kept.
+const MARGIN: usize = 0x3f;
 
 /// The text of a line is a heading. Like all that is said of such text, this
 /// is gone at the end of its line.
@@ -48,15 +47,17 @@ const TABLE: u32 = 2;
 /// What is kept from line to line.
 #[derive(Clone, Copy)]
 struct Block {
-    /// The first line was read. Only that one can start the YAML.
+    /// The first line was read, which alone can start the YAML. In the YAML:
+    /// its first key was.
     begun: bool,
     /// How many quote marks the line has.
     quotes: usize,
     /// The column where the text of the innermost list item starts, counted
     /// after the quote marks. 0 outside a list.
     margin: usize,
-    /// The quote around stands in a list item.
-    in_item: bool,
+    /// The margin of the list item the quote stands in, 0 for none. It is the
+    /// margin again once the quote ends.
+    item: usize,
     /// The fence around. In a guest without one, that is the YAML.
     fence: Option<Fence>,
 }
@@ -73,26 +74,27 @@ struct Fence {
 impl Block {
     fn of(lexer: &Lexer<'_>) -> Self {
         let kept = lexer.place.state.guests.kept() as usize;
-        let length = kept >> 12 & 0x3f;
+        let length = kept >> 16 & 0x3f;
         Self {
-            begun: kept >> 21 & 1 != 0,
+            begun: kept >> 25 != 0,
             quotes: kept & 0xf,
-            margin: kept >> 4 & 0xff,
-            in_item: kept >> 22 & 1 != 0,
+            margin: kept >> 4 & MARGIN,
+            item: kept >> 10 & MARGIN,
             fence: (length > 0).then_some(Fence {
-                sign: if kept >> 18 & 1 == 0 { b'`' } else { b'~' },
+                sign: if kept >> 22 & 1 == 0 { b'`' } else { b'~' },
                 length,
-                indent: kept >> 19 & 3,
+                indent: kept >> 23 & 3,
             }),
         }
     }
 
     fn keep(self, lexer: &mut Lexer<'_>) {
-        let (begun, in_item) = (usize::from(self.begun), usize::from(self.in_item));
-        let mut kept = self.quotes | self.margin.min(0xff) << 4 | begun << 21 | in_item << 22;
+        let (margin, item) = (self.margin.min(MARGIN), self.item.min(MARGIN));
+        let begun = usize::from(self.begun);
+        let mut kept = self.quotes | margin << 4 | item << 10 | begun << 25;
         if let Some(fence) = self.fence {
             let tilde = usize::from(fence.sign == b'~');
-            kept |= fence.length.min(0x3f) << 12 | tilde << 18 | fence.indent << 19;
+            kept |= fence.length.min(0x3f) << 16 | tilde << 22 | fence.indent << 23;
         }
         lexer.place.state.guests.keep(kept as u32);
     }
@@ -106,23 +108,30 @@ fn line_starts(lexer: &mut Lexer<'_>) {
         return;
     }
     let mut block = Block::of(lexer);
-    let begun = std::mem::replace(&mut block.begun, true);
-    if !begun && yaml_mark(lexer, &[b"---"]) {
+    if !block.begun && yaml_mark(lexer, &[b"---"]) {
         block.keep(lexer);
         lexer.place.state.guests.let_in(Some(Language::Yaml));
         return;
     }
+    block.begun = true;
+    // What stands here is in no list item with a margin further right.
+    let most = |start: usize| if start < 2 { 0 } else { start };
     let marks = &lexer.text[..lexer.text.len().min(MARKS)];
     let (count, end) = quotes(marks, QUOTES);
     read_quotes(lexer, end);
     if count > block.quotes {
         let (_, around) = quotes(marks, block.quotes);
         let (_, start) = indentation(&marks[around..], 0, usize::MAX);
-        block.in_item |= block.margin.min(start) > 1;
+        let item = block.margin.min(most(start));
+        if item > 0 || block.quotes == 0 {
+            block.item = item;
+        }
         block.margin = 0;
     } else if count < block.quotes {
-        block.margin = if block.in_item { UNKNOWN } else { 0 };
-        block.in_item &= count > 0;
+        block.margin = block.item;
+        if count == 0 {
+            block.item = 0;
+        }
     }
     block.quotes = count;
     let mut argument = 0;
@@ -138,7 +147,7 @@ fn line_starts(lexer: &mut Lexer<'_>) {
             let near = !empty && start <= column + 4;
             block.margin = if near { start } else { column + 1 };
         } else if !empty {
-            block.margin = block.margin.min(if start < 2 { 0 } else { start });
+            block.margin = block.margin.min(most(start));
         }
         block.keep(lexer);
         if empty || start > block.margin + 3 {
@@ -316,31 +325,49 @@ fn yaml_mark(lexer: &mut Lexer<'_>, marks: &[&[u8]]) -> bool {
 }
 
 /// Whether the YAML goes on in this line. A file can also start with a rule, so
-/// it ends too where something else than a key or a list stands at the left.
-fn yaml_goes_on(lexer: &mut Lexer<'_>) -> bool {
+/// only comments may come before the first key, and it ends too where something
+/// else than a key or a list stands at the left.
+fn yaml_goes_on(lexer: &mut Lexer<'_>, block: Block) -> bool {
     if yaml_mark(lexer, &[b"---", b"..."]) {
         return false;
     }
     let marks = &lexer.text[..lexer.text.len().min(MARKS)];
+    if !block.begun && marks.trim_ascii_start().starts_with(b"#") {
+        return true;
+    }
     let ends_key = |pair: &[u8]| pair[0] == b':' && blank(pair[1]);
     let has_key = marks.ends_with(b":") || marks.windows(2).any(ends_key);
     let is_part = |first: &u8| blank(*first) || b"#-\"']}".contains(first);
-    has_key || marks.first().is_none_or(is_part)
-}
-
-/// Whether the guest goes on in this line. For a fence, its marks of quotes and
-/// its indentation are read then, and if this closes it, all of the line.
-fn guest_goes_on(lexer: &mut Lexer<'_>) -> bool {
-    let block = Block::of(lexer);
-    // This only counts if the fence ends.
-    let outside = Block {
-        fence: None,
+    let goes_on = has_key || (block.begun && marks.first().is_none_or(is_part));
+    let read = Block {
+        begun: true,
         ..block
     };
-    outside.keep(lexer);
-    let Some(around) = block.fence else {
-        return yaml_goes_on(lexer);
+    read.keep(lexer);
+    goes_on
+}
+
+/// Whether the guest goes on in this line.
+fn guest_goes_on(lexer: &mut Lexer<'_>) -> bool {
+    let block = Block::of(lexer);
+    let goes_on = match block.fence {
+        Some(fence) => fence_goes_on(lexer, block, fence),
+        None => yaml_goes_on(lexer, block),
     };
+    if !goes_on {
+        let outside = Block {
+            begun: true,
+            fence: None,
+            ..block
+        };
+        outside.keep(lexer);
+    }
+    goes_on
+}
+
+/// Whether the fence `around` goes on in this line. Its marks of quotes and its
+/// indentation are read then, and if this closes it, all of the line.
+fn fence_goes_on(lexer: &mut Lexer<'_>, block: Block, around: Fence) -> bool {
     let marks = &lexer.text[..lexer.text.len().min(MARKS)];
     let (count, end) = quotes(marks, block.quotes);
     let (blanks, start) = indentation(&marks[end..], 0, usize::MAX);

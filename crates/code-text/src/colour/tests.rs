@@ -631,6 +631,17 @@ fn a_fence_in_a_list_or_quote_ends_with_it() {
         "- a\n  - b\n\n    > c\n    ~~~sh\n    if\n  - if\n",
         &[(6, "if", 'k'), (7, "-", 'n'), (7, "if", ' ')],
     );
+    // Its text can stand less far in than the fence.
+    assert_seen(
+        Language::Markdown,
+        "1. a\n\n   > b\n\n    ~~~js\n   let a\n   ~~~\n   ## let b\n",
+        &[(6, "let", 'k'), (7, "~~~", '.'), (8, "let b", 'h')],
+    );
+    assert_seen(
+        Language::Markdown,
+        "> - a\n>\n>   > b\n>\n>    ~~~js\n>   let a\n>   ~~~\n>   let b\n",
+        &[(6, "let", 'k'), (7, "~~~", '.'), (8, "let b", ' ')],
+    );
     // Outside a list, what stands as far in after a quote is code.
     assert_seen(
         Language::Markdown,
@@ -877,6 +888,25 @@ fn only_the_first_line_of_markdown_starts_yaml() {
         &[(3, "b", 'i'), (4, "c: d", ' ')],
     );
     assert_seen(Language::Markdown, "...\n*a*\n", &[(2, "a", 'i')]);
+    let text = "---\n\n# Changelog\n\n## v2\n- Fixed\n";
+    let headings = [("Changelog", Kind::Heading), ("v2", Kind::Heading)];
+    assert_names(Language::Markdown, text, &headings);
+    // Comments can stand before the first key, and are none.
+    assert_seen(
+        Language::Markdown,
+        "---\n# a: b\nc: d\n\n- e\n---\n*f*\n",
+        &[
+            (2, "# a: b", 'c'),
+            (3, "c", 'k'),
+            (6, "---", '.'),
+            (7, "f", 'i'),
+        ],
+    );
+    assert_seen(
+        Language::Markdown,
+        "---\n# a: b\n\n# c\n",
+        &[(2, "# a: b", 'c'), (4, "c", 'h')],
+    );
 }
 
 /// The view colours a long line in pieces, as they come into sight.
