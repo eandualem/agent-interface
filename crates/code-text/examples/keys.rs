@@ -11,7 +11,7 @@ use agent_interface_code_text::{
     place::Heights,
     rows::Mode,
     text::{Selection, Text},
-    typing::Reach,
+    typing::{self, Reach},
     undo::{Typed, Unmade},
 };
 
@@ -102,7 +102,7 @@ fn many(open: &mut Open, n: usize) {
 
 fn letters(open: &Open, letters: &str) -> Typed {
     let (text, selection) = (open.text(), open.selection());
-    open.pairs().insert(text, RUST, selection, letters)
+    open.pairs().insert(text, open.syntax(), selection, letters)
 }
 
 fn press(open: &mut Open, key: impl Fn(&Open) -> Typed) {
@@ -132,10 +132,10 @@ fn key(
 
 /// Those that look for the indentation of the file.
 fn indentation(open: &mut Open) {
-    let enter = |open: &Open| indent::enter(open.text(), RUST, open.selection());
+    let enter = |open: &Open| indent::enter(open.text(), open.syntax(), open.selection());
     let first = |open: &mut Open, n| at_end(open, function(n));
     key(open, "Enter after a bracket", 1000, first, enter);
-    let tab = |open: &Open| indent::tab(open.text(), RUST, open.selection());
+    let tab = |open: &Open| indent::tab(open.text(), open.syntax(), open.selection());
     key(open, "Tab", 1000, at_words, tab);
     let back = |open: &Open| {
         let (text, selection) = (open.text(), open.selection());
@@ -150,6 +150,22 @@ fn indentation(open: &mut Open) {
     key(open, "a closing bracket", 1000, deeper, closing);
 }
 
+/// Those that read their line up to the cursor, in the longest one they do
+/// that in.
+fn long_line(open: &mut Open) {
+    let code = " + quay(1)".repeat(810);
+    let end = |open: &mut Open, n| {
+        at_end(open, function(n) + 1);
+        press(open, |open| {
+            typing::paste(open.text(), open.selection(), &code)
+        });
+    };
+    let quote = |open: &Open| letters(open, "\"");
+    key(open, "a quote behind 8,000 bytes", 1000, end, quote);
+    let enter = |open: &Open| indent::enter(open.text(), open.syntax(), open.selection());
+    key(open, "Enter behind 8,000 bytes", 1000, end, enter);
+}
+
 fn keys(open: &mut Open) {
     let end = |open: &mut Open, n| at_end(open, function(n) + 1);
     let letter = |open: &Open| letters(open, "x");
@@ -160,16 +176,17 @@ fn keys(open: &mut Open) {
     };
     key(open, "a letter after another", 1000, typing, letter);
     indentation(open);
+    long_line(open);
     let word = |open: &Open| {
         let (text, selection) = (open.text(), open.selection());
         open.pairs().delete_back(text, selection, Reach::Word)
     };
     key(open, "a word deleted", 1000, end, word);
 
-    let comment = |open: &Open| lines::comment(open.text(), RUST, open.selection());
+    let comment = |open: &Open| lines::comment(open.text(), open.syntax(), open.selection());
     let down = |open: &Open| lines::move_down(open.text(), open.selection());
     let copy = |open: &Open| lines::copy_down(open.text(), open.selection());
-    let tab = |open: &Open| indent::tab(open.text(), RUST, open.selection());
+    let tab = |open: &Open| indent::tab(open.text(), open.syntax(), open.selection());
     key(open, "a line made a comment", 1000, end, comment);
     key(open, "a line moved", 1000, end, down);
     key(open, "a line copied", 1000, end, copy);
@@ -246,7 +263,7 @@ fn past_lines_taken_out(open: &mut Open, count: usize) {
     for _ in 0..3 {
         select_lines(open, 900, count);
         press(open, |open| {
-            indent::tab(open.text(), RUST, open.selection())
+            indent::tab(open.text(), open.syntax(), open.selection())
         });
         // Not beside a line that reads like one of these.
         take_out(open, 100_000, count);

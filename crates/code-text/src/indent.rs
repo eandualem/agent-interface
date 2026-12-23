@@ -12,6 +12,7 @@ use std::{cmp::Reverse, ops::Range};
 use crate::{
     colour::Language,
     columns::{self, TAB},
+    syntax::Syntax,
     text::{Selection, Text},
     undo::{Kind, Typed},
 };
@@ -102,16 +103,18 @@ pub fn ending(text: &Text, line: usize) -> &'static str {
 }
 
 /// Enter: a new line as deep as the one before it, and a step deeper after an
-/// opening bracket. If the closing one follows, that gets a line of its own.
-/// Blanks around the cursor do not stay behind in a line without words, nor
-/// come before those of the next one.
-pub fn enter(text: &Text, language: Option<Language>, selection: Selection) -> Typed {
+/// opening bracket, also with a comment behind it. If the closing one follows,
+/// that gets a line of its own. Blanks around the cursor do not stay behind in
+/// a line without words, nor come before those of the next one.
+pub fn enter(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
     let Range { start, end } = selection.bytes();
     let line = text.line_of(start);
     let from = text.start_of(line).max(text.first());
     let before = text.slice(from..start);
     let ending = ending(text, line);
-    let mut with = ending.to_owned() + &below(text, language, &before);
+    let signs = syntax.before(text, start);
+    let below = below(text, syntax.language(line), blanks(&before), signs.last);
+    let mut with = ending.to_owned() + &below;
     let bytes = if blanks(&before).len() == before.len() {
         from..end
     } else {
@@ -120,9 +123,9 @@ pub fn enter(text: &Text, language: Option<Language>, selection: Selection) -> T
         start..to
     };
     let selection = Selection::at(bytes.start + with.len());
-    let opening = before.trim_end().chars().next_back();
     let after = text.slice(bytes.end..text.past(bytes.end));
-    if let Some(closing) = opening.and_then(closing_of)
+    if let Some(closing) = signs.last.and_then(closing_of)
+        && !signs.in_comment
         && after.starts_with(closing)
     {
         with += ending;
@@ -137,7 +140,7 @@ pub fn enter(text: &Text, language: Option<Language>, selection: Selection) -> T
 
 /// Tab: all lines of a selection a step deeper. Without one, on to the next
 /// step, and in a line without words to where they are to begin.
-pub fn tab(text: &Text, language: Option<Language>, selection: Selection) -> Typed {
+pub fn tab(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
     let bytes = selection.bytes();
     let line = text.line_of(bytes.start);
     let all = text.line(line);
@@ -153,7 +156,7 @@ pub fn tab(text: &Text, language: Option<Language>, selection: Selection) -> Typ
     }
     let blanks = text.blanks(line);
     let column = columns::width(&text.slice(all.start..bytes.start));
-    let wanted = wanted(text, language, line);
+    let wanted = wanted(text, syntax, line);
     let is_short = columns::width(&text.slice(blanks.clone())) < columns::width(&wanted);
     let (bytes, with) = if bytes.is_empty() && blanks.end == all.end && is_short {
         (blanks, wanted)
@@ -206,10 +209,10 @@ pub fn back(text: &Text, byte: usize) -> Option<usize> {
 
 /// Where a closing bracket typed at a byte is to stand: a step back, if it is
 /// the first in its line and that is as deep as Enter made it.
-pub fn closing_at(text: &Text, language: Option<Language>, byte: usize) -> usize {
+pub fn closing_at(text: &Text, syntax: Syntax<'_>, byte: usize) -> usize {
     let line = text.line_of(byte);
     let blanks = text.blanks(line);
-    if byte == blanks.end && text.slice(blanks) == wanted(text, language, line) {
+    if byte == blanks.end && text.slice(blanks) == wanted(text, syntax, line) {
         back(text, byte).unwrap_or(byte)
     } else {
         byte
@@ -226,11 +229,12 @@ pub(crate) fn closing_of(opening: char) -> Option<char> {
     }
 }
 
-/// The blanks a line starts with below one that reads so.
-fn below(text: &Text, language: Option<Language>, line: &str) -> String {
-    let mut wanted = blanks(line).to_owned();
-    let opens = match line.trim_end().chars().next_back() {
-        Some(':') => language == Some(Language::Python),
+/// The blanks a line starts with below one that starts with `blanks`, and whose
+/// code ends with `last`.
+fn below(text: &Text, language: Option<Language>, blanks: &str, last: Option<char>) -> String {
+    let mut wanted = blanks.to_owned();
+    let opens = match last {
+        Some(':') => matches!(language, Some(Language::Python | Language::Yaml)),
         last => last.and_then(closing_of).is_some(),
     };
     if opens {
@@ -240,11 +244,13 @@ fn below(text: &Text, language: Option<Language>, line: &str) -> String {
 }
 
 /// The blanks a line is to start with, by the last one above it with words.
-fn wanted(text: &Text, language: Option<Language>, line: usize) -> String {
+fn wanted(text: &Text, syntax: Syntax<'_>, line: usize) -> String {
     let mut above = (0..line).rev().take(BLANK_LINES);
     let above = above.find(|line| text.has_words(*line));
     above.map_or_else(String::new, |above| {
-        below(text, language, &text.slice(text.line(above)))
+        let last = syntax.before(text, text.line(above).end).last;
+        let blanks = text.slice(text.blanks(above));
+        below(text, syntax.language(above), &blanks, last)
     })
 }
 

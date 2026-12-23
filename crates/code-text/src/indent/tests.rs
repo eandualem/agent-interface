@@ -3,13 +3,16 @@ use crate::marked::{after, read};
 
 const RUST: Option<Language> = Some(Language::Rust);
 const PYTHON: Option<Language> = Some(Language::Python);
+const YAML: Option<Language> = Some(Language::Yaml);
 
 fn entered(marked: &str, language: Option<Language>) -> String {
-    after(marked, |text, selection| enter(text, language, selection))
+    let syntax = Syntax::new(language, None);
+    after(marked, |text, selection| enter(text, syntax, selection))
 }
 
 fn tabbed(marked: &str) -> String {
-    after(marked, |text, selection| tab(text, RUST, selection))
+    let syntax = Syntax::new(RUST, None);
+    after(marked, |text, selection| tab(text, syntax, selection))
 }
 
 fn tabbed_back(marked: &str) -> String {
@@ -61,6 +64,23 @@ fn a_new_line_is_as_deep_as_the_one_before_it() {
     }
     assert_eq!(entered("if a:|", PYTHON), "if a:\n    |");
     assert_eq!(entered("if a:|", RUST), "if a:\n|");
+    assert_eq!(entered("a:\n  b:|", YAML), "a:\n  b:\n    |");
+}
+
+#[test]
+fn a_comment_behind_a_bracket_does_not_hide_it_and_one_in_a_comment_opens_nothing() {
+    for (language, before, expected) in [
+        (RUST, "a { // b|\n", "a { // b\n    |\n"),
+        (RUST, "a { /* b */ |}\n", "a { /* b */ \n    |\n}\n"),
+        // This bracket belongs to the comment.
+        (RUST, "a { // b|}\n", "a { // b\n    |}\n"),
+        (RUST, "// a {|\n", "// a {\n|\n"),
+        (PYTHON, "if a:  # b|", "if a:  # b\n    |"),
+        (YAML, "a:  # b|", "a:  # b\n    |"),
+        (YAML, "a: b  # c:|", "a: b  # c:\n|"),
+    ] {
+        assert_eq!(entered(before, language), expected, "{before}");
+    }
 }
 
 #[test]
@@ -158,7 +178,7 @@ fn a_closing_bracket_goes_back_where_enter_put_the_line() {
         ("|", 0),
     ] {
         let (text, selection) = read(marked);
-        let at = closing_at(&text, RUST, selection.head);
+        let at = closing_at(&text, Syntax::new(RUST, None), selection.head);
         assert_eq!(at, expected, "{marked}");
     }
 }

@@ -6,8 +6,8 @@ mod tests;
 use std::ops::Range;
 
 use crate::{
-    colour::Language,
     indent, motion,
+    syntax::Syntax,
     text::{Selection, Text},
     undo::{Kind, Typed},
 };
@@ -29,13 +29,13 @@ pub enum Reach {
 /// come in through `Pairs`, so that no pair is missed.
 pub(crate) fn insert(
     text: &Text,
-    language: Option<Language>,
+    syntax: Syntax<'_>,
     selection: Selection,
     letters: &str,
 ) -> Typed {
     let mut bytes = selection.bytes();
     if bytes.is_empty() && matches!(letters, ")" | "]" | "}") {
-        bytes.start = indent::closing_at(text, language, bytes.start);
+        bytes.start = indent::closing_at(text, syntax, bytes.start);
     }
     replace(bytes, letters.to_owned(), Kind::Typing)
 }

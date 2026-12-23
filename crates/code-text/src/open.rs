@@ -14,6 +14,7 @@ use crate::{
     pairs::Pairs,
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows},
+    syntax::Syntax,
     text::{Edited, Selection, Text},
     undo::{Steps, Typed, Unmade},
 };
@@ -21,6 +22,7 @@ use crate::{
 /// One open file.
 #[derive(Debug)]
 pub struct Open {
+    language: Option<Language>,
     base: Text,
     text: Text,
     /// Those of the base text are for the lines taken out. `None` in a
@@ -87,6 +89,7 @@ impl Open {
     pub fn new(language: Option<Language>, base: Text, text: Text, mode: Mode) -> Self {
         let selection = Selection::default().within(&text);
         Self {
+            language,
             base_colours: language.map(|language| Coloured::new(language, &base)),
             colours: language.map(|language| Coloured::new(language, &text)),
             rows: Rows::new(Mode::Whole, Vec::new(), text.lines()),
@@ -124,6 +127,11 @@ impl Open {
     /// reading, the background does that, for [`Open::coloured`].
     pub fn colours(&self) -> Option<&Coloured> {
         self.colours.as_ref()
+    }
+
+    /// What the commands ask about the text as it is now.
+    pub fn syntax(&self) -> Syntax<'_> {
+        Syntax::new(self.language, self.colours.as_ref())
     }
 
     /// Take the colours of either text from the background. Returns `false`

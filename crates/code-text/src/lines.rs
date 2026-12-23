@@ -16,18 +16,21 @@ use crate::{
     colour::Language,
     indent::ending,
     motion::{at_column, column_of},
+    syntax::Syntax,
     text::{Selection, Text},
     undo::{Kind, Typed},
 };
 
 /// Make comments of the lines, or if all are some, take that back. Blank lines
-/// among others are left out. Nothing happens in a language without comments.
-pub fn comment(text: &Text, language: Option<Language>, selection: Selection) -> Typed {
+/// among others are left out. The first line tells the language of all; nothing
+/// happens in one without comments.
+pub fn comment(text: &Text, syntax: Syntax<'_>, selection: Selection) -> Typed {
+    let lines = selection.lines(text);
+    let language = syntax.language(lines.start);
     let mark = language.and_then(Language::line_comment);
     let Some(mark) = mark.and_then(|mark| str::from_utf8(mark).ok()) else {
         return nothing(selection);
     };
-    let lines = selection.lines(text);
     let mut all: Vec<usize> = lines.clone().filter(|line| text.has_words(*line)).collect();
     if all.is_empty() {
         all.extend(lines);

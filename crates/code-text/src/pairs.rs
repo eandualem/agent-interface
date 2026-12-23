@@ -12,6 +12,7 @@ use std::ops::Range;
 use crate::{
     colour::Language,
     indent::closing_of,
+    syntax::Syntax,
     text::{Edited, Keeps, Selection, Text},
     typing::{self, Reach},
     undo::{Kind, Typed},
@@ -35,11 +36,11 @@ impl Pairs {
     pub fn insert(
         &self,
         text: &Text,
-        language: Option<Language>,
+        syntax: Syntax<'_>,
         selection: Selection,
         letters: &str,
     ) -> Typed {
-        let mut typed = typing::insert(text, language, selection, letters);
+        let mut typed = typing::insert(text, syntax, selection, letters);
         let mut all = letters.chars();
         let (Some(sign), None) = (all.next(), all.next()) else {
             return typed;
@@ -53,7 +54,7 @@ impl Pairs {
         if is_own && next == letters {
             typed.edits.clear();
             typed.selection = Selection::at(bytes.start + letters.len());
-        } else if let Some(closing) = closes(text, language, bytes.start, sign)
+        } else if let Some(closing) = closes(text, syntax, bytes.start, sign)
             && next
                 .chars()
                 .next()
@@ -124,25 +125,30 @@ fn around(text: &Text, selection: Selection, sign: char) -> Option<Typed> {
 }
 
 /// The sign that closes one typed at a byte, if that opens something there.
-fn closes(text: &Text, language: Option<Language>, byte: usize, sign: char) -> Option<char> {
+fn closes(text: &Text, syntax: Syntax<'_>, byte: usize, sign: char) -> Option<char> {
     if let Some(closing) = closing_of(sign) {
         return Some(closing);
     }
-    let quotes = match language? {
+    if !is_quote(sign) {
+        return None;
+    }
+    let line = text.line_of(byte);
+    let language = syntax.language(line)?;
+    let quotes = match language {
         // In prose it is an apostrophe as often.
         Language::Markdown => "",
         Language::Rust | Language::Json => "\"",
         Language::Python | Language::Toml | Language::Yaml => "\"'",
         Language::Script | Language::TypeScript | Language::Shell => "\"'`",
     };
-    let before = text.slice(text.start_of(text.line_of(byte))..byte);
+    let before = text.slice(text.start_of(line)..byte);
     let word = before
         .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
         .next();
     let word = word.unwrap_or_default().to_ascii_lowercase();
     // After a letter it ends something, or is an apostrophe, but some letters
     // belong to the string after them.
-    let may_open = match language? {
+    let may_open = match language {
         Language::Rust => matches!(word.as_str(), "" | "b" | "r" | "br" | "c" | "cr"),
         Language::Python => matches!(
             word.as_str(),
@@ -155,8 +161,13 @@ fn closes(text: &Text, language: Option<Language>, byte: usize, sign: char) -> O
         }
         _ => word.is_empty(),
     };
-    // Three in a row are typed as they are.
-    (quotes.contains(sign) && may_open && !before.ends_with(sign)).then_some(sign)
+    // Three in a row are typed as they are. In a string or comment none opens
+    // anything.
+    let opens = quotes.contains(sign)
+        && may_open
+        && !before.ends_with(sign)
+        && syntax.before(text, byte).in_code;
+    opens.then_some(sign)
 }
 
 fn is_quote(sign: char) -> bool {

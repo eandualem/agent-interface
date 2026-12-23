@@ -26,7 +26,8 @@ fn comments_are_made_and_taken_back() {
         (PYTHON, "#!/bin/a|", "# #!/bin/a|"),
         (RUST, "a\n  |\n", "a\n  // |\n"),
     ] {
-        let command = |text: &Text, selection| comment(text, language, selection);
+        let syntax = Syntax::new(language, None);
+        let command = |text: &Text, selection| comment(text, syntax, selection);
         assert_eq!(after(plain, command), commented);
         assert_eq!(after(commented, command), plain);
     }
@@ -35,10 +36,12 @@ fn comments_are_made_and_taken_back() {
         (RUST, "  //a|", "  a|"),
         (PYTHON, "#/usr/bin/ferry --all|", "/usr/bin/ferry --all|"),
     ] {
-        let command = |text: &Text, selection| comment(text, language, selection);
+        let syntax = Syntax::new(language, None);
+        let command = |text: &Text, selection| comment(text, syntax, selection);
         assert_eq!(after(commented, command), plain);
     }
-    let command = |text: &Text, selection| comment(text, None, selection);
+    let syntax = Syntax::new(None, None);
+    let command = |text: &Text, selection| comment(text, syntax, selection);
     assert_eq!(after("a|", command), "a|");
 }
 

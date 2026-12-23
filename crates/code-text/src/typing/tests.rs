@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    colour::Language,
     marked::{after, read, write},
     open::Open,
     place::Heights,
@@ -69,7 +70,8 @@ fn letters_take_the_place_of_what_is_selected() {
         ("a {\n    |\n", ".", "a {\n    .|\n"),
         ("a {\n    b|\n", "}", "a {\n    b}|\n"),
     ] {
-        let typed = |text: &Text, selection| insert(text, RUST, selection, letters);
+        let syntax = Syntax::new(RUST, None);
+        let typed = |text: &Text, selection| insert(text, syntax, selection, letters);
         assert_eq!(after(before, typed), expected);
     }
 }
@@ -98,6 +100,7 @@ fn letters_and_single_characters_are_taken_back_together_and_words_are_not() {
     let (text, selection) = read("a {\n    |\n");
     let mut open = Open::new(RUST, text.clone(), text, Mode::Whole);
     open.select(heights, selection);
+    let syntax = Syntax::new(RUST, None);
     let change = |open: &mut Open, command: &dyn Fn(&Text, Selection) -> Typed| {
         let typed = command(open.text(), open.selection());
         open.change(heights, &typed);
@@ -105,7 +108,7 @@ fn letters_and_single_characters_are_taken_back_together_and_words_are_not() {
     };
     for letter in ["}", ".", "f", "e", "r", "r", "y"] {
         change(&mut open, &|text, selection| {
-            insert(text, RUST, selection, letter)
+            insert(text, syntax, selection, letter)
         });
     }
     let character = |text: &Text, selection| delete_back(text, selection, Reach::Character);
@@ -116,7 +119,7 @@ fn letters_and_single_characters_are_taken_back_together_and_words_are_not() {
     assert_eq!(change(&mut open, &word), "a {\n|\n");
     // Nothing is typed, so there is nothing to take back.
     change(&mut open, &|text, selection| {
-        insert(text, RUST, selection, "")
+        insert(text, syntax, selection, "")
     });
     for expected in [
         "a {\n}.|\n",

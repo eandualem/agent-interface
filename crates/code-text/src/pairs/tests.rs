@@ -1,5 +1,8 @@
+use std::sync::atomic::AtomicBool;
+
 use super::*;
 use crate::{
+    indent,
     marked::{read, write},
     motion::Motion,
     open::{Arrived, Open},
@@ -24,7 +27,6 @@ const YAML: Option<Language> = Some(Language::Yaml);
 /// A file that is typed in as a person does it.
 struct Typist {
     open: Open,
-    language: Option<Language>,
 }
 
 impl Typist {
@@ -32,17 +34,23 @@ impl Typist {
         let (text, selection) = read(marked);
         let mut open = Open::new(language, text.clone(), text, Mode::Whole);
         open.select(HEIGHTS, selection);
-        Self { open, language }
+        let colours = open.colours();
+        let read = colours.and_then(|colours| colours.read(&AtomicBool::new(false)));
+        if let Some(read) = read {
+            assert!(open.coloured(&read));
+        }
+        Self { open }
     }
 
-    /// Key by key; `<` is Backspace.
+    /// Key by key; `<` is Backspace, and a line feed is Enter.
     fn keys(&mut self, keys: &str) -> String {
         for key in keys.chars() {
             let (pairs, text) = (self.open.pairs(), self.open.text());
-            let selection = self.open.selection();
+            let (syntax, selection) = (self.open.syntax(), self.open.selection());
             let typed = match key {
                 '<' => pairs.delete_back(text, selection, Reach::Character),
-                _ => pairs.insert(text, self.language, selection, &key.to_string()),
+                '\n' => indent::enter(text, syntax, selection),
+                _ => pairs.insert(text, syntax, selection, &key.to_string()),
             };
             self.open.change(HEIGHTS, &typed);
         }
@@ -84,6 +92,45 @@ fn a_bracket_or_quote_closes_itself_where_nothing_belongs_into_it() {
         let typed = Typist::at(before, language).keys(key);
         assert_eq!(typed, expected, "{before} {key}");
     }
+}
+
+#[test]
+fn no_quote_closes_itself_in_a_string_or_comment() {
+    let long = "1, ".repeat(3000);
+    for (language, before, key, expected) in [
+        (RUST, "a(); // |", "\"", "a(); // \"|"),
+        (RUST, "a(); // |", "(", "a(); // (|)"),
+        (RUST, "/* a\n|\n*/", "\"", "/* a\n\"|\n*/"),
+        (RUST, "/* a */ |", "\"", "/* a */ \"|\""),
+        (SCRIPT, "a = \"b |", "'", "a = \"b '|"),
+        (SCRIPT, "a = \"b \\|", "\"", "a = \"b \\\"|"),
+        (SCRIPT, "a = \"b\" + |", "\"", "a = \"b\" + \"|\""),
+        (SCRIPT, "a = `b ${|}`", "'", "a = `b ${'|'}`"),
+        (PYTHON, "\"\"\"\na |\n\"\"\"", "'", "\"\"\"\na '|\n\"\"\""),
+        (YAML, "a: \"b, |", "'", "a: \"b, '|"),
+        (MARKDOWN, "```rust\n|\n```\n", "\"", "```rust\n\"|\"\n```\n"),
+        (
+            MARKDOWN,
+            "```rust\n// |\n```\n",
+            "\"",
+            "```rust\n// \"|\n```\n",
+        ),
+        (MARKDOWN, "```rust\n```\n|", "\"", "```rust\n```\n\"|"),
+    ] {
+        let typed = Typist::at(before, language).keys(key);
+        assert_eq!(typed, expected, "{before} {key}");
+    }
+    // Too far into a line to tell.
+    let typed = Typist::at(&format!("[{long}|"), SCRIPT).keys("\"");
+    assert_eq!(typed, format!("[{long}\"|"));
+}
+
+#[test]
+fn a_block_that_starts_with_a_comment_is_typed_to_its_end() {
+    assert_eq!(
+        Typist::at("a {|", RUST).keys(" // why\nb();\n}"),
+        "a { // why\n    b();\n}|"
+    );
 }
 
 #[test]

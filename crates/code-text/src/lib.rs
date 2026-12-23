@@ -18,6 +18,7 @@ pub mod place;
 pub mod reading;
 pub mod rows;
 pub mod stops;
+pub mod syntax;
 pub mod text;
 pub mod typing;
 pub mod undo;
