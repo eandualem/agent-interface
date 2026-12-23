@@ -180,7 +180,12 @@ fn next_file() {
         (900.0, 500.0),
         changed(Mode::Changed),
         |surface, cx| {
-            surface.set_next(Some("quays.rs".into()), cx);
+            let next = next::Next {
+                name: "quays.rs".into(),
+                added: Some(1_204),
+                removed: Some(38),
+            };
+            surface.set_next(Some(next), cx);
             surface.scroll(1e6, cx);
         },
     );
@@ -192,7 +197,12 @@ fn next_file() {
         Mode::Changed,
     );
     picture("next-file-short", (900.0, 250.0), short, |surface, cx| {
-        surface.set_next(Some("harbour/tides_and_other_times.rs".into()), cx);
+        let next = next::Next {
+            name: "harbour/tides_and_other_times.rs".into(),
+            added: Some(12),
+            removed: None,
+        };
+        surface.set_next(Some(next), cx);
     });
 }
 

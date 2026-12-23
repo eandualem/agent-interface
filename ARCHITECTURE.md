@@ -3218,8 +3218,8 @@ wholly in sight for 700 ms without a break. Scrolling it away or another last
 change starts that again, and a view that is not drawn never says it. Once other
 bytes come from the disk it has to be seen anew, and is told again.
 
-Under the last change a row names the next file, once `Surface::set_next` has
-said which that is. It is no row of the text: it stands in the room that is there
+Under the last change a row names the next file, with the lines added and removed
+in it, once `Surface::set_next` has said which that is. It is no row of the text: it stands in the room that is there
 anyway, scrolls with the code and only adds to how far a file scrolls that would
 not show it otherwise. A click on it asks for `NextFile`. It is not there in the
 whole file, nor before the first comparison.

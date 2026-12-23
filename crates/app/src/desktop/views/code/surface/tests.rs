@@ -22,6 +22,7 @@ use super::{
     element::{Placed, in_sight, marked},
     fold::Button,
     lines::{Lines, Side, text, width},
+    next::Next,
     *,
 };
 
@@ -1202,8 +1203,17 @@ fn a_file_without_changes_leads_on_at_once(cx: &mut TestAppContext) {
     assert!(events.take().is_empty(), "only the keys lead on");
 }
 
+/// A next file of that name, and nothing known of its changes.
+fn named(name: &'static str) -> Next {
+    Next {
+        name: name.into(),
+        added: None,
+        removed: None,
+    }
+}
+
 fn name_next(name: Option<&'static str>, surface: &Entity<Surface>, cx: &mut VisualTestContext) {
-    surface.update(cx, |surface, cx| surface.set_next(name.map(Into::into), cx));
+    surface.update(cx, |surface, cx| surface.set_next(name.map(named), cx));
     cx.run_until_parked();
 }
 
@@ -1237,11 +1247,28 @@ fn the_row_to_the_next_file_comes_into_sight_whole_in_a_file_of_any_length(
     }
 }
 
+#[test]
+fn the_next_file_says_how_much_changed_in_it() {
+    for (added, removed, words) in [
+        (Some(1_204), Some(38), [Some("+1,204"), Some("\u{2212}38")]),
+        (Some(7), None, [Some("+7"), None]),
+        (Some(0), Some(1), [None, Some("\u{2212}1")]),
+        (None, Some(0), [None, None]),
+    ] {
+        let next = Next {
+            added,
+            removed,
+            ..named("quays.rs")
+        };
+        assert_eq!(next.counts(), words.map(|words| words.map(str::to_owned)));
+    }
+}
+
 #[gpui::test]
 fn a_click_on_the_row_below_the_last_change_asks_for_the_next_file(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(10, Mode::Changed), cx);
     surface.update(cx, |surface, cx| {
-        surface.set_next(Some("quays.rs".into()), cx);
+        surface.set_next(Some(named("quays.rs")), cx);
         surface.open = unread(300);
         assert_eq!(surface.next_row(), None, "not compared yet");
         surface.work(cx);
