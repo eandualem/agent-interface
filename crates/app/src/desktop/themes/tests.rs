@@ -200,7 +200,8 @@ fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
         "terminal": { "background": "#101010", "text": "#eeeeee" } }"##;
     let theme = resolve_text("mine", dark_terminal).unwrap();
     assert_eq!(theme.terminal.palette, palette(false));
-    let child = r##"{ "extends": "nord", "terminal": { "background": "#ffffff", "text": "#222222" } }"##;
+    let child =
+        r##"{ "extends": "nord", "terminal": { "background": "#ffffff", "text": "#222222" } }"##;
     let theme = resolve_text("mine", child).unwrap();
     assert_eq!(
         theme.terminal.palette,
