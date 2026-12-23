@@ -136,7 +136,10 @@ or gave its name to another), the next one is another program: its view stays
 blank and refuses keys until its own screen is there.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
-refusal or ended stream leaves the reason and an explicit reopen action in the pane.
+refusal, or an end that waits for a person, leaves the reason and an explicit
+reopen action in the pane. While the pane opens its session again by itself, and
+after its agent's process exited until the roster has been read again, it keeps
+its last screen and says only that it reconnects (`terminal/calm.rs`).
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each

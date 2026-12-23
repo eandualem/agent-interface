@@ -981,7 +981,9 @@ waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
 another machine retries in the same way after a dropped connection, after its
 access ended, and while its agent restarts, and opens again once Agent Interface
-Core lists its agent running. If Agent Interface Core refuses the access, or fails
+Core lists its agent running. Meanwhile it keeps its last screen, and shows
+**Reconnecting…** at its top right once that takes more than a moment.
+If Agent Interface Core refuses the access, or fails
 five times in a row to open the terminal, the pane shows the reason and waits for
 **Open again**. On a machine that is not the profile's home, it does so whenever
 its access ended, also in a new pane or window for the same agent, and no terminal
@@ -1127,9 +1129,11 @@ without the old machine's CLI history. The old session may still be running.
 
 A remote agent's pane is drawn natively like any other terminal. It shows
 **Remote terminal · Watch only** or **Remote terminal · Can type**, depending on
-what the profile allows. In a watch-only pane, dragging selects text and the
-wheel scrolls its history, even when the agent's program uses the mouse. While it connects the pane shows **Connecting…**; after
-a failure it shows the reason with **Open again** and **Detach**.
+what the profile allows, and only **Remote terminal** while it has no session.
+In a watch-only pane, dragging selects text and the
+wheel scrolls its history, even when the agent's program uses the mouse. While it
+first connects the pane shows **Connecting…**. When it cannot open, it shows the
+reason with **Open again** and **Detach**.
 
 ### Join a profile from this machine
 

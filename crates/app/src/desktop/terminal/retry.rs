@@ -229,9 +229,14 @@ impl Observation {
         })
     }
 
+    /// Whether this read is newer than `gone`.
+    pub(super) fn is_since(&self, gone: Option<Instant>) -> bool {
+        gone.is_none_or(|gone| self.at > gone)
+    }
+
     /// Whether this read lists the agent running, and is newer than `gone`.
     pub(super) fn running_since(&self, gone: Option<Instant>) -> bool {
-        !self.offline && gone.is_none_or(|gone| self.at > gone)
+        !self.offline && self.is_since(gone)
     }
 }
 

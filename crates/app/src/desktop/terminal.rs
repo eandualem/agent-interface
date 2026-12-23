@@ -1,5 +1,6 @@
 //! Connect each saved leaf to its actual existing tmux session.
 
+mod calm;
 mod moved;
 #[cfg(test)]
 mod profile_isolation_tests;
@@ -377,6 +378,9 @@ pub(super) struct LiveTerminal {
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
+    /// Whether it last waited for the roster to say what became of its agent,
+    /// which it draws until the roster has been read.
+    unheard: bool,
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
     error: Option<String>,
@@ -411,6 +415,8 @@ pub(super) struct LiveTerminal {
     launch_result_agent: Option<String>,
     /// The card over a stopped agent's last output.
     card: stopped::Card,
+    /// The mark over the last screen of a session that is being opened again.
+    mark: calm::Mark,
     /// Whether what the browser sets as it draws changed since this terminal
     /// was drawn: GPUI does not redraw a cached view notified during a draw.
     stale: Cell<bool>,
@@ -604,8 +610,9 @@ impl LiveTerminal {
         let renamed = self.another_agent().is_some();
         // The list says so whatever state it gives the agent.
         self.session_over |= lost && (renamed || self.runs_elsewhere());
-        if self.renamed != renamed {
-            self.renamed = renamed;
+        let unheard = self.unheard();
+        if (self.unheard, self.renamed) != (unheard, renamed) {
+            (self.unheard, self.renamed) = (unheard, renamed);
             // Another agent of its name ends the tries to open it again.
             self.sync_reconnect_task(cx);
             self.redraw(cx);
@@ -911,6 +918,7 @@ impl LiveTerminal {
             registration: None,
             machine: None,
             renamed: false,
+            unheard: false,
             view: None,
             access: None,
             error: None,
@@ -934,6 +942,7 @@ impl LiveTerminal {
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
+            mark: Default::default(),
             stale: Cell::new(false),
             shown: true,
             window_hidden: false,
@@ -1160,6 +1169,8 @@ impl LiveTerminal {
         .detach();
         cx.subscribe(&view, |_, _, _: &crate::view::FirstScreen, cx| {
             cx.emit(Connected);
+            // The last session's screen, and what is said of it, are gone.
+            cx.notify();
         })
         .detach();
         cx.subscribe(&view, |terminal, view, _: &crate::view::Settled, cx| {
@@ -1630,6 +1641,7 @@ impl LiveTerminal {
             registration: None,
             machine: None,
             renamed: false,
+            unheard: false,
             access: None,
             view: Some(view),
             error: None,
@@ -1653,6 +1665,7 @@ impl LiveTerminal {
             launch_result: None,
             launch_result_agent: None,
             card: Default::default(),
+            mark: Default::default(),
             stale: Cell::new(false),
             shown: true,
             window_hidden: false,
@@ -1731,9 +1744,23 @@ impl Render for LiveTerminal {
             }
         }
         let card = self.stopped_card(drawn.ended.as_ref(), agent, window, cx);
-        // A stopped agent's ended session is no error either.
-        let quiet_end = drawn.quiet_end || card.is_some();
-        let ended = drawn.ended.filter(|_| card.is_none());
+        let remote_pane = self.target.remote().is_some();
+        let restarting = matches!(
+            restart,
+            Some(RestartShown::Pending | RestartShown::Restarting { .. })
+        );
+        let calm = card.is_none() && !renamed && !restarting && self.calm(cx);
+        let keeps_screen = calm && self.view.is_some();
+        let reconnecting = self.marked(keeps_screen, cx);
+        let mark = if drawn.pending {
+            Some(("restart-pending", "Restart pending"))
+        } else {
+            reconnecting.then_some(("reconnecting", "Reconnecting…"))
+        };
+        // A stopped agent's ended session is no error either, and a remote
+        // pane says under its terminal why it ended, if it says so.
+        let quiet_end = drawn.quiet_end || card.is_some() || remote_pane;
+        let ended = drawn.ended.filter(|_| card.is_none() && !keeps_screen);
         if let Some(view) = &self.view {
             let quiet_key = (view.entity_id(), quiet_end, card.is_some());
             if self.applied_quiet_end != Some(quiet_key) {
@@ -1756,18 +1783,7 @@ impl Render for LiveTerminal {
             .overflow_hidden()
             .bg(c.surface)
             .when_some(self.access, |el, access| {
-                el.child(line(
-                    match access {
-                        agent_interface_roster::profiles::terminal::Access::Watch => {
-                            "Remote terminal · Watch only"
-                        }
-                        agent_interface_roster::profiles::terminal::Access::Type => {
-                            "Remote terminal · Can type"
-                        }
-                    }
-                    .into(),
-                    c.muted,
-                ))
+                el.child(line(calm::bar(access, attached).into(), c.muted))
             })
             .child(
                 div()
@@ -1810,15 +1826,14 @@ impl Render for LiveTerminal {
                             .flatten(),
                     ),
             )
-            .when(self.connecting && self.error.is_none(), |el| {
+            .when(self.connecting && self.error.is_none() && !calm, |el| {
                 el.child(line("Connecting…".into(), c.muted))
             })
             .when_some(ended, |el, ended| {
                 let attached = self.target.leaf.attachment.is_some();
                 // A remote pane that is no stopped agent and does not restart
                 // says what went wrong and offers to open it again.
-                let remote =
-                    remote_failure(self.target.remote().is_some(), agent, restart.as_ref());
+                let remote = remote_failure(remote_pane, agent, restart.as_ref());
                 let view_ended = self.error.as_deref() == Some(RUN_VIEW_ENDED);
                 // In a short pane the text scrolls and the buttons stay.
                 el.child(
@@ -1833,9 +1848,11 @@ impl Render for LiveTerminal {
                             } else {
                                 ended.error
                             }
-                            .map(|error| line(error, c.attention_text)),
+                            .map(|error| {
+                                line(error, if calm { c.muted } else { c.attention_text })
+                            }),
                         )
-                        .when(!remote || view_ended || renamed, |el| {
+                        .when(!remote || calm || view_ended || renamed, |el| {
                             el.child(line(ended.message, c.muted))
                         })
                         // Shown whole, wrapping, as the service wrote it.
@@ -1857,7 +1874,7 @@ impl Render for LiveTerminal {
                                     ui::button(
                                         "reopen-remote",
                                         "Open again",
-                                        if remote || renamed {
+                                        if (remote && !calm) || renamed {
                                             ui::Button::Primary
                                         } else {
                                             ui::Button::Secondary
@@ -1903,15 +1920,14 @@ impl Render for LiveTerminal {
             // offers its launch whichever machine it runs on.
             .children(card)
             // Last, so it paints over the terminal, whose size it leaves alone.
-            .when(drawn.pending, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top(gpui::px(t.space.s8))
-                        .right(gpui::px(t.space.s12))
-                        .child(ui::tag("Restart pending", ui::Tone::Plain)),
-                )
-            })
+            .children(mark.map(|(id, said)| {
+                div()
+                    .debug_selector(move || id.into())
+                    .absolute()
+                    .top(gpui::px(t.space.s8))
+                    .right(gpui::px(t.space.s12))
+                    .child(ui::tag(said, ui::Tone::Plain))
+            }))
     }
 }
 

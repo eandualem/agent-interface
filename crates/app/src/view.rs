@@ -679,6 +679,11 @@ impl TerminalView {
         }
     }
 
+    /// Whether it still shows the lost view's screen.
+    pub(crate) fn shows_last_screen(&self) -> bool {
+        self.grid.borrow().last_screen
+    }
+
     /// Whether its session has sent a screen.
     fn has_own_screen(&self) -> bool {
         let grid = self.grid.borrow();
