@@ -341,30 +341,52 @@ impl FileTree {
         )
     }
 
-    /// Expand the directory at `rel_path` if it exists and is currently visible
-    /// (all of its ancestors are already expanded). Returns `true` if its state
-    /// changed. Intended for replaying a sorted `BTreeSet<String>` of open
-    /// folders without walking the whole tree.
+    /// Expand the directory at `rel_path` if it exists. When the directory is
+    /// currently visible, its expanded subtree is spliced into the flat visible
+    /// list immediately; when an ancestor is collapsed, only its `expanded`
+    /// flag is set so reopening that ancestor reveals it with accurate counts.
+    /// Returns `true` if its state changed. Intended for replaying a sorted
+    /// `BTreeSet<String>` of open folders without walking the whole tree.
     pub fn expand_dir(&mut self, rel_path: &str) -> bool {
         let Some(id) = self.find_dir(rel_path) else {
             return false;
         };
-        let Some(vis_idx) = self.visible_index_of(id) else {
-            return false;
-        };
-        self.set_expanded_row(vis_idx, true)
+        if let Some(vis_idx) = self.visible_index_of(id) {
+            return self.set_expanded_row(vis_idx, true);
+        }
+        if let NodeKind::Dir { expanded, .. } = &mut self.nodes[id.0].kind
+            && !*expanded
+        {
+            *expanded = true;
+            return true;
+        }
+        false
     }
 
-    /// Collapse the directory at `rel_path` if it exists and is currently
-    /// visible. Returns `true` if its state changed.
+    /// Collapse the directory at `rel_path` if it exists. When currently
+    /// visible, its visible descendants are drained from the flat list; when an
+    /// ancestor is collapsed, its `expanded` flag and `visible_descendants`
+    /// count are cleared so reopening that ancestor keeps it collapsed. Returns
+    /// `true` if its state changed.
     pub fn collapse_dir(&mut self, rel_path: &str) -> bool {
         let Some(id) = self.find_dir(rel_path) else {
             return false;
         };
-        let Some(vis_idx) = self.visible_index_of(id) else {
-            return false;
-        };
-        self.set_expanded_row(vis_idx, false)
+        if let Some(vis_idx) = self.visible_index_of(id) {
+            return self.set_expanded_row(vis_idx, false);
+        }
+        if let NodeKind::Dir {
+            expanded,
+            visible_descendants,
+            ..
+        } = &mut self.nodes[id.0].kind
+            && *expanded
+        {
+            *expanded = false;
+            *visible_descendants = 0;
+            return true;
+        }
+        false
     }
 
     fn find_node(&self, rel_path: &str, want_dir: Option<bool>) -> Option<NodeId> {
@@ -1022,7 +1044,7 @@ mod tests {
         let mut open_dirs = std::collections::BTreeSet::new();
         open_dirs.insert("a".to_owned());
         open_dirs.insert("a/b".to_owned());
-        // "d" is not open, so "d/e" must remain hidden and untouched.
+        // "d" is not open, so "d/e" stays hidden while recording its expanded flag.
         open_dirs.insert("d/e".to_owned());
 
         for dir in &open_dirs {
@@ -1038,12 +1060,36 @@ mod tests {
         );
         assert_eq!(tree.visible, dfs_expected_visible(&tree));
 
+        // Opening the parent "d" reveals "d/e" already open with exact counts.
+        assert!(tree.expand_dir("d"));
+        let e_idx = tree
+            .visible_index_of(tree.find_dir("d/e").unwrap())
+            .unwrap();
+        assert!(tree.visible_row(e_idx).unwrap().expanded);
+        assert!(
+            tree.visible_index_of(tree.find_file("d/e/f.rs").unwrap())
+                .is_some()
+        );
+        assert_eq!(tree.visible, dfs_expected_visible(&tree));
+
+        // Collapsing a hidden nested folder clears its expanded flag and count.
         assert!(tree.collapse_dir("a/b"));
         assert!(
             tree.visible_index_of(tree.find_file("a/b/c.rs").unwrap())
                 .is_none()
         );
+        assert!(tree.collapse_dir("d"));
+        assert!(tree.collapse_dir("d/e"));
         assert!(!tree.collapse_dir("d/e"));
+        assert!(tree.expand_dir("d"));
+        let e_idx = tree
+            .visible_index_of(tree.find_dir("d/e").unwrap())
+            .unwrap();
+        assert!(!tree.visible_row(e_idx).unwrap().expanded);
+        assert!(
+            tree.visible_index_of(tree.find_file("d/e/f.rs").unwrap())
+                .is_none()
+        );
         assert_eq!(tree.visible, dfs_expected_visible(&tree));
     }
 }

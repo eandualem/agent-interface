@@ -2927,6 +2927,8 @@ impl Code {
                 .as_ref()
                 .is_some_and(|standing| WorktreeRead::same_changes(&standing.of, &target_read))
             {
+                open.error = None;
+                open.failed_tree_of = None;
                 return;
             }
             if open
@@ -3174,6 +3176,62 @@ mod tests {
         fs::write(dir.join("README.md"), "# Fixture\n").unwrap();
         fixtures::git(dir, &["add", "-A"]);
         fixtures::git(dir, &["commit", "-qm", subject]);
+    }
+
+    /// Synchronizes a background worker thread with a GPUI test thread while
+    /// keeping the test executor running (so channels/subscriptions that launch
+    /// the worker never deadlock) and bounding every wait by a deadline.
+    struct TestGate {
+        entered: AtomicBool,
+        release: Mutex<bool>,
+        cvar: Condvar,
+    }
+
+    impl TestGate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                entered: AtomicBool::new(false),
+                release: Mutex::new(false),
+                cvar: Condvar::new(),
+            })
+        }
+
+        fn pause(&self) {
+            self.entered.store(true, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut go = self.release.lock().unwrap_or_else(|p| p.into_inner());
+            while !*go {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (guard, _) = self
+                    .cvar
+                    .wait_timeout(go, rem)
+                    .unwrap_or_else(|p| p.into_inner());
+                go = guard;
+            }
+        }
+
+        fn wait_entered(&self, cx: &mut gpui::TestAppContext) {
+            let start = Instant::now();
+            while !self.entered.load(Ordering::Acquire) {
+                cx.run_until_parked();
+                if self.entered.load(Ordering::Acquire) {
+                    return;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(15),
+                    "timed out waiting for worker to enter TestGate"
+                );
+                cx.executor().advance_clock(NOTIFY_EVERY);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn release(&self) {
+            *self.release.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.cvar.notify_all();
+        }
     }
 
     fn wait_for(
@@ -4754,10 +4812,8 @@ mod tests {
         });
         wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
 
-        let a_entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let a_release = Arc::new((Mutex::new(false), Condvar::new()));
-        let gate_entered = Arc::clone(&a_entered);
-        let gate_release = Arc::clone(&a_release);
+        let gate_a = TestGate::new();
+        let gate_worker = Arc::clone(&gate_a);
         let target_a = wt_a.clone();
 
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
@@ -4765,14 +4821,7 @@ mod tests {
             code.set_shown(true, cx);
             code.read_gate = Some(Arc::new(move |top: &Path| {
                 if top == target_a {
-                    let (lock, cvar) = &*gate_entered;
-                    *lock.lock().unwrap() = true;
-                    cvar.notify_all();
-                    let (rlock, rcvar) = &*gate_release;
-                    let mut go = rlock.lock().unwrap();
-                    while !*go {
-                        go = rcvar.wait(go).unwrap();
-                    }
+                    gate_worker.pause();
                 }
             }));
             code
@@ -4789,13 +4838,12 @@ mod tests {
                 code.open_worktree(common.clone(), wt_a.clone(), cx);
             })
             .unwrap();
-        {
-            let (lock, cvar) = &*a_entered;
-            let mut entered = lock.lock().unwrap();
-            while !*entered {
-                entered = cvar.wait(entered).unwrap();
-            }
-        }
+        gate_a.wait_entered(cx);
+        let old_token_a = window
+            .read_with(&visual, |code, _| {
+                code.open.as_ref().unwrap().read_job.as_ref().unwrap().token
+            })
+            .unwrap();
 
         // Switch to B while A is still blocked; B completes cleanly.
         window
@@ -4809,17 +4857,38 @@ mod tests {
                 .is_some_and(|o| o.top == wt_b && o.is_idle() && o.tree.is_some())
         });
 
-        // Release A's worker and pump the executor: B must stay completely intact.
-        {
-            let (lock, cvar) = &*a_release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        // Release A's worker AND also deliver late Read and Tree answers with
+        // A's old token after B is open: both must be ignored and B stays intact.
+        gate_a.release();
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.apply_read_answer(
+                    ReadAnswer {
+                        token: old_token_a,
+                        outcome: ReadOutcome::FolderGone {
+                            read_seq: code.repos.read(cx).next_read_seq(),
+                            repo: None,
+                        },
+                    },
+                    cx,
+                );
+                code.apply_tree_answer(
+                    TreeAnswer::Error {
+                        token: old_token_a,
+                        message: "stale tree error from A".into(),
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
         cx.run_until_parked();
         window
             .read_with(&visual, |code, _| {
                 let open = code.open.as_ref().unwrap();
                 assert_eq!(open.top, wt_b);
+                assert!(!open.worktree_gone);
+                assert_eq!(open.error, None);
+                assert_eq!(open.store_error, None);
                 assert!(
                     open.tree
                         .as_ref()
@@ -5169,10 +5238,8 @@ mod tests {
 
         // Expire freshness so the next scan reads wt_a again, and gate that scan
         // right after it takes its read_seq (the older read).
-        let scan_entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let scan_release = Arc::new((Mutex::new(false), Condvar::new()));
-        let se = Arc::clone(&scan_entered);
-        let sr = Arc::clone(&scan_release);
+        let scan_gate = TestGate::new();
+        let sg = Arc::clone(&scan_gate);
         let target = wt_a.clone();
         repos.update(cx, |r, cx| {
             if let Some(state) = r.repos.get_mut(&common) {
@@ -5180,25 +5247,12 @@ mod tests {
             }
             r.scan_worktree_gate = Some(Arc::new(move |top: &Path| {
                 if top == target {
-                    let (lock, cvar) = &*se;
-                    *lock.lock().unwrap() = true;
-                    cvar.notify_all();
-                    let (rlock, rcvar) = &*sr;
-                    let mut go = rlock.lock().unwrap();
-                    while !*go {
-                        go = rcvar.wait(go).unwrap();
-                    }
+                    sg.pause();
                 }
             }));
             r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
         });
-        {
-            let (lock, cvar) = &*scan_entered;
-            let mut entered = lock.lock().unwrap();
-            while !*entered {
-                entered = cvar.wait(entered).unwrap();
-            }
-        }
+        scan_gate.wait_entered(cx);
 
         // Write a new change to wt_a AFTER the scan took its lower read_seq,
         // then start an open read (which takes a higher read_seq) and let it finish.
@@ -5232,11 +5286,7 @@ mod tests {
 
         // Now release the older scan AND also simulate an older WorktreeError:
         // neither may overwrite the newer open read.
-        {
-            let (lock, cvar) = &*scan_release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        scan_gate.release();
         wait_for(cx, &repos, |r| !r.scanning);
         repos.update(cx, |r, _| {
             r.apply_answer(Answer::WorktreeError {
@@ -5362,10 +5412,8 @@ mod tests {
         });
         wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
 
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let ge = Arc::clone(&entered);
-        let gr = Arc::clone(&release);
+        let gate = TestGate::new();
+        let g = Arc::clone(&gate);
 
         // Expire freshness so opening wt_a launches a Read job paused on gate.
         repos.update(cx, |r, _| {
@@ -5376,27 +5424,12 @@ mod tests {
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
             code.set_shown(true, cx);
-            code.read_gate = Some(Arc::new(move |_| {
-                let (lock, cvar) = &*ge;
-                *lock.lock().unwrap() = true;
-                cvar.notify_all();
-                let (rlock, rcvar) = &*gr;
-                let mut go = rlock.lock().unwrap();
-                while !*go {
-                    go = rcvar.wait(go).unwrap();
-                }
-            }));
+            code.read_gate = Some(Arc::new(move |_| g.pause()));
             code.open_worktree(common.clone(), wt_a.clone(), cx);
             code
         });
 
-        {
-            let (lock, cvar) = &*entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate.wait_entered(cx);
 
         // Select another file while the worktree read is paused on the gate.
         window
@@ -5418,11 +5451,7 @@ mod tests {
             })
             .unwrap();
 
-        {
-            let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate.release();
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
@@ -5699,33 +5728,16 @@ mod tests {
         let (repos, _) = new_test_repos("p-known-held", initial, cx);
         wait_for(cx, &repos, |r| r.known_loaded);
 
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let ge = Arc::clone(&entered);
-        let gr = Arc::clone(&release);
+        let gate_a = TestGate::new();
+        let ga = Arc::clone(&gate_a);
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
             code.set_shown(true, cx);
-            code.read_gate = Some(Arc::new(move |_| {
-                let (lock, cvar) = &*ge;
-                *lock.lock().unwrap() = true;
-                cvar.notify_all();
-                let (rlock, rcvar) = &*gr;
-                let mut go = rlock.lock().unwrap();
-                while !*go {
-                    go = rcvar.wait(go).unwrap();
-                }
-            }));
+            code.read_gate = Some(Arc::new(move |_| ga.pause()));
             code.open_worktree(common.clone(), wt_a.clone(), cx);
             code
         });
-        {
-            let (lock, cvar) = &*entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate_a.wait_entered(cx);
 
         // While open's read is held, a scan delivers changes: the first changed
         // file of wt_a is chosen from the opening intent.
@@ -5752,19 +5764,13 @@ mod tests {
         // store freshness/changes for wt_b and hold wt_b's read while switching
         // A -> B (fast) -> C, verifying B was not saved as visited and carry
         // reaches C; then test A -> B with scan arriving while B's read is held.
-        {
-            let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate_a.release();
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(Opened::is_idle)
         });
 
-        let b_entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let b_release = Arc::new((Mutex::new(false), Condvar::new()));
-        let be = Arc::clone(&b_entered);
-        let br = Arc::clone(&b_release);
+        let gate_b = TestGate::new();
+        let gb = Arc::clone(&gate_b);
         let target_b = wt_b.clone();
         repos.update(cx, |r, _| {
             if let Some(state) = r.repos.get_mut(&common) {
@@ -5779,27 +5785,14 @@ mod tests {
                 code.save_open_memory();
                 code.read_gate = Some(Arc::new(move |top: &Path| {
                     if top == target_b {
-                        let (lock, cvar) = &*be;
-                        *lock.lock().unwrap() = true;
-                        cvar.notify_all();
-                        let (rlock, rcvar) = &*br;
-                        let mut go = rlock.lock().unwrap();
-                        while !*go {
-                            go = rcvar.wait(go).unwrap();
-                        }
+                        gb.pause();
                     }
                 }));
                 // Switch A -> B (B has no store changes, read held) -> C immediately.
                 code.open_worktree(common.clone(), wt_b.clone(), cx);
             })
             .unwrap();
-        {
-            let (lock, cvar) = &*b_entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate_b.wait_entered(cx);
         window
             .update(&mut visual, |code, _, cx| {
                 code.open_worktree(common.clone(), wt_c.clone(), cx);
@@ -5823,43 +5816,24 @@ mod tests {
                 );
             })
             .unwrap();
-        {
-            let (lock, cvar) = &*b_release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate_b.release();
 
         // Now open B from C (carrying src/shared.rs @ 42) with B's read held
         // and let a scan deliver B's changes: carried file and line must win.
-        let b2_entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let b2_release = Arc::new((Mutex::new(false), Condvar::new()));
-        let be2 = Arc::clone(&b2_entered);
-        let br2 = Arc::clone(&b2_release);
+        let gate_b2 = TestGate::new();
+        let gb2 = Arc::clone(&gate_b2);
         let target_b2 = wt_b.clone();
         window
             .update(&mut visual, |code, _, cx| {
                 code.read_gate = Some(Arc::new(move |top: &Path| {
                     if top == target_b2 {
-                        let (lock, cvar) = &*be2;
-                        *lock.lock().unwrap() = true;
-                        cvar.notify_all();
-                        let (rlock, rcvar) = &*br2;
-                        let mut go = rlock.lock().unwrap();
-                        while !*go {
-                            go = rcvar.wait(go).unwrap();
-                        }
+                        gb2.pause();
                     }
                 }));
                 code.open_worktree(common.clone(), wt_b.clone(), cx);
             })
             .unwrap();
-        {
-            let (lock, cvar) = &*b2_entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate_b2.wait_entered(cx);
         repos.update(cx, |r, cx| {
             r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
         });
@@ -5875,11 +5849,7 @@ mod tests {
                 assert_eq!(open.first_line, 42);
             })
             .unwrap();
-        {
-            let (lock, cvar) = &*b2_release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate_b2.release();
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(Opened::is_idle)
         });
@@ -5901,10 +5871,8 @@ mod tests {
         });
         wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
 
-        let scan_entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let scan_release = Arc::new((Mutex::new(false), Condvar::new()));
-        let se = Arc::clone(&scan_entered);
-        let sr = Arc::clone(&scan_release);
+        let scan_gate = TestGate::new();
+        let sg = Arc::clone(&scan_gate);
         let target = wt_a.clone();
         repos.update(cx, |r, cx| {
             if let Some(state) = r.repos.get_mut(&common) {
@@ -5912,70 +5880,32 @@ mod tests {
             }
             r.scan_worktree_gate = Some(Arc::new(move |top: &Path| {
                 if top == target {
-                    let (lock, cvar) = &*se;
-                    *lock.lock().unwrap() = true;
-                    cvar.notify_all();
-                    let (rlock, rcvar) = &*sr;
-                    let mut go = rlock.lock().unwrap();
-                    while !*go {
-                        go = rcvar.wait(go).unwrap();
-                    }
+                    sg.pause();
                 }
             }));
             r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
         });
-        {
-            let (lock, cvar) = &*scan_entered;
-            let mut entered = lock.lock().unwrap();
-            while !*entered {
-                entered = cvar.wait(entered).unwrap();
-            }
-        }
+        scan_gate.wait_entered(cx);
 
         // Open read starts AFTER scan took its seq, and pauses at its gate.
-        let open_entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let open_release = Arc::new((Mutex::new(false), Condvar::new()));
-        let oe = Arc::clone(&open_entered);
-        let or = Arc::clone(&open_release);
+        let open_gate = TestGate::new();
+        let og = Arc::clone(&open_gate);
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
             code.set_shown(true, cx);
-            code.read_gate = Some(Arc::new(move |_| {
-                let (lock, cvar) = &*oe;
-                *lock.lock().unwrap() = true;
-                cvar.notify_all();
-                let (rlock, rcvar) = &*or;
-                let mut go = rlock.lock().unwrap();
-                while !*go {
-                    go = rcvar.wait(go).unwrap();
-                }
-            }));
+            code.read_gate = Some(Arc::new(move |_| og.pause()));
             code.open_worktree(common.clone(), wt_a.clone(), cx);
             code
         });
-        {
-            let (lock, cvar) = &*open_entered;
-            let mut entered = lock.lock().unwrap();
-            while !*entered {
-                entered = cvar.wait(entered).unwrap();
-            }
-        }
+        open_gate.wait_entered(cx);
 
         // Release scan first (without the new file), then write the new file
         // and release open: scan must not cancel open, and open's file lands in
         // both Changed and All files.
-        {
-            let (lock, cvar) = &*scan_release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        scan_gate.release();
         wait_for(cx, &repos, |r| !r.scanning);
         fs::write(wt_a.join("src/written_for_open.rs"), "pub fn newly() {}\n").unwrap();
-        {
-            let (lock, cvar) = &*open_release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        open_gate.release();
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(|o| {
                 o.is_idle()
@@ -6028,10 +5958,8 @@ mod tests {
         });
         let repo_arc = repos.read_with(cx, |r, _| r.repos[&common].repo.clone().unwrap());
 
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let ge = Arc::clone(&entered);
-        let gr = Arc::clone(&release);
+        let gate = TestGate::new();
+        let g = Arc::clone(&gate);
         let read_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let rc = Arc::clone(&read_calls);
 
@@ -6045,25 +5973,12 @@ mod tests {
             code.set_shown(true, cx);
             code.read_gate = Some(Arc::new(move |_| {
                 rc.fetch_add(1, Ordering::SeqCst);
-                let (lock, cvar) = &*ge;
-                *lock.lock().unwrap() = true;
-                cvar.notify_all();
-                let (rlock, rcvar) = &*gr;
-                let mut go = rlock.lock().unwrap();
-                while !*go {
-                    go = rcvar.wait(go).unwrap();
-                }
+                g.pause();
             }));
             code.open_worktree(common.clone(), wt_a.clone(), cx);
             code
         });
-        {
-            let (lock, cvar) = &*entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate.wait_entered(cx);
 
         // Write a new file so the held open read WOULD produce different rows
         // if accepted, then apply a newer scan failure (higher seq) to store.
@@ -6082,11 +5997,7 @@ mod tests {
             cx.notify();
         });
 
-        {
-            let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate.release();
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(Opened::is_idle)
         });
@@ -6162,13 +6073,14 @@ mod tests {
             .unwrap();
 
         // Part 2: dirty main again, scan reads repo R0 and waits before worktree,
-        // commit on main, open and finish (reads R1 -> 0 changes), release scan ->
-        // scan's stale R0 answer is dropped, still 0 changed files in pane and list.
+        // commit on main, open and finish (reads R1 -> 0 changes), release scan
+        // AND also deliver a stale-R0 answer with a HIGHER read_seq so
+        // `worktree_base_matches` (not just read_seq) is proven to reject it
+        // without advancing `worktree_applied_seq`.
+        let repo_r0 = repos.read_with(cx, |r, _| r.repos[&common].repo.clone().unwrap());
         fs::write(main_top.join("README.md"), "# Second dirty edit\n").unwrap();
-        let scan_entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let scan_release = Arc::new((Mutex::new(false), Condvar::new()));
-        let se = Arc::clone(&scan_entered);
-        let sr = Arc::clone(&scan_release);
+        let scan_gate = TestGate::new();
+        let sg = Arc::clone(&scan_gate);
         let target_main = main_top.clone();
         repos.update(cx, |r, cx| {
             if let Some(state) = r.repos.get_mut(&common) {
@@ -6176,25 +6088,12 @@ mod tests {
             }
             r.scan_worktree_gate = Some(Arc::new(move |top: &Path| {
                 if top == target_main {
-                    let (lock, cvar) = &*se;
-                    *lock.lock().unwrap() = true;
-                    cvar.notify_all();
-                    let (rlock, rcvar) = &*sr;
-                    let mut go = rlock.lock().unwrap();
-                    while !*go {
-                        go = rcvar.wait(go).unwrap();
-                    }
+                    sg.pause();
                 }
             }));
             r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
         });
-        {
-            let (lock, cvar) = &*scan_entered;
-            let mut entered = lock.lock().unwrap();
-            while !*entered {
-                entered = cvar.wait(entered).unwrap();
-            }
-        }
+        scan_gate.wait_entered(cx);
 
         fixtures::git(&main_top, &["add", "-A"]);
         fixtures::git(&main_top, &["commit", "-qm", "commit while scan waits"]);
@@ -6210,13 +6109,50 @@ mod tests {
         });
 
         // Release waiting scan (which holds R0 and sees the committed edit as changed).
-        {
-            let (lock, cvar) = &*scan_release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        scan_gate.release();
         wait_for(cx, &repos, |r| !r.scanning);
         cx.run_until_parked();
+
+        // Also deliver a stale-base R0 answer with a HIGHER read_seq than the
+        // applied R1 read: `worktree_base_matches` must reject it without moving
+        // `worktree_applied_seq` forward.
+        let seq_after_r1 =
+            repos.read_with(cx, |r, _| r.repos[&common].worktree_applied_seq[&main_top]);
+        let stale_dirty = Arc::new(WorktreeRead::from_changes(WorktreeChanges {
+            base: None,
+            no_common_ancestor: false,
+            files: vec![ChangedFile {
+                path: "README.md".into(),
+                from: None,
+                status: ChangeStatus::Modified,
+                added: Some(1),
+                removed: Some(1),
+                binary: false,
+            }],
+            total_added: 1,
+            total_removed: 1,
+            last_work: now_unix_secs(),
+        }));
+        repos.update(cx, |r, _| {
+            let higher_seq = r.next_read_seq();
+            assert!(higher_seq > seq_after_r1);
+            assert!(
+                !r.apply_worktree_changes(
+                    None,
+                    higher_seq,
+                    &common,
+                    main_top.clone(),
+                    Arc::clone(&repo_r0),
+                    stale_dirty,
+                    Instant::now(),
+                ),
+                "higher-seq answer against stale Repository base R0 must be dropped"
+            );
+            assert_eq!(
+                r.repos[&common].worktree_applied_seq[&main_top], seq_after_r1,
+                "rejected stale-base answer must not advance worktree_applied_seq"
+            );
+        });
 
         repos.read_with(cx, |r, _| {
             let main_wt = r.repos[&common]
@@ -6280,20 +6216,27 @@ mod tests {
                 .is_some_and(|o| o.is_idle() && o.error.is_some())
         });
 
-        window
+        let token_after_fail = window
             .read_with(&visual, |code, _| {
                 let open = code.open.as_ref().unwrap();
                 assert_eq!(open.error.as_deref(), Some("Could not read tree"));
                 assert!(!open.read.as_ref().unwrap().rows.is_empty());
                 assert!(open.pending_intent.is_some());
+                code.next_job_token
             })
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // A further store notify must NOT retry the failed tree job.
+        // A further store notify must NOT retry the failed tree job (proven on
+        // the UI thread by `next_job_token` staying unchanged).
         repos.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        window
+            .read_with(&visual, |code, _| {
+                assert_eq!(code.next_job_token, token_after_fail);
+                assert!(code.open.as_ref().unwrap().tree_job.is_none());
+            })
+            .unwrap();
 
         // Wake clears the failure gate, retries even while fresh, and chooses the first file.
         fail_flag.store(false, Ordering::Release);
@@ -6350,9 +6293,12 @@ mod tests {
                 .as_ref()
                 .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
+        let token_after_first = window
+            .read_with(&visual, |code, _| code.next_job_token)
+            .unwrap();
         assert_eq!(tree_calls.load(Ordering::SeqCst), 1);
 
-        // Equal changes from a scan start NO tree job.
+        // Equal changes from a scan start NO tree job (checked on UI thread).
         repos.update(cx, |r, cx| {
             if let Some(state) = r.repos.get_mut(&common) {
                 state.worktree_read_at.clear();
@@ -6361,11 +6307,15 @@ mod tests {
         });
         wait_for(cx, &repos, |r| !r.scanning);
         cx.run_until_parked();
-        assert_eq!(
-            tree_calls.load(Ordering::SeqCst),
-            1,
-            "equal changes from scan must not start a tree job"
-        );
+        window
+            .read_with(&visual, |code, _| {
+                assert_eq!(
+                    code.next_job_token, token_after_first,
+                    "equal changes from scan must not start a tree job"
+                );
+                assert!(code.open.as_ref().unwrap().tree_job.is_none());
+            })
+            .unwrap();
 
         // Hidden pane starts NO tree job when new changes arrive.
         window
@@ -6387,43 +6337,36 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        assert_eq!(tree_calls.load(Ordering::SeqCst), 1);
+        window
+            .read_with(&visual, |code, _| {
+                assert_eq!(
+                    code.next_job_token, token_after_first,
+                    "hidden pane must not start a tree job"
+                );
+                assert!(code.open.as_ref().unwrap().tree_job.is_none());
+            })
+            .unwrap();
 
         // First opening of wt_b with tree job held, pane hidden, new changes in
-        // store with a new first file (000_newest.rs), job released, pane shown:
-        // stale tree is dropped with intent kept, then new tree chooses 000_newest.rs.
-        let gate_entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let gate_release = Arc::new((Mutex::new(false), Condvar::new()));
+        // store with a new first file (000_first_new.rs), job released, pane shown:
+        // stale tree is dropped with intent kept, then new tree chooses 000_first_new.rs.
+        let gate = TestGate::new();
         let gate_armed = Arc::new(AtomicBool::new(true));
-        let ge = Arc::clone(&gate_entered);
-        let gr = Arc::clone(&gate_release);
+        let g = Arc::clone(&gate);
         let ga = Arc::clone(&gate_armed);
         window
             .update(&mut visual, |code, _, cx| {
                 code.set_shown(true, cx);
                 code.tree_hook = Some(Arc::new(move |_| {
                     if ga.swap(false, Ordering::AcqRel) {
-                        let (lock, cvar) = &*ge;
-                        *lock.lock().unwrap() = true;
-                        cvar.notify_all();
-                        let (rlock, rcvar) = &*gr;
-                        let mut go = rlock.lock().unwrap();
-                        while !*go {
-                            go = rcvar.wait(go).unwrap();
-                        }
+                        g.pause();
                     }
                     None
                 }));
                 code.open_worktree(common.clone(), wt_b.clone(), cx);
             })
             .unwrap();
-        {
-            let (lock, cvar) = &*gate_entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate.wait_entered(cx);
         window
             .update(&mut visual, |code, _, cx| code.set_shown(false, cx))
             .unwrap();
@@ -6459,11 +6402,7 @@ mod tests {
             r.rebuild_entries();
             cx.notify();
         });
-        {
-            let (lock, cvar) = &*gate_release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate.release();
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(Opened::is_idle)
         });
@@ -6523,21 +6462,12 @@ mod tests {
                 .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
 
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let ge = Arc::clone(&entered);
-        let gr = Arc::clone(&release);
+        let gate = TestGate::new();
+        let g = Arc::clone(&gate);
         window
             .update(&mut visual, |code, _, _| {
                 code.tree_hook = Some(Arc::new(move |_| {
-                    let (lock, cvar) = &*ge;
-                    *lock.lock().unwrap() = true;
-                    cvar.notify_all();
-                    let (rlock, rcvar) = &*gr;
-                    let mut go = rlock.lock().unwrap();
-                    while !*go {
-                        go = rcvar.wait(go).unwrap();
-                    }
+                    g.pause();
                     None
                 }));
             })
@@ -6563,19 +6493,13 @@ mod tests {
                 &common,
                 wt_a.clone(),
                 Arc::clone(&repo_arc),
-                read_b,
+                Arc::clone(&read_b),
                 Instant::now(),
             ));
             r.rebuild_entries();
             cx.notify();
         });
-        {
-            let (lock, cvar) = &*entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate.wait_entered(cx);
 
         // Store reverts to changes equal to A: cancels job B, leaves standing tree A.
         let read_a2 = Arc::new(WorktreeRead::from_changes(read_a.changes.clone()));
@@ -6586,7 +6510,7 @@ mod tests {
                 seq,
                 &common,
                 wt_a.clone(),
-                repo_arc,
+                Arc::clone(&repo_arc),
                 read_a2,
                 Instant::now(),
             ));
@@ -6601,16 +6525,83 @@ mod tests {
             .unwrap();
 
         // Release job B: its cancelled/stale answer is dropped, standing tree A stays.
-        {
-            let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate.release();
         cx.run_until_parked();
         window
             .read_with(&visual, |code, _| {
                 let standing = code.open.as_ref().unwrap().tree.as_ref().unwrap();
                 assert!(standing.tree.find_file("src/temp_b.rs").is_none());
+            })
+            .unwrap();
+
+        // Part 2: job for B FAILS while tree A stands, then store returns to A:
+        // the standing-tree shortcut must clear B's `error` and `failed_tree_of`.
+        window
+            .update(&mut visual, |code, _, _| {
+                code.tree_hook = Some(Arc::new(|_| Some("Could not read tree B".to_owned())));
+            })
+            .unwrap();
+        repos.update(cx, |r, cx| {
+            let seq = r.next_read_seq();
+            assert!(r.apply_worktree_changes(
+                None,
+                seq,
+                &common,
+                wt_a.clone(),
+                Arc::clone(&repo_arc),
+                read_b,
+                Instant::now(),
+            ));
+            r.rebuild_entries();
+            cx.notify();
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.error.is_some())
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(open.error.as_deref(), Some("Could not read tree B"));
+                assert!(open.failed_tree_of.is_some());
+                assert!(open.tree.is_some());
+            })
+            .unwrap();
+
+        let read_a3 = Arc::new(WorktreeRead::from_changes(read_a.changes.clone()));
+        repos.update(cx, |r, cx| {
+            let seq = r.next_read_seq();
+            assert!(r.apply_worktree_changes(
+                None,
+                seq,
+                &common,
+                wt_a.clone(),
+                repo_arc,
+                read_a3,
+                Instant::now(),
+            ));
+            r.rebuild_entries();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(
+                    open.error, None,
+                    "returning to standing tree A must clear failed job B's error"
+                );
+                assert!(open.failed_tree_of.is_none());
+                assert!(open.tree_job.is_none());
+                assert!(
+                    open.tree
+                        .as_ref()
+                        .unwrap()
+                        .tree
+                        .find_file("src/temp_b.rs")
+                        .is_none()
+                );
             })
             .unwrap();
         super::super::test_core::close_window(&mut visual, window);
@@ -6805,11 +6796,9 @@ mod tests {
         });
         wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
 
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate = TestGate::new();
         let read_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let ge = Arc::clone(&entered);
-        let gr = Arc::clone(&release);
+        let g = Arc::clone(&gate);
         let rc = Arc::clone(&read_calls);
 
         repos.update(cx, |r, _| {
@@ -6822,25 +6811,15 @@ mod tests {
             code.set_shown(true, cx);
             code.read_gate = Some(Arc::new(move |_| {
                 rc.fetch_add(1, Ordering::SeqCst);
-                let (lock, cvar) = &*ge;
-                *lock.lock().unwrap() = true;
-                cvar.notify_all();
-                let (rlock, rcvar) = &*gr;
-                let mut go = rlock.lock().unwrap();
-                while !*go {
-                    go = rcvar.wait(go).unwrap();
-                }
+                g.pause();
             }));
             code.open_worktree(common.clone(), wt_a.clone(), cx);
             code
         });
-        {
-            let (lock, cvar) = &*entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate.wait_entered(cx);
+        let token_during_read = window
+            .read_with(&visual, |code, _| code.next_job_token)
+            .unwrap();
 
         // Remove wt_a from the store while the open read is held.
         repos.update(cx, |r, cx| {
@@ -6852,11 +6831,7 @@ mod tests {
             r.rebuild_entries();
             cx.notify();
         });
-        {
-            let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate.release();
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(Opened::is_idle)
         });
@@ -6870,6 +6845,7 @@ mod tests {
         );
         window
             .read_with(&visual, |code, _| {
+                assert_eq!(code.next_job_token, token_during_read);
                 assert!(code.open.as_ref().unwrap().worktree_gone);
                 assert!(
                     code.text_selection
@@ -6890,10 +6866,10 @@ mod tests {
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
-        // Add many top-level files before `src/` so `src/only_a.rs` is far down
-        // in All files and requires scrolling into sight.
+        // Add 40 files inside `src/` that sort before `only_a.rs` so
+        // `src/only_a.rs` is far down in All files and requires scrolling into sight.
         for i in 0..40 {
-            fs::write(wt_a.join(format!("a_{i:02}.txt")), "x\n").unwrap();
+            fs::write(wt_a.join(format!("src/a_{i:02}.rs")), "pub fn f() {}\n").unwrap();
         }
         fs::create_dir_all(wt_a.join("docs")).unwrap();
         fs::write(wt_a.join("docs/guide.md"), "# Guide\n").unwrap();
@@ -6928,7 +6904,7 @@ mod tests {
         super::super::test_core::draw_window(&mut visual);
 
         // Select src/only_a.rs, switch to All files: src is revealed (and in
-        // open_dirs) and scrolled into view.
+        // open_dirs) and scrolled so the chosen row is in sight.
         window
             .update(&mut visual, |code, _, cx| {
                 code.select_file("src/only_a.rs".into(), cx);
@@ -6941,14 +6917,24 @@ mod tests {
                 let open = code.open.as_ref().unwrap();
                 assert!(open.open_dirs.contains("src"));
                 let tree = &open.tree.as_ref().unwrap().tree;
-                assert!(
-                    tree.visible_index_of(tree.find_file("src/only_a.rs").unwrap())
-                        .is_some()
-                );
+                let row_idx = tree
+                    .visible_index_of(tree.find_file("src/only_a.rs").unwrap())
+                    .unwrap();
+                assert!(row_idx >= 40, "expected deep row index, got {row_idx}");
                 let scroll_y = f32::from(open.files_scroll.offset().y);
+                let viewport_h = open.files_height.get();
+                assert!(viewport_h > 0.0);
                 assert!(
                     scroll_y < 0.0,
                     "switching to All files must scroll deep chosen file into view, got y={scroll_y}"
+                );
+                let top = -scroll_y;
+                let row_top = row_idx as f32 * files::FILE_ROW_HEIGHT;
+                let row_bottom = row_top + files::FILE_ROW_HEIGHT;
+                assert!(
+                    row_top >= top && row_bottom <= top + viewport_h,
+                    "chosen row {row_idx} ({row_top}..{row_bottom}) must be within viewport ({top}..{})",
+                    top + viewport_h
                 );
             })
             .unwrap();
@@ -6995,10 +6981,8 @@ mod tests {
 
         // Open `docs`, start a reread held at gate, close `docs` WHILE the tree
         // job runs, release gate -> `docs` MUST stay closed after the job finishes.
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let ge = Arc::clone(&entered);
-        let gr = Arc::clone(&release);
+        let gate = TestGate::new();
+        let g = Arc::clone(&gate);
         window
             .update(&mut visual, |code, _, cx| {
                 let docs_idx = {
@@ -7008,14 +6992,7 @@ mod tests {
                 };
                 code.toggle_dir(docs_idx, "docs".into(), cx);
                 code.tree_hook = Some(Arc::new(move |_| {
-                    let (lock, cvar) = &*ge;
-                    *lock.lock().unwrap() = true;
-                    cvar.notify_all();
-                    let (rlock, rcvar) = &*gr;
-                    let mut go = rlock.lock().unwrap();
-                    while !*go {
-                        go = rcvar.wait(go).unwrap();
-                    }
+                    g.pause();
                     None
                 }));
             })
@@ -7028,13 +7005,7 @@ mod tests {
             }
             r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
         });
-        {
-            let (lock, cvar) = &*entered;
-            let mut flag = lock.lock().unwrap();
-            while !*flag {
-                flag = cvar.wait(flag).unwrap();
-            }
-        }
+        gate.wait_entered(cx);
         window
             .update(&mut visual, |code, _, cx| {
                 let docs_idx = {
@@ -7045,11 +7016,7 @@ mod tests {
                 code.toggle_dir(docs_idx, "docs".into(), cx);
             })
             .unwrap();
-        {
-            let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        gate.release();
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(|o| {
                 o.is_idle()
