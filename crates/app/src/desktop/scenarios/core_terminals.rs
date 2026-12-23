@@ -525,7 +525,8 @@ fn open_again_while_core_is_down_closes_no_pane(cx: &mut TestAppContext) {
 /// What a pane shows, says and sends when its stream ends for `reason` and
 /// opens again with no screen yet: its text and what it says of a "z" typed
 /// then, and what has arrived once the new screen is there and "y" is typed.
-/// With `moved_to`, no open succeeds before the roster lists the agent there.
+/// With `moved_to`, no open succeeds before the roster lists the agent there,
+/// and the roster never knows its state.
 fn typed_before_the_new_screen(
     label: &str,
     reason: &str,
@@ -535,7 +536,8 @@ fn typed_before_the_new_screen(
     use base64::{Engine, engine::general_purpose::STANDARD};
     let core = FakeCore::start(label);
     route_default_core(&core);
-    place_worker(&core, "other-machine", "busy");
+    let state = moved_to.map_or("busy", |_| "unknown");
+    place_worker(&core, "other-machine", state);
     core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     let pane = open_worker(window, &mut vcx);
@@ -549,8 +551,7 @@ fn typed_before_the_new_screen(
         core.withdraw_remote_terminal("worker");
         core.route("POST", "/api/terminals/open", FakeReply::raw(503, ""));
         end(&mut vcx);
-        // One that has just been started there has no state yet.
-        place_worker(&core, machine, "unknown");
+        place_worker(&core, machine, state);
         wait_until(&mut vcx, window, |browser, _| {
             let agents = browser.active_agents();
             let listed = agents.and_then(|agents| agents.machine("worker"));
