@@ -1723,13 +1723,14 @@ impl Conversation {
     }
 
     /// Restore any waiting entries for this discussion not owned by a living
-    /// pane as `NotSent` rows, keeping their request IDs and without doubling
-    /// rows already present in `self.messages`.
+    /// pane as `NotSent` rows, claiming living-pane ownership under one lock so
+    /// a waiting row stands in one living pane at a time, keeping their request
+    /// IDs and without doubling rows already present in `self.messages`.
     fn restore_waiting(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(binding) = self.draft_binding.clone() else {
             return false;
         };
-        let entries = drafts::unowned_waiting(&binding.profile_id, &binding.key);
+        let entries = drafts::take_waiting(&binding.profile_id, &binding.key);
         let mut added = false;
         for (request_id, record) in entries {
             let Some(outgoing) = record.outgoing else {

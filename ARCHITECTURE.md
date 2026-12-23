@@ -759,11 +759,12 @@ out of the shared draft into a per-message waiting entry
 (`waiting:<discussion storage key>:<request id>`) in the same schema-v1 file
 (flushed in the background right after routing), emptying other open panes at
 Enter so newer typing never overwrites a waiting send. Living-pane ownership of
-waiting entries stays in memory only (`live_waiting`) so a second pane hides
-active waiting rows until the originating pane closes (or its active upload or
-verification worker finishes without promoting); reopening restores unowned
-waiting entries as **Not sent** under their original request ID without
-auto-posting, and Edit or Discard removes the entry from the file. Directly
+waiting entries stays in memory only (`live_waiting`), claimed on Send and
+atomically when a pane restores unowned entries (`take_waiting`), so each
+waiting row stands in one living pane at a time until that pane closes (or its
+active send worker finishes without promoting); restored waiting entries appear
+as **Not sent** under their original request ID without auto-posting, and Edit
+or Discard removes the entry from the file. Directly
 before the HTTP POST, the discussion send worker atomically promotes its
 waiting entry into the single outgoing slot under the write and folder locks
 (`promote_waiting`), verifying against the merged file that the entry still

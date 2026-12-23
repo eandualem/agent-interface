@@ -644,15 +644,12 @@ impl Store {
             .collect()
     }
 
-    /// List unowned waiting entries for `key` whose suffix is a valid UUIDv7
-    /// request ID matching `outgoing.request_id`, oldest first.
-    fn unowned_waiting(&mut self, profile_id: &str, key: &DraftKey) -> Vec<(String, Record)> {
-        if profile_id.is_empty() {
-            return Vec::new();
-        }
-        let state = self.ensure_loaded(profile_id);
+    fn collect_unowned_waiting(
+        state: &ProfileState,
+        key: &DraftKey,
+    ) -> Vec<(u64, String, String, Record)> {
         let prefix = key.waiting_prefix();
-        let mut entries: Vec<(u64, String, Record)> = state
+        let mut entries: Vec<(u64, String, String, Record)> = state
             .entries
             .iter()
             .filter_map(|(k, v)| {
@@ -662,13 +659,43 @@ impl Store {
                 let suffix = k.strip_prefix(&prefix)?;
                 let ts = request_id_timestamp_ms(suffix)?;
                 let outgoing = v.outgoing.as_ref()?;
-                (outgoing.request_id == suffix).then(|| (ts, suffix.to_owned(), v.clone()))
+                (outgoing.request_id == suffix)
+                    .then(|| (ts, k.clone(), suffix.to_owned(), v.clone()))
             })
             .collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
         entries
+    }
+
+    /// List and claim all unowned waiting entries for `key` whose suffix is a
+    /// valid UUIDv7 request ID matching `outgoing.request_id`, oldest first,
+    /// recording living-pane ownership in `live_waiting` under the same lock.
+    fn take_waiting(&mut self, profile_id: &str, key: &DraftKey) -> Vec<(String, Record)> {
+        if profile_id.is_empty() {
+            return Vec::new();
+        }
+        let state = self.ensure_loaded(profile_id);
+        Self::collect_unowned_waiting(state, key)
             .into_iter()
-            .map(|(_, id, record)| (id, record))
+            .map(|(_, waiting_key, id, record)| {
+                state.live_waiting.insert(waiting_key);
+                (id, record)
+            })
+            .collect()
+    }
+
+    /// List unowned waiting entries for `key` whose suffix is a valid UUIDv7
+    /// request ID matching `outgoing.request_id`, oldest first, without claiming
+    /// ownership.
+    #[cfg(test)]
+    fn unowned_waiting(&mut self, profile_id: &str, key: &DraftKey) -> Vec<(String, Record)> {
+        if profile_id.is_empty() {
+            return Vec::new();
+        }
+        let state = self.ensure_loaded(profile_id);
+        Self::collect_unowned_waiting(state, key)
+            .into_iter()
+            .map(|(_, _, id, record)| (id, record))
             .collect()
     }
 
@@ -2002,7 +2029,15 @@ pub(in crate::desktop) fn decision_notes(profile_id: &str) -> Vec<(String, Recor
     lock_store().entries_with_prefix(profile_id, DraftKey::DECISION_NOTE_PREFIX)
 }
 
-/// Read all unowned waiting entries for discussion `key`, oldest first.
+/// List and claim all unowned waiting entries for discussion `key`, oldest
+/// first, so each waiting row stands in one living pane at a time.
+pub(in crate::desktop) fn take_waiting(profile_id: &str, key: &DraftKey) -> Vec<(String, Record)> {
+    lock_store().take_waiting(profile_id, key)
+}
+
+/// Read all unowned waiting entries for discussion `key`, oldest first,
+/// without claiming ownership.
+#[cfg(test)]
 pub(in crate::desktop) fn unowned_waiting(
     profile_id: &str,
     key: &DraftKey,

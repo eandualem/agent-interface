@@ -5698,6 +5698,192 @@ mod view_tests {
     }
 
     #[gpui::test]
+    fn restored_waiting_row_belongs_to_one_pane_and_stays_hidden_while_retry_runs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-single-owner-retry");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let identity = core.connection().identity().clone();
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(521, true, "Owned by one pane", Some("delivered"))
+            })),
+        );
+
+        // Seed one persisted waiting entry on disk with no living pane.
+        let req_id = uuid::Uuid::now_v7().simple().to_string();
+        let origin = Origin::from_identity(&identity);
+        cx.update(|cx| {
+            let edit_gen = drafts::save_draft(
+                &profile_id,
+                &draft_key,
+                Some(DraftData::Discussion {
+                    text: "Owned by one pane".into(),
+                    revision_id: Some("42".into()),
+                    revision_label: Some("rev #42".into()),
+                    recipient: None,
+                    dropped_images: Vec::new(),
+                }),
+                cx,
+            );
+            drafts::keep_waiting(
+                &profile_id,
+                &draft_key,
+                edit_gen,
+                true,
+                Outgoing {
+                    request_id: req_id.clone(),
+                    origin,
+                    was_uncertain: false,
+                    replay_conflicted: false,
+                    refused_reason: Some(drafts::WAITING_NOT_SENT_REASON.into()),
+                    payload: OutgoingPayload::StoredConversation {
+                        artifact_kind: Kind::Document,
+                        artifact_id: DOC_ID.into(),
+                        text: "Owned by one pane".into(),
+                        recipient: None,
+                        anchor: None,
+                        anchor_label: Some("rev #42".into()),
+                        attachments: Vec::new(),
+                        uploaded_image_labels: Vec::new(),
+                        dropped_images: Vec::new(),
+                    },
+                },
+                cx,
+            )
+            .expect("keep_waiting");
+        });
+        drafts::flush_all().expect("flush waiting entry");
+        drafts::reload_profile_for_test(&profile_id);
+        assert_eq!(drafts::unowned_waiting(&profile_id, &draft_key).len(), 1);
+
+        // Open B and C: B claims the restored waiting row; C does not show it.
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_c, mut vis_c) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_c.update(&mut vis_c, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis_c);
+
+        win_b
+            .read_with(&vis_b, |c, _| {
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].request_id, req_id);
+                assert_eq!(c.messages[0].text, "Owned by one pane");
+                assert!(c.messages[0].waiting_entry);
+                assert_eq!(
+                    c.messages[0].delivery,
+                    Delivery::NotSent(drafts::WAITING_NOT_SENT_REASON.into())
+                );
+            })
+            .unwrap();
+        win_c
+            .read_with(&vis_c, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must not show a waiting row already owned by pane B"
+                );
+            })
+            .unwrap();
+        assert!(drafts::unowned_waiting(&profile_id, &draft_key).is_empty());
+
+        // Retry in B and close B's window in the same turn before the worker runs:
+        // ownership stays with the active worker so C still shows nothing.
+        let weak_b = win_b
+            .update(&mut vis_b, |c, window, cx| {
+                c.retry(0, cx);
+                assert_eq!(c.messages.len(), 1);
+                assert!(c.messages[0].waiting_worker_active());
+                window.remove_window();
+                cx.entity().downgrade()
+            })
+            .unwrap();
+        drop(vis_b);
+        assert!(
+            weak_b.upgrade().is_none(),
+            "pane B must be released before the worker runs"
+        );
+        assert!(
+            core.requests()
+                .iter()
+                .all(|r| !(r.method == "POST" && r.path == msg_path)),
+            "worker must not have posted before being driven"
+        );
+        cx.update(drafts::notify_changed);
+        win_c
+            .read_with(&vis_c, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must show nothing while B's retry worker holds the waiting entry"
+                );
+            })
+            .unwrap();
+
+        // Let the worker run and accept the POST: exactly one POST, C still has no row,
+        // and no entry remains in the store.
+        let post = drive_until_request(&core, &mut vis_c, 0, "POST", &msg_path, TEST_TIMEOUT);
+        wait_until(&mut vis_c, win_c, TEST_TIMEOUT, |_, _| {
+            drafts::unsent_count(&profile_id) == Some(0)
+        });
+        vis_c.run_until_parked();
+        draw_window(&mut vis_c);
+
+        win_c
+            .read_with(&vis_c, |c, _| {
+                assert!(
+                    c.messages.is_empty(),
+                    "pane C must still have no row after B's retry POST succeeds"
+                );
+            })
+            .unwrap();
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win_c, &mut vis_c);
+        drafts::flush_all().expect("flush settled store");
+        drafts::reload_profile_for_test(&profile_id);
+        let remaining_record = drafts::get(&profile_id, &draft_key);
+        let remaining_waiting = drafts::unowned_waiting(&profile_id, &draft_key);
+        let remaining_unsent = drafts::unsent_count(&profile_id);
+        drop(core);
+
+        assert_eq!(posts.len(), 1, "expected exactly one POST: {posts:?}");
+        assert_eq!(
+            post.header("x-agent-interface-request-id"),
+            Some(req_id.as_str())
+        );
+        assert_eq!(posts[0].0.as_deref(), Some(req_id.as_str()));
+        assert_eq!(posts[0].1["text"], json!("Owned by one pane"));
+        assert!(
+            remaining_record.is_none(),
+            "expected no record left in store, got {remaining_record:?}"
+        );
+        assert!(remaining_waiting.is_empty());
+        assert_eq!(remaining_unsent, Some(0));
+    }
+
+    #[gpui::test]
     fn waking_hidden_pane_when_follow_panel_opens_chat_clears_sent_draft(
         cx: &mut gpui::TestAppContext,
     ) {
