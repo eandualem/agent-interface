@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// The most of a line that is read at a key, in bytes.
-const MOST: usize = 8 << 10;
+pub(crate) const MOST: usize = 8 << 10;
 
 /// The language of a file and the colours of its text, for the commands.
 #[derive(Clone, Copy, Debug)]
@@ -47,9 +47,17 @@ impl<'a> Syntax<'a> {
     /// Read the line of a byte up to there.
     pub(crate) fn before(self, text: &Text, byte: usize) -> Before {
         let line = text.line_of(byte);
-        let before = text.slice(text.start_of(line)..byte);
+        let start = text.start_of(line);
+        let is_near = byte - start <= MOST;
+        // Of a longer line only the end is looked at, for the last character.
+        let from = if is_near {
+            start
+        } else {
+            text.whole(byte - MOST)
+        };
+        let before = text.slice(from..byte);
         let mut comments = Comments::default();
-        let language = self.language.filter(|_| before.len() <= MOST);
+        let language = self.language.filter(|_| is_near);
         let in_code = language.is_some_and(|language| {
             let state = self.colours.and_then(|colours| colours.state(line));
             let mut place = Place::start(state.unwrap_or_default());

@@ -12,7 +12,7 @@ use std::ops::Range;
 use crate::{
     colour::Language,
     indent::closing_of,
-    syntax::Syntax,
+    syntax::{MOST, Syntax},
     text::{Edited, Keeps, Selection, Text},
     typing::{self, Reach},
     undo::{Kind, Typed},
@@ -146,6 +146,11 @@ fn closes(text: &Text, syntax: Syntax<'_>, byte: usize, sign: char) -> Option<ch
         return None;
     }
     let line = text.line_of(byte);
+    let start = text.start_of(line);
+    if byte - start > MOST {
+        // Nobody can tell whether that is code.
+        return None;
+    }
     let language = syntax.language(line)?;
     let quotes = match language {
         // In prose it is an apostrophe as often.
@@ -154,7 +159,7 @@ fn closes(text: &Text, syntax: Syntax<'_>, byte: usize, sign: char) -> Option<ch
         Language::Python | Language::Toml | Language::Yaml => "\"'",
         Language::Script | Language::TypeScript | Language::Shell => "\"'`",
     };
-    let before = text.slice(text.start_of(line)..byte);
+    let before = text.slice(start..byte);
     let word = before
         .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
         .next();
