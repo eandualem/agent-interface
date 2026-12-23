@@ -860,6 +860,17 @@ impl TerminalView {
         }
     }
 
+    /// The window has come to the front with the keys here. While it was
+    /// hidden no new layout arrived, so the size held for the session may be
+    /// an old one: declare this view's without going by it.
+    fn declare_size_again(&self, cx: &mut Context<Self>) {
+        let mut grid = self.grid.borrow_mut();
+        if grid.contributes_size && grid.requested.take().is_some() {
+            grid.asked_back = true;
+            cx.notify();
+        }
+    }
+
     /// Keep `room` clear at the foot, as under a card over the last output.
     pub(crate) fn clear_foot(&mut self, room: Pixels, cx: &mut Context<Self>) {
         let mut grid = self.grid.borrow_mut();
@@ -1442,10 +1453,10 @@ impl Render for TerminalView {
                 .push(cx.on_blur(&self.focus, window, |view, _, _| view.release_mouse()));
             self.pointer_subscriptions
                 .push(cx.observe_window_activation(window, |view, window, cx| {
-                    if window.is_window_active() {
-                        view.take_size_back(cx);
-                    } else {
+                    if !window.is_window_active() {
                         view.release_mouse();
+                    } else if view.focus.is_focused(window) {
+                        view.declare_size_again(cx);
                     }
                 }));
         }

@@ -1030,14 +1030,16 @@ impl Panes {
     /// client used last decides, and of what a control client does tmux counts
     /// only a change of session as use, neither its size nor its keys. So this
     /// one switches to the session it is in, then says its size: the other way
-    /// round, the windows would take it only at the next change of size.
+    /// round, the windows would take it only at the next change of size. `-E`
+    /// keeps the session's environment, from which tmux would take what this
+    /// client lacks. Only the session's current window counts it as used.
     pub fn set_size(&self, cols: u16, rows: u16) -> io::Result<()> {
         let mut state = self.shared.lock();
         // A shown tile reflows at its own width; only the release on hide or
         // close keeps an agent at least as wide as its session default.
         let size = (cols.max(1), rows.max(1));
         let command = format!(
-            "switch-client ; refresh-client -f '!ignore-size' -C {}x{}",
+            "switch-client -E ; refresh-client -f '!ignore-size' -C {}x{}",
             size.0, size.1
         );
         let line = match (state.agent_default, self.source) {

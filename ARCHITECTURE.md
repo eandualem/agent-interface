@@ -73,11 +73,15 @@ sizing participation at the current viewport dimensions. Resizing a viewport can
 change the geometry seen by other clients of the same window. With tmux's default
 `window-size latest` the client used last decides, and tmux counts neither a control
 client's size nor its keys as use, only a change of session: so a declaration first
-switches the client to the session it is already in. A view whose session another
-client has sized since, in another window or on another machine, declares its size
-again when it is used: a key, a paste, a click, the wheel, or its window coming to
-the front (`TerminalView::take_size_back`). It asks once for each size the session is
-given, so a session tmux keeps at another size is left at that. For a remote
+switches the client to the session it is already in, with `-E`, as without it tmux
+takes the variables this client lacks out of the session's environment. A view whose
+session another client has sized since, in another window or on another machine,
+declares its size again when it is used: a key, a paste, a click or the wheel
+(`TerminalView::take_size_back`), or its window coming to the front while the view has
+the keys (`declare_size_again`). Use asks once for each size the session is
+given, so a session tmux keeps at another size is left at that. tmux counts the
+switch only for the session's current window: a leaf showing another one of its
+windows keeps the size that window has while other clients are there. For a remote
 terminal the same size is sent to Agent Interface Core again, which sizes the
 session on the agent's machine. Choosing a tmux
 window within an attachment is local to that native leaf; it does not switch
