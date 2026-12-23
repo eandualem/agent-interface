@@ -3620,7 +3620,12 @@ from the last frame, so the blinks of a caret do not put the rest off for
 good. The
 rest ends with any input but a mouse move with no button held, or with two
 frames less than 250 ms apart by Chrome's own times. The first frame after a
-start does not count for that: it is sent for the start. So a caret blinking
+start does not count for that: it is sent for the start. Chrome encodes frames
+side by side, so when the page changes just after a start, the new picture can
+arrive before the older, larger one, which would then stay on a page that
+stands still. So a frame that is older, by Chrome's times, than the first to
+arrive after the start ends the rest too, and the restart as JPEG sends the page
+as it is. While frames are JPEG, the PNG of the next rest does. So a caret blinking
 every half second leaves the page in PNG, and a page that changes about three
 times a second keeps the format it has. The input that ends a rest is sent right
 behind the stop and the start as JPEG and waits for no answer; no rest begins
