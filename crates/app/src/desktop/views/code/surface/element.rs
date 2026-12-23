@@ -4,9 +4,7 @@ use std::{ops::Range, rc::Rc};
 
 use agent_interface_code_text::{
     open::Open,
-    place::Place,
     rows::{Hunk, Mode, Row},
-    walk::Walk,
 };
 use gpui::{
     App, Bounds, ContentMask, Context, Pixels, Point, ShapedLine, TextAlign, Window, fill, point,
@@ -25,35 +23,6 @@ use crate::desktop::{
     design::{colors, tokens},
     views::reading::look,
 };
-
-/// A row in sight, and its edges in pixels below the top of the view.
-#[derive(Debug, PartialEq)]
-pub(super) struct Placed {
-    pub(super) row: Row,
-    pub(super) top: f64,
-    pub(super) bottom: f64,
-}
-
-/// The rows any of which is in the view, from the top.
-pub(super) fn in_sight(walk: Walk<'_>, place: Place) -> impl Iterator<Item = Placed> {
-    let Walk { rows, heights, .. } = walk;
-    let (first, above) = place.at(&walk);
-    let mut top = -above;
-    (first..).map_while(move |row| {
-        let row = rows.row(row).filter(|_| top < heights.view)?;
-        let height = match row {
-            Row::Fold(_) => heights.fold,
-            _ => heights.row,
-        };
-        let placed = Placed {
-            row,
-            top,
-            bottom: top + height,
-        };
-        top = placed.bottom;
-        Some(placed)
-    })
-}
 
 /// Whether lines were taken out right above a line, and none put in for them.
 fn taken_out(changes: &[Hunk], line: usize) -> bool {
@@ -129,8 +98,8 @@ impl Surface {
         let (removed, selected) = (self.selected(Side::Base), self.selected(Side::Current));
         let tint = look().selection;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for Placed { row, top, bottom } in in_sight(open.walk(heights), *open.place()) {
-                let (top, bottom) = (edge(top), edge(bottom));
+            for screen_line in &open.sight(heights).lines {
+                let (top, bottom) = (edge(screen_line.top), edge(screen_line.bottom()));
                 let ground =
                     Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom));
                 let mark = |y, width, height, colour| {
@@ -138,7 +107,7 @@ impl Surface {
                     fill(Bounds::new(origin, size(px(width), height)), colour)
                 };
                 let bar = t.size.code_bar;
-                let (side, line, sign, change) = match row {
+                let (side, line, sign, change) = match screen_line.on.clone() {
                     Row::Fold(hidden) => {
                         let pointed = self.last.pointed == Some(Button::Fold(hidden.start));
                         window.paint_quad(fill(ground, wash(pointed)));
@@ -229,7 +198,7 @@ impl Surface {
                     Side::Current => &selected,
                 };
                 let part = (!selected.is_empty())
-                    .then(|| part_of(&text_of(open, side).line(line), selected))
+                    .then(|| part_of(&screen_line.line, selected))
                     .flatten();
                 window.with_content_mask(Some(ContentMask { bounds: text }), |window| {
                     let inset = px(t.space.s2);

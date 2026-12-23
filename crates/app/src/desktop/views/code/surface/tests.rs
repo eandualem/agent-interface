@@ -19,12 +19,14 @@ use gpui::{
 };
 
 use super::{
-    element::{Placed, in_sight, marked},
+    element::marked,
     fold::Button,
     lines::{Lines, Side, text, width},
     next::Next,
     *,
 };
+
+mod broken;
 
 const HEIGHTS: Heights = Heights {
     row: 20.0,
@@ -90,39 +92,6 @@ fn wheel(across: f32, down: f32, cx: &mut VisualTestContext) {
 
 fn shapes(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> usize {
     surface.read_with(cx, |surface, _| surface.lines.as_ref().unwrap().shapes)
-}
-
-#[test]
-fn the_rows_in_sight_are_those_a_list_of_all_rows_has_there() {
-    for mode in [Mode::Changed, Mode::Whole] {
-        let open = file(300, mode);
-        let rows = open.rows();
-        let all: Vec<Placed> = (0..rows.count_rows())
-            .map(|row| Placed {
-                row: rows.row(row).unwrap(),
-                top: top_of(rows, HEIGHTS, row),
-                bottom: top_of(rows, HEIGHTS, row + 1),
-            })
-            .collect();
-        let walk = open.walk(HEIGHTS);
-        let (_, most) = Place::default().scrolled(&walk);
-        let mut top = 0.0;
-        while top <= most {
-            let mut place = Place::default();
-            place.put(&walk, 0, HEIGHTS.head - top);
-            let expected = all
-                .iter()
-                .filter(|placed| placed.bottom > top && placed.top < top + HEIGHTS.view)
-                .map(|placed| Placed {
-                    row: placed.row.clone(),
-                    top: placed.top - top,
-                    bottom: placed.bottom - top,
-                });
-            let found: Vec<Placed> = in_sight(walk, place).collect();
-            assert_eq!(found, expected.collect::<Vec<_>>(), "{mode:?} at {top}");
-            top += 7.5;
-        }
-    }
 }
 
 #[gpui::test]
@@ -979,7 +948,7 @@ fn going_to_the_first_line_in_the_view_moves_no_more_than_a_part_of_a_row(cx: &m
             let mut to = 0.0;
             while to <= most {
                 let heights = surface.heights();
-                surface.open.scroll_to(heights, 0, heights.head - to);
+                surface.open.scroll_to(heights, 0, 0, heights.head - to);
                 let rows = surface.open.rows();
                 let (row, _) = surface.open.place().at(&surface.walk());
                 // Which of the lines taken out was first, no line can say.
@@ -1351,8 +1320,7 @@ fn a_click_on_the_row_below_the_last_change_asks_for_the_next_file(cx: &mut Test
         surface.work(cx);
     });
     cx.run_until_parked();
-    let below = next_row(&surface, cx).unwrap();
-    assert!(below.start > 400.0, "it scrolls with the text");
+    assert_eq!(next_row(&surface, cx), None, "it scrolls with the text");
     wheel(0.0, 1e6, cx);
 
     let events = told(&surface, cx);

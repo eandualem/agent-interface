@@ -150,12 +150,7 @@ impl Place {
         }
     }
 
-    /// Whether any of a row is in the view.
-    pub fn sees(&self, walk: &Walk, row: usize) -> bool {
-        self.in_sight(walk).any(|(part, ..)| part.row == row)
-    }
-
-    /// Whether any of a screen line is.
+    /// Whether any of a screen line is in the view.
     pub(crate) fn sees_part(&self, walk: &Walk, wanted: &Part) -> bool {
         self.in_sight(walk).any(|(part, ..)| part == *wanted)
     }
@@ -166,7 +161,7 @@ impl Place {
         self.put_part(walk, walk.part(row, 0, Side::After), below);
     }
 
-    fn put_part(&mut self, walk: &Walk, part: Part, below: f64) {
+    pub(crate) fn put_part(&mut self, walk: &Walk, part: Part, below: f64) {
         let has_rows = walk.rows.count_rows() > 0;
         let spot = has_rows.then(|| walk.scrolled(Spot { part, above: 0.0 }, -below));
         self.stand(walk, spot);
@@ -497,18 +492,21 @@ mod tests {
         let rows = whole(20);
         let walk = walk(&rows, SPACED);
         let mut place = Place::default();
-        assert!(!place.sees(&walk, 20));
+        let below = walk.part(20, 0, Side::After);
+        assert!(!place.sees_part(&walk, &below));
         set(&mut place, &walk, 224.0);
         let before = place;
         place.show(&walk, 20);
         assert_eq!(place, before);
-        assert!(place.sees(&walk, 20));
+        assert!(place.sees_part(&walk, &below));
         set(&mut place, &walk, 223.0);
         place.show(&walk, 20);
         assert_eq!(place.scrolled(&walk), (264.0, 264.0));
 
         let rows = whole(0);
-        assert!(Place::default().sees(&self::walk(&rows, SPACED), 0));
+        let walk = self::walk(&rows, SPACED);
+        let first = walk.part(0, 0, Side::After);
+        assert!(Place::default().sees_part(&walk, &first));
     }
 
     /// Ten numbered lines, of which line 4 was changed.

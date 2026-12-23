@@ -437,9 +437,12 @@ impl Open {
     }
 
     /// Start the view so that a row begins some pixels below its edge, or as
-    /// near to that as there is text.
-    pub fn scroll_to(&mut self, heights: Heights, row: usize, below: f64) {
-        self.move_place(heights, |place, walk| place.put(walk, row, below));
+    /// near to that as there is text. Of a line that is broken this is the
+    /// screen line that holds `byte`, which is 0 for the first one.
+    pub fn scroll_to(&mut self, heights: Heights, row: usize, byte: usize, below: f64) {
+        self.move_place(heights, |place, walk| {
+            place.put_part(walk, walk.part(row, byte, Side::After), below);
+        });
         self.left = None;
     }
 
@@ -606,7 +609,7 @@ mod tests {
     fn reading(mode: Mode) -> Open {
         // All of it is new, so that no fold hides a line.
         let mut open = open("", &numbered(0..200), mode);
-        open.scroll_to(HEIGHTS, 150, -5.0);
+        open.scroll_to(HEIGHTS, 150, 0, -5.0);
         let line = open.text().line(160);
         let head = line.start;
         open.select(
@@ -679,7 +682,7 @@ mod tests {
         let text = numbered(1..100);
         for clicks in [true, false] {
             let mut open = open(&numbered(0..100), &text, Mode::Changed);
-            open.scroll_to(HEIGHTS, 0, 0.0);
+            open.scroll_to(HEIGHTS, 0, 0, 0.0);
             // A look at the whole file and back changes nothing.
             for _ in 0..2 {
                 open.set_mode(Mode::Changed);
@@ -710,14 +713,15 @@ mod tests {
                 open.select(HEIGHTS, cursor);
             }
             if scrolls {
-                open.scroll_to(HEIGHTS, 120, 0.0);
+                open.scroll_to(HEIGHTS, 120, 0, 0.0);
             }
             let changes = diff::compare(open.base(), open.text());
             let version = open.text().version();
             assert!(open.compared(HEIGHTS, version, changes));
             // The twenty lines taken out stand above it now.
             assert_eq!(open.rows().row_of(2), 22);
-            let sees = open.place().sees(&open.walk(HEIGHTS), 22);
+            let sight = open.sight(HEIGHTS);
+            let sees = sight.lines.iter().any(|line| line.part.row == 22);
             assert_eq!(sees, clicks && !scrolls);
             if scrolls {
                 assert_eq!(top(&open), ("ferry".to_owned(), 0.0));

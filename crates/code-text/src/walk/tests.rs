@@ -188,14 +188,15 @@ fn in_sight_is_what_a_list_of_all_heights_has_there() {
         view: 1300.0,
         ..HEIGHTS
     };
-    for heights in [HEIGHTS, low, high] {
+    // A few steps show that a text fits, and each goes through all of it.
+    for (heights, count) in [(HEIGHTS, 400), (low, 400), (high, 40)] {
         each(heights, |walk| {
             let (parts, tops) = all(&walk);
             let end = tops[parts.len()];
             let over = (end - heights.view).max(0.0);
             let most = over + over.min(heights.foot);
             let (mut top, mut place) = (0.0_f64, Place::default());
-            for (step, by) in steps(heights.view).enumerate() {
+            for (step, by) in steps(heights.view).take(count).enumerate() {
                 place.scroll(&walk, by);
                 top = (top + by).clamp(0.0, most);
                 let first = tops[..parts.len()].iter().rposition(|start| *start <= top);

@@ -4,13 +4,13 @@
 //! `agent-interface-code-text`, which knows nothing of how it looks. Here they
 //! are drawn, as one element, and the wheel moves them.
 
-use std::{ops::Range, time::Instant};
+use std::{ops::Range, sync::Arc, time::Instant};
 
 use agent_interface_code_text::{
     open::Open,
     place::Heights,
     rows::{Hunk, Mode},
-    walk::Walk,
+    walk::{Walk, sight::Sight},
 };
 use gpui::{
     Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
@@ -237,6 +237,12 @@ impl Surface {
     /// The screen lines of the file as this view has them.
     fn walk(&self) -> Walk<'_> {
         self.open.walk(self.heights())
+    }
+
+    /// What is in the view. Everybody asks for it here, those who draw as those
+    /// who look for something, and it is found once.
+    fn sight(&self) -> Arc<Sight> {
+        self.open.sight(self.heights())
     }
 
     fn heights(&self) -> Heights {

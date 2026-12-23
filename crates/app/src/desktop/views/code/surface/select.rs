@@ -19,7 +19,6 @@ use gpui::{
 
 use super::{
     Frame, Heights, Surface,
-    element::{Placed, in_sight},
     fold::{Button, is_drag},
     lines::{Side, text, width},
 };
@@ -133,14 +132,13 @@ impl Surface {
         let (frame, heights) = (self.last, self.heights());
         let (open, lines) = (&self.open, self.lines.as_mut()?);
         let y = width(at.y - frame.text.top()).clamp(0.0, heights.view);
-        let mut placed = in_sight(open.walk(heights), *open.place());
-        let first = placed.next();
-        let under = placed.take_while(|placed| placed.top <= y).last();
-        let Some(Placed { row, top, bottom }) = under.or(first) else {
+        let sight = open.sight(heights);
+        let Some(shown) = sight.at(y) else {
             return Some((Side::Current, 0..0));
         };
 
-        let (side, line) = match row {
+        let (top, bottom) = (shown.top, shown.bottom());
+        let (side, line) = match shown.on.clone() {
             Row::Same { current, .. } | Row::Added { current, .. } => (Side::Current, current),
             Row::Removed { base, .. } => (Side::Base, base),
             Row::Fold(hidden) => {
@@ -159,7 +157,7 @@ impl Surface {
         if by == By::Line {
             return Some((side, text.start_of(line)..text.start_of(line + 1)));
         }
-        let bytes = text.line(line);
+        let bytes = shown.line.clone();
         let byte = if y < top {
             bytes.start
         } else if y > bottom {

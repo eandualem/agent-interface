@@ -1,16 +1,13 @@
 //! Whether the reader has seen what changed in the file.
 //!
-//! They have once the last row of the last change was in the view, all of it,
+//! They have once the end of the last change was in the view, all of its row,
 //! for a moment without a break. Only where the changes are shown: the whole
 //! file does not show the lines taken out. It is said once, and again after a
 //! program has written something else into the file.
 
 use std::time::{Duration, Instant};
 
-use agent_interface_code_text::{
-    place::top_of,
-    rows::{Hunk, Mode},
-};
+use agent_interface_code_text::rows::{Hunk, Mode};
 use gpui::{Context, Task};
 
 use super::{Surface, SurfaceEvent};
@@ -75,9 +72,10 @@ impl Surface {
         }
     }
 
-    /// The last change, if all of its last row is in the view.
+    /// The last change, if the end of it is in the view: all of the last
+    /// screen line of its last row.
     fn last_change_in_view(&self) -> Option<Hunk> {
-        let (rows, heights) = (self.open.rows(), self.heights());
+        let rows = self.open.rows();
         // Before the first comparison every line is shown, too.
         if rows.mode() != Mode::Changed {
             return None;
@@ -85,11 +83,11 @@ impl Surface {
         let last = rows.changes().last()?;
         let first_row = rows.row_of_change(rows.changes().len() - 1)?;
         let below = first_row + last.base.len() + last.current.len();
-        let (top, _) = self.open.place().scrolled(&self.walk());
-        let (start, end) = (
-            top_of(rows, heights, below - 1),
-            top_of(rows, heights, below),
-        );
-        (top <= start && end <= top + heights.view).then(|| last.clone())
+        let (sight, heights) = (self.sight(), self.heights());
+        let mut lines = sight.lines.iter();
+        let end = lines.rfind(|line| line.part.row + 1 == below && line.ends_line())?;
+        heights
+            .shows_all(end.top, end.part.height)
+            .then(|| last.clone())
     }
 }

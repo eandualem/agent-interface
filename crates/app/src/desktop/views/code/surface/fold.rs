@@ -6,7 +6,7 @@ use gpui::{App, Bounds, Context, Pixels, Point, TransformationMatrix, Window, po
 
 use super::{
     Surface, SurfaceEvent,
-    element::{Placed, baseline, in_sight, paint},
+    element::{baseline, paint},
     lines::{Lines, width},
 };
 use crate::desktop::{
@@ -42,9 +42,11 @@ impl Surface {
         if self.next_row().is_some_and(|row| row.contains(&y)) {
             return Some(Button::Next);
         }
-        let mut placed = in_sight(self.walk(), *self.open.place());
-        let under = placed.find(|Placed { top, bottom, .. }| (*top..*bottom).contains(&y))?;
-        match under.row {
+        let sight = self.sight();
+        let under = sight
+            .at(y)
+            .filter(|line| y < line.bottom() && line.top <= y);
+        match &under?.on {
             Row::Fold(hidden) => Some(Button::Fold(hidden.start)),
             _ => None,
         }

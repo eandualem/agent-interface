@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use agent_interface_code_text::{place::top_of, rows::Mode};
+use agent_interface_code_text::rows::Mode;
 use gpui::{App, Bounds, Context, Pixels, SharedString, Window, fill, px};
 
 use super::{
@@ -54,13 +54,11 @@ impl Surface {
         next.filter(|_| self.open.rows().mode() == Mode::Changed)
     }
 
-    /// The edges of the row, in pixels below the top of the view, also where
-    /// it is not in sight.
+    /// The edges of the row, in pixels below the top of the view. `None` where
+    /// the text above it goes on below the view.
     pub(super) fn next_row(&self) -> Option<Range<f64>> {
         self.leads_on()?;
-        let (rows, heights) = (self.open.rows(), self.heights());
-        let (top, _) = self.open.place().scrolled(&self.walk());
-        let start = top_of(rows, heights, rows.count_rows()) - top + f64::from(above());
+        let start = self.sight().end? + f64::from(above());
         Some(start..start + f64::from(tokens().size.code_next))
     }
 }

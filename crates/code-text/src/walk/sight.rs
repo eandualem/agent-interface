@@ -44,9 +44,10 @@ impl Shown {
 /// All that is in the view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sight {
-    /// The screen lines, from the top. None only in a file without a row: a
-    /// view so low that it can start below the text still has the last one,
-    /// as that is where the reader is.
+    /// The screen lines, from the top. A view so low that it can start below
+    /// the text still has the last one, as that is where the reader is. There
+    /// are none in a file without a row, nor in a view that is no higher than
+    /// the space above the first one.
     pub lines: Vec<Shown>,
     /// How far below the edge of the view the text ends, less than 0 where the
     /// view starts below it. `None` where the text goes on below the view.
@@ -69,6 +70,13 @@ impl Sight {
             });
         }
         Self { lines, end }
+    }
+
+    /// The last screen line that starts no further below the edge than this,
+    /// or the first one. `None` where there are none.
+    pub fn at(&self, y: f64) -> Option<&Shown> {
+        let below = self.lines.partition_point(|line| line.top <= y);
+        self.lines.get(below.saturating_sub(1))
     }
 }
 

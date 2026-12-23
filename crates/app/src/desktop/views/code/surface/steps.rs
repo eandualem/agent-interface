@@ -1,12 +1,12 @@
 //! From one change to the next or to a line, and where the reader is.
 
 use agent_interface_code_text::{
-    place::top_of,
     rows::{At, Row},
+    walk::sight::Shown,
 };
 use gpui::Context;
 
-use super::{GoTo, Surface, SurfaceEvent, Wanted, element::in_sight};
+use super::{GoTo, Surface, SurfaceEvent, Wanted};
 
 /// How far down the view a change is put, so that what leads to it is in sight.
 const PUT_AT: f64 = 0.3;
@@ -47,11 +47,15 @@ impl Surface {
             return;
         }
         self.go_to_wanted();
-        let (rows, heights) = (self.open.rows(), self.heights());
-        let (top, _) = self.open.place().scrolled(&self.walk());
+        let (rows, sight) = (self.open.rows(), self.sight());
+        let starts_above = |row| {
+            sight.lines.first().is_some_and(|first| {
+                let is_cut = !first.starts_line() || first.top < 0.0;
+                row < first.part.row || row == first.part.row && is_cut
+            })
+        };
         let to = self.change_at().and_then(|at| {
-            let row = rows.row_of_change(at);
-            if row.is_some_and(|row| top_of(rows, heights, row) < top) {
+            if rows.row_of_change(at).is_some_and(starts_above) {
                 Some(at)
             } else {
                 rows.previous_change(At::Change(at))
@@ -136,7 +140,7 @@ impl Surface {
             line => self.open.rows().row_of(line),
         };
         let below = if row == 0 { heights.head } else { 0.0 };
-        self.open.scroll_to(heights, row, below);
+        self.open.scroll_to(heights, row, 0, below);
         (self.stepped, self.switched) = (None, None);
     }
 
@@ -145,7 +149,7 @@ impl Surface {
         let (rows, heights) = (self.open.rows(), self.heights());
         let change = rows.changes()[number].clone();
         if let Some(row) = rows.row_of_change(number) {
-            self.open.scroll_to(heights, row, PUT_AT * heights.view);
+            self.open.scroll_to(heights, row, 0, PUT_AT * heights.view);
         }
         self.stepped = Some(change);
         // Also where nothing had to be scrolled.
@@ -186,13 +190,17 @@ impl Surface {
         (changes[number] == *change).then_some(number)
     }
 
-    /// The row the reader is taken to read, or the last one above it.
-    pub(super) fn row_read(&self) -> usize {
-        let (walk, place) = (self.walk(), *self.open.place());
-        let line = READ_AT * walk.heights.view;
-        let above = in_sight(walk, place)
-            .take_while(|placed| placed.top <= line)
-            .count();
-        place.at(&walk).0 + above.saturating_sub(1)
+    /// The row the reader is taken to read.
+    fn row_read(&self) -> usize {
+        match self.line_read() {
+            Some(line) => line.part.row,
+            None => self.open.place().at(&self.walk()).0,
+        }
+    }
+
+    /// The screen line the reader is taken to read, or the last one above it.
+    /// `None` where none is in sight, as in a pane that is hardly there.
+    pub(super) fn line_read(&self) -> Option<Shown> {
+        self.sight().at(READ_AT * self.heights().view).cloned()
     }
 }

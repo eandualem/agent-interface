@@ -53,7 +53,7 @@ fn top(open: &Open) -> (String, f64) {
 
 /// The view starts in the middle of the paragraph.
 fn read_on(open: &mut Open) -> (String, f64) {
-    open.scroll_to(HEIGHTS, 20, 0.0);
+    open.scroll_to(HEIGHTS, 20, 0, 0.0);
     open.scroll(HEIGHTS, 205.0);
     let there = top(open);
     assert_eq!(there, ("w040 w041 w042 w043 ".to_owned(), 5.0));
@@ -77,7 +77,7 @@ fn a_step_and_the_frame_after_it_look_for_the_end_once() {
             let walk = open.walk(heights);
             open.place().at(&walk);
             open.place().scrolled(&walk);
-            open.place().sees(&walk, 0);
+            open.sight(heights);
         }
         open.end.searches.get() - before
     };
@@ -119,7 +119,7 @@ fn what_is_in_sight_is_looked_for_once_until_it_is_something_else() {
     };
     open.set_mode(Mode::Whole);
     is_new(&open, heights);
-    open.scroll_to(heights, 20, 0.0);
+    open.scroll_to(heights, 20, 0, 0.0);
     is_new(&open, heights);
     open.scroll(heights, 3.0);
     is_new(&open, heights);
@@ -177,7 +177,8 @@ fn what_is_read_stays_in_sight_when_wrapping_goes_and_comes() {
     let walk = file.walk(HEIGHTS);
     assert_eq!(file.place().at(&walk), (14, 0.0));
     assert_eq!(file.place().scrolled(&walk), (284.0, 284.0));
-    assert!(file.place().sees(&walk, 20));
+    let sight = file.sight(HEIGHTS);
+    assert!(sight.lines.iter().any(|line| line.part.row == 20));
     file.set_room(Some(room(20)));
     assert_eq!(top(&file), there);
 }

@@ -21,7 +21,7 @@ use gpui::{
     WindowHandle, point, size,
 };
 
-use super::{element::in_sight, tests::compared, *};
+use super::{tests::compared, *};
 
 const SAMPLES: usize = 1000;
 
@@ -173,8 +173,10 @@ impl Bench {
     /// in.
     fn letters(&mut self) -> Vec<usize> {
         let mut lines: Vec<usize> = self.with(|surface| {
-            in_sight(surface.walk(), *surface.open.place())
-                .filter_map(|placed| match placed.row {
+            let sight = surface.sight();
+            let lines = sight.lines.iter();
+            lines
+                .filter_map(|line| match line.on {
                     Row::Same { current, .. } | Row::Added { current, .. } => Some(current),
                     Row::Removed { .. } | Row::Fold(_) => None,
                 })

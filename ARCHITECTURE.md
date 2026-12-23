@@ -3313,9 +3313,10 @@ sight. `Code::sync_file` names the file after the open one, so the name follows
 the `WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
-reader's place `code-text` keeps. A frame is one element:
-it asks for the first row in sight and paints from there to the lower edge, so
-its cost follows the height of the view and not the length of the file. Row
+reader's place `code-text` keeps. A frame is one element: it paints the screen
+lines in the view, so its cost follows the height of the view and not the length
+of the file. What the pointer is on, which change is read and whether the last
+one was seen go by the same screen lines, and `Open::sight` finds them once. Row
 edges are rounded to whole device pixels, and only the text scrolls sideways,
 beside numbers and marks that stay. Where it can, the rows end above a strip for
 the thumb, where a press selects nothing. A step of the wheel moves the place at

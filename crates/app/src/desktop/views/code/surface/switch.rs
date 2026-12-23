@@ -1,12 +1,12 @@
 //! From the changes alone to the whole file, and back.
 
 use agent_interface_code_text::{
-    place::{Place, top_of},
+    place::Place,
     rows::{Mode, Row, Rows},
 };
 use gpui::Context;
 
-use super::{Surface, lines::Side};
+use super::Surface;
 
 /// The last switch, to be taken back as it was if nobody moved since. Else a
 /// line that lies in a fold for a moment would be lost to the first one there.
@@ -19,15 +19,20 @@ pub(super) struct Switched {
 /// What the reader reads.
 enum Read {
     Change(usize),
-    Line(Side, usize),
+    /// A line taken out. The whole file shows another in its place, which is
+    /// then read from its start.
+    Removed(usize),
+    /// A line of the current text, and the byte its screen line starts at.
+    Line(usize, usize),
 }
 
 impl Read {
-    fn row(&self, rows: &Rows) -> usize {
+    /// The row it is on, and the byte of its screen line.
+    fn place(&self, rows: &Rows) -> (usize, usize) {
         match *self {
-            Self::Change(change) => rows.row_of_change(change).unwrap_or(0),
-            Self::Line(Side::Base, line) => rows.row_of_base(line),
-            Self::Line(Side::Current, line) => rows.row_of(line),
+            Self::Change(change) => (rows.row_of_change(change).unwrap_or(0), 0),
+            Self::Removed(line) => (rows.row_of_base(line), 0),
+            Self::Line(line, byte) => (rows.row_of(line), byte),
         }
     }
 }
@@ -50,37 +55,42 @@ impl Surface {
         }
         let (before, version) = (*self.open.place(), self.open.text().version());
         let back = self.switched.take().filter(|last| last.version == version);
-        let (read, rows, heights) = (self.read(), self.open.rows(), self.heights());
-        let height = top_of(rows, heights, read.row(rows)) - before.scrolled(&self.walk()).0;
+        let (read, height) = self.read();
 
         self.change(cx, |open, _| open.set_mode(mode));
         // The space below the last row is another one now.
-        let (row, heights) = (read.row(self.open.rows()), self.heights());
+        let ((row, byte), heights) = (read.place(self.open.rows()), self.heights());
         match back {
             Some(last) => self.open.scroll_back(heights, last.before),
-            None => self.open.scroll_to(heights, row, height),
+            None => self.open.scroll_to(heights, row, byte, height),
         }
         self.switched = Some(Switched { before, version });
     }
 
-    /// The change last gone to while it is in sight, else the line where the
-    /// reader is taken to read.
-    fn read(&self) -> Read {
-        let (rows, walk) = (self.open.rows(), self.walk());
-        let stepped = self.stepped_to().filter(|change| {
-            let row = rows.row_of_change(*change);
-            row.is_some_and(|row| self.open.place().sees(&walk, row))
+    /// The change last gone to while its start is in sight, else the screen
+    /// line where the reader is taken to read, and how far down the view it is.
+    fn read(&self) -> (Read, f64) {
+        let sight = self.sight();
+        let stepped = self.stepped_to().and_then(|change| {
+            let row = self.open.rows().row_of_change(change)?;
+            let mut lines = sight.lines.iter();
+            let start = lines.find(|line| line.part.row == row && line.starts_line())?;
+            Some((Read::Change(change), start.top))
         });
-        if let Some(change) = stepped {
-            return Read::Change(change);
-        }
-        match rows.row(self.row_read()) {
-            Some(Row::Removed { base, .. }) => Read::Line(Side::Base, base),
-            Some(Row::Same { current, .. } | Row::Added { current, .. }) => {
-                Read::Line(Side::Current, current)
-            }
-            Some(Row::Fold(hidden)) => Read::Line(Side::Current, hidden.start),
-            None => Read::Line(Side::Current, 0),
-        }
+        stepped.unwrap_or_else(|| {
+            let Some(line) = self.line_read() else {
+                // The view is above the first row.
+                let (_, above) = self.open.place().at(&self.walk());
+                return (Read::Line(0, 0), -above);
+            };
+            let read = match line.on {
+                Row::Removed { base, .. } => Read::Removed(base),
+                Row::Same { current, .. } | Row::Added { current, .. } => {
+                    Read::Line(current, line.part.bytes.start)
+                }
+                Row::Fold(hidden) => Read::Line(hidden.start, 0),
+            };
+            (read, line.top)
+        })
     }
 }
