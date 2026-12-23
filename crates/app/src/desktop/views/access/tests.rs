@@ -2194,6 +2194,28 @@ fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAp
     h.finish();
 }
 
+/// While the overview is not fresh every agent is held: the menu then shows
+/// only items that can't be chosen.
+#[gpui::test]
+fn the_menu_of_who_may_give_browsers_opens_with_held_agents(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-givers-held");
+    h.settle();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.model.as_mut().unwrap().overview_fresh = false;
+            pane.menu = Some(Menu::BrowserGiver);
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-may-give-worker")
+            .is_some()
+    );
+    h.finish();
+}
+
 #[gpui::test]
 fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
     cx: &mut gpui::TestAppContext,

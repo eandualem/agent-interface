@@ -11,7 +11,7 @@ use gpui::Rgba;
 
 use crate::desktop::{
     components::{mix, over},
-    design::{self, Colors},
+    design::{self, Colors, Terminal},
     reads::{contrast, distance},
     themes::{BUNDLED, resolve},
 };
@@ -33,6 +33,8 @@ const WORDS: &str = "
     muted | chrome, foot, raised, raised_hover | 3.5 | pane
     accent_text, attention_text, ok, info | surface | 4.5 | pane, lifted, quick
     accent_text, attention_text, ok | raised | 4.5 | pane
+    text, text_2, attention_text | outgoing_surface | 4.5 | pane
+    muted | outgoing_surface | 3.5 | pane
     attention_text | panel, field | 4.5 | pane, lifted, quick
     attention_text | hover | 3.5 | pane, quick
     ok | panel, field | 4.5 | pane, quick
@@ -61,6 +63,8 @@ const WORDS: &str = "
     code, muted | added word, removed word | 3.0 | pane
     code | inline code | 4.5 | pane, lifted, quick
     code | panel | 4.5 | lifted
+    terminal text | terminal ground | 4.5 | pane
+    selected text | selection | 4.5 | pane
 ";
 
 const SHAPES: &str = "
@@ -120,58 +124,39 @@ const KEPT: &str = "
     light attention_text: quick attention tint on panel 4.37
     light muted: tint in status row 3.46
     light ok: quick panel 4.34
-    nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.11
+    nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.47
 ";
 
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
-    catppuccin-latte accent_text: tint on outgoing_surface 4.08
     catppuccin-latte muted: selected 3.49, tint in status row 3.04, added line 4.13
     catppuccin-latte muted: removed line 4.10
     catppuccin-latte text_2: selected 4.45, added word 4.27, removed word 4.23
-    dracula attention: menu 2.94
-    dracula attention_text: menu 3.42, menu row 2.66
-    dracula muted: menu 4.20
-    github-dark accent: menu 2.87
-    github-dark accent_text: menu 4.10
-    github-dark attention_text: menu 3.97
     github-dark hover: surface 1.01
-    github-dark muted: menu 3.67, menu row 2.84
-    github-light accent_text: tint on outgoing_surface 4.35
     github-light muted: tint in status row 3.27
-    gruvbox-dark attention_text: tint in status row 3.15, menu 3.68, menu row 2.96
-    gruvbox-dark muted: tint in status row 3.46, menu 4.04
-    nord accent_text: tint on outgoing_surface 4.22
-    nord attention_text: tint in status row 3.47, menu 3.87
-    nord muted: menu 4.05
-    nord text_2: menu row 4.05, added word 4.14
-    one-dark attention_text: menu 4.04
-    one-dark muted: tint in status row 3.16, menu 3.47, menu row 2.95, added line 3.53
-    one-dark muted: removed line 3.91, added word 2.63
-    one-dark text: menu row 4.23
-    one-dark text_2: menu 4.43, menu row 3.77, added word 3.35, removed word 3.88
-    one-light accent_text: tint on outgoing_surface 4.29
+    gruvbox-dark attention_text: tint in status row 3.15
+    gruvbox-dark muted: tint in status row 3.46
+    nord attention_text: tint in status row 3.47
+    nord text_2: added word 4.14
+    one-dark muted: tint in status row 3.16, menu 4.15, added line 3.53, removed line 3.91
+    one-dark muted: added word 2.63
+    one-dark selected text: selection 4.30
+    one-dark text_2: menu row 4.46, added word 3.35, removed word 3.88
     one-light muted: status row 3.48, tint in status row 3.09
-    solarized-dark accent_text: tint on outgoing_surface 4.16
-    solarized-dark attention_text: menu 4.12
-    solarized-dark muted: menu 3.76, added line 4.01
+    solarized-dark muted: menu 4.38, added line 4.01
     solarized-dark selected: hover 1.02
-    solarized-dark text: menu row 4.04, window chosen 4.45, button hover 4.42
-    solarized-dark text_2: menu row 4.00, added word 3.88
-    solarized-light accent_text: tint on outgoing_surface 4.22
+    solarized-dark selected text: selection 3.25
+    solarized-dark text_2: added word 3.88
     solarized-light muted: surface 4.30, selected 3.40, status row 3.34, tint in status row 2.94
     solarized-light muted: added line 3.73, removed line 3.78
     solarized-light text: selected 4.36, status row 4.28, tab well hover 4.30, window chosen 4.30
     solarized-light text: tab well chosen 4.09, segment chosen 4.34, status row hover 3.85
     solarized-light text_2: selected 4.36, status row 4.28, tab well hover 4.30, added word 3.88
     solarized-light text_2: removed word 3.91
-    tokyo-night accent: menu 2.84
-    tokyo-night muted: menu 4.14
-    tokyo-night text_2: menu row 4.30
 ";
 
 /// A token's colour, or a ground made of several, as it is seen.
-fn seen(c: &Colors, name: &str) -> Rgba {
+fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
     let foot = mix(c.chrome, c.accent, c.chrome_fade);
     // The pinned tabs' block at the window's top, the status row at its foot.
     let (tabs, status) = (over(c.well, c.chrome), over(c.well, foot));
@@ -184,6 +169,7 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "field" => c.field,
         "raised" => c.raised,
         "raised_hover" => c.raised_hover,
+        "outgoing_surface" => c.outgoing_surface,
         "chrome" => c.chrome,
         "menu" => c.menu,
         "text" => c.text,
@@ -203,6 +189,10 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "code" => c.code,
         "code_string" => c.code_string,
         "code_number" => c.code_number,
+        "terminal text" => terminal.text,
+        "terminal ground" => terminal.background,
+        "selected text" => terminal.selection_text,
+        "selection" => terminal.selection,
         "foot" => foot,
         "window hover" => wash(c.wash, c.chrome),
         "window chosen" => wash(c.wash_strong, c.chrome),
@@ -242,6 +232,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
         ("lifted", design::lift(&design)),
         ("quick", design::quick_colors(&design)),
     ];
+    let terminal = &design.terminal;
     let mut misses = Vec::new();
     let tables = [WORDS, SHAPES, STATES];
     for row in tables.iter().flat_map(|table| table.trim().lines()) {
@@ -253,7 +244,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
             for ground in grounds.split(", ") {
                 let mut drawn = Vec::new();
                 for (page, c) in pages.iter().filter(|(page, _)| on.contains(page)) {
-                    let pair = (seen(c, colour), seen(c, ground));
+                    let pair = (seen(c, terminal, colour), seen(c, terminal, ground));
                     // A light theme's views keep most of the pane's colours.
                     if drawn.contains(&pair) {
                         continue;
@@ -276,7 +267,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
         let colours: Vec<&str> = colours.split(", ").collect();
         for (at, one) in colours.iter().enumerate() {
             for other in &colours[at + 1..] {
-                let now = distance(seen(c, one), seen(c, other));
+                let now = distance(seen(c, terminal, one), seen(c, terminal, other));
                 if now < APART_LEAST {
                     misses.push((format!("{theme} {one}: apart from {other}"), now));
                 }

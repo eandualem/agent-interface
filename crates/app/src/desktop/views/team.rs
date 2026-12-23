@@ -396,7 +396,7 @@ fn agent_row(
         })
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
-        ui::button(format!("{id}-resume"), "Resume", ui::Button::Quiet)
+        ui::button_if(!busy, format!("{id}-resume"), "Resume", ui::Button::Quiet)
             .when(busy, |el| el.opacity(0.4))
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
@@ -473,7 +473,7 @@ fn agent_row(
                 if can_act {
                     let entry = |suffix: &str, label: &'static str| {
                         let id = format!("{id}-{suffix}");
-                        ui::menu_item(id.clone(), None, label, None)
+                        ui::menu_item_if(!busy, id.clone(), None, label, None)
                             .debug_selector(move || id)
                             .when(busy, |el| el.opacity(0.4))
                     };

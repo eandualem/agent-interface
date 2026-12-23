@@ -461,7 +461,8 @@ pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Di
             .gap(px(t.space.s8))
             .when(sending, |el| el.opacity(0.5))
             .child(
-                ui::button(
+                ui::button_if(
+                    !sending,
                     SharedString::from(format!("join-deny-{}", request.id)),
                     "Deny",
                     ui::Button::Secondary,
@@ -469,7 +470,8 @@ pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Di
                 .when(!sending, |el| el.on_click(answer(false))),
             )
             .child(
-                ui::button(
+                ui::button_if(
+                    !sending,
                     SharedString::from(format!("join-approve-{}", request.id)),
                     "Approve",
                     ui::Button::Primary,

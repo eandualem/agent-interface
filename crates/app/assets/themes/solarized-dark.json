@@ -2,7 +2,7 @@
   "name": "Solarized Dark",
   "extends": "dark",
   "color": {
-    "outgoing_surface": "#003846",
+    "outgoing_surface": "#00313e",
     "outgoing_border": "#2b4c55",
     "ground": "#001e26",
     "chrome": "#0c3541",
@@ -45,7 +45,8 @@
     "mark_glyph": "#e7e8eb",
     "mark_eye": "#e8a85f",
     "mark_glow": "#e8a85f8c",
-    "pane_dim": 0.72
+    "pane_dim": 0.72,
+    "wash_strong": 0.075
   },
   "terminal": {
     "text": "#839496",

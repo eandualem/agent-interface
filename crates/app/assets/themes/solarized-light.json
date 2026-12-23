@@ -2,7 +2,7 @@
   "name": "Solarized Light",
   "extends": "light",
   "color": {
-    "outgoing_surface": "#eae0c0",
+    "outgoing_surface": "#f1e8cc",
     "outgoing_border": "#d3cbb7",
     "ground": "#e4ddc8",
     "chrome": "#eee7d3",
@@ -48,11 +48,11 @@
     "chrome_fade": 0.06
   },
   "terminal": {
-    "text": "#657b83",
+    "text": "#53676e",
     "background": "#fdf6e3",
     "cursor": "#586e75",
     "selection": "#eee8d5",
-    "selection_text": "#657b83",
+    "selection_text": "#53676e",
     "palette": [
       "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
       "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"

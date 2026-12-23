@@ -168,13 +168,14 @@ parent's own colours is made again. A theme counts as light here when its
 | `chrome` | `ground`, `surface`, `text` | `surface` mixed 9% toward `text` (`ground`, when its contrast to `surface` is at least 1.1) |
 | `panel` | `surface`, `text` | 2% away from `text` (2% toward it) |
 | `outgoing_surface`, `outgoing_border` | `surface`, `text` | 3% and 10% toward `text` (5% and 14%) |
-| `field`, `raised`, `menu` | `surface`, `text` | 2%, 5% and 14% toward `text` (each 80% toward white) |
+| `field`, `raised` | `surface`, `text` | 2% and 5% toward `text` (each 80% toward white) |
 | `raised_hover`, `menu_line` | `surface`, `text` | 8% and 22% toward `text` (3% and 17%) |
 | `hover`, `selected` | `surface`, `text` | 2.5% and 5.5% toward `text` (6.5% and 10%) |
 | `line`, `line_strong` | `surface`, `text` | 5% and 11% toward `text` (11% and 18%) |
 | `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `text_2` and `muted` go on until they read or are `text` itself, `text_2` on `chrome` and at the window's foot too; `faint` goes on until it has 3:1 on `surface`, 2.4:1 at the window's foot and 2.9:1 on the changed lines' washes, or is `muted` itself, which it never goes past. Where a theme changes only what these are drawn on, as `chrome`, its parent's are kept and go on in the same way if they no longer show there |
 | `accent_text`, `attention_text` | `accent`, `attention` | The same colour, made to read |
 | `on_accent`, `on_attention` | `accent`, `attention`, `surface`, `text` | `surface` or `text`, whichever reads better on the fill; black or white where neither reaches 4.5:1 |
+| `menu` | `surface`, `text`, and in a dark theme the words on a menu | 14% toward `text`, or less, but at least 5%, until `text`, `text_2`, `muted`, `accent_text` and `attention_text` have 4.5:1 on it, and on a row washed with `wash_strong` the first two 4.5:1 and the others 3:1 (80% toward white) |
 | `accent_soft`, `focus`, `focus_halo`, `attention_soft` | `accent`, `attention` | The same colour at the built-in theme's opacity |
 | `added_wash`, `removed_wash` | `ok`, `attention` | The same colour at the built-in theme's opacity |
 | `added_strong`, `removed_strong` | `ok`, `attention`, and the code drawn on them | The same colour at the built-in theme's opacity, or weaker until `text_2` has 4.5:1 on it and the other colours of code 3:1, but never so weak that the words no longer stand out from their line |
