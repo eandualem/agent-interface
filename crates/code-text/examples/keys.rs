@@ -88,13 +88,16 @@ fn at_words(open: &mut Open, n: usize) {
     open.select(HEIGHTS, Selection::at(start + 4));
 }
 
-fn many(open: &mut Open, n: usize) {
-    let line = function(n);
+fn select_lines(open: &mut Open, line: usize, count: usize) {
     let selection = Selection {
         anchor: open.text().start_of(line),
-        head: open.text().start_of(line + 10_000),
+        head: open.text().start_of(line + count),
     };
     open.select(HEIGHTS, selection);
+}
+
+fn many(open: &mut Open, n: usize) {
+    select_lines(open, function(n), 10_000);
 }
 
 fn letters(open: &Open, letters: &str) -> Typed {
@@ -190,8 +193,21 @@ fn keys(open: &mut Open) {
     }
 }
 
-/// An agent writes the file. One of every `every` lines is another one then,
-/// and in each round again.
+/// An agent has written the file.
+fn written(open: &mut Open, text: &str) -> f64 {
+    let arrived = Arrived::new(open.base(), open.left(), &Text::new(text));
+    time(|| assert!(open.arrived(HEIGHTS, arrived)))
+}
+
+/// It takes out some lines.
+fn take_out(open: &mut Open, line: usize, count: usize) {
+    let bytes = open.text().start_of(line)..open.text().start_of(line + count);
+    let mut text: String = open.text().chunks().collect();
+    text.replace_range(bytes, "");
+    written(open, &text);
+}
+
+/// It writes one of every `every` lines anew, and in each round again.
 fn write(open: &mut Open, every: usize, line: usize, round: usize) -> f64 {
     let text: String = open.text().chunks().collect();
     let new = |(n, old): (usize, &str)| {
@@ -202,8 +218,7 @@ fn write(open: &mut Open, every: usize, line: usize, round: usize) -> f64 {
         }
     };
     let text: String = text.split_inclusive('\n').enumerate().map(new).collect();
-    let arrived = Arrived::new(open.base(), open.left(), &Text::new(&text));
-    time(|| assert!(open.arrived(HEIGHTS, arrived)))
+    written(open, &text)
 }
 
 /// Undo when an agent has written the file since.
@@ -221,6 +236,39 @@ fn past_an_agent(open: &mut Open, what: &str, every: usize) {
     show(&format!("{what} shown"), shown);
     show(&format!("Undo past {what}"), undone);
     show(&format!("Redo past {what}"), redone);
+}
+
+/// Undo of a change to many lines when an agent has taken out as many since:
+/// others further down, or one of two copies.
+fn past_lines_taken_out(open: &mut Open, count: usize) {
+    let text: String = open.text().chunks().collect();
+    let (mut undone, mut told) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        select_lines(open, 900, count);
+        press(open, |open| {
+            indent::tab(open.text(), RUST, open.selection())
+        });
+        // Not beside a line that reads like one of these.
+        take_out(open, 100_000, count);
+        undone.push(time(|| open.undo(HEIGHTS).unwrap()));
+        written(open, &text);
+
+        select_lines(open, 900, count);
+        press(open, |open| lines::copy_down(open.text(), open.selection()));
+        take_out(open, 900, count);
+        told.push(time(|| {
+            assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+        }));
+        written(open, &text);
+    }
+    show(
+        &format!("Undo of Tab on {count} lines past as many taken out"),
+        undone,
+    );
+    show(
+        &format!("Undo of a copy of {count} lines refused, one is gone"),
+        told,
+    );
 }
 
 /// Undo when an agent has changed the line of the last thousand steps.
@@ -252,6 +300,8 @@ fn main() {
     past_steps_that_stay(&mut open);
     past_an_agent(&mut open, "an agent's line", LINES);
     past_an_agent(&mut open, "20,000 lines of an agent", 10);
+    past_lines_taken_out(&mut open, 1_000);
+    past_lines_taken_out(&mut open, 10_000);
 
     // As many lines as a function has, so that all others stay where they are.
     let long = |n| {
