@@ -155,8 +155,9 @@ impl Bench {
         });
     }
 
-    /// A letter at the end of one line in sight after another.
-    fn letters(&mut self) {
+    /// A letter at the end of one line in sight after another. The lines typed
+    /// in.
+    fn letters(&mut self) -> Vec<usize> {
         let mut lines: Vec<usize> = self.with(|surface| {
             in_sight(
                 surface.open.rows(),
@@ -186,6 +187,7 @@ impl Bench {
                 })
                 .unwrap();
         });
+        lines
     }
 }
 
@@ -217,10 +219,15 @@ fn frames() {
 
     // One very long line, and a page of long lines in wide characters. Far
     // to the right, each line in sight shapes the pieces near its start too.
+    // Going down, the one long line is in few of the frames: some 40 of the
+    // small steps. So there only the 99th says what it takes.
     let minified = code(100, 0) + &"let a=b(1);".repeat(100_000 / 11) + "\n" + &code(1000, 0);
     let wide = |n: usize| format!("// {n} {}\n", "漢字かなの文字列".repeat(600));
     let wide: String = (0..500).map(wide).collect();
-    for (what, text) in [("a line of 100000", minified), ("wide characters", wide)] {
+    for (what, text) in [
+        ("one line of 100000, down only the 99th counts", minified),
+        ("wide characters", wide),
+    ] {
         let size = sizes[1];
         println!("{what}, {size:?}");
         let open = compared(Text::new(&text), Text::new(&text), Mode::Whole);
@@ -231,8 +238,10 @@ fn frames() {
         bench.across("sideways, jumps, cold", 1.1 * f64::from(size.0));
         let far = bench.with(|surface| 0.6 * surface.last.across - surface.across);
         bench.wheel(far, 0.0);
+        // An edit has every line in sight read again, the long one as well.
+        let typed = bench.letters();
+        assert!(typed.contains(&100), "the long line is out of sight");
         bench.down("far to the right, small steps", 12.5);
         bench.down("far to the right, jumps, cold", 1.1 * f64::from(size.1));
-        bench.letters();
     }
 }
