@@ -69,7 +69,7 @@ pub(super) struct WorktreeOrder {
 
 /// Cancellation flag set automatically when dropped (switching worktrees,
 /// going back to the list, replacing an in-flight read, or closing the pane).
-struct CancelOnDrop(Arc<AtomicBool>);
+pub(super) struct CancelOnDrop(pub(super) Arc<AtomicBool>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -695,7 +695,7 @@ impl Code {
             .unwrap_or_default()
     }
 
-    pub(super) fn save_open_memory(&mut self, cx: &App) {
+    fn capture_open_line(&mut self, cx: &App) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -705,6 +705,13 @@ impl Code {
                 open.first_line = stand_in.position();
             }
         }
+    }
+
+    pub(super) fn save_open_memory(&mut self, cx: &App) {
+        self.capture_open_line(cx);
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
         self.last_worktree
             .insert(open.common.clone(), open.top.clone());
         if open.pending_intent.is_some() && !open.user_touched {
@@ -723,7 +730,8 @@ impl Code {
 
     /// Synchronize [`StandIn`] with the currently opened worktree, file, and
     /// error/empty states without disturbing unrelated worktree reads.
-    pub(super) fn sync_stand_in(&mut self, cx: &mut Context<Self>) {
+    fn sync_stand_in(&mut self, cx: &mut Context<Self>) {
+        self.capture_open_line(cx);
         let Some(open) = self.open.as_ref() else {
             self.stand_in.update(cx, StandIn::clear);
             return;
@@ -785,7 +793,7 @@ impl Code {
     }
 
     /// Select a file in the open worktree without cancelling any worktree read
-    /// or tree job.
+    /// or tree job. Clicking the already-open file quietly rereads it in place.
     pub(super) fn select_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -799,6 +807,9 @@ impl Code {
         open.user_picked_file = true;
         open.user_touched = true;
         self.sync_stand_in(cx);
+        if same_file {
+            self.stand_in.update(cx, StandIn::reread);
+        }
         self.save_open_memory(cx);
         cx.notify();
     }
@@ -1067,14 +1078,19 @@ impl Code {
             )
         };
 
-        let start_for =
-            {
-                let Some(open) = self.open.as_mut() else {
-                    return;
-                };
-                open.read = store_read.clone();
-                open.store_error = store_error.clone();
-                open.worktree_gone = !listed;
+        let (read_advanced, start_for) = {
+            let Some(open) = self.open.as_mut() else {
+                return;
+            };
+            let read_advanced = match (&open.read, &store_read) {
+                (_, None) => false,
+                (None, Some(_)) => true,
+                (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+            };
+            open.read = store_read.clone();
+            open.store_error = store_error.clone();
+            open.worktree_gone = !listed;
+            let start =
                 if open.worktree_gone {
                     open.tree = None;
                     open.tree_job = None;
@@ -1111,8 +1127,9 @@ impl Code {
                     }
                 } else {
                     None
-                }
-            };
+                };
+            (read_advanced, start)
+        };
 
         if let Some((target_read, snapshot_dirs, dirs_rev)) = start_for {
             let token = self.alloc_token();
@@ -1138,6 +1155,9 @@ impl Code {
             }
         }
         self.sync_stand_in(cx);
+        if read_advanced {
+            self.stand_in.update(cx, StandIn::reread);
+        }
     }
 
     pub(super) fn apply_tree_answer(&mut self, answer: TreeAnswer, cx: &mut Context<Self>) {
@@ -1239,7 +1259,6 @@ impl Code {
                             .as_deref()
                             .is_some_and(|path| tree.find_file(path).is_none());
                     }
-                    open.read = Some(Arc::clone(&job.of));
                     open.tree = Some(TreeStanding { of: job.of, tree });
                     open.failed_tree_of = None;
                     open.error = None;
@@ -1249,10 +1268,10 @@ impl Code {
                         && !open.file_gone)
                         .then_some(open.first_line)
                 };
-                self.sync_stand_in(cx);
                 if let Some(line) = resolved_line_for_same_file {
                     self.stand_in.update(cx, |s, cx| s.go_to(line, cx));
                 }
+                self.sync_stand_in(cx);
                 self.save_open_memory(cx);
                 cx.notify();
             }
@@ -1417,9 +1436,10 @@ mod tests {
         fixtures::git(&wt_c, &["commit", "-qm", "gamma work"]);
         let wt_c = wt_c.canonicalize().unwrap();
 
-        // Make src/shared.rs long enough in wt_a and wt_b so line 42 is real.
+        // Make src/shared.rs long enough (200 lines) in wt_a and wt_b so line
+        // 42 can scroll all the way to the top of the ~1000 px test window.
         let long_shared = |tag: &str| -> String {
-            (1..=60)
+            (1..=200)
                 .map(|i| format!("pub fn shared_{tag}_{i}() {{}}\n"))
                 .collect()
         };
@@ -1464,18 +1484,21 @@ mod tests {
                 code.open_worktree(common.clone(), wt_b.clone(), cx);
             })
             .unwrap();
-        wait_code(cx, &window, |c| {
+        wait_code_cx(cx, &window, |c, app| {
             c.open
                 .as_ref()
                 .is_some_and(|o| o.is_idle() && o.tree.is_some())
+                && c.stand_in.read(app).is_idle()
         });
+        super::super::test_core::draw_window(&mut visual);
         window
-            .read_with(&visual, |code, _| {
+            .read_with(&visual, |code, cx| {
                 let open = code.open.as_ref().unwrap();
                 assert_eq!(open.top, wt_b);
                 assert_eq!(open.mode, FilesMode::Changed);
                 assert_eq!(open.file.as_deref(), Some("src/shared.rs"));
                 assert_eq!(open.first_line, 42);
+                assert_eq!(code.stand_in.read(cx).position(), 42);
             })
             .unwrap();
 
@@ -1505,18 +1528,21 @@ mod tests {
                 code.open_worktree(common.clone(), wt_a.clone(), cx);
             })
             .unwrap();
-        wait_code(cx, &window, |c| {
+        wait_code_cx(cx, &window, |c, app| {
             c.open
                 .as_ref()
                 .is_some_and(|o| o.is_idle() && o.tree.is_some())
+                && c.stand_in.read(app).is_idle()
         });
+        super::super::test_core::draw_window(&mut visual);
         window
-            .read_with(&visual, |code, _| {
+            .read_with(&visual, |code, cx| {
                 let open = code.open.as_ref().unwrap();
                 assert_eq!(open.top, wt_a);
                 assert_eq!(open.mode, FilesMode::AllFiles);
                 assert_eq!(open.file.as_deref(), Some("src/shared.rs"));
                 assert_eq!(open.first_line, 42);
+                assert_eq!(code.stand_in.read(cx).position(), 42);
             })
             .unwrap();
 
@@ -2423,7 +2449,7 @@ mod tests {
             ],
         );
         let long_shared = |tag: &str| -> String {
-            (1..=60)
+            (1..=200)
                 .map(|i| format!("pub fn shared_{tag}_{i}() {{}}\n"))
                 .collect()
         };
@@ -3939,6 +3965,454 @@ mod tests {
         super::super::test_core::close_window(&mut visual, window);
     }
 
+    #[gpui::test]
+    fn stand_in_messages_and_file_switch_cancellation_through_code(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("stand-in-repo");
+        fs::create_dir_all(wt.join("src")).unwrap();
+        fs::create_dir_all(wt.join("assets")).unwrap();
+        fs::create_dir_all(wt.join("linked")).unwrap();
+        fs::write(wt.join("src/live.rs"), "pub fn live() {}\n").unwrap();
+        fs::write(wt.join("src/other.rs"), "pub fn other() {}\n").unwrap();
+        fs::write(wt.join("src/deleted.rs"), "pub fn gone() {}\n").unwrap();
+        fs::write(wt.join("src/empty.rs"), b"").unwrap();
+        fs::write(wt.join("assets/blob.bin"), b"hdr\0payload").unwrap();
+        fs::write(wt.join("linked/secret.txt"), "tracked\n").unwrap();
+        fixtures::git(&wt, &["init", "-q", "-b", "main"]);
+        fixtures::git(&wt, &["add", "-A"]);
+        fixtures::git(&wt, &["commit", "-qm", "initial fixture"]);
+
+        // Make deleted.rs deleted in working tree and add an oversized file.
+        fs::remove_file(wt.join("src/deleted.rs")).unwrap();
+        let huge = fs::File::create(wt.join("assets/huge.bin")).unwrap();
+        huge.set_len((git::BIG + 1) as u64).unwrap();
+        drop(huge);
+
+        let wt = wt.canonicalize().unwrap();
+        let common = place::find(&wt).unwrap().common;
+
+        let (repos, _) = new_test_repos("p-stand-in-msgs", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![wt.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common.clone(), wt.clone(), cx);
+            code
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+
+        let check_message = |cx: &mut gpui::TestAppContext,
+                             visual: &mut gpui::VisualTestContext,
+                             rel: &str,
+                             expected: &str| {
+            window
+                .update(visual, |code, _, cx| {
+                    code.select_file(rel.to_owned(), cx);
+                })
+                .unwrap();
+            wait_code_cx(cx, &window, |c, app| c.stand_in.read(app).is_idle());
+            super::super::test_core::draw_window(visual);
+            window
+                .read_with(visual, |code, cx| {
+                    assert_eq!(
+                        code.stand_in.read(cx).message(),
+                        Some(expected),
+                        "for {rel}"
+                    );
+                    assert!(
+                        code.text_selection
+                            .borrow()
+                            .texts()
+                            .iter()
+                            .any(|t| t == expected),
+                        "expected {expected:?} in selection texts for {rel}"
+                    );
+                })
+                .unwrap();
+        };
+
+        // Live file renders as a document.
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.select_file("src/live.rs".into(), cx);
+            })
+            .unwrap();
+        wait_code_cx(cx, &window, |c, app| c.stand_in.read(app).is_idle());
+        window
+            .read_with(&visual, |code, cx| {
+                assert!(code.stand_in.read(cx).has_document());
+                assert_eq!(code.stand_in.read(cx).message(), None);
+            })
+            .unwrap();
+
+        check_message(
+            cx,
+            &mut visual,
+            "src/deleted.rs",
+            "Deleted in this worktree",
+        );
+        check_message(cx, &mut visual, "assets/blob.bin", "Not a text file");
+        check_message(cx, &mut visual, "src/empty.rs", "This file is empty");
+        check_message(cx, &mut visual, "assets/huge.bin", "Too large to show here");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.path().join("outside-target");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("secret.txt"), "outside secret\n").unwrap();
+            fs::remove_dir_all(wt.join("linked")).unwrap();
+            symlink(&outside, wt.join("linked")).unwrap();
+            check_message(
+                cx,
+                &mut visual,
+                "linked/secret.txt",
+                "This is a link, which Code does not follow",
+            );
+        }
+
+        // Choosing file B while file A and a worktree read are both gated
+        // cancels file A's read without cancelling the worktree's read.
+        let wt_gate = TestGate::new();
+        let file_gate = TestGate::new();
+        let file_a_cancel: Arc<std::sync::Mutex<Option<Arc<AtomicBool>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let wg = Arc::clone(&wt_gate);
+        let fg = Arc::clone(&file_gate);
+        let fac = Arc::clone(&file_a_cancel);
+
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.read_gate = Some(Arc::new(move |_| wg.pause()));
+                code.stand_in.update(cx, |s, _| {
+                    s.read_gate = Some(Arc::new(move |_, path, flag| {
+                        if path == "src/live.rs" {
+                            *fac.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(flag));
+                            fg.pause();
+                        }
+                    }));
+                });
+                code.wake(cx);
+                code.select_file("src/live.rs".into(), cx);
+            })
+            .unwrap();
+        wt_gate.wait_entered(cx);
+        file_gate.wait_entered(cx);
+
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.select_file("src/other.rs".into(), cx);
+                assert!(
+                    !code
+                        .open
+                        .as_ref()
+                        .unwrap()
+                        .read_job
+                        .as_ref()
+                        .unwrap()
+                        ._cancel
+                        .0
+                        .load(Ordering::Acquire),
+                    "switching files must not cancel worktree reads"
+                );
+            })
+            .unwrap();
+        assert!(
+            file_a_cancel
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .expect("file A cancel flag")
+                .load(Ordering::Acquire),
+            "switching to file B must cancel file A's read"
+        );
+
+        file_gate.release();
+        wt_gate.release();
+        wait_code_cx(cx, &window, |c, app| {
+            c.open.as_ref().is_some_and(Opened::is_idle) && c.stand_in.read(app).is_idle()
+        });
+        window
+            .read_with(&visual, |code, cx| {
+                assert!(code.stand_in.read(cx).is_showing(&wt, "src/other.rs"));
+                assert_eq!(code.stand_in.read(cx).text(), Some("pub fn other() {}\n"));
+            })
+            .unwrap();
+
+        window
+            .update(&mut visual, |code, _, cx| code.back(cx))
+            .unwrap();
+        window
+            .read_with(&visual, |code, cx| {
+                assert!(!code.stand_in.read(cx).has_document());
+                assert_eq!(code.stand_in.read(cx).message(), None);
+            })
+            .unwrap();
+
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn stand_in_rereads_in_place_replaces_in_flight_read_and_restores_line_after_store_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("reread-repo");
+        fs::create_dir_all(wt.join("src")).unwrap();
+        let make_body = |marker: &str| -> String {
+            let mut s = format!("// marker: {marker}\n");
+            for i in 2..=200 {
+                s.push_str(&format!("pub fn f_{i}() {{}}\n"));
+            }
+            s
+        };
+        fs::write(wt.join("src/live.rs"), make_body("base")).unwrap();
+        fixtures::git(&wt, &["init", "-q", "-b", "main"]);
+        fixtures::git(&wt, &["add", "-A"]);
+        fixtures::git(&wt, &["commit", "-qm", "initial"]);
+
+        // First unstaged edit on line 1 (+1 -1).
+        fs::write(wt.join("src/live.rs"), make_body("v1")).unwrap();
+        let wt = wt.canonicalize().unwrap();
+        let common = place::find(&wt).unwrap().common;
+
+        let (repos, _) = new_test_repos("p-stand-in-reread", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![wt.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common.clone(), wt.clone(), cx);
+            code
+        });
+        wait_code_cx(cx, &window, |c, app| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+                && c.stand_in.read(app).is_idle()
+        });
+
+        // Scroll to line 35 and paint so the real scroll offset is applied.
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.stand_in.update(cx, |s, cx| s.go_to(35, cx));
+            })
+            .unwrap();
+        super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |code, cx| {
+                assert_eq!(code.stand_in.read(cx).position(), 35);
+                assert!(
+                    code.stand_in
+                        .read(cx)
+                        .text()
+                        .unwrap()
+                        .starts_with("// marker: v1\n")
+                );
+            })
+            .unwrap();
+
+        // 1. Edit the open file keeping identical diff counts (+1 -1), expire
+        //    freshness, and let a new read arrive in the store: text updates
+        //    and line 35 stays in sight.
+        fs::write(wt.join("src/live.rs"), make_body("v2")).unwrap();
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
+        window
+            .update(&mut visual, |code, _, cx| code.wake(cx))
+            .unwrap();
+        wait_code_cx(cx, &window, |c, app| {
+            c.open.as_ref().is_some_and(Opened::is_idle)
+                && c.stand_in.read(app).is_idle()
+                && c.stand_in
+                    .read(app)
+                    .text()
+                    .is_some_and(|t| t.starts_with("// marker: v2\n"))
+        });
+        window
+            .read_with(&visual, |code, cx| {
+                assert_eq!(code.stand_in.read(cx).position(), 35);
+            })
+            .unwrap();
+
+        // 2. Clicking the open file while its worker already read old bytes and
+        //    is held after the read: a newer store read replaces the in-flight
+        //    file read so the new text stands once the old worker is released.
+        let after_gate = TestGate::new();
+        let ag = Arc::clone(&after_gate);
+        let paused_once = Arc::new(AtomicBool::new(false));
+        let po = Arc::clone(&paused_once);
+        fs::write(wt.join("src/live.rs"), make_body("v3-old")).unwrap();
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.stand_in.update(cx, |s, _| {
+                    s.after_read_gate = Some(Arc::new(move |_, path, _| {
+                        if path == "src/live.rs" && !po.swap(true, Ordering::SeqCst) {
+                            ag.pause();
+                        }
+                    }));
+                });
+                code.select_file("src/live.rs".into(), cx);
+            })
+            .unwrap();
+        after_gate.wait_entered(cx);
+
+        // File is replaced on disk with identical counts while the old worker
+        // holds v3-old after reading; store gets a newer read.
+        fs::write(wt.join("src/live.rs"), make_body("v4-new")).unwrap();
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
+        window
+            .update(&mut visual, |code, _, cx| code.wake(cx))
+            .unwrap();
+        wait_code_cx(cx, &window, |c, app| {
+            c.open.as_ref().is_some_and(Opened::is_idle)
+                && c.stand_in.read(app).is_idle()
+                && c.stand_in
+                    .read(app)
+                    .text()
+                    .is_some_and(|t| t.starts_with("// marker: v4-new\n"))
+        });
+        after_gate.release();
+        cx.run_until_parked();
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.stand_in.update(cx, |s, _| s.after_read_gate = None);
+            })
+            .unwrap();
+        window
+            .read_with(&visual, |code, cx| {
+                assert!(
+                    code.stand_in
+                        .read(cx)
+                        .text()
+                        .unwrap()
+                        .starts_with("// marker: v4-new\n")
+                );
+                assert_eq!(code.stand_in.read(cx).position(), 35);
+            })
+            .unwrap();
+
+        // 3. Store reports a temporary worktree error, then a good read:
+        //    line 35 is captured before the error message and restored after.
+        let err_seq = repos.read_with(cx, |r, _| r.next_read_seq());
+        repos.update(cx, |r, cx| {
+            let repo = r.repos.get(&common).and_then(|s| s.repo.clone());
+            assert!(r.apply_worktree_error(
+                None,
+                err_seq,
+                &common,
+                wt.clone(),
+                repo.as_ref(),
+                "Temporary git failure".into(),
+            ));
+            r.rebuild_entries();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        window
+            .read_with(&visual, |code, cx| {
+                assert_eq!(
+                    code.stand_in.read(cx).message(),
+                    Some("Temporary git failure")
+                );
+                assert_eq!(code.open.as_ref().unwrap().first_line, 35);
+            })
+            .unwrap();
+
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
+        window
+            .update(&mut visual, |code, _, cx| code.wake(cx))
+            .unwrap();
+        wait_code_cx(cx, &window, |c, app| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.store_error.is_none())
+                && c.stand_in.read(app).is_idle()
+                && c.stand_in.read(app).has_document()
+        });
+        super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |code, cx| {
+                assert_eq!(code.stand_in.read(cx).position(), 35);
+            })
+            .unwrap();
+
+        // 4. Opening a file at line 42 while it is momentarily empty keeps 42
+        //    in pending_line and memory; once text returns, reread goes to 42.
+        fs::write(wt.join("src/transient.rs"), b"").unwrap();
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.select_file("src/transient.rs".into(), cx);
+                code.stand_in.update(cx, |s, cx| {
+                    s.open(wt.clone(), PathBuf::from("src/transient.rs"), Some(42), cx);
+                });
+            })
+            .unwrap();
+        wait_code_cx(cx, &window, |c, app| c.stand_in.read(app).is_idle());
+        window
+            .update(&mut visual, |code, _, cx| {
+                assert_eq!(code.stand_in.read(cx).message(), Some("This file is empty"));
+                assert_eq!(code.stand_in.read(cx).position(), 42);
+                code.save_open_memory(cx);
+                assert_eq!(
+                    code.worktree_memory
+                        .get(&(common.clone(), wt.clone()))
+                        .map(|m| m.first_line),
+                    Some(42)
+                );
+            })
+            .unwrap();
+
+        fs::write(wt.join("src/transient.rs"), make_body("back")).unwrap();
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.stand_in.update(cx, StandIn::reread);
+            })
+            .unwrap();
+        wait_code_cx(cx, &window, |c, app| {
+            c.stand_in.read(app).is_idle() && c.stand_in.read(app).has_document()
+        });
+        super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |code, cx| {
+                assert_eq!(code.stand_in.read(cx).position(), 42);
+            })
+            .unwrap();
+
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
     fn wait_code_fast(
         cx: &mut gpui::TestAppContext,
         window: &gpui::WindowHandle<Code>,
@@ -4609,6 +5083,140 @@ mod tests {
         print_timing(
             "perf_apply_tree_answer_reveal_10k",
             "files_in_folder=10000",
+            &mut apply_ms,
+        );
+
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    #[ignore = "headless --release timing benchmark: apply_tree_answer replacing a standing 50,000-file tree on UI thread"]
+    fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let mut paths = Vec::with_capacity(50_000);
+        for d in 0..50 {
+            for s in 0..10 {
+                for f in 0..100 {
+                    paths.push(format!("dir_{d:02}/sub_{s:02}/file_{f:03}.rs"));
+                }
+            }
+        }
+        let open_dirs: BTreeSet<String> = [
+            "dir_00",
+            "dir_00/sub_00",
+            "dir_10",
+            "dir_10/sub_05",
+            "dir_25",
+            "dir_25/sub_09",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let open_file = "dir_00/sub_00/file_000.rs";
+
+        let common = PathBuf::from("/bench/replace-50k/.git");
+        let top = PathBuf::from("/bench/replace-50k/main");
+        let now = now_unix_secs();
+        let read_50k = build_synthetic_worktree_read(1_000);
+        let (known_repo, repo_arc) =
+            bench_known_and_repo(&common, "replace-50k", &[(&top, "main", true)], 1_000, now);
+        let mut initial = BTreeMap::new();
+        initial.insert("p-perf-replace-50k".to_owned(), vec![known_repo]);
+        let (repos, _) = new_test_repos("p-perf-replace-50k", initial, cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, _| {
+            let state = r.repos.get_mut(&common).unwrap();
+            state.repo = Some(repo_arc);
+            state.changes.insert(top.clone(), Arc::clone(&read_50k));
+            state.worktree_read_at.insert(top.clone(), Instant::now());
+            assert!(r.worktree_is_fresh(&common, &top));
+        });
+
+        let build_tree = || {
+            let mut tree = FileTree::from_paths(paths.clone());
+            tree.apply_changes(&read_50k.changes.files);
+            for dir in &open_dirs {
+                tree.expand_dir(dir);
+            }
+            tree
+        };
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            let order = code.repos.read(cx).compute_worktree_order(&common);
+            code.open = Some(Opened {
+                common: common.clone(),
+                top: top.clone(),
+                mode: FilesMode::AllFiles,
+                file: Some(open_file.into()),
+                first_line: 0,
+                file_gone: false,
+                worktree_gone: false,
+                pending_intent: None,
+                user_picked_mode: false,
+                user_picked_file: false,
+                user_touched: false,
+                read: Some(Arc::clone(&read_50k)),
+                store_error: None,
+                tree: Some(TreeStanding {
+                    of: Arc::clone(&read_50k),
+                    tree: build_tree(),
+                }),
+                failed_tree_of: None,
+                error: None,
+                open_dirs: open_dirs.clone(),
+                dirs_rev: 0,
+                read_job: None,
+                tree_job: None,
+                files_scroll: ScrollHandle::new(),
+                files_height: Rc::new(Cell::new(700.0)),
+                scroll_file_row: Rc::new(Cell::new(None)),
+                worktrees_scroll: ScrollHandle::new(),
+                scroll_open_worktree: Rc::new(Cell::new(false)),
+                worktree_order: order,
+            });
+            code.sync_stand_in(cx);
+            code
+        });
+        wait_code_cx(cx, &window, |c, app| c.stand_in.read(app).is_idle());
+
+        let mut apply_ms = Vec::with_capacity(40);
+        for iter in 0..45u64 {
+            let new_tree = build_tree();
+            let token = iter + 1;
+            let elapsed = window
+                .update(&mut visual, |code, _, cx| {
+                    let open = code.open.as_mut().unwrap();
+                    open.tree_job = Some(TreeJob {
+                        token,
+                        of: Arc::clone(&read_50k),
+                        dirs_rev: open.dirs_rev,
+                        snapshot_dirs: open.open_dirs.clone(),
+                        _cancel: CancelOnDrop(Arc::new(AtomicBool::new(false))),
+                    });
+                    let start = Instant::now();
+                    code.apply_tree_answer(
+                        TreeAnswer::Ready {
+                            token,
+                            tree: new_tree,
+                        },
+                        cx,
+                    );
+                    let ms = start.elapsed().as_secs_f64() * 1e3;
+                    let open = code.open.as_ref().unwrap();
+                    assert!(open.tree.is_some());
+                    assert_eq!(open.file.as_deref(), Some(open_file));
+                    ms
+                })
+                .unwrap();
+            if iter >= 5 {
+                apply_ms.push(elapsed);
+            }
+        }
+        print_timing(
+            "perf_apply_tree_answer_replace_50k_tree",
+            "files=50000 open_dirs=6",
             &mut apply_ms,
         );
 

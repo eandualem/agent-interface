@@ -30,6 +30,7 @@ use gpui::{
     UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
 
+use super::CancelOnDrop;
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -49,15 +50,6 @@ const TAB_SPACES: usize = 4;
 
 /// Delay before showing `"Reading…"` so quick local reads do not flash.
 const READING_DELAY: Duration = Duration::from_millis(150);
-
-/// Cancels a file-read worker automatically when replaced or dropped.
-struct CancelOnDrop(Arc<AtomicBool>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
 
 struct ReadJob {
     token: u64,
@@ -199,7 +191,6 @@ fn read_bounded_bytes<R: Read>(
     let mut buf = Vec::with_capacity(initial_cap);
     let mut chunk = vec![0u8; READ_CHUNK];
     let mut checked_binary = false;
-    let mut reserved_full = false;
 
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -229,22 +220,16 @@ fn read_bounded_bytes<R: Read>(
                 return Err(ReadOutcome::Message("Not a text file".to_owned()));
             }
             checked_binary = true;
-            if !reserved_full {
-                let target = usize::try_from(hint_len)
-                    .unwrap_or(0)
-                    .min(git::BIG)
-                    .saturating_sub(buf.len());
-                buf.reserve(target);
-                reserved_full = true;
-            }
+            let target = usize::try_from(hint_len)
+                .unwrap_or(0)
+                .min(git::BIG)
+                .saturating_sub(buf.len());
+            buf.reserve(target);
         }
     }
 
     if cancel.load(Ordering::Acquire) {
         return Err(ReadOutcome::Cancelled);
-    }
-    if buf.len() > git::BIG {
-        return Err(ReadOutcome::Message("Too large to show here".to_owned()));
     }
     if buf.is_empty() {
         return Err(ReadOutcome::Message("This file is empty".to_owned()));
@@ -341,6 +326,8 @@ pub(super) struct StandIn {
     answer_tx: mpsc::UnboundedSender<ReadAnswer>,
     #[cfg(test)]
     pub(super) read_gate: Option<FileReadGate>,
+    #[cfg(test)]
+    pub(super) after_read_gate: Option<FileReadGate>,
     _answer_pump: Task<()>,
 }
 
@@ -366,6 +353,8 @@ impl StandIn {
             answer_tx,
             #[cfg(test)]
             read_gate: None,
+            #[cfg(test)]
+            after_read_gate: None,
             _answer_pump: answer_pump,
         }
     }
@@ -418,11 +407,36 @@ impl StandIn {
             });
         }));
 
+        self.spawn_read(token, worktree, path_str);
+        cx.notify();
+    }
+
+    /// Quietly reread the currently shown target in the background, replacing
+    /// any in-flight file read with a fresh token (and cancelling the old one)
+    /// so stale bytes never win. During a file's initial `Loading` read, keeps
+    /// `Loading`, its 150 ms delay task, and `pending_line` intact so the
+    /// answer applies as a first opening; over an existing document, leaves it
+    /// on screen with no `"Reading…"` and preserves both scroll offsets if the
+    /// text changes.
+    pub(super) fn reread(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        self.next_token = self.next_token.wrapping_add(1).max(1);
+        let token = self.next_token;
+        if !self.spawn_read(token, target.worktree, target.path) {
+            cx.notify();
+        }
+    }
+
+    fn spawn_read(&mut self, token: u64, worktree: PathBuf, path_str: String) -> bool {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let tx = self.answer_tx.clone();
         #[cfg(test)]
         let gate = self.read_gate.clone();
+        #[cfg(test)]
+        let after_gate = self.after_read_gate.clone();
         self.read_job = Some(ReadJob {
             token,
             _cancel: CancelOnDrop(cancel),
@@ -436,6 +450,10 @@ impl StandIn {
                     gate(&worktree, &path_str, &worker_cancel);
                 }
                 let outcome = read_file_off_thread(&worktree, &path_str, &worker_cancel);
+                #[cfg(test)]
+                if let Some(after_gate) = &after_gate {
+                    after_gate(&worktree, &path_str, &worker_cancel);
+                }
                 if matches!(outcome, ReadOutcome::Cancelled)
                     || worker_cancel.load(Ordering::Acquire)
                 {
@@ -446,11 +464,12 @@ impl StandIn {
         {
             self.read_job = None;
             self.delay_task = None;
-            self.pending_line.set(None);
+            let line = self.position();
+            self.pending_line.set(Some(line));
             self.state = State::Message(format!("Could not read this file: {err}"));
+            return false;
         }
-
-        cx.notify();
+        true
     }
 
     /// Scroll to 0-based line `line`.
@@ -545,6 +564,14 @@ impl StandIn {
         self.read_job.is_none()
     }
 
+    #[cfg(test)]
+    pub(super) fn text(&self) -> Option<&str> {
+        match &self.state {
+            State::Ready(doc) => Some(&doc.text),
+            _ => None,
+        }
+    }
+
     fn apply_read_answer(&mut self, answer: ReadAnswer, cx: &mut Context<Self>) {
         if !self
             .read_job
@@ -558,42 +585,44 @@ impl StandIn {
         match answer.outcome {
             ReadOutcome::Cancelled => {}
             ReadOutcome::Message(msg) => {
-                self.pending_line.set(None);
+                if matches!(&self.state, State::Message(cur) if cur == &msg) {
+                    return;
+                }
+                let line = self.position();
+                self.pending_line.set(Some(line));
                 self.state = State::Message(msg);
                 cx.notify();
             }
             ReadOutcome::Ready(doc) => {
-                self.scroll
-                    .0
-                    .borrow()
-                    .base_handle
-                    .set_offset(point(px(0.0), px(0.0)));
-                if let Some(line) = self.pending_line.get() {
-                    let target = line.min(doc.line_count().saturating_sub(1));
-                    if target > 0 {
+                if matches!(&self.state, State::Ready(cur) if cur.text == doc.text) {
+                    return;
+                }
+                if matches!(self.state, State::Ready(_)) {
+                    if let Some(line) = self.pending_line.get() {
+                        let target = line.min(doc.line_count().saturating_sub(1));
                         self.pending_line.set(Some(target));
-                        self.scroll
-                            .scroll_to_item_strict(target, ScrollStrategy::Top);
-                    } else {
-                        self.pending_line.set(None);
+                    }
+                } else {
+                    self.scroll
+                        .0
+                        .borrow()
+                        .base_handle
+                        .set_offset(point(px(0.0), px(0.0)));
+                    if let Some(line) = self.pending_line.get() {
+                        let target = line.min(doc.line_count().saturating_sub(1));
+                        if target > 0 {
+                            self.pending_line.set(Some(target));
+                            self.scroll
+                                .scroll_to_item_strict(target, ScrollStrategy::Top);
+                        } else {
+                            self.pending_line.set(None);
+                        }
                     }
                 }
                 self.state = State::Ready(doc);
                 cx.notify();
             }
         }
-    }
-
-    fn render_message(&self, words: &str) -> gpui::Div {
-        let (t, c) = (tokens(), colors());
-        div()
-            .debug_selector(|| "code-stand-in".into())
-            .size_full()
-            .bg(c.surface)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(ui::text(div().text_color(c.muted), &t.text.body).child(words.to_owned()))
     }
 }
 
@@ -653,9 +682,6 @@ impl Render for StandIn {
                         .collect()
                 })
                 .size_full()
-                .font_family(t.font.mono.clone())
-                .text_size(t.text.body.size())
-                .font_weight(t.text.body.weight())
                 .track_scroll(&self.scroll)
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .with_width_from_item(Some(longest));
@@ -666,19 +692,14 @@ impl Render for StandIn {
                     .size_full()
                     .pt(px(t.space.s8))
                     .bg(c.surface)
+                    .font_family(t.font.mono.clone())
+                    .text_size(t.text.body.size())
+                    .font_weight(t.text.body.weight())
                     .child(list)
                     .child(ui::edge_thumb(base_handle))
                     .child(clear_pending)
             }
-            State::Message(words) => self.render_message(words),
-            State::Loading {
-                show_reading: true, ..
-            } => self.render_message("Reading\u{2026}"),
-            State::Empty
-            | State::Loading {
-                show_reading: false,
-                ..
-            } => div()
+            State::Empty | State::Loading { .. } | State::Message(_) => div()
                 .debug_selector(|| "code-stand-in".into())
                 .size_full()
                 .bg(c.surface),
@@ -688,66 +709,12 @@ impl Render for StandIn {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        sync::{Condvar, Mutex},
-        time::Instant,
-    };
+    use std::{fs, sync::Mutex, time::Instant};
 
     use gpui::WindowHandle;
 
     use super::*;
-
-    struct Gate {
-        state: Mutex<(bool, bool)>,
-        cvar: Condvar,
-    }
-
-    impl Gate {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                state: Mutex::new((false, false)),
-                cvar: Condvar::new(),
-            })
-        }
-
-        fn pause(&self) {
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.0 = true;
-            self.cvar.notify_all();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !guard.1 {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                assert!(!rem.is_zero(), "stand_in test gate timed out");
-                let (next, _) = self
-                    .cvar
-                    .wait_timeout(guard, rem)
-                    .unwrap_or_else(|p| p.into_inner());
-                guard = next;
-            }
-        }
-
-        fn wait_entered(&self, cx: &mut gpui::TestAppContext) {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                cx.run_until_parked();
-                if self.state.lock().unwrap_or_else(|p| p.into_inner()).0 {
-                    return;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for stand_in gate entry"
-                );
-                std::thread::yield_now();
-            }
-        }
-
-        fn release(&self) {
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.1 = true;
-            self.cvar.notify_all();
-        }
-    }
+    use crate::desktop::views::code::test_support::TestGate;
 
     fn wait_stand_in(
         cx: &mut gpui::TestAppContext,
@@ -903,7 +870,7 @@ mod tests {
         fs::write(wt.join("hello.rs"), "fn main() {}\n").unwrap();
         let wt = wt.canonicalize().unwrap();
 
-        let gate = Gate::new();
+        let gate = TestGate::new();
         let g = Arc::clone(&gate);
         let (window, mut visual) =
             super::super::super::test_core::open_window(cx, |_, cx| StandIn::new(cx));
@@ -919,7 +886,6 @@ mod tests {
                 );
             })
             .unwrap();
-        gate.wait_entered(cx);
 
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
@@ -981,23 +947,28 @@ mod tests {
         fs::write(wt.join("b.rs"), &long_b).unwrap();
         let wt = wt.canonicalize().unwrap();
 
-        let gate_a = Gate::new();
+        let gate_a = TestGate::new();
         let ga = Arc::clone(&gate_a);
+        let gate_b = TestGate::new();
+        let gb = Arc::clone(&gate_b);
         let cancel_a: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
         let ca = Arc::clone(&cancel_a);
 
         let (window, mut visual) =
             super::super::super::test_core::open_window(cx, |_, cx| StandIn::new(cx));
 
-        window
+        let token_a = window
             .update(&mut visual, |view, _, cx| {
                 view.read_gate = Some(Arc::new(move |_, path, flag| {
                     if path == "a.rs" {
                         *ca.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(flag));
                         ga.pause();
+                    } else if path == "b.rs" {
+                        gb.pause();
                     }
                 }));
                 view.open(wt.clone(), PathBuf::from("a.rs"), None, cx);
+                view.read_job.as_ref().unwrap().token
             })
             .unwrap();
         gate_a.wait_entered(cx);
@@ -1015,7 +986,29 @@ mod tests {
             .expect("a.rs cancel flag captured")
             .load(Ordering::Acquire);
         assert!(a_cancelled, "opening b.rs must cancel a.rs's read");
+        gate_a.release();
+        gate_b.wait_entered(cx);
 
+        // A late answer carrying a.rs's old token while b.rs is still in flight
+        // must be dropped without touching b.rs's target, job, or state.
+        let stale_doc =
+            Arc::new(Document::from_text(Arc::from("stale a\n"), &AtomicBool::new(false)).unwrap());
+        window
+            .update(&mut visual, |view, _, cx| {
+                view.apply_read_answer(
+                    ReadAnswer {
+                        token: token_a,
+                        outcome: ReadOutcome::Ready(stale_doc),
+                    },
+                    cx,
+                );
+                assert!(view.is_showing(&wt, "b.rs"));
+                assert!(!view.is_idle(), "b.rs read job must stay active");
+                assert!(!view.has_document(), "stale a.rs document must be dropped");
+            })
+            .unwrap();
+
+        gate_b.release();
         wait_stand_in(cx, &window, StandIn::is_idle);
         super::super::super::test_core::draw_window(&mut visual);
         window
@@ -1035,16 +1028,6 @@ mod tests {
                     .borrow()
                     .base_handle
                     .set_offset(point(px(0.0), px(-75.0 * row_h)));
-                assert_eq!(view.position(), 75);
-            })
-            .unwrap();
-
-        // Releasing a.rs's late worker must not disturb b.rs.
-        gate_a.release();
-        cx.run_until_parked();
-        window
-            .read_with(&visual, |view, _| {
-                assert!(view.is_showing(&wt, "b.rs"));
                 assert_eq!(view.position(), 75);
             })
             .unwrap();

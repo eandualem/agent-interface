@@ -126,10 +126,18 @@ pub(super) fn wait_code(
     window: &gpui::WindowHandle<Code>,
     mut cond: impl FnMut(&Code) -> bool,
 ) {
+    wait_code_cx(cx, window, |code, _| cond(code));
+}
+
+pub(super) fn wait_code_cx(
+    cx: &mut gpui::TestAppContext,
+    window: &gpui::WindowHandle<Code>,
+    mut cond: impl FnMut(&Code, &gpui::App) -> bool,
+) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
-        if window.read_with(cx, |code, _| cond(code)).unwrap() {
+        if window.read_with(cx, |code, app| cond(code, app)).unwrap() {
             return;
         }
         assert!(
