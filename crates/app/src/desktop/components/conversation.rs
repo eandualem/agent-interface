@@ -627,14 +627,14 @@ const COMPOSER_SHRINK: f32 = 10_000.0;
 /// and the send button, on one line. Once the message takes more than a line
 /// (`tall`) the field spans the box with the buttons under it. A note goes
 /// last. `focused` rings it in the accent; `held` dims it while nothing can be sent.
-/// Short of room, the field gives up height
-/// down to a line, and the rest of the box none.
+/// Short of room, the field gives up height down to a line first, then what
+/// sits above it scrolls; the buttons and note do not shrink.
 #[allow(
     clippy::too_many_arguments,
     reason = "each part of the box is the caller's"
 )]
 pub fn composer(
-    above: Option<Div>,
+    above: Option<impl IntoElement>,
     field: impl IntoElement,
     note: Option<AnyElement>,
     attach: Option<Stateful<Div>>,
@@ -645,12 +645,23 @@ pub fn composer(
     field_min: Pixels,
 ) -> Div {
     let (t, c) = (tokens(), colors());
+    let mut least = px(t.space.s10 + 2.0 * t.space.s8 + 2.0 * t.size.hairline + t.size.send_button);
+    if tall {
+        least += px(t.space.s6 + t.space.s4) + field_min;
+    }
+    if above.is_some() {
+        least += px(t.space.s6);
+    }
+    if note.is_some() {
+        least += px(t.space.s6) + t.text.label.size() * 1.5;
+    }
     let field = div()
         .min_w_0()
         .flex()
         .flex_col()
-        .map(|el| {
+        .map(|mut el| {
             if tall {
+                el.style().flex_shrink = Some(COMPOSER_SHRINK);
                 el.overflow_hidden()
                     .min_h(field_min + px(t.space.s4))
                     .px(px(t.space.s6))
@@ -668,6 +679,7 @@ pub fn composer(
     let mut outer = div()
         .debug_selector(|| "conversation-composer".into())
         .w_full()
+        .min_h(least)
         .flex()
         .flex_col()
         .px(px(t.space.s10))
@@ -675,6 +687,7 @@ pub fn composer(
         .child(
             div()
                 .w_full()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))

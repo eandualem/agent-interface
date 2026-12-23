@@ -1319,13 +1319,15 @@ impl Conversation {
         );
         let above = (chooser.is_some() || reference.is_some() || pictures.is_some()).then(|| {
             div()
+                .id("conversation-above")
+                .min_h_0()
                 .flex()
-                .flex_shrink_0()
                 .flex_col()
                 .gap(px(t.space.s6))
                 .children(chooser)
                 .children(reference.map(|reference| div().flex().child(reference)))
                 .children(pictures)
+                .scrolls_y()
         });
         let placeholder = if self.unchosen() {
             "Choose who to ask".to_owned()
@@ -1429,11 +1431,13 @@ impl Conversation {
             line,
         );
         let viewer = self.viewer(window, cx);
-        // Header + thread_least + alert form the natural basis; thread yields
-        // down to zero only after the composer has shrunk to one line.
+        // Natural basis is header + thread_least + alert; explicit min_h keeps
+        // the header whole while letting thread yield after the composer hits
+        // its minimum height.
         let said = div()
             .w_full()
             .flex_grow(1.)
+            .min_h(px(t.size.conversation_header))
             .flex()
             .flex_col()
             .child(ui::conversation_header(
