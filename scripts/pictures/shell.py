@@ -8,7 +8,8 @@ Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Then one agent moves to another machine
 and back, with keys typed at its pane in between, and the panel lists agents on
-other machines, at three widths. Last, Settings and its theme editor.
+other machines, at three widths. Last, Settings, an owner's plan in it, and its
+theme editor.
 """
 import json, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -123,6 +124,11 @@ def tab(name, tree, focus=None, pinned=False):
 with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
+    # The stand-in service also tells the plan, for Settings › Pro.
+    service = root / ".local/bin/agent-interface"
+    owner = json.dumps(dict(plan="owner", state="active", limits=dict(profiles=None, machines=None, connections=True)))
+    service.write_text(service.read_text().removesuffix("exit 2\n")
+                       + f'if [ "$*" = "pro status --json" ]; then printf %s \'{owner}\'; exit 0; fi\nexit 2\n')
     profile_sock = str(root / "tmux/profile.sock")
     requests, slow = [], {"resume": 8.0}
     # The state and machine of an agent that moves, in place of its own.
@@ -408,10 +414,15 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                     time.sleep(0.5)
                 ui.command("xdotool", "mouseup", "1")
                 ui.shot(f"machines-{width}")
-            # Settings as it opens, on Appearance. Then its editor with a copy of
-            # the theme, every colour the same, scrolled to where the numbers are.
+            # Settings as it opens, on Appearance, and the plan. Then its editor with a
+            # copy of the theme, every colour the same, scrolled to where the numbers are.
             ui.key("ctrl+comma", settle=3)
             ui.shot("settings")
+            pages = dict(min_x=PANEL, max_x=W // 2)
+            if ui.click("Pro", **pages):
+                ui.wait("licence", min_x=PANEL)
+                ui.shot("settings-plan")
+                ui.click("Appearance", **pages)
             header = dict(min_x=W // 2, max_y=H // 2)
             if ui.click("Customize", **header) and ui.wait("Revert", **header):
                 ui.key(*["Down"] * 57, settle=3)
