@@ -25,7 +25,7 @@ use gpui::{
 };
 
 use super::{
-    listing::{self, Agent, Entry, Filter, Pick, Piece, Shelf, Sort},
+    listing::{self, Agent, Entry, Filter, Pick, Piece, Shelf, Sort, Spot},
     selection::{self, Selectable, Selection, Words},
 };
 use crate::desktop::{
@@ -407,8 +407,8 @@ impl Videos {
                 card_height,
                 self.reach,
                 self.cursor_place(),
-                cx.processor(|view: &mut Self, (piece, width), window, cx| {
-                    view.piece(piece, width, window, cx)
+                cx.processor(|view: &mut Self, (piece, spot), window, cx| {
+                    view.piece(piece, spot, window, cx)
                 }),
             ));
         } else if !matches!(self.next, Next::Failed(_)) {
@@ -517,13 +517,13 @@ impl Videos {
     fn piece(
         &mut self,
         piece: Piece,
-        width: f32,
+        spot: Spot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match piece {
             Piece::Head(day) => listing::head(self.held.days[day].0.clone()).into_any_element(),
-            Piece::Card(place) => self.card(place, width, window, cx).into_any_element(),
+            Piece::Card(place) => self.card(place, spot, window, cx).into_any_element(),
         }
     }
 
@@ -533,17 +533,23 @@ impl Videos {
     fn card(
         &mut self,
         place: usize,
-        width: f32,
+        Spot { width, near }: Spot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (t, c) = (tokens(), colors());
-        self.built = self.built.max(place + 1);
+        if near {
+            self.built = self.built.max(place + 1);
+        }
         let record = self.held.records[place].clone();
         let entry = &entry(&record, self.new.contains(&record.video_id));
         let focused = self.list.cursor.as_deref() == Some(entry.key.as_str());
         let side = (width * window.scale_factor()).ceil() as u32;
-        let still = self.stills.want(&record, side);
+        let still = if near {
+            self.stills.want(&record, side)
+        } else {
+            stills::Still::Awaited
+        };
         // The still's corners are rounded as the card's inside its border.
         let corner = px(t.radius.card - t.size.hairline);
         let picture = div()

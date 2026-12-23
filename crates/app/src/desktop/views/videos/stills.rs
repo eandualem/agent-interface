@@ -73,6 +73,8 @@ pub(super) struct Stills {
 pub(super) struct Count {
     pub held: usize,
     pub bytes: usize,
+    /// Those of `bytes` in or near sight.
+    pub near: usize,
     pub reading: usize,
     pub loaded: usize,
     pub cancelled: usize,
@@ -103,6 +105,12 @@ impl Stills {
         Count {
             held: self.held.len(),
             bytes: self.bytes,
+            near: self
+                .held
+                .values()
+                .filter(|held| held.wanted + 1 >= self.frame)
+                .map(|held| held.bytes)
+                .sum(),
             reading: self.reading.len(),
             loaded: self.loaded,
             cancelled: self.cancelled,

@@ -548,6 +548,9 @@ pub(super) fn measure_then<V: 'static>(
 pub(super) struct Reveal {
     scroll: ScrollHandle,
     pending: Rc<Cell<Option<Target>>>,
+    /// How a [`Long`] page stood when last drawn, and how far down it the
+    /// top of what was in sight was.
+    stood: Rc<std::cell::RefCell<Option<(Stand, f64)>>>,
 }
 
 /// What a [`Reveal`] brings into sight.
@@ -1132,12 +1135,8 @@ impl Stand {
         )
     }
 
-    /// What lies between `top` and `bottom`, each with the left and top edge
-    /// it stands at.
-    fn between(&self, top: f64, bottom: f64) -> Vec<(Piece, f64, f64)> {
-        let mut found = Vec::new();
-        let line = self.card.1 + self.gap;
-        // The first group that ends past the top.
+    /// The first group that ends past `top`; one past the last when none does.
+    fn group_past(&self, top: f64) -> usize {
         let (mut low, mut high) = (0, self.groups.count());
         while low < high {
             let middle = low + (high - low) / 2;
@@ -1147,7 +1146,39 @@ impl Stand {
                 low = middle + 1;
             }
         }
-        for place in low..self.groups.count() {
+        low
+    }
+
+    /// How far down this page is what stood `top` down it as `old`, at
+    /// another width or number of columns: the first card in sight stays
+    /// there, with as much of it scrolled past.
+    fn same_place(&self, old: &Self, top: f64) -> f64 {
+        let group = old.group_past(top);
+        if top <= 0.0 || group >= old.groups.count() || old.groups.cards != self.groups.cards {
+            return top;
+        }
+        let (first, end) = (old.groups.cards[group], old.groups.cards[group + 1]);
+        let under = old.top(group) + old.head;
+        let line = ((top - under + old.gap) / (old.card.1 + old.gap))
+            .floor()
+            .max(0.0) as usize;
+        let card = (first + line * old.columns).min(end - 1);
+        let past = top - old.card(card).1;
+        // A heading or a gap above the card is as high at any width.
+        let part = if past > 0.0 {
+            self.card.1 / old.card.1
+        } else {
+            1.0
+        };
+        self.card(card).1 + past * part
+    }
+
+    /// What lies between `top` and `bottom`, each with the left and top edge
+    /// it stands at.
+    fn between(&self, top: f64, bottom: f64) -> Vec<(Piece, f64, f64)> {
+        let mut found = Vec::new();
+        let line = self.card.1 + self.gap;
+        for place in self.group_past(top)..self.groups.count() {
             let start = self.top(place);
             if start >= bottom {
                 break;
@@ -1195,13 +1226,24 @@ pub(super) fn step_line(groups: &Groups, columns: usize, at: usize, up: bool) ->
     }
 }
 
-/// Builds a [`Piece`] so many points wide.
-type Build = dyn Fn((Piece, f32), &mut gpui::Window, &mut gpui::App) -> AnyElement;
+/// Where a [`Piece`] is built.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Spot {
+    /// How wide it is, in points.
+    pub width: f32,
+    /// Whether it is in or near sight. The keyboard's card elsewhere is
+    /// built only to be scrolled to: it should read nothing.
+    pub near: bool,
+}
+
+/// Builds a [`Piece`].
+type Build = dyn Fn((Piece, Spot), &mut gpui::Window, &mut gpui::App) -> AnyElement;
 
 /// A page of cards of any number, each group under its heading: it takes the
 /// room of them all and builds only what is in or near sight. It lies in a
 /// [`page`], which scrolls it as it does any list.
 pub(super) struct Long {
+    reveal: Reveal,
     groups: Rc<Groups>,
     columns: usize,
     height: fn(f32) -> f32,
@@ -1213,16 +1255,19 @@ pub(super) struct Long {
 /// A [`Long`] page of `groups` standing `columns` wide; `height` is a card's at its width. It builds what is in
 /// sight, then `reach` times that above and below, and the card at `also`,
 /// which the keyboard is on, so that [`Reveal::mark`] in it can bring it into
-/// sight.
+/// sight. Through a change of width or columns the first card in sight stays.
+/// `reveal` is its [`page`]'s.
 pub(super) fn long(
+    reveal: &Reveal,
     groups: Rc<Groups>,
     columns: usize,
     height: fn(f32) -> f32,
     reach: f32,
     also: Option<usize>,
-    build: impl Fn((Piece, f32), &mut gpui::Window, &mut gpui::App) -> AnyElement + 'static,
+    build: impl Fn((Piece, Spot), &mut gpui::Window, &mut gpui::App) -> AnyElement + 'static,
 ) -> Long {
     Long {
+        reveal: reveal.clone(),
         groups,
         columns,
         height,
@@ -1287,9 +1332,25 @@ impl gpui::Element for Long {
         let width = f32::from(bounds.size.width);
         let stand = Stand::new(self.groups.clone(), self.columns, self.height, width);
         let sight = window.content_mask().bounds;
-        let start = f64::from(f32::from(bounds.top()));
+        let mut start = f64::from(f32::from(bounds.top()));
+        let sight_top = f64::from(f32::from(sight.top()));
+        let before = self.reveal.stood.take();
+        if let Some((old, top)) = before
+            && (old.card, old.columns) != (stand.card, stand.columns)
+        {
+            // This frame is already drawn there: the page has moved its
+            // children by the old offset, and `start` makes up for it.
+            let scroll = &self.reveal.scroll;
+            let offset = scroll.offset();
+            let moved = start - sight_top + stand.same_place(&old, top);
+            let to = (offset.y - px(moved as f32))
+                .min(px(0.))
+                .max(-scroll.max_offset().y);
+            start += f64::from(f32::from(to - offset.y));
+            scroll.set_offset(gpui::point(offset.x, to));
+        }
         let near = f64::from(f32::from(sight.size.height) * self.reach);
-        let top = f64::from(f32::from(sight.top())) - start;
+        let top = sight_top - start;
         let bottom = f64::from(f32::from(sight.bottom())) - start;
         // What is in sight comes first: so does what it reads.
         let mut pieces = stand.between(top, bottom);
@@ -1309,6 +1370,7 @@ impl gpui::Element for Long {
             let (left, down) = stand.card(also);
             pieces.push((Piece::Card(also), left, down));
         }
+        *self.reveal.stood.borrow_mut() = Some((stand.clone(), top));
         pieces
             .into_iter()
             .map(|(piece, left, down)| {
@@ -1316,7 +1378,11 @@ impl gpui::Element for Long {
                     Piece::Head(_) => (width, stand.head as f32),
                     Piece::Card(_) => (stand.card.0 as f32, stand.card.1 as f32),
                 };
-                let mut built = (self.build)((piece, wide), window, cx);
+                let spot = Spot {
+                    width: wide,
+                    near: down < bottom + near && down + f64::from(tall) > top - near,
+                };
+                let mut built = (self.build)((piece, spot), window, cx);
                 let room = gpui::size(px(wide), px(tall)).map(gpui::AvailableSpace::Definite);
                 built.layout_as_root(room, window, cx);
                 let origin =
@@ -1882,6 +1948,27 @@ mod tests {
                 Piece::Card(99_999),
             ]
         );
+    }
+
+    #[test]
+    fn another_width_or_number_of_columns_keeps_the_first_card_in_sight() {
+        let old = stand(&[3, 40]);
+        let mut new = Stand {
+            card: (60.0, 30.0),
+            columns: 3,
+            lines: old.groups.lines(3),
+            ..old.clone()
+        };
+        // Half of the line that starts with card 13 is past the top.
+        let top = old.card(13).1 + 25.0;
+        assert_eq!(new.same_place(&old, top), new.card(13).1 + 15.0);
+        // In a gap, or on a heading, it is as far above the card.
+        let top = old.card(3).1 - 4.0;
+        assert_eq!(new.same_place(&old, top), new.card(3).1 - 4.0);
+        assert_eq!(new.same_place(&old, 0.0), 0.0);
+        // Another list has no such card.
+        new.groups = Rc::new(Groups::new([1]));
+        assert_eq!(new.same_place(&old, 300.0), 300.0);
     }
 
     #[test]

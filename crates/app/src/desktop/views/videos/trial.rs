@@ -47,8 +47,9 @@ pub struct Look {
     pub at: f32,
     /// See [`Self::at`].
     pub end: f32,
-    /// Stills kept, and their bytes of pixels.
-    pub stills: (usize, usize),
+    /// Stills kept, their bytes of pixels, and those of them in or near
+    /// sight. The graphics card holds about the same again.
+    pub stills: (usize, usize, usize),
     /// Stills being read now.
     pub reading: usize,
     /// Stills read, and reads cancelled, so far.
@@ -195,7 +196,7 @@ fn look(videos: &Videos, draw: Duration) -> Look {
         whole: videos.next == Next::End,
         at: -f32::from(videos.reveal.handle().offset().y),
         end: videos.reveal.handle().max_offset().y.into(),
-        stills: (count.held, count.bytes),
+        stills: (count.held, count.bytes, count.near),
         reading: count.reading,
         read: (count.loaded, count.cancelled),
     }
