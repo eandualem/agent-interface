@@ -692,8 +692,8 @@ async fn menu(show: &Show, picture: &Path) -> Result<(), String> {
     let window = stage.window.get().ok_or("the window is not open")?;
     let name = picture.file_name().unwrap_or_default().to_string_lossy();
     match shot::save(window, picture) {
-        Ok(()) => println!("  picture with the menu open: {name}"),
-        Err(why) => println!("  no picture of the window: {why}"),
+        Ok(()) => println!("  menu over the video: SEE THE PICTURE {name}"),
+        Err(why) => println!("  menu over the video: NOT SHOWN BY A PICTURE: {why}"),
     }
     println!(
         "  the menu stands from {:.1} s to {:.1} s after the start",
