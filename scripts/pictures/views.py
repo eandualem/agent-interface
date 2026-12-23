@@ -7,8 +7,8 @@ VIEW: activity, interactions, access, skills, policies, plans, usage, team,
 reviews, or all (each in turn in one app session). Shots go to
 OUT/<view>/NN-name.png; every request the app made goes to OUT/requests.json.
 Each view is shot in error, empty and full states, opened, and at 900x800.
-HOME, XDG and tmux are private to this run. The provider is fake and answers
-every write 404, so nothing changes state.
+HOME, XDG and tmux are private to this run. The provider is fake and refuses
+every write, so nothing changes state.
 """
 import hashlib, json, re, sys, tempfile, time
 from datetime import datetime, timedelta, timezone
@@ -562,7 +562,18 @@ def answer(path, q, served):
         return 200, dict(revision=1, entries=[])
     if path.startswith("/api/conversations") or path in ("/api/stream", "/api/cleanup-notices"):
         return 404, {}
+    if path == "/api/ssh-identities":
+        keys = [dict(type="ssh-ed25519", fingerprint=f"SHA256:EXAMPLEKEY{n}", label=name) for n, name in ((1, "work-laptop"), (2, "release-key"))]
+        return 200, dict(machine=LOCAL, machine_name=MNAME, platform="linux", client_version="OpenSSH_10.6p1", client_supported=True, agent="ready", identities=keys)
     return 200, dict(items=[], has_more=False, next_cursor=None, next_before=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
+
+
+# The two requests that are answered, since forms only go on after them: what a server is, and a
+# sign-in that is done at once, to an account that is there already.
+SERVER = "me@linux-build-3"
+POSTED = {"/api/ssh-destinations/check": dict(machine=LOCAL, machine_name=MNAME, requested=SERVER, host="linux-build-3", port=22, user="me", known_host="new",
+                                              host_keys=[dict(type="ssh-ed25519", fingerprint="SHA256:EXAMPLEHOSTKEY3")], profile_machine=None),
+          "/api/runtime-accounts/sign-ins": dict(machine=LOCAL, id="sign-in-1", runtime="claude", account_id="cc3", state="signed_in", next_action="none", outcome="added")}
 
 
 with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
@@ -588,6 +599,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
         def do_POST(self):  # never change state: every write is refused and logged
             requests.append(f"{self.command} {self.path}")
+            known = POSTED.get(self.path.partition("?")[0])
+            if known:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                return send_json(self, 200, known)
             send_json(self, 404, {})
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -682,6 +697,15 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         shot(v, "folders-open")
                     if click("Docker", tries=3):
                         shot(v, "docker-ssh-open")
+                        # A server looked up, its key compared and one of mine chosen; the sign-in is never given.
+                        if click("server", tries=5) and ui.wait("Enter", min_x=280):
+                            ui.command("xdotool", "type", "--delay", "40", SERVER)
+                            ui.key("Return")
+                            # The keys stand last, maybe below what the pane shows.
+                            ui.poll(lambda: ui.find("release-key", min_x=280) or scroll(2), 40)
+                            if click("release-key", tries=5) and click("compared", tries=5):
+                                shot(v, "ssh-key-form")
+                            click("Cancel", tries=3)
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
                     shot(v, "bulk-edit")
                     click("Close", tries=3)
@@ -781,6 +805,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         left, foot = machine["left"], machine["top"] + machine["height"]
                         if ui.hover("mac-mini", min_x=left - 30, max_x=left + 330, min_y=foot + 10, max_y=foot + 300):
                             shot(v, "machines-menu", rest=False)
+                        ui.key("Escape")
+                    # Who uses an account just added, one agent ticked; nothing is applied.
+                    heading = click("Add", tries=5) and ui.wait("SIGN", last=True, min_x=280)
+                    if heading:
+                        left, foot = heading["left"], heading["top"] + heading["height"]
+                        if click("Claude", min_x=left - 10, max_x=left + 150, min_y=foot) and click("Continue") and click("Assign"):
+                            if click(SITE, tries=5):
+                                shot(v, "sign-in-users")
                         ui.key("Escape")
 
             def team(v):
