@@ -1,6 +1,10 @@
 //! Our lexer beside tree-sitter: what each colours wrongly in the cases of
 //! `examples/cases`, and what each costs.
 //!
+//! The costs are measured on a small sample repeated, the same for both. A
+//! processor predicts that better than real files, so take them as a
+//! comparison and not as what a real file takes.
+//!
 //! `cargo run --release --example compare-colour`. The part after `===HTML===`
 //! is a page that shows both.
 
@@ -586,7 +590,7 @@ fn typed(tree: &Tree, text: &str, at: usize, typed: &str) -> (Tree, String) {
 }
 
 fn costs() {
-    println!("\nmilliseconds, the middle one of several rounds");
+    println!("\nmilliseconds, the middle one of several rounds, on a small sample repeated");
     for (name, language, unit) in [
         ("Rust", Language::Rust, RUST),
         ("TypeScript", Language::Script, SCRIPT),
