@@ -665,6 +665,20 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_not_cut_inside_a_character() {
+        // Longer than the lexer looks ahead, so only its start is known.
+        let long = "é".repeat(600);
+        let names = arounds(Language::Rust, &format!("impl {long} {{\n    a\n}}\n"));
+        assert!(!names[1].is_empty() && long.starts_with(&names[1]));
+    }
+
+    #[test]
+    fn a_character_behind_a_backslash_is_no_name() {
+        let names = arounds(Language::Shell, "\\é() {\n    a\n}\n");
+        assert_eq!(names, ["", "", ""]);
+    }
+
+    #[test]
     fn a_heading_goes_on_to_the_next_of_its_level() {
         // The second ends a string in a fence that was never closed.
         let text = "# A\na\n## B\n- ~~~js\n  `c\n## D ##\ne\n\n# E\n";

@@ -651,6 +651,19 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_with_any_number_of_marks_is_one_character() {
+        for marks in [1, 62, 63, 64, 80, 400] {
+            let line = format!("ba{}c", "\u{301}".repeat(marks));
+            let (text, end) = (Text::new(&line), line.len() - 1);
+            assert_eq!(text.past(1), end, "{marks} marks");
+            for byte in [1, 2, end / 2, end - 1] {
+                assert_eq!(text.stop(byte), 1, "{marks} marks, from {byte}");
+            }
+            assert_eq!(text.stop(end), end, "{marks} marks");
+        }
+    }
+
+    #[test]
     fn a_mark_is_never_a_word_without_what_it_stands_on() {
         for (line, at, expected) in [
             ("a ⚠\u{fe0f} b", "a ⚠\u{fe0f}", " "),

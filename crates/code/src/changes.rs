@@ -903,7 +903,12 @@ fn nearest_parent_mtime(top: &Path, rel: &str) -> Option<i64> {
 mod tests {
     use super::*;
     use crate::{git::fixtures::git as run_git, place, repository};
-    use std::{os::unix::fs::PermissionsExt, time::Instant};
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::Instant,
+    };
 
     fn later() -> Until {
         Until::new(Instant::now() + Duration::from_secs(20))
@@ -1290,6 +1295,40 @@ mod tests {
             read(&repo, &repo.worktrees[0], None, &later()),
             Err(ChangesError::ConfigFailed)
         );
+    }
+
+    #[test]
+    fn a_folder_that_gives_way_to_a_link_while_a_file_is_opened_leads_nowhere_else() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (dir, outside, aside) = (root.join("repo"), root.join("outside"), root.join("aside"));
+        let folder = dir.join("folder");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("file"), "own").unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), "secret").unwrap();
+
+        let done = AtomicBool::new(false);
+        let read: HashSet<String> = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    fs::rename(&folder, &aside).unwrap();
+                    symlink(&outside, &folder).unwrap();
+                    fs::remove_file(&folder).unwrap();
+                    fs::rename(&aside, &folder).unwrap();
+                }
+            });
+            let opened = (0..20_000).filter_map(|_| {
+                let (mut file, _) = open_inside_worktree(&dir, "folder/file").ok()?;
+                let mut text = String::new();
+                file.read_to_string(&mut text).ok()?;
+                Some(text)
+            });
+            let read = opened.collect();
+            done.store(true, Ordering::Relaxed);
+            read
+        });
+        assert_eq!(read, HashSet::from(["own".to_owned()]));
     }
 
     #[test]

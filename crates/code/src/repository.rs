@@ -588,7 +588,7 @@ fn parse_log(bytes: &[u8]) -> Vec<(String, i64, String)> {
 mod tests {
     use super::*;
     use crate::{git::fixtures::git as run_git, place};
-    use std::time::Instant;
+    use std::{process::Command, sync::mpsc, thread, time::Instant};
 
     fn later() -> Until {
         Until::new(Instant::now() + Duration::from_secs(15))
@@ -898,6 +898,24 @@ mod tests {
         assert_eq!(r_sub.name, "child-mod");
         assert_eq!(r_sub.worktrees.len(), 1);
         assert_eq!(r_sub.worktrees[0].top, sub_wt);
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_a_reference_does_not_hold_the_reader() {
+        let root = tempfile::tempdir().unwrap();
+        run_git(root.path(), &["init", "-q"]);
+        let p = place::find(root.path()).unwrap();
+        let origin = p.common.join("refs/remotes/origin");
+        fs::create_dir_all(&origin).unwrap();
+        let made = Command::new("mkfifo").arg(origin.join("HEAD")).status();
+        assert!(made.unwrap().success());
+
+        let (tell, told) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tell.send(stamped_paths(&p.common));
+        });
+        let paths = told.recv_timeout(Duration::from_secs(10));
+        assert!(paths.expect("an answer").contains(&origin.join("HEAD")));
     }
 
     #[test]
