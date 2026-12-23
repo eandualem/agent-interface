@@ -7,6 +7,8 @@
 
 pub mod colour;
 pub mod columns;
+pub mod diff;
+pub mod open;
 pub mod place;
 pub mod reading;
 pub mod rows;
