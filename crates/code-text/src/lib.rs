@@ -7,5 +7,7 @@
 
 pub mod colour;
 pub mod columns;
+pub mod place;
 pub mod reading;
 pub mod rows;
+pub mod stops;

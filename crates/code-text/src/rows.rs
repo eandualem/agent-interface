@@ -188,6 +188,19 @@ impl Rows {
             .then(|| self.gaps[change].row + self.gap_rows(change) + line - removed.start)
     }
 
+    /// The row a line of the base text stands on, taken out or not. Where the
+    /// view shows no lines taken out, the row they were at.
+    pub fn row_of_base(&self, line: usize) -> usize {
+        let change = self.changes.partition_point(|c| c.base.end <= line);
+        let removed = self.changes.get(change).map(|c| &c.base);
+        if removed.is_some_and(|removed| removed.contains(&line)) {
+            return self
+                .row_of_removed(line)
+                .unwrap_or_else(|| self.row_of_change(change));
+        }
+        self.row_of(line - self.gap_in_base(change).start + self.gap(change).start)
+    }
+
     /// The first row of a change. In the whole file, a change that only takes
     /// lines out has none of its own and gives the line below it.
     pub fn row_of_change(&self, change: usize) -> usize {
@@ -457,6 +470,7 @@ mod tests {
                 Row::Same { current, base } => {
                     assert_eq!(current, line);
                     assert_eq!(rows.row_of(current), at);
+                    assert_eq!(rows.row_of_base(base), at);
                     let above = rows.changes().iter().filter(|c| c.current.end <= current);
                     let moved = above.fold(0, |moved, change| {
                         moved + change.current.len() as isize - change.base.len() as isize
