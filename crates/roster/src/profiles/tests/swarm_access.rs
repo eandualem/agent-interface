@@ -24,7 +24,11 @@ fn set() -> Value {
 fn connect(
     capability: &str,
     replies: Vec<(u16, Value)>,
-) -> (tempfile::TempDir, Connection, thread::JoinHandle<Vec<String>>) {
+) -> (
+    tempfile::TempDir,
+    Connection,
+    thread::JoinHandle<Vec<String>>,
+) {
     let (dir, listener, socket) = crate::transport::tests::local_listener();
     let (profile, mut identity) = profile_at(dir.path(), &socket);
     identity["capabilities"] = json!([capability]);

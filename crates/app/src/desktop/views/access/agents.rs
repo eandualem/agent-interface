@@ -1554,8 +1554,8 @@ impl Pane {
                     }))
                 };
                 let choices = slot.choices().iter();
-                let segments = ui::segments()
-                    .children(choices.map(|&(choice, label)| segment(choice, label)));
+                let segments =
+                    ui::segments().children(choices.map(|&(choice, label)| segment(choice, label)));
                 line.child(
                     ui::field_frame(true)
                         .flex_1()

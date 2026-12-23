@@ -7,8 +7,8 @@ VIEW: activity, interactions, access, skills, policies, plans, usage, team,
 reviews, or all (each in turn in one app session). Shots go to
 OUT/<view>/NN-name.png; every request the app made goes to OUT/requests.json.
 Each view is shot in error, empty and full states, opened, and at 900x800.
-HOME, XDG and tmux are private to this run. The provider is fake and answers
-every write 404, so nothing changes state.
+HOME, XDG and tmux are private to this run. The provider is fake and refuses
+every write, so nothing changes state.
 """
 import hashlib, json, re, sys, tempfile, time
 from datetime import datetime, timedelta, timezone
@@ -108,6 +108,12 @@ SSH = {CORE: [dict(kind="ssh_destination", machine=LOCAL, machine_name=MNAME, ho
 EXTRAS = {k: dict(enabled=e, live=e, control=c, note=None) for k, e, c in
           (("hosted_connectors", False, "enforced"), ("synced_skills", True, "partial"), ("builtin_skills", True, "unsupported"), ("plugin_tools", False, "unverified"))}
 DEV = dict(enabled=True, live=True, available=True, note=None, read_only=["/usr/local/bin", "/home/me/.cargo/bin", "/home/me/.rustup/toolchains"], writable=[])
+# What an agent's swarms begin with: one agent's is set, with a grant of a kind the app does not know.
+SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
+    dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/home/me/ws/handbook", access="read", external_read_only=False),
+    dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/srv/reference", access="read", external_read_only=True),
+    dict(kind="repository", repo="example/handbook", access="read_issues"), dict(kind="calendar", calendar="team")])}
+OUTSIDE = "/srv/notes is outside this profile's Dedicated Workspace Root."
 
 
 def access(name, role, superior, repo, detail=False):
@@ -123,6 +129,7 @@ def access(name, role, superior, repo, detail=False):
                capabilities={k: (top and k not in ("machines", "docker")) or (coord and k in ("folders", "repos", "agents")) for k in CAPS})
     if detail:
         rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=DEV,
+                   swarm_access=SWARM_ACCESS.get(name, dict(development_access=False, grants=[])),
                    consequences={k: f"Can change {k.replace('_', ' ')} for the agents in its target scope." for k in CAPS})
     else:
         rec.update(access_schema_version=2, access_revision=7)
@@ -480,7 +487,7 @@ def answer(path, q, served):
         return 200, dict(status="ok", version="0.5.2")
     if path == "/api/profile":
         return 200, dict(served, display_name="Work", core_version="0.5.2", home=True, machine=dict(id=LOCAL, name=MNAME),
-                         capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1"])
+                         capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1"])
     if path == "/api/agents":
         return 200, dict(items=[] if empty("team") or empty("access") or empty("activity") else agents())
     if path == "/api/agents/states":
@@ -588,6 +595,8 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
         def do_POST(self):  # never change state: every write is refused and logged
             requests.append(f"{self.command} {self.path}")
+            if self.path.endswith("/swarm-access"):
+                return send_json(self, 403, dict(detail=dict(code="outside_workspace_root", message=OUTSIDE)))
             send_json(self, 404, {})
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -679,6 +688,15 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         shot(v, "folders-open")
                     if click("Docker", tries=3):
                         shot(v, "docker-ssh-open")
+                    if click("swarms", tries=5):  # the row's own label: its heading is in capitals
+                        shot(v, "swarms-open")
+                        if click("Add", tries=5):
+                            ui.command("xdotool", "type", "--delay", "40", "/srv/notes")
+                            ui.key("Return")
+                            shot(v, "swarms-refused")
+                            ui.key("Escape")
+                    if click("atlas", tries=5) and click("swarms", tries=5):
+                        shot(v, "swarms-empty")
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
                     shot(v, "bulk-edit")
                     click("Close", tries=3)
