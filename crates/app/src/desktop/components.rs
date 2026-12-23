@@ -235,7 +235,8 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
             .border(px(t.size.hairline))
             .border_color(c.line_strong)
             .text_color(c.text)
-            .hover(|el| el.bg(colors().hover)),
+            // A hover replaces the fill, so the wash is laid over it here.
+            .hover(|el| el.bg(over(wash(true), colors().field))),
         Button::Quiet => text(
             base.h(px(t.size.button - t.space.s4))
                 .px(px(t.space.s10))

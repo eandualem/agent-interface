@@ -24,6 +24,7 @@ const WORDS: &str = "
     text, text_2 | surface, hover, selected, panel, field | 4.5 | pane, lifted, quick
     text, text_2 | chrome, foot, raised, raised_hover, menu, menu row | 4.5 | pane
     text | window hover, window chosen, segment chosen | 4.5 | pane
+    text | button hover | 4.5 | pane, lifted, quick
     muted | surface | 4.5 | pane, lifted, quick
     muted | hover, selected, panel, field | 3.5 | pane, lifted, quick
     muted | chrome, foot, raised, raised_hover | 3.5 | pane
@@ -68,6 +69,7 @@ const STATES: &str = "
     selected | hover | 1.03 | pane, lifted, quick
     raised_hover | raised | 1.05 | pane
     menu row | menu | 1.1 | pane
+    button hover | field | 1.1 | pane, lifted, quick
     window hover | chrome | 1.05 | pane
     window chosen | window hover | 1.03 | pane
     segment hover | panel | 1.05 | pane, quick
@@ -172,7 +174,7 @@ const NOT_YET: &str = "
     solarized-dark ok: lifted surface 3.90, quick surface 4.03, raised 4.33
     solarized-dark selected: hover 1.02
     solarized-dark text: lifted selected 4.18, quick selected 4.31, menu row 4.04
-    solarized-dark text: window chosen 4.45
+    solarized-dark text: window chosen 4.45, button hover 4.42
     solarized-dark text_2: lifted selected 4.14, quick selected 4.27, menu row 4.00, added word 3.41
     solarized-dark violet: surface 3.30, added line 2.79, removed line 3.17, added word 1.93
     solarized-dark violet: removed word 2.60, quick surface 2.84
@@ -234,6 +236,7 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "segment hover" => wash(c.wash, c.panel),
         "segment chosen" => wash(c.wash_strong, c.panel),
         "menu row" => wash(c.wash_strong, c.menu),
+        "button hover" => wash(c.wash_strong, c.field),
         "accent tint" => over(c.accent_soft, c.surface),
         "tint on raised" => over(c.accent_soft, c.raised),
         "tint on panel" => over(c.accent_soft, c.panel),
