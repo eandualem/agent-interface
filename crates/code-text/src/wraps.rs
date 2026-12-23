@@ -1,0 +1,192 @@
+//! Where a line is broken to fit a view: into screen lines.
+//!
+//! The breaks are made by widths in columns alone. So those that are drawn,
+//! those a cursor steps over and those counted in the background are the same,
+//! and nothing here has to ask a font. How wide other fonts draw their
+//! characters comes in as numbers, with the [`Room`].
+
+use std::ops::Range;
+
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::{columns::TAB, text::Text};
+
+/// The bytes after which a line is broken in any case, so that nobody has to
+/// look for the breaks of all of a very long one.
+const STRETCH: usize = 8 * 1024;
+
+/// The bytes after a [`STRETCH`] in which that break looks for a blank.
+const SEARCH: usize = 256;
+
+/// What a screen line has room for. One column is the width of a character of
+/// the code font.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    /// The columns of a screen line. A space behind them is not broken off.
+    pub columns: usize,
+    /// The columns a wide character is drawn in, as Chinese ones are.
+    pub wide: f64,
+}
+
+/// Which screen line a byte at a break belongs to: it ends one and starts the
+/// next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The one that ends there.
+    Before,
+    /// The one that starts there.
+    After,
+}
+
+/// The bytes of the screen line that holds a byte, without the line ending.
+/// Without a room no line is broken.
+///
+/// The screen line above is at its start and [`Side::Before`], the one below
+/// at its end and [`Side::After`], as long as those are in the same line.
+pub fn screen_line(text: &Text, room: Option<Room>, byte: usize, side: Side) -> Range<usize> {
+    let line = text.line(text.line_of(byte));
+    let Some(room) = room else {
+        return line;
+    };
+    let byte = byte.min(line.end);
+    let stretch = stretch(text, &line, byte, side);
+    let ends_here = side == Side::Before || byte == line.end;
+    broken(&text.slice(stretch.clone()), room)
+        .map(|part| stretch.start + part.start..stretch.start + part.end)
+        .find(|part| byte < part.end || byte == part.end && ends_here)
+        .unwrap_or(stretch)
+}
+
+/// How many screen lines stand above each line of a text.
+#[derive(Clone, Debug)]
+pub struct Wraps {
+    /// One more than there are lines.
+    above: Vec<usize>,
+}
+
+impl Wraps {
+    /// Count the screen lines. This looks at all of the text, so it belongs in
+    /// the background.
+    pub fn new(text: &Text, room: Room) -> Self {
+        let mut above = Vec::with_capacity(text.lines() + 1);
+        let mut sum = 0;
+        above.push(sum);
+        for line in 0..text.lines() {
+            sum += count(text, &text.line(line), room);
+            above.push(sum);
+        }
+        Self { above }
+    }
+
+    /// The screen lines above a line. One past the end of the text that was
+    /// counted has a single one: it was put in since then.
+    pub fn above(&self, line: usize) -> usize {
+        let last = self.above.len() - 1;
+        self.above[line.min(last)] + line.saturating_sub(last)
+    }
+}
+
+fn count(text: &Text, line: &Range<usize>, room: Room) -> usize {
+    let (mut count, mut stretch, mut start) = (0, 0, line.start);
+    while start < line.end {
+        stretch += 1;
+        let end = seam(text, line, stretch);
+        count += broken(&text.slice(start..end), room).count();
+        start = end;
+    }
+    count.max(1)
+}
+
+/// The stretch of a line that holds a byte.
+fn stretch(text: &Text, line: &Range<usize>, byte: usize, side: Side) -> Range<usize> {
+    let number = (byte - line.start) / STRETCH;
+    let start = seam(text, line, number);
+    let is_later = start > byte || start == line.end || start == byte && side == Side::Before;
+    if number > 0 && is_later {
+        return seam(text, line, number - 1)..start;
+    }
+    start..seam(text, line, number + 1)
+}
+
+/// Where a stretch of a line starts, from 0. Past the last one, the end of the
+/// line. Only the text right there is looked at: it starts behind the first
+/// blank, or else at a whole character.
+fn seam(text: &Text, line: &Range<usize>, stretch: usize) -> usize {
+    let from = line.start + stretch * STRETCH;
+    if stretch == 0 || from >= line.end {
+        return from.min(line.end);
+    }
+    // No code point has more than four bytes, so this is not before `from`.
+    let start = text.whole((from + 3).min(line.end));
+    let end = text.whole((from + SEARCH).min(line.end));
+    let mut last = start;
+    for (byte, character) in text.slice(start..end).grapheme_indices(true) {
+        if matches!(character, " " | "\t") {
+            return start + byte + 1;
+        }
+        // The last one may go on past the end.
+        last = start + byte;
+    }
+    if end == line.end { line.end } else { last }
+}
+
+/// The screen lines of a stretch. An empty one has none.
+fn broken(words: &str, room: Room) -> impl Iterator<Item = Range<usize>> {
+    let mut end = 0;
+    std::iter::from_fn(move || {
+        let start = end;
+        end += fitting(&words[start..], room);
+        (end > start).then_some(start..end)
+    })
+}
+
+/// How many bytes of `words` go on one screen line: at least one character, if
+/// there is any.
+fn fitting(words: &str, room: Room) -> usize {
+    let bytes = words.as_bytes();
+    let (mut byte, mut column) = (0, 0.0);
+    // Where it can be broken: behind a blank and beside a wide character, but
+    // not in front of the first word, which would leave an empty screen line.
+    let mut stop = None;
+    let (mut in_words, mut beside_wide) = (false, false);
+    while byte < bytes.len() {
+        // Nothing can join two ASCII characters.
+        let (length, width, is_wide) =
+            if bytes[byte].is_ascii() && bytes.get(byte + 1).is_none_or(u8::is_ascii) {
+                (1, 1.0, false)
+            } else {
+                let character = words[byte..].graphemes(true).next().unwrap_or_default();
+                // Some letters of two columns are not wide: a word stays whole.
+                let is_wide = character.chars().next().and_then(char::width) == Some(2);
+                let width = match is_wide {
+                    true => room.wide,
+                    false => character.width() as f64,
+                };
+                (character.len(), width, is_wide)
+            };
+        let is_blank = matches!(bytes[byte], b' ' | b'\t');
+        if in_words && !is_blank && (is_wide || beside_wide) {
+            stop = Some(byte);
+        }
+        let after = match bytes[byte] {
+            b'\t' => ((column / TAB as f64).floor() + 1.0) * TAB as f64,
+            _ => column + width,
+        };
+        // Nobody sees a space, so only what is in front of it has to fit.
+        let needed = if bytes[byte] == b' ' { column } else { after };
+        if byte > 0 && needed > room.columns as f64 {
+            return stop.unwrap_or(byte);
+        }
+        (byte, column) = (byte + length, after);
+        in_words |= !is_blank;
+        if in_words && is_blank {
+            stop = Some(byte);
+        }
+        beside_wide = is_wide;
+    }
+    bytes.len()
+}
+
+#[cfg(test)]
+mod tests;
