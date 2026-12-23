@@ -233,7 +233,26 @@ fn a_terminal_with_one_half_chosen_stays_readable() {
             "#002b36",
             "#839496",
         ),
-        // and follows where it does.
+        // or one that reads takes its place, here Light's,
+        (
+            r##"{ "color": { "surface": "#ffffff", "text": "#757575" },
+                "terminal": { "background": "#f8f8f8" } }"##,
+            "#f8f8f8",
+            "#2f3033",
+        ),
+        // but nothing moves in a theme that leaves the pair alone, not even
+        // Solarized Light's own, which reads at 4.1:1,
+        (
+            r##"{ "extends": "solarized-light", "color": { "accent": "#000000" } }"##,
+            "#fdf6e3",
+            "#657b83",
+        ),
+        (
+            r##"{ "terminal": { "background": "#101010" } }"##,
+            "#101010",
+            "#ffffff",
+        ),
+        // and the other half follows where it reads.
         (
             r##"{ "color": { "surface": "#101830", "text": "#d0d8f0" },
                 "terminal": { "background": "#000000" } }"##,
@@ -258,6 +277,17 @@ fn words_read_where_the_themes_own_colours_give_little_contrast() {
     let dim = r##"{ "color": { "text": "#888888" } }"##;
     let c = resolve_text("mine", dim).unwrap().colors;
     assert!(made::contrast(c.text_2, c.surface) >= 4.5);
+    // Unselected tab names stand on the window, down to its foot.
+    let dim = r##"{ "color": { "text": "#999999" } }"##;
+    let c = resolve_text("mine", dim).unwrap().colors;
+    let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
+    for ground in [c.surface, c.chrome, foot] {
+        assert!(made::contrast(c.text_2, ground) >= 4.5);
+    }
+    // They follow the text, not the accent the foot fades toward.
+    let accent = r##"{ "color": { "accent": "#ffffff" } }"##;
+    let c = resolve_text("mine", accent).unwrap().colors;
+    assert_eq!(c.text_2, design::builtin(false).colors.text_2);
 }
 
 #[test]

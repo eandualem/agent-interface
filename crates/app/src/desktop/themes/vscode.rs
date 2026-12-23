@@ -405,11 +405,10 @@ fn found(
         ("code_string", "string.quoted"),
         ("code_number", "constant.numeric"),
     ] {
+        // However faint: `made::read_code` makes it read once all is known.
         put(
             token,
-            token_colour(tokens, scope)
-                .map(|colour| over(colour, surface))
-                .filter(|colour| contrast(*colour, surface) >= 3.0),
+            token_colour(tokens, scope).map(|colour| over(colour, surface)),
         );
     }
     // The code is drawn on these, so they must let it through.
@@ -647,6 +646,16 @@ mod tests {
         let (string, number) = (c.code_string, c.code_number);
         assert!(string.g > string.b && string.b > string.r + 0.2);
         assert!(number.r > number.b && number.b > number.g + 0.1);
+        // The same cyan on Solarized Light has 2.9:1 there and is kept too.
+        let light = theme
+            .replace("#002b36", "#fdf6e3")
+            .replace("\"colors\"", "\"type\": \"light\", \"colors\"");
+        fs::write(file.path(), light).unwrap();
+        let (_, json) = import_file(file.path(), None, None).unwrap();
+        let c = super::super::resolve_text("mine", &json).unwrap().colors;
+        let string = c.code_string;
+        assert!(contrast(string, over(c.added_wash, c.surface)) >= 4.5);
+        assert!(string.g > string.b && string.b > string.r + 0.2);
     }
 
     #[test]
