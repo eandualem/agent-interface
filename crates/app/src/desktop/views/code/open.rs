@@ -1,3 +1,6 @@
+//! Opened-repository state, off-UI-thread worktree and tree workers, and
+//! per-worktree pane memory for [`Code`].
+
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
@@ -26,7 +29,7 @@ use super::*;
 
 /// Which file listing mode is shown in the opened repository's files column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::desktop::views) enum FilesMode {
+pub(super) enum FilesMode {
     Changed,
     AllFiles,
 }
@@ -150,7 +153,7 @@ struct TreeJob {
 }
 
 pub(super) struct TreeStanding {
-    pub(super) of: Arc<WorktreeRead>,
+    of: Arc<WorktreeRead>,
     pub(super) tree: FileTree,
 }
 
@@ -531,12 +534,7 @@ impl Code {
     }
 
     /// Open a specific non-missing worktree `(common, top)` in this pane.
-    pub(in crate::desktop::views) fn open_worktree(
-        &mut self,
-        common: PathBuf,
-        top: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn open_worktree(&mut self, common: PathBuf, top: PathBuf, cx: &mut Context<Self>) {
         if !self.repos.read(cx).has_worktree(&common, &top) {
             return;
         }

@@ -1,11 +1,5 @@
-//! Shared per-profile repository discovery and scanning for the Code section.
-//!
-//! One [`Repositories`] GPUI entity per profile (held strongly in a global map
-//! keyed by [`super::seen::origin_key`]) owns all repository state, worker
-//! threads, last-known persistence (`code.json`), and prebuilt
-//! [`super::listing::Entry`] rows. Panes observe it; a second pane joins a
-//! scan that is already running, and the UI thread never runs Git, `stat`,
-//! file reads, JSON decoding, or path canonicalization.
+//! Per-pane Code view: lifecycle, focus and key handling, and switching
+//! between the repository list and an opened repository.
 
 use std::{
     cell::{Cell, RefCell},

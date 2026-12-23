@@ -1,3 +1,12 @@
+//! Shared per-profile repository discovery and scanning for the Code section.
+//!
+//! One [`Repositories`] GPUI entity per profile (held strongly in a global map
+//! keyed by [`super::super::seen::origin_key`]) owns all repository state,
+//! worker threads, last-known persistence (`code.json`), and prebuilt
+//! [`super::super::listing::Entry`] rows. Panes observe it; a second pane joins
+//! a scan that is already running, and the UI thread never runs Git, `stat`,
+//! file reads, JSON decoding, or path canonicalization.
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -269,7 +278,7 @@ fn worktree_base_matches(store: &Arc<Repository>, answer: &Arc<Repository>, top:
 pub(super) struct RepoState {
     pub(super) known: KnownRepository,
     pub(super) repo: Option<Arc<Repository>>,
-    pub(super) stamp: Option<RepoStamp>,
+    stamp: Option<RepoStamp>,
     /// Last repository read/error sequence number applied for this repository.
     repo_applied_seq: u64,
     /// Top folder discovered via `place::find` when the repository could not be
@@ -285,7 +294,7 @@ pub(super) struct RepoState {
 }
 
 impl RepoState {
-    pub(super) fn from_known(known: KnownRepository) -> Self {
+    fn from_known(known: KnownRepository) -> Self {
         Self {
             known,
             repo: None,
@@ -815,7 +824,7 @@ pub(in crate::desktop::views) struct Repositories {
     /// Local agents mapped to their deepest worktree, sorted by agent name.
     worktree_agents: HashMap<PathBuf, Vec<WorktreeAgent>>,
     /// Prebuilt list entries rebuilt only when repository or agent data changes.
-    pub(super) entries: Vec<listing::Entry>,
+    entries: Vec<listing::Entry>,
     /// Canonical common directory parallel to `entries` (avoids lossy path
     /// reconstruction from `entry.key`).
     row_commons: Vec<PathBuf>,
@@ -827,7 +836,7 @@ pub(in crate::desktop::views) struct Repositories {
     pub(super) scan_worktree_gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
     /// Sorted union of folders for the active or last completed scan.
     scanned_union: Vec<PathBuf>,
-    pub(super) active_gen: u64,
+    active_gen: u64,
     active_cancel: Option<Arc<AtomicBool>>,
     pub(super) scanning: bool,
     pub(super) scanned_once: bool,
