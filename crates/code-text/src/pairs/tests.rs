@@ -125,6 +125,14 @@ fn no_quote_closes_itself_in_a_string_or_comment() {
     assert_eq!(typed, format!("[{long}\"|"));
 }
 
+/// What stood between the two is deleted, so they become one line ending.
+#[test]
+fn typing_goes_on_before_a_line_ending_that_has_come_together() {
+    for (keys, expected) in [("<x", "ax|\r\n"), ("<\n", "a\r\n|\r\n")] {
+        assert_eq!(Typist::at("a\rb|\n", RUST).keys(keys), expected);
+    }
+}
+
 #[test]
 fn a_block_that_starts_with_a_comment_is_typed_to_its_end() {
     assert_eq!(

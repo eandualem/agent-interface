@@ -487,12 +487,16 @@ impl Selection {
         }
     }
 
-    /// The same, but nowhere before the first place a cursor can stand at.
+    /// The same, but nowhere before the first place a cursor can stand at, nor
+    /// inside a line ending, as when what stood between its two bytes is gone.
     pub(crate) fn within(self, text: &Text) -> Self {
-        let first = text.first();
+        let within = |byte: usize| {
+            let byte = byte.max(text.first());
+            byte.min(text.line(text.line_of(byte)).end)
+        };
         Self {
-            anchor: self.anchor.max(first),
-            head: self.head.max(first),
+            anchor: within(self.anchor),
+            head: within(self.head),
         }
     }
 
