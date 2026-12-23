@@ -3390,8 +3390,10 @@ the pane is shown.
 
 `desktop::views::code::reading` reads the open file and its base on a thread of
 its own, and writes nothing. The file comes from the disk alone, after a check
-that no component of its path is a link, up to `git::BIG` bytes: Git, asked
-about a working file, could run the filters of the repository. Where the base
+that no component of its path is a link, up to 16 MiB: Git, asked
+about a working file, could run the filters of the repository. The size is looked at
+before (`git::BIG`), and by `code-text`'s `reading` (`MOST`) of the file it opened
+and while it reads, as another program can replace the file or write on. Where the base
 comes from is told by the `WorktreeRead` the pane has (`Base::of`): the file as
 it was in the base commit (`agent_interface_code::blob::text_at`), under the
 name it had there, nothing for a new file, and the text itself for one that has

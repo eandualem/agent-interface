@@ -23,6 +23,7 @@ use agent_interface_code_text::{
 
 const LINK: &str = "This is a link, which Code does not follow";
 const NAME: &str = "This file's name cannot be read";
+const LARGE: &str = "Too large to show here";
 pub(super) const EMPTY: &str = "This file is empty";
 
 /// Where the text comes from that a file is compared with.
@@ -159,12 +160,13 @@ fn working(worktree: &Path, path: &str, cancel: &AtomicBool) -> Result<Text, Str
         return Err(missing(worktree, path));
     }
     if data.len() > git::BIG as u64 {
-        return Err("Too large to show here".to_owned());
+        return Err(LARGE.to_owned());
     }
     let read = reading::read(worktree, Path::new(path), cancel).map_err(|error| match error {
         Unread::Link => LINK.to_owned(),
         Unread::Missing => missing(worktree, path),
         Unread::Binary => "Not a text file".to_owned(),
+        Unread::TooLarge => LARGE.to_owned(),
         Unread::NotAFile => failed("not a regular file"),
         Unread::Outside | Unread::Git => failed("invalid path"),
         Unread::Failed(error) => failed(error),
