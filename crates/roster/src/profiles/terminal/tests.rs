@@ -208,7 +208,7 @@ fn service_wire_examples_over_private_sockets() {
         for step in &steps {
             assert_eq!(step.octets, step.wire.len());
         }
-        // Only a 503 tells the pane it may try again by itself.
+        // Of these only a 503 says that something is out of reach.
         let transient = steps
             .iter()
             .any(|step| step.direction == "service" && step.wire.starts_with("HTTP/1.1 503"));

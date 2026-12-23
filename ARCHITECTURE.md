@@ -157,6 +157,10 @@ has answered does it ask; until then the home counts as out of reach, and the pa
 tries again later. A home that is stopping ends its terminals first and refuses
 that read soon after, so this makes such an open unlikely, not impossible. Whether
 this machine is the home is what `GET /api/profile` says in `home` at the check before the open.
+An open answered with 502, 503 or 504 found the home or the agent's machine out of
+reach or too slow, and is tried again. One answered with 500 failed in the service
+itself: it is tried again too, but after five in a row the pane says what the
+service said and waits for a person. Any other outcome starts that count anew.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
@@ -173,7 +177,9 @@ checks placement. Desktop accepts only a matching `watch` grant and keeps
 the host's grid size. Connection loss and, at the home, an ended grant use the
 terminal retry timer. An open that Core refuses needs an explicit reopen, except
 for a `machine_removed` told to the home, which is tried again as for an agent's
-terminal. An expired view stays ended.
+terminal. A 503 with the code `unavailable` may mean that the machine knows no such
+views, or that the open took too long. It is final for a view that its pane has not
+shown yet, and counts like a 500 after that. An expired view stays ended.
 
 ## Crate boundaries
 

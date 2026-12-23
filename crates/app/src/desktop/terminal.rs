@@ -354,6 +354,8 @@ pub(super) struct LiveTerminal {
     /// Whether a remote pane's error is what its agent's restart causes, so
     /// the automatic retry may open it again while the restart is under way.
     remote_restarting: bool,
+    /// The remote opens in a row that the service failed at.
+    failures: Failures,
     /// Its remote agent was started here, or the roster lists it running:
     /// keep opening it until its session is there.
     awaited: bool,
@@ -901,6 +903,7 @@ impl LiveTerminal {
             refresh_on_reopen: false,
             remote_retry: false,
             remote_restarting: false,
+            failures: Failures::default(),
             awaited: false,
             session_over: false,
             running: false,
@@ -1294,6 +1297,7 @@ impl LiveTerminal {
                         terminal.error_is_end = false;
                         terminal.remote_retry = false;
                         terminal.remote_restarting = false;
+                        terminal.failures = Failures::default();
                         terminal.restarts.connected(false);
                         terminal.awaited = false;
                         terminal.launch_result = None;
@@ -1368,7 +1372,9 @@ impl LiveTerminal {
                         // One that is only down is asked again as it is.
                         terminal.refresh_on_reopen =
                             error.kind() == std::io::ErrorKind::PermissionDenied;
-                        terminal.remote_retry = retries_after_open(&error, terminal.awaited);
+                        let seen = terminal.target.is_run_view() && terminal.view.is_some();
+                        terminal.remote_retry = terminal.failures.retries(&error, seen)
+                            || retries_after_open(&error, terminal.awaited);
                         let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
                             == Some("not_found");
                         terminal.remote_restarting = missing && !terminal.target.is_run_view();
@@ -1616,6 +1622,7 @@ impl LiveTerminal {
             refresh_on_reopen: false,
             remote_retry: false,
             remote_restarting: false,
+            failures: Failures::default(),
             awaited: false,
             session_over: false,
             running: false,

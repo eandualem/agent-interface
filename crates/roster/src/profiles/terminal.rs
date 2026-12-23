@@ -97,6 +97,25 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The service failed at an open, or at the lookup of its run (500), with what
+/// the pane shows.
+#[derive(Debug)]
+struct Failed(String);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// Whether the service itself failed at an open: it refused nothing, and found
+/// nothing out of reach.
+pub fn failed(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Failed>())
+}
+
 /// The code of the terminal service's refusal, such as `not_found` for an
 /// agent with no running session; none for any other failure.
 pub fn refusal_code(error: &io::Error) -> Option<&str> {
@@ -339,12 +358,19 @@ fn run_error(error: super::Error, rejected: bool) -> io::Error {
         return verify_error(error, rejected);
     }
     match error {
-        Error::Unavailable | Error::Refused(503) => io::Error::new(
+        Error::Unavailable | Error::Refused(502..=504) => io::Error::new(
             io::ErrorKind::HostUnreachable,
             "Cannot reach the run's profile home.",
         ),
         Error::Invalid => invalid(),
-        Error::Refused(status) => io::Error::other(format!("Run service returned {status}")),
+        Error::Refused(status) => {
+            let reason = format!("Run service returned {status}");
+            if status == 500 {
+                io::Error::other(Failed(reason))
+            } else {
+                io::Error::other(reason)
+            }
+        }
         _ => io::Error::other("Cannot read this run."),
     }
 }
@@ -434,46 +460,43 @@ fn open(
                     code: String,
                     message: String,
                 }
-                // 503: the home or the agent's machine cannot be reached now.
-                let unreachable = status == hyper::StatusCode::SERVICE_UNAVAILABLE;
-                let kind = if unreachable {
-                    io::ErrorKind::HostUnreachable
-                } else {
-                    io::ErrorKind::Other
-                };
+                // The home or the agent's machine cannot be reached now, or was
+                // too slow to answer.
+                let unreachable = matches!(status.as_u16(), 502..=504);
+                let failed = status == hyper::StatusCode::INTERNAL_SERVER_ERROR;
                 let body = match http_body_util::Limited::new(response.into_body(), FRAME)
                     .collect()
                     .await
                 {
                     Ok(body) => body.to_bytes(),
-                    // A 503 cut short is still a 503.
-                    Err(_) if unreachable => Bytes::new(),
+                    // Cut short, it still has its status.
+                    Err(_) if unreachable || failed => Bytes::new(),
                     Err(_) => return Err(invalid()),
                 };
-                return Err(
-                    match serde_json::from_slice::<crate::DetailBody<Detail>>(&body) {
-                        Ok(r) => io::Error::new(
-                            if unreachable
-                                && super::runs::is_view(agent)
-                                && !matches!(
-                                    r.detail.code.as_str(),
-                                    "machine_unreachable" | "home_unreachable"
-                                )
-                            {
-                                io::ErrorKind::Other
-                            } else {
-                                kind
-                            },
-                            Refused {
-                                reason: format!("{} ({})", r.detail.message, r.detail.code),
-                                code: r.detail.code,
-                            },
-                        ),
-                        Err(_) => {
-                            io::Error::new(kind, format!("Terminal service returned {status}"))
-                        }
-                    },
-                );
+                let refused = serde_json::from_slice::<crate::DetailBody<Detail>>(&body)
+                    .ok()
+                    .map(|body| Refused {
+                        reason: format!("{} ({})", body.detail.message, body.detail.code),
+                        code: body.detail.code,
+                    });
+                let unread = || format!("Terminal service returned {status}");
+                if failed {
+                    let reason = refused.map_or_else(unread, |refused| refused.reason);
+                    return Err(io::Error::other(Failed(reason)));
+                }
+                // Core also says so of a machine that knows no views of runs.
+                let unsupported = status == hyper::StatusCode::SERVICE_UNAVAILABLE
+                    && super::runs::is_view(agent)
+                    && refused.as_ref().is_some_and(|r| r.code == "unavailable");
+                let kind = if unreachable && !unsupported {
+                    io::ErrorKind::HostUnreachable
+                } else {
+                    io::ErrorKind::Other
+                };
+                return Err(match refused {
+                    Some(refused) => io::Error::new(kind, refused),
+                    None => io::Error::new(kind, unread()),
+                });
             }
             if response
                 .headers()
