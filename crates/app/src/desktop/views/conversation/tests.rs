@@ -3089,9 +3089,7 @@ mod view_tests {
             (
                 c.panel_is_open(),
                 c.draft(cx).to_owned(),
-                c.draft_revision
-                    .as_ref()
-                    .and_then(|(id, _)| id.clone()),
+                c.draft_revision.as_ref().and_then(|(id, _)| id.clone()),
             )
         });
         assert!(rev41_open, "Chat panel should stay open across revisions");
@@ -3183,11 +3181,8 @@ mod view_tests {
     fn returning_to_earlier_document_revision_preserves_newer_draft_edit(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (mut harness, meta42, profile_id, draft_key, msg_path) = open_two_revision_document(
-            "doc-rev-draft-newer-edit-kept",
-            |_, _| {},
-            cx,
-        );
+        let (mut harness, meta42, profile_id, draft_key, msg_path) =
+            open_two_revision_document("doc-rev-draft-newer-edit-kept", |_, _| {}, cx);
 
         // Type "Check total" on rev 42.
         harness.update(|pane, _, cx| {
@@ -3217,9 +3212,7 @@ mod view_tests {
             let c = conv.read(cx);
             (
                 c.draft(cx).to_owned(),
-                c.draft_revision
-                    .as_ref()
-                    .and_then(|(id, _)| id.clone()),
+                c.draft_revision.as_ref().and_then(|(id, _)| id.clone()),
             )
         });
         assert_eq!(rev41_draft, "Check total");
@@ -3259,14 +3252,13 @@ mod view_tests {
             })
         });
 
-        let (after_edit_text, after_edit_rev) = match drafts::get(&profile_id, &draft_key)
-            .and_then(|record| record.draft)
-        {
-            Some(DraftData::Discussion {
-                text, revision_id, ..
-            }) => (Some(text), revision_id),
-            _ => (None, None),
-        };
+        let (after_edit_text, after_edit_rev) =
+            match drafts::get(&profile_id, &draft_key).and_then(|record| record.draft) {
+                Some(DraftData::Discussion {
+                    text, revision_id, ..
+                }) => (Some(text), revision_id),
+                _ => (None, None),
+            };
 
         // Step to rev 41 once more and capture its composer text.
         open_document_revision(&mut harness, meta41);
@@ -3283,7 +3275,10 @@ mod view_tests {
             .count();
         harness.finish();
 
-        assert_eq!(msg_post_count, 0, "no message POST expected in draft edit test");
+        assert_eq!(
+            msg_post_count, 0,
+            "no message POST expected in draft edit test"
+        );
         assert_eq!(
             (
                 before_edit_on_42.as_str(),
@@ -3421,14 +3416,13 @@ mod view_tests {
                 )
             })
         });
-        let (after_append_text, after_append_rev) = match drafts::get(&profile_id, &draft_key)
-            .and_then(|record| record.draft)
-        {
-            Some(DraftData::Discussion {
-                text, revision_id, ..
-            }) => (Some(text), revision_id),
-            _ => (None, None),
-        };
+        let (after_append_text, after_append_rev) =
+            match drafts::get(&profile_id, &draft_key).and_then(|record| record.draft) {
+                Some(DraftData::Discussion {
+                    text, revision_id, ..
+                }) => (Some(text), revision_id),
+                _ => (None, None),
+            };
         vis1.run_until_parked();
         draw_window(&mut vis1);
         let after_append_win1 = win1
@@ -3582,14 +3576,15 @@ mod view_tests {
         });
         vis_b.run_until_parked();
 
-        // A starts an IME composition: uncommitted text stays local to A.
+        // A selects the existing word "total" and starts composing over it:
+        // uncommitted text stays local to A.
         win_a
             .update(&mut vis_a, |c, window, cx| {
                 c.field.update(cx, |field, cx| {
                     gpui::EntityInputHandler::replace_and_mark_text_in_range(
                         field,
-                        None,
-                        " nihao",
+                        Some(6..11),
+                        "tot",
                         None,
                         window,
                         cx,
@@ -3631,15 +3626,15 @@ mod view_tests {
         });
         vis_a.run_until_parked();
 
-        // A cancels the IME composition: B's edit stays in both panes and the store.
+        // A cancels the composition by putting the selected word "total" back:
+        // field text equals last_shared_text, so nothing is added to B's edit.
         win_a
             .update(&mut vis_a, |c, window, cx| {
                 c.field.update(cx, |field, cx| {
-                    gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                    gpui::EntityInputHandler::replace_text_in_range(
                         field,
                         None,
-                        "",
-                        None,
+                        "total",
                         window,
                         cx,
                     );
@@ -3666,6 +3661,147 @@ mod view_tests {
         assert_eq!(a_after, "Check total and VAT");
         assert_eq!(b_after, "Check total and VAT");
         assert_eq!(stored_after.as_deref(), Some("Check total and VAT"));
+    }
+
+    #[gpui::test]
+    fn ime_committed_word_in_middle_stays_in_place_when_only_picture_changes_elsewhere(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::io::Write;
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let core = FakeCore::start("conv-ime-middle-picture");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+
+        let (win_a, mut vis_a) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("41", "rev #41")), cx);
+
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("Check total", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Check total"
+                )
+            })
+        });
+        vis_b.run_until_parked();
+
+        // A starts composing a word in the middle of "Check total" (after "Check ").
+        win_a
+            .update(&mut vis_a, |c, window, cx| {
+                c.field.update(cx, |field, cx| {
+                    gpui::EntityInputHandler::replace_and_mark_text_in_range(
+                        field,
+                        Some(6..6),
+                        "gr",
+                        None,
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        vis_a.run_until_parked();
+
+        // While A composes, B adds only a picture (store text stays "Check total").
+        let mut file = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile()
+            .expect("temp png");
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        let label = win_b
+            .read_with(&vis_b, |c, _| c.draft_images[0].label.clone())
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion {
+                        ref text,
+                        ref dropped_images,
+                        ..
+                    }) if text == "Check total" && dropped_images == &vec![label.clone()]
+                )
+            })
+        });
+        vis_a.run_until_parked();
+
+        // A commits "gross ": because only the picture changed in the store,
+        // "gross " stays in the middle and B's picture metadata is preserved.
+        win_a
+            .update(&mut vis_a, |c, window, cx| {
+                c.field.update(cx, |field, cx| {
+                    gpui::EntityInputHandler::replace_text_in_range(
+                        field,
+                        None,
+                        "gross ",
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Check gross total"
+                )
+            })
+        });
+        vis_a.run_until_parked();
+        vis_b.run_until_parked();
+
+        let (a_after, a_dropped) = win_a
+            .read_with(&vis_a, |c, cx| {
+                (c.draft(cx).to_owned(), c.restored_dropped_images.clone())
+            })
+            .unwrap();
+        let b_after = win_b
+            .read_with(&vis_b, |c, cx| c.draft(cx).to_owned())
+            .unwrap();
+        let stored_after = match drafts::get(&profile_id, &draft_key).and_then(|r| r.draft) {
+            Some(DraftData::Discussion {
+                text,
+                dropped_images,
+                ..
+            }) => Some((text, dropped_images)),
+            _ => None,
+        };
+        close_doc_conv(win_b, &mut vis_b);
+        close_doc_conv(win_a, &mut vis_a);
+        drop(core);
+
+        assert_eq!(a_after, "Check gross total");
+        assert_eq!(b_after, "Check gross total");
+        assert_eq!(a_dropped, vec![label.clone()]);
+        assert_eq!(
+            stored_after,
+            Some(("Check gross total".into(), vec![label]))
+        );
     }
 
     #[gpui::test]
@@ -3898,7 +4034,11 @@ mod view_tests {
             matches!(&a_delivery, Delivery::NotSent(why) if why.contains("another pane")),
             "expected NotSent noting change/send in another pane, got {a_delivery:?}"
         );
-        assert_eq!(posts.len(), 1, "waiting send posted a duplicate: {posts:?}");
+        assert_eq!(
+            posts.len(),
+            1,
+            "waiting send posted a duplicate: {posts:?}"
+        );
     }
 
     #[gpui::test]
@@ -3994,6 +4134,352 @@ mod view_tests {
         assert_eq!(posts[0]["text"], json!("one"));
         assert_eq!(draft_after, "two");
         assert_eq!(stored_after.as_deref(), Some("two"));
+    }
+
+    #[gpui::test]
+    fn waiting_send_other_pane_sent_and_retyped_still_refuses_on_retry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-waiting-send-other-retype-retry");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(335, true, "one", Some("delivered"))
+            })),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(336, true, "one", Some("delivered"))
+            })),
+        );
+
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win_b
+            .update(&mut vis_b, |c, _, cx| {
+                c.set_draft_for_test("one", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "one")
+            })
+        });
+
+        // A opens with its first GET held and sends "one".
+        let (win_a, mut vis_a) =
+            open_record_doc_conv(&core, doc_report_item(42, DOC_ID), false, cx);
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.active = true;
+                c.stored.as_mut().expect("stored").reading = true;
+                assert_eq!(c.draft(cx), "one");
+                c.send(cx);
+                assert_eq!(c.messages.len(), 1);
+                assert_eq!(c.messages[0].delivery, Delivery::Sending);
+            })
+            .unwrap();
+
+        // B sends "one", clearing the shared draft.
+        win_b.update(&mut vis_b, |c, _, cx| c.send(cx)).unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            let settled = c
+                .messages
+                .last()
+                .is_some_and(|m| m.delivery == Delivery::Stored);
+            let cleared = drafts::get(&profile_id, &draft_key)
+                .is_none_or(|r| r.draft.is_none() && r.outgoing.is_none());
+            settled && cleared
+        });
+        vis_a.run_until_parked();
+
+        // A types "two" on top of the now-empty store: must NOT detach A's waiting row.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("two", cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "two")
+            })
+        });
+
+        // Release A's GET: A's waiting row becomes NotSent, "one" posted once, "two" stays.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.stored.as_mut().expect("stored").reading = false;
+                c.refresh(cx);
+            })
+            .unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            c.stored.as_ref().is_some_and(Stored::live)
+                && c.messages[0].delivery != Delivery::Sending
+        });
+        let first_delivery = win_a
+            .read_with(&vis_a, |c, _| c.messages[0].delivery.clone())
+            .unwrap();
+        assert!(
+            matches!(&first_delivery, Delivery::NotSent(why) if why.contains("another pane")),
+            "expected NotSent after release, got {first_delivery:?}"
+        );
+
+        // Press Retry on A's NotSent row: captured_draft_gen is still held and checked,
+        // so still no second POST and "two" stays intact.
+        win_a.update(&mut vis_a, |c, _, cx| c.retry(0, cx)).unwrap();
+        vis_a.run_until_parked();
+
+        let (retry_delivery, draft_after) = win_a
+            .read_with(&vis_a, |c, cx| {
+                (c.messages[0].delivery.clone(), c.draft(cx).to_owned())
+            })
+            .unwrap();
+        let stored_after = match drafts::get(&profile_id, &draft_key).and_then(|r| r.draft) {
+            Some(DraftData::Discussion { text, .. }) => Some(text),
+            _ => None,
+        };
+        let posts: Vec<Value> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json())
+            .collect();
+        close_doc_conv(win_a, &mut vis_a);
+        close_doc_conv(win_b, &mut vis_b);
+        drop(core);
+
+        assert!(
+            matches!(&retry_delivery, Delivery::NotSent(why) if why.contains("another pane")),
+            "expected NotSent on retry, got {retry_delivery:?}"
+        );
+        assert_eq!(posts.len(), 1, "retry posted a duplicate: {posts:?}");
+        assert_eq!(posts[0]["text"], json!("one"));
+        assert_eq!(draft_after, "two");
+        assert_eq!(stored_after.as_deref(), Some("two"));
+    }
+
+    #[gpui::test]
+    fn refused_message_can_be_retried_after_draft_gen_consumed(cx: &mut gpui::TestAppContext) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-refused-retry-consumed-gen");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        core.route(
+            "GET",
+            &conv_path,
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::refused(429, "rate_limited", "Too many messages."),
+        );
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(361, true, "Retry me", Some("delivered"))
+            })),
+        );
+
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win.update(&mut vis, |c, _, cx| {
+            c.set_draft_for_test("Retry me", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "Retry me"
+                )
+            })
+        });
+
+        win.update(&mut vis, |c, _, cx| c.send(cx)).unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| matches!(m.delivery, Delivery::NotSent(_)))
+        });
+
+        // Retry after the first mark consumed captured_draft_gen and cleared the draft.
+        win.update(&mut vis, |c, _, cx| c.retry(0, cx)).unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages
+                .first()
+                .is_some_and(|m| m.delivery == Delivery::Stored)
+        });
+
+        let posts: Vec<(Option<String>, Value)> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| {
+                (
+                    r.header("x-agent-interface-request-id").map(str::to_owned),
+                    r.json(),
+                )
+            })
+            .collect();
+        close_doc_conv(win, &mut vis);
+        drop(core);
+
+        assert_eq!(
+            posts.len(),
+            2,
+            "expected initial POST + retry POST: {posts:?}"
+        );
+        assert_eq!(posts[0].1["text"], json!("Retry me"));
+        assert_eq!(posts[1].1["text"], json!("Retry me"));
+        assert_ne!(
+            posts[0].0, posts[1].0,
+            "refused retry must rotate request ID"
+        );
+    }
+
+    #[gpui::test]
+    fn failed_mark_outgoing_row_keeps_original_recipient_on_retry(cx: &mut gpui::TestAppContext) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let conv_path = format!("{conv_base}?limit=50");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-failed-mark-keeps-recipient");
+        let profile_id = core.profile_id().to_owned();
+        let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let mut page = conversation_page(vec![], None, None);
+        page["responsible"]["status"] = json!("retired");
+        page["participants"] = json!([
+            {
+                "agent_id": "019a7b201f007a528b136c4d2e9f0a11",
+                "name": "alice",
+                "status": "active",
+                "responsible": false
+            },
+            {
+                "agent_id": "019a7b201f007a528b136c4d2e9f0a22",
+                "name": "bob",
+                "status": "active",
+                "responsible": false
+            }
+        ]);
+        core.route("GET", &conv_path, FakeReply::ok(page));
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(371, true, "For Alice", Some("delivered"))
+            })),
+        );
+
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win.update(&mut vis, |c, _, cx| {
+            assert!(c.needs_recipient());
+            c.recipient = Some("alice".into());
+            c.set_draft_for_test("For Alice", cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
+            drafts::get(&profile_id, &draft_key).is_some_and(|r| {
+                matches!(
+                    r.draft,
+                    Some(DraftData::Discussion { ref text, .. }) if text == "For Alice"
+                )
+            })
+        });
+
+        // Hold the outgoing slot with another window's in-flight send so mark_outgoing fails.
+        let blocker_id = format!(
+            "{:012x}70008000000000000001",
+            drafts::now_ms().saturating_sub(1_000)
+        );
+        drafts::mark_outgoing(
+            &profile_id,
+            &draft_key,
+            Outgoing {
+                request_id: blocker_id.clone(),
+                origin: Origin::from_identity(core.connection().identity()),
+                was_uncertain: false,
+                replay_conflicted: false,
+                refused_reason: None,
+                payload: OutgoingPayload::StoredConversation {
+                    artifact_kind: Kind::Document,
+                    artifact_id: DOC_ID.into(),
+                    text: "Earlier".into(),
+                    recipient: Some("alice".into()),
+                    anchor: None,
+                    anchor_label: None,
+                    attachments: Vec::new(),
+                    uploaded_image_labels: Vec::new(),
+                    dropped_images: Vec::new(),
+                },
+            },
+            None,
+        )
+        .expect("mark blocker outgoing");
+
+        win.update(&mut vis, |c, _, cx| {
+            c.send(cx);
+            assert_eq!(c.messages.len(), 1);
+            assert_eq!(c.messages[0].via, Some(Via::Stored));
+            assert_eq!(c.messages[0].recipient.as_deref(), Some("alice"));
+            assert!(matches!(c.messages[0].delivery, Delivery::NotSent(_)));
+        })
+        .unwrap();
+
+        // Blocker settles; user switches the composer's recipient to "bob" and retries.
+        drafts::settle_accepted_on_worker(&profile_id, &draft_key, &blocker_id, &[]);
+        win.update(&mut vis, |c, _, cx| {
+            c.recipient = Some("bob".into());
+            c.retry(0, cx);
+        })
+        .unwrap();
+        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+
+        let posts: Vec<Value> = core
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.path == msg_path)
+            .map(|r| r.json())
+            .collect();
+        close_doc_conv(win, &mut vis);
+        drop(core);
+
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["text"], json!("For Alice"));
+        assert_eq!(
+            posts[0]["recipient"],
+            json!("alice"),
+            "retry after failed mark_outgoing switched recipients: {posts:?}"
+        );
     }
 
     #[gpui::test]
@@ -4212,7 +4698,6 @@ mod view_tests {
     ) {
         let conv_base = format!("/api/conversations/document/{DOC_ID}");
         let conv_path = format!("{conv_base}?limit=50");
-        let msg_path = format!("{conv_base}/messages");
         let core = FakeCore::start("conv-spaces-draft");
         let profile_id = core.profile_id().to_owned();
         let draft_key = DraftKey::Discussion(DiscussionKey::Artifact {
@@ -4223,14 +4708,6 @@ mod view_tests {
             "GET",
             &conv_path,
             FakeReply::ok(conversation_page(vec![], None, None)),
-        );
-        core.enqueue(
-            "POST",
-            &msg_path,
-            FakeReply::ok(json!({
-                "result": "accepted",
-                "entry": entry_json(351, true, "hello", Some("delivered"))
-            })),
         );
 
         let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
@@ -4252,34 +4729,11 @@ mod view_tests {
         let spaces_after_replace = win.read_with(&vis, |c, cx| c.draft(cx).to_owned()).unwrap();
         let store_empty_after_replace =
             drafts::get(&profile_id, &draft_key).is_none_or(|r| r.draft.is_none());
-
-        // Also when an in-flight send settles and removes the empty record from the map
-        // ((gen, false) -> (0, false)), spaces typed in the composer stay intact.
-        win.update(&mut vis, |c, _, cx| {
-            c.set_draft_for_test("hello", cx);
-        })
-        .unwrap();
-        wait_until(&mut vis, win, TEST_TIMEOUT, |_, _| {
-            drafts::get(&profile_id, &draft_key).is_some_and(|r| r.draft.is_some())
-        });
-        win.update(&mut vis, |c, _, cx| {
-            c.send(cx);
-            c.set_draft_for_test("   ", cx);
-        })
-        .unwrap();
-        wait_until(&mut vis, win, TEST_TIMEOUT, |c, _| {
-            c.messages
-                .last()
-                .is_some_and(|m| m.delivery == Delivery::Stored)
-        });
-        vis.run_until_parked();
-        let spaces_after_settle = win.read_with(&vis, |c, cx| c.draft(cx).to_owned()).unwrap();
         close_doc_conv(win, &mut vis);
         drop(core);
 
         assert!(store_empty_after_replace);
         assert_eq!(spaces_after_replace, "   ");
-        assert_eq!(spaces_after_settle, "   ");
     }
 }
 

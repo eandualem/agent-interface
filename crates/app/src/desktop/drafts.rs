@@ -838,22 +838,24 @@ impl Store {
         Ok((next_gen, needs_timer))
     }
 
-    /// Record an outgoing submission before network dispatch. Refuses to
-    /// overwrite an existing in-flight, uncertain, or unresolved refused
-    /// submission with a different request ID (including from another window).
-    /// An uncertain retry requires its own entry to still be there, so one
-    /// settled or released elsewhere is never sent again.
-    /// Allows an exact retry of the same `request_id`, or — when
-    /// `replace_refused_id` is `Some(id)` — atomically replacing ONLY an
-    /// existing refused outgoing slot whose `request_id == id` (rejecting
-    /// missing or already-replaced slots so two panes cannot double-retry).
+    /// Record an outgoing submission before network dispatch. When
+    /// `clear_draft_gen` is `Some(g)`, requires the store to currently hold a
+    /// draft at generation `g` under the same lock (refusing if another pane
+    /// changed or sent it) and clears that draft. Refuses to overwrite an
+    /// existing in-flight, uncertain, or unresolved refused submission with a
+    /// different request ID (including from another window). An uncertain retry
+    /// requires its own entry to still be there, so one settled or released
+    /// elsewhere is never sent again. Allows an exact retry of the same
+    /// `request_id`, or — when `replace_refused_id` is `Some(id)` — atomically
+    /// replacing ONLY an existing refused outgoing slot whose `request_id == id`
+    /// (rejecting missing or already-replaced slots so two panes cannot
+    /// double-retry).
     fn mark_outgoing(
         &mut self,
         profile_id: &str,
         key: &DraftKey,
         mut outgoing: Outgoing,
         clear_draft_gen: Option<u64>,
-        require_draft_gen: Option<u64>,
         replace_refused_id: Option<&str>,
     ) -> Result<(), &'static str> {
         if profile_id.is_empty() {
@@ -861,7 +863,7 @@ impl Store {
         }
         let state = self.ensure_loaded(profile_id);
         let storage_key = key.storage_key();
-        if let Some(expected_gen) = require_draft_gen {
+        if let Some(expected_gen) = clear_draft_gen {
             let matches = state
                 .entries
                 .get(&storage_key)
@@ -1622,7 +1624,9 @@ pub(in crate::desktop) fn draft_state(profile_id: &str, key: &DraftKey) -> (u64,
         .ensure_loaded(profile_id)
         .entries
         .get(&key.storage_key())
-        .map_or((0, false), |record| (record.edit_gen, record.draft.is_some()))
+        .map_or((0, false), |record| {
+            (record.edit_gen, record.draft.is_some())
+        })
 }
 
 /// Whether the store's current `(edit_gen, has_draft)` matches a caller's
@@ -1751,19 +1755,18 @@ pub(in crate::desktop) fn mark_outgoing(
     outgoing: Outgoing,
     clear_draft_gen: Option<u64>,
 ) -> Result<(), &'static str> {
-    lock_store().mark_outgoing(profile_id, key, outgoing, clear_draft_gen, None, None)
+    lock_store().mark_outgoing(profile_id, key, outgoing, clear_draft_gen, None)
 }
 
 /// Mark a retry of a persisted refused submission (matching
 /// `replace_refused_id`) with a fresh request ID while preserving any newer
-/// editable draft at `key`, or gate a first-time send on `require_draft_gen`
-/// still holding the draft in the store under the same lock.
+/// editable draft at `key`, or atomically require and clear `clear_draft_gen`
+/// when sending from an active draft.
 pub(in crate::desktop) fn mark_outgoing_replacing_refused(
     profile_id: &str,
     key: &DraftKey,
     outgoing: Outgoing,
     clear_draft_gen: Option<u64>,
-    require_draft_gen: Option<u64>,
     replace_refused_id: Option<&str>,
 ) -> Result<(), &'static str> {
     lock_store().mark_outgoing(
@@ -1771,7 +1774,6 @@ pub(in crate::desktop) fn mark_outgoing_replacing_refused(
         key,
         outgoing,
         clear_draft_gen,
-        require_draft_gen,
         replace_refused_id,
     )
 }
@@ -2091,7 +2093,6 @@ mod tests {
                 doc_outgoing(&req1, &origin, "doc-9", "retyped"),
                 Some(gen_retyped),
                 None,
-                None,
             )
             .unwrap();
         assert!(
@@ -2100,7 +2101,6 @@ mod tests {
                     "p1",
                     &key,
                     doc_outgoing(&req2, &origin, "doc-9", "other window"),
-                    None,
                     None,
                     None,
                 )
@@ -2130,7 +2130,6 @@ mod tests {
                 &key,
                 doc_outgoing(&req2, &origin, "doc-9", "newer edit"),
                 Some(gen2),
-                None,
                 None,
             )
             .unwrap();
@@ -2216,7 +2215,6 @@ mod tests {
                 },
                 None,
                 None,
-                None,
             )
             .unwrap();
         assert_eq!(store.unsent_count("p1"), 2);
@@ -2287,7 +2285,7 @@ mod tests {
         store_b
             .lock()
             .unwrap()
-            .mark_outgoing("p-two", &key, out_b.clone(), None, None, None)
+            .mark_outgoing("p-two", &key, out_b.clone(), None, None)
             .unwrap();
         flush_store_checked(&store_b, "p-two", Some((&key, &req_b, &out_b.payload)))
             .expect("B's send is recorded");
@@ -2316,7 +2314,6 @@ mod tests {
                 doc_outgoing(&req_orig, &origin, "doc-refused-race", "msg A"),
                 None,
                 None,
-                None,
             )
             .unwrap();
         guard_a.set_draft("p-two", &ref_key, Some(doc_draft("msg B", "1", Vec::new())));
@@ -2333,7 +2330,6 @@ mod tests {
                     &ref_key,
                     doc_outgoing(&req_retry1, &origin, "doc-refused-race", "msg A"),
                     None,
-                    None,
                     Some(&req_b),
                 )
                 .is_err()
@@ -2343,7 +2339,6 @@ mod tests {
                 "p-two",
                 &ref_key,
                 doc_outgoing(&req_retry1, &origin, "doc-refused-race", "msg A"),
-                None,
                 None,
                 Some(&req_orig),
             )
@@ -2355,7 +2350,6 @@ mod tests {
                     "p-two",
                     &ref_key,
                     doc_outgoing(&req_retry2, &origin, "doc-refused-race", "msg A"),
-                    None,
                     None,
                     Some(&req_orig),
                 )
@@ -2485,14 +2479,7 @@ mod tests {
         };
         a.lock()
             .unwrap()
-            .mark_outgoing(
-                "p1",
-                &DraftKey::DecisionBatch,
-                batch.clone(),
-                None,
-                None,
-                None,
-            )
+            .mark_outgoing("p1", &DraftKey::DecisionBatch, batch.clone(), None, None)
             .unwrap();
         let verify = Some((&DraftKey::DecisionBatch, request.as_str(), &batch.payload));
         flush_store_checked(&a, "p1", verify).expect("A sends");
@@ -2532,7 +2519,7 @@ mod tests {
             store
                 .lock()
                 .unwrap()
-                .mark_outgoing("p1", &key, out.clone(), None, None, None)
+                .mark_outgoing("p1", &key, out.clone(), None, None)
                 .unwrap();
             let verify = Some((&key, out.request_id.as_str(), &out.payload));
             flush_store_checked(store, "p1", verify)

@@ -67,6 +67,10 @@ impl Conversation {
                 .await;
             let _ = this.update(cx, |conversation, cx| {
                 conversation.loading_images = conversation.loading_images.saturating_sub(count);
+                // Sync before pushing newly loaded pictures so they do not
+                // cancel out another pane's picture with the same label (such
+                // as "pasted image") when subtracting live local images.
+                conversation.sync_draft(cx);
                 for picked in loaded {
                     match picked {
                         Ok(_) if conversation.draft_images.len() >= most => {
@@ -77,7 +81,6 @@ impl Conversation {
                         Err(why) => conversation.image_note = Some(why),
                     }
                 }
-                conversation.sync_draft(cx);
                 conversation.persist_draft_images(cx);
                 cx.notify();
             });
