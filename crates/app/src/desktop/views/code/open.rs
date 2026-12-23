@@ -121,12 +121,12 @@ enum ReadOutcome {
     },
 }
 
-struct ReadAnswer {
+pub(super) struct ReadAnswer {
     token: u64,
     outcome: ReadOutcome,
 }
 
-enum TreeAnswer {
+pub(super) enum TreeAnswer {
     Ready { token: u64, tree: FileTree },
     Error { token: u64, message: String },
 }
@@ -1180,7 +1180,10 @@ impl Code {
 mod tests {
     use std::{collections::BTreeMap, fs, time::Duration};
 
-    use agent_interface_code::known::{KnownRepository, KnownWorktree};
+    use agent_interface_code::{
+        known::{KnownRepository, KnownWorktree},
+        repository::Worktree,
+    };
 
     use super::*;
     use crate::desktop::{agent_status::LocalAgent, views::code::test_support::*};

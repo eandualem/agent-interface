@@ -18,7 +18,7 @@ use agent_interface_code::{
     repository::{self, RepoStamp, Repository, Worktree},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, Entity, Global, Task, prelude::*};
+use gpui::{App, Context, Entity, Global, Task};
 
 use super::*;
 use crate::desktop::agent_status::LocalAgent;
@@ -811,7 +811,7 @@ pub(in crate::desktop::views) struct Repositories {
     worktree_index: HashMap<PathBuf, PathBuf>,
     /// Whether `worktree_index` must be rebuilt at the start of the next
     /// [`Self::rebuild_entries`] call.
-    index_stale: bool,
+    pub(super) index_stale: bool,
     /// Local agents mapped to their deepest worktree, sorted by agent name.
     worktree_agents: HashMap<PathBuf, Vec<WorktreeAgent>>,
     /// Prebuilt list entries rebuilt only when repository or agent data changes.
