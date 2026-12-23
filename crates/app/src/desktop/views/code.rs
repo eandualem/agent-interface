@@ -5165,11 +5165,7 @@ mod tests {
             .update(&mut visual, |code, _, cx| {
                 assert_eq!(code.open.as_ref().unwrap().file, None);
                 let copy = gpui::Keystroke {
-                    modifiers: if cfg!(target_os = "macos") {
-                        gpui::Modifiers::platform()
-                    } else {
-                        gpui::Modifiers::control()
-                    },
+                    modifiers: gpui::Modifiers::secondary_key(),
                     key: "c".into(),
                     key_char: None,
                 };

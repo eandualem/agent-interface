@@ -282,7 +282,7 @@ impl Code {
         max_tags: usize,
         mono_digit: f32,
         today: chrono::NaiveDate,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let group = SharedString::from(format!("code-row-{}", entry.key));
         let visible_tags = &tags[..tags.len().min(max_tags)];
@@ -362,7 +362,7 @@ fn worktree_tag(
     openable: bool,
     tag: &WorktreeTag,
     mono_digit: f32,
-    cx: &mut Context<Code>,
+    cx: &Context<Code>,
 ) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let has_added = tag.total_added > 0;
