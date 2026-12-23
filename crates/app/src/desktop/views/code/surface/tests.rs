@@ -666,6 +666,19 @@ fn the_keys_scroll_and_leave_the_others_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_text_starts_on_a_whole_pixel_beside_numbers_of_any_length(cx: &mut TestAppContext) {
+    for lines in [10, 1000, 10_000] {
+        let (surface, cx) = shown(file(lines, Mode::Whole), cx);
+        let scale = cx.update(|window, _| window.scale_factor());
+        surface.read_with(cx, |surface, _| {
+            for x in [surface.last.numbers, surface.last.text.left()] {
+                assert_eq!((f32::from(x) * scale).fract(), 0.0, "{lines} lines");
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn copying_gives_the_bytes_of_the_file(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(300, Mode::Changed), cx);
     let copied = |surface: &mut Surface, cx: &mut Context<Surface>| {
