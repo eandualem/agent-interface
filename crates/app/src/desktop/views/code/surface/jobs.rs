@@ -93,6 +93,10 @@ impl Surface {
 
     /// Show what the file holds now. Of several that come while one is taken,
     /// only the last one is.
+    ///
+    /// Only for a text that holds nothing unsaved: before anybody can type, an
+    /// edit made while a text is prepared has to hand that text back as a
+    /// conflict, instead of having it prepared again and losing the edit.
     pub(super) fn arrived(&mut self, text: Text, cx: &mut Context<Self>) {
         self.jobs.arriving = Some(text);
         self.work(cx);
