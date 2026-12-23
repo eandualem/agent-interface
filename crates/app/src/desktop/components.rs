@@ -350,14 +350,20 @@ pub fn wash(strong: bool) -> Rgba {
     }
 }
 
-/// `top` laid over the opaque `under`, as it is seen.
+/// `top` laid over `under` as one colour. It is as opaque as the two are
+/// together, so on any ground it looks as they do one after the other.
 pub fn over(top: Rgba, under: Rgba) -> Rgba {
-    let mix = |t: f32, u: f32| t * top.a + u * (1.0 - top.a);
+    let below = under.a * (1.0 - top.a);
+    let a = top.a + below;
+    if a <= 0.0 {
+        return under;
+    }
+    let mix = |t: f32, u: f32| (t * top.a + u * below) / a;
     Rgba {
         r: mix(top.r, under.r),
         g: mix(top.g, under.g),
         b: mix(top.b, under.b),
-        a: 1.0,
+        a,
     }
 }
 

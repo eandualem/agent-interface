@@ -365,6 +365,20 @@ fn a_themes_own_accent_reads_as_words_on_its_tint() {
 }
 
 #[test]
+fn a_button_on_a_see_through_field_is_washed_as_it_is_seen() {
+    use crate::desktop::components::over;
+    let own = r##"{ "color": { "field": "#ffffff10" } }"##;
+    let c = resolve_text("mine", own).unwrap().colors;
+    let wash = gpui::Rgba {
+        a: c.wash_strong,
+        ..c.text
+    };
+    let hovered = over(over(wash, c.field), c.surface);
+    let washed = over(wash, over(c.field, c.surface));
+    assert_eq!(design::to_hex(hovered), design::to_hex(washed));
+}
+
+#[test]
 fn theme_files_are_bounded_and_pipes_are_refused_without_waiting() {
     let directory = tempfile::tempdir().unwrap();
     let pipe = directory.path().join("pipe.json");
