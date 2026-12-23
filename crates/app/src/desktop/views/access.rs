@@ -1622,6 +1622,9 @@ impl Pane {
         self.browsing.watch_asked += 1;
         self.notice = None;
         self.swarm_error = None;
+        if let Change::SwarmAccess(name, _) = &change {
+            self.forget_swarm_refusals(name);
+        }
         self.menu = None;
         self.revoking = None;
         // The agent a form or panel's change is for: its reply settles only

@@ -210,9 +210,17 @@ fn a_saved_folder_now_outside_the_root_is_named_instead_of_the_one_typed(
         })
         .unwrap();
 
-    // So do the row's other controls, which offer no way to grant it.
+    // So do the row's other controls, which offer no way to grant it. The
+    // form no longer says it then, and keeps what was typed.
     change(&mut h, SWITCH, outside_root("/srv/old"));
     assert_eq!(h.lines(SAID), 1);
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert!(pane.add_error.is_none());
+            assert!(pane.add_drafts.values().all(|draft| draft.error.is_none()));
+            assert_eq!(pane.add_field.read(cx).value(), "/home/user/work/notes");
+        })
+        .unwrap();
     h.finish();
 }
 

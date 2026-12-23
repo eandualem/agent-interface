@@ -126,6 +126,21 @@ impl Pane {
         self.refused_in(Fold::Swarms, drawn, message);
     }
 
+    /// Drop the refusals in `agent`'s two swarm forms and keep what is typed
+    /// there. Such a refusal may be of a saved folder, not the typed one, and
+    /// the change being sent may take that folder away.
+    pub(super) fn forget_swarm_refusals(&mut self, agent: &str) {
+        for ((of, slot), draft) in &mut self.add_drafts {
+            if of == agent && slot.for_swarms() {
+                draft.error = None;
+            }
+        }
+        let open = self.adding.is_some_and(|open| open.slot().for_swarms());
+        if open && self.selected.as_deref() == Some(agent) {
+            self.add_error = None;
+        }
+    }
+
     pub(super) fn swarm_access(&self, agent: &Agent, reading: bool, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let refused = self
