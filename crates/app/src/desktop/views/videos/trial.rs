@@ -177,7 +177,7 @@ pub fn run(source: Arc<dyn Source>, setup: Setup, mut step: impl FnMut(&Look) ->
                     false
                 });
                 if done.unwrap_or(true) {
-                    let _ = cx.update(|cx| cx.quit());
+                    cx.update(|cx| cx.quit());
                     return;
                 }
                 cx.background_executor().timer(wait).await;

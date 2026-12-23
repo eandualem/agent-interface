@@ -431,6 +431,7 @@ impl Videos {
         let mut page = listing::page("videos-cards", &self.reveal, slim);
         if !self.held.records.is_empty() {
             page = page.child(listing::long(
+                &self.reveal,
                 self.held.groups.clone(),
                 self.width.columns(4),
                 card_height,
