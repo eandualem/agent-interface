@@ -42,11 +42,14 @@ enum Shown {
 
 /// The terminal of an agent on another machine: open, lost after its screen
 /// came, or never open. Core then answers each open with this status, code and
-/// message.
+/// message. Or nothing is known of the agent: its machine is out of reach, or
+/// has not reported it since it exited.
 enum Remote {
     Open,
     Lost(Refusal),
     Never(Refusal),
+    Away,
+    Unreported,
 }
 
 type Refusal = (u16, &'static str, &'static str);
@@ -88,6 +91,35 @@ fn sample_core() -> FakeCore {
         ),
     );
     core
+}
+
+/// Let the home say that the machine of [`ELSEWHERE`] is `state`, last seen five
+/// minutes ago.
+fn list_machine(core: &FakeCore, state: &str) {
+    let agents: Value = serde_json::from_str(AGENTS).unwrap();
+    let agents = agents["items"].as_array().unwrap();
+    let agent = agents.iter().find(|agent| agent["name"] == ELSEWHERE);
+    let mut machine = agent.unwrap()["machine"].clone();
+    let seen = chrono::Utc::now() - chrono::Duration::minutes(5);
+    machine["home"] = false.into();
+    machine["state"] = state.into();
+    machine["last_seen"] = seen
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        .into();
+    let services = FakeReply::ok(json!({ "machines": [machine] }));
+    core.route("GET", "/api/status/services", services);
+}
+
+/// List [`ELSEWHERE`] as a home does that has had no report of it.
+fn list_unreported(core: &FakeCore) {
+    let mut agents: Value = serde_json::from_str(AGENTS).unwrap();
+    for agent in agents["items"].as_array_mut().unwrap() {
+        if agent["name"] == ELSEWHERE {
+            agent["state"] = "offline".into();
+            agent["state_source"] = "default".into();
+        }
+    }
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
 }
 
 /// The folder `PICTURES` names, and an app that draws without a screen, in
@@ -164,10 +196,19 @@ fn picture(name: &str, shown: Shown) {
     let (out, mut cx) = studio();
     let core = sample_core();
     if let Shown::Remote(remote) = &shown {
-        if let Remote::Lost(refusal) | Remote::Never(refusal) = remote {
-            let (status, code, message) = *refusal;
+        let refusal = match remote {
+            Remote::Lost(refusal) | Remote::Never(refusal) => Some(*refusal),
+            Remote::Away => Some(AWAY),
+            Remote::Open | Remote::Unreported => None,
+        };
+        if let Some((status, code, message)) = refusal {
             let refused = FakeReply::refused(status, code, message);
             core.route("POST", "/api/terminals/open", refused);
+        }
+        match remote {
+            Remote::Away => list_machine(&core, "offline"),
+            Remote::Unreported => list_machine(&core, "online"),
+            _ => {}
         }
         if !matches!(remote, Remote::Never(_)) {
             core.enable_remote_terminal(ELSEWHERE, "type", 72, 40, SCREEN.into());
@@ -231,7 +272,12 @@ fn picture(name: &str, shown: Shown) {
         };
     });
     assert!(opened, "{name} did not open");
-    if let Shown::Remote(Remote::Lost(_)) = shown {
+    if let Shown::Remote(Remote::Unreported) = shown {
+        list_unreported(&core);
+        core.stop_remote_terminal(ELSEWHERE);
+        settle(window, &mut cx, |_, _, _| {});
+    }
+    if let Shown::Remote(Remote::Lost(_) | Remote::Away) = shown {
         core.withdraw_remote_terminal(ELSEWHERE);
         core.end_remote_terminal("connection_lost");
         settle(window, &mut cx, |_, _, _| {});
@@ -280,4 +326,6 @@ pictures! {
     remote_reconnecting: Shown::Remote(Remote::Lost(AWAY)),
     remote_without_a_screen: Shown::Remote(Remote::Never(AWAY)),
     remote_refused: Shown::Remote(Remote::Lost(REFUSED)),
+    remote_machine_away: Shown::Remote(Remote::Away),
+    remote_unreported: Shown::Remote(Remote::Unreported),
 }
