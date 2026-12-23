@@ -2360,14 +2360,16 @@ mod tests {
         let (panes, _woken) = start_panes(&server, &layout);
         let pane = layout.panes[0].id;
         panes.shutdown();
-        let error = panes.send_reserved_input(pane, Input::Paste("typed".into()), None);
-        assert_eq!(
-            error.unwrap_err().to_string(),
-            crate::view::remote::NOT_SENT
-        );
-        panes
-            .send_reserved_input(pane, Input::Wheel(Default::default(), -1), None)
-            .expect("a wheel over the last screen says nothing");
+        let wheel = || {
+            let wheel = Input::Wheel(Default::default(), -1);
+            panes.send_reserved_input(pane, wheel, None)
+        };
+        wheel().expect("a wheel over the last screen says nothing");
+        let typed = panes.send_reserved_input(pane, Input::Paste("typed".into()), None);
+        // The next wheel does not take back what was said of it.
+        for said in [typed, wheel()] {
+            assert_eq!(said.unwrap_err().to_string(), crate::view::remote::NOT_SENT);
+        }
     }
 
     #[test]
