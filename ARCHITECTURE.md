@@ -157,6 +157,10 @@ has answered does it ask; until then the home counts as out of reach, and the pa
 tries again later. A home that is stopping ends its terminals first and refuses
 that read soon after, so this makes such an open unlikely, not impossible. Whether
 this machine is the home is what `GET /api/profile` says in `home` at the check before the open.
+Told `machine_removed` away from the home, the client compares the agent's machine
+in that list with the home that `GET /api/status/services` names. Only if both are
+known and differ was it the agent's machine that is stopping, and the pane goes on
+trying as at the home. Otherwise, and for every run view, the refusal is final.
 An open answered with 502, 503 or 504 found the home or the agent's machine out of
 reach or too slow, and is tried again. One answered with 500 failed in the service
 itself: it is tried again too, but after five in a row the pane says what the

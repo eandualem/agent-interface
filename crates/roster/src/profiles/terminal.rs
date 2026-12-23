@@ -301,13 +301,20 @@ impl Connection {
                 Err(error) => return Err(run_error(error, socket_rejected(&self.socket))),
             }
         }
-        if !at_home {
-            self.hear_from_home()?;
-        }
+        let agents = if at_home {
+            None
+        } else {
+            Some(self.hear_from_home()?)
+        };
         let (mut stream, writer, close) =
             open(&self.socket, &self.identity.profile_id, agent, 80, 24).map_err(|error| {
-                // Nobody removes the home. The agent's machine is stopping.
-                if at_home && refusal_code(&error) == Some("machine_removed") {
+                // Nobody removes the home, and nobody else removes a machine. So
+                // it is the agent's machine that is stopping.
+                if refusal_code(&error) == Some("machine_removed")
+                    && agents
+                        .as_deref()
+                        .is_none_or(|agents| self.runs_away_from_the_home(agent, agents))
+                {
                     io::Error::new(
                         io::ErrorKind::HostUnreachable,
                         "The agent's machine is not answering.",
@@ -321,17 +328,35 @@ impl Connection {
         Ok((stream, writer, close))
     }
 
-    /// Read something of the profile that only its home can answer, now. A home
-    /// that is stopping refuses it for most of that time.
-    fn hear_from_home(&self) -> io::Result<()> {
+    /// Read the list of agents, which only the profile's home can answer, now. A
+    /// home that is stopping refuses it for most of that time.
+    fn hear_from_home(&self) -> io::Result<Vec<u8>> {
         self.response("/api/agents", None, crate::RESPONSE_LIMIT)
-            .and_then(|response| super::successful(&response))
+            .and_then(|response| super::successful(&response).map(|()| response.body))
             .map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::HostUnreachable,
                     "Cannot reach the profile's home.",
                 )
             })
+    }
+
+    /// Whether `agent` is known to run on another machine than the profile's
+    /// home, by `agents`, the list the home has just given. No list has a run's
+    /// view.
+    fn runs_away_from_the_home(&self, agent: &str, agents: &[u8]) -> bool {
+        let listed = crate::decode(agents).and_then(|(_, mut details)| details.remove(agent));
+        let Some(machine) = listed.and_then(|details| details.machine) else {
+            return false;
+        };
+        let machines = self
+            .response("/api/status/services", None, crate::RESPONSE_LIMIT)
+            .ok()
+            .filter(|response| super::successful(response).is_ok())
+            .and_then(|response| crate::decode_machines(&response.body));
+        let mut machines = machines.into_iter().flatten();
+        let home = machines.find(|machine| machine.home == Some(true));
+        home.is_some_and(|home| home.id != machine.id)
     }
 }
 
