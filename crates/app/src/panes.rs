@@ -2348,6 +2348,23 @@ mod tests {
     }
 
     #[test]
+    fn a_client_that_has_gone_says_only_of_typed_input_that_it_was_not_sent() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (panes, _woken) = start_panes(&server, &layout);
+        let pane = layout.panes[0].id;
+        panes.shutdown();
+        let error = panes.send_reserved_input(pane, Input::Paste("typed".into()), None);
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            crate::view::remote::NOT_SENT
+        );
+        panes
+            .send_reserved_input(pane, Input::Wheel(Default::default(), -1), None)
+            .expect("a wheel over the last screen says nothing");
+    }
+
+    #[test]
     fn reader_keeps_exit_and_decode_reasons_and_preceding_output() {
         for (wire, reason) in [
             (

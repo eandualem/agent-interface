@@ -3530,6 +3530,15 @@ mod tests {
             );
         }
 
+        #[test]
+        fn unsent_input_is_said_while_the_end_is_quiet() {
+            for said in [remote::NOT_SENT, remote::SENT_IN_PART] {
+                let failure = || Some("connection lost".into());
+                let shown = painted(None, Some(said), true, || true, || true, failure);
+                assert_eq!(shown.as_deref(), Some(said));
+            }
+        }
+
         #[gpui::test]
         fn paint_cache_reuses_unchanged_rows_and_invalidates_on_changes(cx: &mut TestAppContext) {
             let pane = PaneId(1);
