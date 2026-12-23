@@ -114,6 +114,8 @@ fn one_of_two_equal_lines_taken_out_can_be_either() {
 #[test]
 fn what_the_disk_has_put_back_is_not_put_back_again() {
     let functions = "fn a() {\n}\n\nfn b() {\n}\n\nfn c() {\n}\n";
+    let inner = "fn a() {\n}\n\nfn b() {\n    x();\n\n    y();\n}\n\nfn c() {\n}\n";
+    let renamed = inner.replace("fn b", "fn new");
     let found: Vec<_> = [
         // The one in the middle, with the blank line above it or below it.
         (functions, 10..22, functions),
@@ -122,6 +124,9 @@ fn what_the_disk_has_put_back_is_not_put_back_again() {
         ("a\nb\nc\nd\n", 1..5, "a\nb\nc\nd\n"),
         // All but its line ending, with a line in it like the one that stays.
         ("a\n\nb\n\nc\n\nd\n", 3..7, "a\n\nb\n\nc\n\nd\n"),
+        // A function with a blank line in it, up to its last bracket. It has
+        // another name now.
+        (inner, 12..41, renamed.as_str()),
         // The line beside them was changed as well, or taken out.
         ("a\nb\nc\n", 2..4, "A\nb\nc\n"),
         ("\na\n", 1..3, "a\n"),

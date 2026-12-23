@@ -92,10 +92,16 @@ impl Edited {
         }
         let is_known = |other: &Touched| !own.shares_place(other);
         let last = at.checked_sub(1).and_then(&mut touched);
+        let next = touched(at);
+        // Lines that this step makes of one come back around another that reads
+        // like it, a blank one in a function, and that is taken for the one here.
+        let is_among = added.as_ref().is_some_and(|added| !added.old.is_empty())
+            && last.as_ref().and_then(Touched::last_place) == Some(own.lines.start)
+            && next.as_ref().and_then(Touched::first_place) == Some(own.lines.end);
         let is_apart = last.is_none_or(|other| other.is_above(&own, text) && is_known(&other))
-            && touched(at).is_none_or(|other| own.is_above(&other, text) && is_known(&other));
+            && next.is_none_or(|other| own.is_above(&other, text) && is_known(&other));
         let is_there = || added.is_some_and(|added| self.is_there(&added, other));
-        (is_apart && !is_there()).then_some(at)
+        (is_apart && !is_among && !is_there()).then_some(at)
     }
 
     /// The lines a change is in, of the text before and of the one after. There
@@ -270,6 +276,14 @@ impl Touched {
     fn is_above(&self, other: &Self, text: &Text) -> bool {
         let is_one_end = self.bytes == other.bytes && other.bytes.start == text.end();
         self.lines.end <= other.lines.start && !is_one_end
+    }
+
+    fn first_place(&self) -> Option<usize> {
+        self.places.as_ref().map(|places| places.first)
+    }
+
+    fn last_place(&self) -> Option<usize> {
+        self.places.as_ref().map(|places| places.last)
     }
 
     /// Whether lines this step puts in and those `other` does can belong to one
