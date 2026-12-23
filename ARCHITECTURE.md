@@ -3005,7 +3005,9 @@ built for a very large number:
   number of cards under each heading.
 - Only cards in or near sight read their stills, four at once. A still is
   decoded to the size its card shows, in steps of 128 pixels. A read is
-  cancelled when its card leaves. The cache is trimmed to 64 MiB of pixels, the
+  cancelled when its card leaves and counts among the four until its thread
+  ends, since nothing stops a decode that runs. A still that cannot be read
+  again larger keeps the image it has. The cache is trimmed to 64 MiB of pixels, the
   longest unseen first. That is a target and not a ceiling: stills in or near
   sight always stay. GPUI's atlas holds the drawn ones again on the graphics
   card.

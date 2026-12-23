@@ -330,7 +330,10 @@ impl Videos {
         if self.reading.is_some() {
             return;
         }
-        if self.stale && self.at_top() && !matches!(self.next, Next::First | Next::Failed(_)) {
+        // Without a first page there is none to read again; a later one that
+        // failed is no reason not to.
+        let without = matches!(self.next, Next::First | Next::Failed(None));
+        if self.stale && self.at_top() && !without {
             self.stale = false;
             self.read(None, true, cx);
         } else if !self.held.records.is_empty() && self.built + AHEAD >= self.held.records.len() {
@@ -338,11 +341,15 @@ impl Videos {
         }
     }
 
-    /// Read the page that failed once more.
+    /// Read the page that failed once more, and who made the videos while
+    /// that is not known: an earlier read of it may hang.
     fn try_again(&mut self, cx: &mut Context<Self>) {
         if let Next::Failed(before) = self.next {
             self.next = before.map_or(Next::First, Next::After);
             self.read_page(cx);
+            if self.authors.is_none() {
+                self.read_authors(cx);
+            }
             cx.notify();
         }
     }

@@ -167,8 +167,18 @@ impl Selection {
         self.add(&words)
     }
 
-    /// The next part, not painted yet.
+    /// The next part, not painted yet. Other words than it had clear the
+    /// selection.
     fn add(&mut self, words: &Rc<Words>) -> usize {
+        let index = self.next;
+        if !self.put(words) {
+            self.clear();
+        }
+        index
+    }
+
+    /// Take `words` as the next part, not painted yet. Whether it had them.
+    fn put(&mut self, words: &Rc<Words>) -> bool {
         let index = self.next;
         self.next += 1;
         if let Some(long) = &mut self.long
@@ -180,9 +190,6 @@ impl Selection {
             .parts
             .get(index)
             .is_some_and(|part| Rc::ptr_eq(&part.words, words) || part.words.text == words.text);
-        if !known {
-            self.clear();
-        }
         match self.parts.get_mut(index) {
             Some(part) => {
                 part.words = Rc::clone(words);
@@ -194,7 +201,7 @@ impl Selection {
                 bounds: None,
             }),
         }
-        index
+        known
     }
 
     /// Count text among the parts that may be drawn later, by a list that
@@ -211,6 +218,7 @@ impl Selection {
     /// [`Self::reserve`] for a list too long to go through at every draw: it
     /// takes the time of what was drawn, while `words` only grew at their end
     /// since the last draw. With other words `made` must be another number.
+    /// A selection within the words it had stays when more come after them.
     pub(super) fn hold(&mut self, words: &[Rc<Words>], made: u64) -> usize {
         let first = self.next;
         let kept = self.long.take().filter(|long| {
@@ -227,7 +235,14 @@ impl Selection {
             self.parts[index].bounds = None;
         }
         self.next = first + known;
-        self.reserve(&words[known..]);
+        let mut same = true;
+        for words in &words[known..] {
+            same &= self.put(words);
+        }
+        let selected = self.anchor.max(self.cursor);
+        if !same && selected.is_some_and(|last| last.part >= first + known) {
+            self.clear();
+        }
         self.long = Some(Long {
             first,
             count: words.len(),
@@ -793,6 +808,24 @@ mod tests {
         sel.register("Hello docs and label", &links);
         assert!(sel.finish());
         assert!(sel.selected_text().is_empty());
+
+        // A long list that grew at its end keeps it; one of other text does not.
+        let mut words = vec![Words::plain("One"), Words::plain("Two")];
+        let mut long = Selection::default();
+        for (made, more, selected) in [(1, "Three", "One\n\nTwo"), (2, "Four", "")] {
+            long.begin();
+            long.hold(&words, 1);
+            long.finish();
+            long.select_all();
+            words.push(Words::plain(more));
+            if made == 2 {
+                words[0] = Words::plain("Another");
+            }
+            long.begin();
+            long.hold(&words, made);
+            assert_eq!(long.finish(), selected.is_empty());
+            assert_eq!(long.selected_text(), selected);
+        }
 
         // select_all spans every registered part.
         sel.begin();
