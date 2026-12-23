@@ -131,7 +131,9 @@ fn reads_cores_result_fixtures() {
         (
             Action::Join,
             include_str!("../fixtures/setup-event-joined.json"),
-            Outcome::Joined { served: true },
+            Outcome::Joined {
+                served: Some(("1a2b3c4d5e6f".into(), "Team".into())),
+            },
         ),
         (
             Action::Join,
@@ -305,6 +307,24 @@ fn a_code_of_a_home_with_several_addresses_is_sent_whole() {
             let sent: Value = serde_json::from_slice(request.bytes(action).unwrap()).unwrap();
             assert_eq!(sent["join"], json!({"by": "code", "code": code}));
         }
+    }
+}
+
+#[test]
+fn a_code_says_its_profile_or_nothing() {
+    let code = |contents: Value| URL_SAFE_NO_PAD.encode(contents.to_string());
+    let main =
+        code(json!({"v": 2, "profile_id": "c0ffee", "profile_name": "Main\n", "secret": "s"}));
+    assert_eq!(named_in(&format!(" {main} ")).as_deref(), Some("Main"));
+    // Another form, or no code at all, is no reason to refuse it.
+    for other in [
+        code(json!({"v": 3, "profile_name": "Main"})),
+        code(json!({"v": 2, "profile_name": " "})),
+        code(json!({"v": 2})),
+        "JOIN-TEAM-2026".into(),
+        String::new(),
+    ] {
+        assert_eq!(named_in(&other), None, "{other}");
     }
 }
 

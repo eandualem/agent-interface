@@ -5,6 +5,7 @@
 //! repository. Only the base text comes from Git's objects.
 
 use std::{
+    fs,
     path::Path,
     sync::{Arc, atomic::AtomicBool},
     time::Instant,
@@ -145,14 +146,17 @@ pub(super) fn read(
 fn working(worktree: &Path, path: &str, cancel: &AtomicBool) -> Result<Text, String> {
     let data = changes::lstat_inside_worktree(worktree, path).map_err(|error| match error {
         SafePathError::Symlink => LINK.to_owned(),
-        SafePathError::NotFound => missing(worktree, path),
-        SafePathError::NotRegular => failed("not a regular file"),
+        // A file can also stand where a folder above this one was.
+        SafePathError::NotFound | SafePathError::NotRegular => missing(worktree, path),
         SafePathError::InvalidPath if path.contains('\u{FFFD}') => NAME.to_owned(),
         SafePathError::InvalidPath => failed("invalid path"),
         SafePathError::Io(error) => failed(error),
     })?;
     if data.is_dir() {
-        return Err("Another repository's folder".to_owned());
+        if is_other_repository(&worktree.join(path)) {
+            return Err("Another repository's folder".to_owned());
+        }
+        return Err(missing(worktree, path));
     }
     if data.len() > git::BIG as u64 {
         return Err("Too large to show here".to_owned());
@@ -171,6 +175,13 @@ fn working(worktree: &Path, path: &str, cancel: &AtomicBool) -> Result<Text, Str
         return Err("This file is not UTF-8 text".to_owned());
     }
     Ok(Text::new(&read.text))
+}
+
+/// Whether another repository stands in this folder. That of a submodule which is
+/// not checked out is empty.
+fn is_other_repository(folder: &Path) -> bool {
+    let is_empty = || fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none());
+    fs::symlink_metadata(folder.join(".git")).is_ok() || is_empty()
 }
 
 fn missing(worktree: &Path, path: &str) -> String {

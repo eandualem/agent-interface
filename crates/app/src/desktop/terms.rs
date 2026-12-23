@@ -207,7 +207,7 @@ impl Terms {
                 settings::save_in_background(next.clone(), move |result| {
                     let _ = sender.send(result);
                 });
-                saved.await.unwrap_or_else(|_| Err(std::io::Error::other("the save did not finish"))).map(|()| next)
+                saved.await.unwrap_or_else(|_| Err(std::io::Error::other("the save did not finish"))).map(|_| next)
             };
             let _ = view.update(cx, |view, cx| {
                 view.saving = false;

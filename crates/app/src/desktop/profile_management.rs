@@ -12,13 +12,13 @@ use crate::profiles::{
 };
 use agent_interface_roster::profiles::{
     Connection, Error as ProfileError, Item, Profile, State,
-    machines::{LeaveHistoryEntry, LeaveLookup, LeaveOutcome, LeaveResult},
+    machines::{LeaveHistoryEntry, LeaveLookup, LeaveOutcome, LeaveResult, MachineEntry},
     operations::Status,
     runtime_catalog::Authentication,
 };
 use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{
         Arc,
@@ -61,6 +61,34 @@ fn connect_and_load<V, T>(
         });
     })
     .detach();
+}
+
+/// What each of a profile's machines goes by on its page, by ID: its name,
+/// with the start of its ID where another machine has the same name.
+fn machine_names(entries: &[MachineEntry]) -> BTreeMap<String, String> {
+    use crate::desktop::agent_groups::machine_display_name;
+    let named: Vec<_> = entries
+        .iter()
+        .map(|entry| &entry.machine)
+        .map(|machine| {
+            (
+                &machine.id,
+                machine_display_name(&machine.name, &machine.id),
+            )
+        })
+        .collect();
+    named
+        .iter()
+        .map(|(id, name)| {
+            let alone = named.iter().filter(|(_, other)| other == name).count() == 1;
+            let shown = if alone {
+                name.clone()
+            } else {
+                format!("{name} \u{b7} {}", machine_display_name("", id))
+            };
+            ((*id).clone(), shown)
+        })
+        .collect()
 }
 
 /// Why the profile couldn't be connected to: its socket serves another
@@ -383,9 +411,24 @@ impl Management {
         self.sign_in = Some((pane, subscription));
         let machines = profile.clone();
         let client = self.client.clone();
-        self.machines = Some(cx.new(|cx| machines::Section::with_client(machines, client, cx)));
+        let machines = cx.new(|cx| machines::Section::with_client(machines, client, cx));
         let terminals = profile.clone();
-        self.terminals = Some(cx.new(|cx| terminals::Section::new(terminals, cx)));
+        let terminals = cx.new(|cx| terminals::Section::new(terminals, cx));
+        // Each shows the profile's machines and their folders: what one
+        // reads or changes reaches the other.
+        cx.subscribe(&machines, |pane, _, listed: &machines::Listed, cx| {
+            if let Some(section) = &pane.terminals {
+                section.update(cx, |section, cx| section.reload(listed, cx));
+            }
+        })
+        .detach();
+        cx.subscribe(&terminals, |pane, _, folders: &terminals::Folders, cx| {
+            if let Some(section) = &pane.machines {
+                section.update(cx, |section, cx| section.folders_changed(&folders.0, cx));
+            }
+        })
+        .detach();
+        (self.machines, self.terminals) = (Some(machines), Some(terminals));
         let profile = profile.clone();
         // The gate reports a mode's missing credential on its secret, and
         // who agents act as is changed in Access.
@@ -1470,40 +1513,17 @@ impl Render for Management {
                     }
                     body = body.child(div().flex().justify_end().child(menu));
                 }
-                if ready {
-                    let id = item.profile_id.clone();
-                    let name = item.display_name.clone();
-                    let mut section = div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(t.space.s6))
-                        .child("Connection identity");
-                    if let Some(shareable) = self
-                        .peer_identity
-                        .as_ref()
-                        .filter(|identity| identity.profile_id == item.profile_id)
-                        .and_then(|identity| identity.id.clone())
-                    {
-                        section=section.child(ui::mono(shareable.clone())).child(ui::button("copy-profile-peer-id",if self.copied_peer_id{"Copied"}else{"Copy ID"},ui::Button::Secondary).on_click(cx.listener(move|p,_,_,cx|{
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(shareable.clone()));p.copied_peer_id=true;cx.notify();
-                        }))).child("Share outside the app so another profile can send a connection request. Agent Interface Core owns keys, encryption and relay delivery.");
-                    } else {
-                        section = section.child("Connection ID unavailable");
-                    }
-                    body = body.child(
-                        section.child(
-                            ui::button(
-                                "open-profile-connections",
-                                "Open connections",
-                                ui::Button::Secondary,
-                            )
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    cx.emit(ShowConnections(id.clone(), name.clone()))
-                                },
-                            )),
-                        ),
-                    );
+                if let Some(section) = &self.machines {
+                    body = body.child(section.clone());
+                }
+                if let Some(section) = &self.terminals {
+                    body = body.child(section.clone());
+                }
+                if let Some(section) = &self.secrets {
+                    body = body.child(section.clone());
+                }
+                if let Some((pane, _)) = &self.sign_in {
+                    body = body.child(pane.clone());
                 }
                 if has_served_panes(item) {
                     let (id, name) = (item.profile_id.clone(), item.display_name.clone());
@@ -1542,18 +1562,6 @@ impl Render for Management {
                         ),
                     );
                 }
-                if let Some((pane, _)) = &self.sign_in {
-                    body = body.child(pane.clone());
-                }
-                if let Some(section) = &self.terminals {
-                    body = body.child(section.clone());
-                }
-                if let Some(section) = &self.secrets {
-                    body = body.child(section.clone());
-                }
-                if let Some(section) = &self.machines {
-                    body = body.child(section.clone());
-                }
                 if ready {
                     let expected = ticket.clone();
                     body = body.child(
@@ -1572,6 +1580,61 @@ impl Render for Management {
                     if let Some((form, _)) = &self.choices {
                         body = body.child(form.clone());
                     }
+                }
+                if ready {
+                    let id = item.profile_id.clone();
+                    let name = item.display_name.clone();
+                    let mut section = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s6))
+                        .child(ui::group_title(
+                            "Connect with another profile",
+                            "This ID lets another profile ask to connect with this one. It is not a join code: a computer joins with one from Machines.",
+                        ));
+                    if let Some(shareable) = self
+                        .peer_identity
+                        .as_ref()
+                        .filter(|identity| identity.profile_id == item.profile_id)
+                        .and_then(|identity| identity.id.clone())
+                    {
+                        section = section.child(ui::mono(shareable.clone())).child(
+                            ui::button(
+                                "copy-profile-peer-id",
+                                if self.copied_peer_id {
+                                    "Copied"
+                                } else {
+                                    "Copy ID"
+                                },
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(
+                                move |p, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        shareable.clone(),
+                                    ));
+                                    p.copied_peer_id = true;
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    } else {
+                        section = section.child("Connection ID unavailable");
+                    }
+                    body = body.child(
+                        section.child(
+                            ui::button(
+                                "open-profile-connections",
+                                "Open connections",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(ShowConnections(id.clone(), name.clone()))
+                                },
+                            )),
+                        ),
+                    );
                 }
             }
             Page::Operation { snapshot, .. } => {
