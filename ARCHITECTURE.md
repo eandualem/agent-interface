@@ -3358,7 +3358,9 @@ the top. A column at its very top stays there, so that new rows are seen, and Al
 files begins at the top when it shows because nothing is changed any more.
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
-A thread finds the worktree and has it watched (`watch::Watch`). Each call comes
+A thread finds the worktree and has it watched (`watch::Watch`). If another
+repository is in its folder by now, or nothing, that counts as a change of
+everything, and the read that follows says that the worktree is gone. Each call comes
 through the channel of the pane with the time of the call and a token of this
 opening, and is dropped once another worktree is open. Whatever it names, the
 changes are to be read again. The open file is read at once if it is named and
