@@ -7,7 +7,9 @@ use gpui::{
 };
 
 use super::super::design::{colors, tokens};
-use super::{AgentState, agent_symbol, icon, link, rule, rule_strong, spinner, text, wash};
+use super::{
+    AgentState, Scrolling as _, agent_symbol, icon, link, rule, rule_strong, spinner, text, wash,
+};
 
 // One conversation beside every authored thing a person can talk about. The
 // pieces stay the same whatever the conversation is about; only the reference
@@ -628,13 +630,15 @@ const COMPOSER_SHRINK: f32 = 10_000.0;
 /// (`tall`) the field spans the box with the buttons under it. A note goes
 /// last. `focused` rings it in the accent; `held` dims it while nothing can be sent.
 /// Short of room, the field gives up height down to a line first, then what
-/// sits above it scrolls; the buttons and note do not shrink.
+/// sits above it and any note below scroll to their minimums; the buttons do
+/// not shrink.
 #[allow(
     clippy::too_many_arguments,
     reason = "each part of the box is the caller's"
 )]
 pub fn composer(
     above: Option<impl IntoElement>,
+    above_min: Pixels,
     field: impl IntoElement,
     note: Option<AnyElement>,
     attach: Option<Stateful<Div>>,
@@ -645,15 +649,16 @@ pub fn composer(
     field_min: Pixels,
 ) -> Div {
     let (t, c) = (tokens(), colors());
+    let note_line = t.text.label.size() * 1.5;
     let mut least = px(t.space.s10 + 2.0 * t.space.s8 + 2.0 * t.size.hairline + t.size.send_button);
     if tall {
         least += px(t.space.s6 + t.space.s4) + field_min;
     }
     if above.is_some() {
-        least += px(t.space.s6);
+        least += px(t.space.s6) + above_min;
     }
     if note.is_some() {
-        least += px(t.space.s6) + t.text.label.size() * 1.5;
+        least += px(t.space.s6) + note_line;
     }
     let field = div()
         .min_w_0()
@@ -720,14 +725,17 @@ pub fn composer(
                 .children(note.map(|note| {
                     text(
                         div()
-                            .flex_shrink_0()
+                            .id("conversation-note")
+                            .debug_selector(|| "conversation-note".into())
                             .min_w_0()
+                            .min_h(note_line)
                             .px(px(t.space.s4))
                             .text_color(c.muted),
                         &t.text.label,
                     )
                     .font_weight(t.text.meta.weight())
                     .child(note)
+                    .scrolls_y()
                 })),
         );
     outer.style().flex_shrink = Some(COMPOSER_SHRINK);

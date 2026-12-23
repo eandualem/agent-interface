@@ -4923,6 +4923,55 @@ mod view_tests {
             "field height {field_shown} shrunk below one line ({line}) in ultra-short pane"
         );
 
+        // At 220 px with quote and attached picture, `conversation-above` keeps
+        // at least `2 * icon_button` so attachments stay visible, and Send stays
+        // whole inside the card.
+        window
+            .update(&mut visual, |pane, _, cx| {
+                pane.height = px(220.);
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut visual);
+        let (card, _, _, _, _, send) = read_bounds(&mut visual);
+        let above = visual
+            .debug_bounds("conversation-above")
+            .expect("missing debug bounds for conversation-above");
+        assert!(
+            above.size.height >= px(2.0 * t.size.icon_button) - tol,
+            "conversation-above shrunk below 2 * icon_button: {:?}",
+            above.size.height
+        );
+        assert!(
+            send.top() >= card.top() - tol && send.bottom() <= card.bottom() + tol,
+            "send {send:?} clipped past 220 px card {card:?}"
+        );
+
+        // At 250 px with a multi-line dropped-images notice naming three long
+        // files, `conversation-note` scrolls within the card instead of clipping.
+        window
+            .update(&mut visual, |pane, _, cx| {
+                pane.height = px(250.);
+                pane.conversation.update(cx, |c, cx| {
+                    c.dropped_images_notice = Some(
+                        "Attach these images again: quarterly-architecture-comparison-diagram-revision-42.png, production-latency-histogram-before-and-after-migration.png, desktop-composer-overflow-verification-screenshot-250px.png"
+                            .to_owned(),
+                    );
+                    cx.notify();
+                });
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut visual);
+        let (card, _, _, _, _, send) = read_bounds(&mut visual);
+        let note = visual
+            .debug_bounds("conversation-note")
+            .expect("missing debug bounds for conversation-note");
+        assert!(
+            note.bottom() <= card.bottom() + tol && send.bottom() <= card.bottom() + tol,
+            "conversation-note {note:?} or send {send:?} escaped 250 px card {card:?}"
+        );
+
         let _ = visual.update(|_, cx| {
             conv.update(cx, |c, cx| {
                 c.visible.set(false);

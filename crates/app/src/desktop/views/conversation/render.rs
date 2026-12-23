@@ -1139,6 +1139,7 @@ impl Conversation {
             // giving way only once the box is down to one line.
             .flex_basis(px(t.size.thread_least))
             .min_h_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .child(thread)
@@ -1317,10 +1318,18 @@ impl Conversation {
             true,
             cx,
         );
+        let above_min = px(if pictures.is_some() {
+            2.0 * t.size.icon_button
+        } else if chooser.is_some() {
+            t.size.icon_button
+        } else {
+            0.0
+        });
         let above = (chooser.is_some() || reference.is_some() || pictures.is_some()).then(|| {
             div()
                 .id("conversation-above")
-                .min_h_0()
+                .debug_selector(|| "conversation-above".into())
+                .min_h(above_min)
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
@@ -1395,6 +1404,7 @@ impl Conversation {
         let line = self.field.read(cx).line_height();
         let composer = ui::composer(
             above,
+            above_min,
             div()
                 .relative()
                 .min_h(line)
