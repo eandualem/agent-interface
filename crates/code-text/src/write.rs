@@ -35,6 +35,7 @@ use agent_interface_native_fs::access_list as list;
 pub use late::Late;
 use late::holds;
 use like::{Traits, is_unsupported};
+use list::List;
 
 use crate::{
     reading::{self, Stamp, Unread, Working},
@@ -296,14 +297,15 @@ impl Save<'_> {
         (self.stop)(Step::Own)?;
         like::own(old, was, new)?;
         (self.stop)(Step::List)?;
-        like::share(old, new)?;
-        // The list is the same before and after this look at the mode, so the
-        // two stood side by side. Of two moments they could let in somebody
-        // whom the file let in at neither.
-        if Traits::of(old)? != *was {
+        // Nothing goes onto the new file before it is known to belong together.
+        // The list is the same before and after the look at the mode and the
+        // group, so they stood side by side. Of two moments they could let in
+        // somebody whom the file let in at neither.
+        let list = List::of(old)?;
+        if Traits::of(old)? != *was || List::of(old)? != list {
             return Err(self.unlike(folder, name));
         }
-        like::check_list(old, new)?;
+        like::share(list.as_ref(), new)?;
         (self.stop)(Step::Mode)?;
         like::open_up(was, new)?;
         (self.stop)(Step::Settle)?;

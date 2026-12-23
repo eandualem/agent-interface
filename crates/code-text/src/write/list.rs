@@ -10,19 +10,27 @@ use rustix::{
 
 use super::like::{LIST, attribute, is_unsupported};
 
-pub(super) fn of(file: &File) -> io::Result<Option<Vec<u8>>> {
-    match attribute(file, LIST) {
-        Ok(list) => Ok(Some(list)),
-        Err(error) if is_none(error) => Ok(None),
-        Err(error) => Err(error.into()),
+/// The list of a file, as it was when it was read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct List(Vec<u8>);
+
+impl List {
+    /// `None` if the file has none, or its file system knows none.
+    pub(super) fn of(file: &File) -> io::Result<Option<Self>> {
+        match attribute(file, LIST) {
+            Ok(bytes) => Ok(Some(Self(bytes))),
+            Err(error) if is_none(error) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Put it on a file, in the place of the one there.
+    pub(super) fn set(&self, file: &File) -> io::Result<()> {
+        Ok(fsetxattr(file, LIST, &self.0, XattrFlags::empty())?)
     }
 }
 
-pub(super) fn copy(from: &File, to: &File) -> io::Result<()> {
-    let list = attribute(from, LIST)?;
-    Ok(fsetxattr(to, LIST, &list, XattrFlags::empty())?)
-}
-
+/// Take the list off a file, if it has one.
 pub(super) fn clear(file: &File) -> io::Result<()> {
     match fremovexattr(file, LIST) {
         Err(error) if !is_none(error) => Err(error.into()),

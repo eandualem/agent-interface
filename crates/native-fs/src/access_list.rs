@@ -3,6 +3,7 @@
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
+    fmt,
     fs::File,
     io,
     os::fd::AsRawFd as _,
@@ -20,9 +21,9 @@ unsafe extern "C" {
 }
 
 /// A list that the system has allocated. Never null, and freed once.
-struct List(*mut c_void);
+struct Allocated(*mut c_void);
 
-impl List {
+impl Allocated {
     /// The list of a file. `None` if it has none, or if its file system knows
     /// none.
     fn of(file: &File) -> io::Result<Option<Self>> {
@@ -76,32 +77,54 @@ impl List {
     }
 }
 
-impl Drop for List {
+impl Drop for Allocated {
     fn drop(&mut self) {
         // SAFETY: the system allocated it, and only this frees it.
         unsafe { acl_free(self.0) };
     }
 }
 
-/// The access list of a file in the system's own words, every entry with its
-/// flags, so that two that are equal here say the same. `None` if the file has
-/// none or its file system knows none.
-pub fn of(file: &File) -> io::Result<Option<CString>> {
-    List::of(file)?.map(|list| list.text()).transpose()
+/// The access list of a file, as it was when it was read. Two are equal if the
+/// system words them the same, every entry with its flags.
+pub struct List {
+    list: Allocated,
+    text: CString,
 }
 
-/// Give a file the access list of another one, which must have one.
-pub fn copy(from: &File, to: &File) -> io::Result<()> {
-    match List::of(from)? {
-        Some(list) => list.set(to),
-        None => Err(io::ErrorKind::NotFound.into()),
+impl List {
+    /// `None` if the file has none, or its file system knows none.
+    pub fn of(file: &File) -> io::Result<Option<Self>> {
+        let Some(list) = Allocated::of(file)? else {
+            return Ok(None);
+        };
+        let text = list.text()?;
+        Ok(Some(Self { list, text }))
+    }
+
+    /// Put it on a file, in the place of the one there.
+    pub fn set(&self, file: &File) -> io::Result<()> {
+        self.list.set(file)
+    }
+}
+
+impl PartialEq for List {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for List {}
+
+impl fmt::Debug for List {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.text.fmt(f)
     }
 }
 
 /// Take the access list off a file, if it has one.
 pub fn clear(file: &File) -> io::Result<()> {
-    match List::of(file)? {
-        Some(_) => List::empty()?.set(file),
+    match Allocated::of(file)? {
+        Some(_) => Allocated::empty()?.set(file),
         None => Ok(()),
     }
 }
@@ -152,19 +175,17 @@ mod tests {
 
     /// No list, and not an empty one either.
     fn assert_none(file: &File) {
-        assert_eq!(of(file).unwrap(), None);
+        assert_eq!(List::of(file).unwrap(), None);
         assert!(!has_extended_acl(file).unwrap());
     }
 
     #[test]
-    fn a_file_without_a_list_has_none_to_give() {
+    fn a_file_without_a_list_has_none() {
         let folder = Folder::new("none");
-        let ((_, one), (_, other)) = (folder.file("one"), folder.file("other"));
+        let (_, one) = folder.file("one");
         assert_none(&one);
-        assert!(copy(&one, &other).is_err());
         clear(&one).unwrap();
         assert_none(&one);
-        assert_none(&other);
     }
 
     #[test]
@@ -172,16 +193,19 @@ mod tests {
         let folder = Folder::new("entries");
         let ((path, one), (_, other)) = (folder.file("one"), folder.file("other"));
         chmod(&["+a", "everyone allow read,readattr"], &path);
-        let first = of(&one).unwrap().unwrap();
+        let first = List::of(&one).unwrap().unwrap();
         chmod(&["+a", "nobody deny read,write"], &path);
         chmod(&["+a", "staff allow write,append"], &path);
-        let all = of(&one).unwrap().unwrap();
+        let all = List::of(&one).unwrap().unwrap();
         assert_ne!(first, all);
         // A line for the version and one for each entry.
-        assert_eq!(all.to_str().unwrap().trim().lines().count(), 4, "{all:?}");
+        let text = all.text.to_str().unwrap();
+        assert_eq!(text.trim().lines().count(), 4, "{all:?}");
 
-        copy(&one, &other).unwrap();
-        assert_eq!(of(&other).unwrap(), Some(all));
+        // It is a copy: what becomes of the file it came from is nothing to it.
+        clear(&one).unwrap();
+        all.set(&other).unwrap();
+        assert_eq!(List::of(&other).unwrap(), Some(all));
         clear(&other).unwrap();
         assert_none(&other);
     }
@@ -191,8 +215,9 @@ mod tests {
         let folder = Folder::new("delete");
         let ((path, one), (other_path, other)) = (folder.file("one"), folder.file("other"));
         chmod(&["+a", "everyone deny delete"], &path);
-        copy(&one, &other).unwrap();
-        assert_eq!(of(&other).unwrap(), of(&one).unwrap());
+        let list = List::of(&one).unwrap().unwrap();
+        list.set(&other).unwrap();
+        assert_eq!(List::of(&other).unwrap(), Some(list));
         assert!(fs::remove_file(&other_path).is_err());
         clear(&other).unwrap();
         assert_none(&other);
@@ -206,11 +231,11 @@ mod tests {
         chmod(&["+a", "everyone allow read"], &path);
         chmod(&["+a", "everyone allow read,file_inherit"], &folder.0);
         let (_, handed) = folder.file("handed");
-        let list = of(&handed).unwrap().unwrap();
+        let own = List::of(&own).unwrap().unwrap();
         // Inherited is one of the flags, so the same rights are not the same.
-        assert_ne!(Some(&list), of(&own).unwrap().as_ref());
-        copy(&own, &handed).unwrap();
-        assert_eq!(of(&handed).unwrap(), of(&own).unwrap());
+        assert_ne!(List::of(&handed).unwrap().unwrap(), own);
+        own.set(&handed).unwrap();
+        assert_eq!(List::of(&handed).unwrap(), Some(own));
         clear(&handed).unwrap();
         assert_none(&handed);
     }

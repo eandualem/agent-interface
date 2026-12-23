@@ -23,7 +23,10 @@ use rustix::{
     io::Errno,
 };
 
-use super::{Refused, Unwritten, list};
+use super::{
+    Refused, Unwritten,
+    list::{self, List},
+};
 use crate::reading::Unread;
 
 /// The attribute that is the access list on Linux.
@@ -74,8 +77,8 @@ pub(super) fn unshare(old: &File, new: &File) -> Result<(), Unwritten> {
     }
     // On a Mac somebody can have opened it already. The list of the old file
     // lets in nobody who could not read that one.
-    let handed = list::of(new)?;
-    if handed.is_some() && handed != list::of(old)? {
+    let handed = List::of(new)?;
+    if handed.is_some() && handed != List::of(old)? {
         return Err(Refused::Shared.into());
     }
     Ok(())
@@ -102,13 +105,19 @@ pub(super) fn own(old: &File, was: &Traits, new: &File) -> Result<(), Unwritten>
     check_attributes(old, new)
 }
 
-/// Give the new file the access list of the old one. On Linux that lets in its
-/// group as well, so it has to be the right one by now.
-pub(super) fn share(old: &File, new: &File) -> io::Result<()> {
-    if list::of(old)? != list::of(new)? {
-        list::copy(old, new).ok();
+/// Give the new file this access list, that of the old one. On Linux it lets
+/// in the group as well, so that has to be the right one by now.
+pub(super) fn share(list: Option<&List>, new: &File) -> Result<(), Unwritten> {
+    if let Some(list) = list
+        && List::of(new)?.as_ref() != Some(list)
+    {
+        list.set(new).ok();
     }
-    Ok(())
+    if List::of(new)?.as_ref() == list {
+        Ok(())
+    } else {
+        Err(Refused::List.into())
+    }
 }
 
 /// Give the new file the mode of the old one. A list that keeps somebody out
@@ -145,8 +154,8 @@ fn check_attributes(old: &File, new: &File) -> Result<(), Unwritten> {
     }
 }
 
-pub(super) fn check_list(old: &File, new: &File) -> Result<(), Unwritten> {
-    if list::of(old)? == list::of(new)? {
+fn check_list(old: &File, new: &File) -> Result<(), Unwritten> {
+    if List::of(old)? == List::of(new)? {
         Ok(())
     } else {
         Err(Refused::List.into())

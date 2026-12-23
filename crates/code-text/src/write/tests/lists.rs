@@ -3,8 +3,8 @@
 use super::*;
 
 /// What is on the file at a path, by its descriptor.
-fn list_at(path: &Path) -> Option<impl PartialEq + std::fmt::Debug + use<>> {
-    list::of(&File::open(path).unwrap()).unwrap()
+fn list_at(path: &Path) -> Option<List> {
+    List::of(&File::open(path).unwrap()).unwrap()
 }
 
 /// The path of the one file of ours beside the file.
@@ -114,6 +114,28 @@ mod linux {
             let mode = fs::metadata(disk.file()).unwrap().mode() & 0o777;
             assert_eq!(mode, if own { 0o644 } else { 0o600 });
         }
+    }
+
+    #[test]
+    fn a_list_from_another_moment_than_the_mode_is_never_given() {
+        let disk = Disk::new();
+        let file = disk.file();
+        fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+        let mut ours = None;
+        let written = disk.save(&mut |step| {
+            assert_ne!(step, Step::Exchange);
+            if step == Step::List {
+                // Still there to be asked when its name is gone.
+                ours = Some(File::open(our_path(&disk)).unwrap());
+                set(&file, LIST, &list([6, 4, 4, 4, 0]));
+            }
+            Ok(())
+        });
+        assert_eq!(written.word(), "failed", "{:?}", written.result);
+        let ours = ours.unwrap();
+        assert_eq!(List::of(&ours).unwrap(), None);
+        assert_eq!(ours.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
     }
 
     /// As `setfacl -b` does it, and `setfacl -m m::-`.
