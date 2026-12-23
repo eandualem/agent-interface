@@ -2997,10 +2997,11 @@ checkout never executes repository code or holds lock files.
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
 `seen::origin_key`) is shared by every Code pane on that profile: a second pane
-joins a scan that is already running; once a scan finishes, unchanged
-repositories start no Git and a worktree is read again only when its last read
-is older than 30 s, while reopening the section draws immediately from cached
-state. Background worker threads (up to four concurrent workers per scan,
+joins a scan that is already running when it brings no new folders (otherwise a
+new scan replaces it); once a scan finishes, unchanged repositories start no
+Git and a worktree is read again only when its last read is older than 30 s,
+while a repository whose stamp changed has its worktrees read again at once.
+Reopening the section draws immediately from cached state. Background worker threads (up to four concurrent workers per scan,
 repositories first and then worktrees newest commit first) discover checkouts
 across the union of local agents' folders (`runs_here`) and open workspace
 panes' folders, canonicalize paths, and run Git off the UI thread. The UI

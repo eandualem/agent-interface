@@ -2791,6 +2791,7 @@ Code draws right away before Git runs; counts that have not finished reading
 stay blank rather than showing zeros. Code checks again when shown or woken,
 and when an agent's folder changes—never on a background timer. A terminal that
 moves to another folder is seen the next time Code is shown. A second pane
-joins a scan that is already running; once it finishes, unchanged repositories
+joins a scan that is already running when it brings no new folders (with new
+folders, a new scan replaces it); once a scan finishes, unchanged repositories
 start no Git and a worktree is read again only when its last read is older than
-30 seconds.
+30 seconds, while a repository whose stamp changed is read again at once.

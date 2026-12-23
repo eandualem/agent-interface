@@ -289,7 +289,7 @@ fn nothing_line(shown: &listing::Shown, filter: &listing::Filter) -> &'static st
 /// Width of one monospace digit at `text.label` size from GPUI's text system,
 /// so tag minimums match the active platform font (Menlo, DejaVu Sans Mono).
 fn mono_digit_advance(window: &Window) -> f32 {
-    let t = tokens();
+    let (t, c) = (tokens(), colors());
     let run = gpui::TextRun {
         len: 1,
         font: gpui::Font {
@@ -297,7 +297,10 @@ fn mono_digit_advance(window: &Window) -> f32 {
             weight: t.text.label.weight(),
             ..window.text_style().font()
         },
-        ..Default::default()
+        color: c.text_2.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
     };
     f32::from(
         window
@@ -620,8 +623,8 @@ mod tests {
                             is_default: false,
                             last_work: now,
                             changed_files: 12,
-                            total_added: 1_554,
-                            total_removed: 420,
+                            total_added: 19_885,
+                            total_removed: 3_910,
                             counts_known: true,
                         },
                         KnownWorktree {
@@ -637,8 +640,8 @@ mod tests {
                             is_default: false,
                             last_work: now - 60,
                             changed_files: 6,
-                            total_added: 640,
-                            total_removed: 115,
+                            total_added: 12_480,
+                            total_removed: 1_205,
                             counts_known: true,
                         },
                     ],
@@ -721,11 +724,11 @@ mod tests {
                     vec![
                         "atlas-platform-service-gateway",
                         "feat/very-long-branch-name-for-streaming-diff-engine",
-                        "+1,554",
-                        "\u{2212}420",
+                        "+19,885",
+                        "\u{2212}3,910",
                         "fix/another-very-long-branch-name-for-worktree-cache",
-                        "+640",
-                        "\u{2212}115",
+                        "+12,480",
+                        "\u{2212}1,205",
                         "refactor scanner queue",
                         "alpha, beta",
                         "beacon-clean",
@@ -785,8 +788,8 @@ mod tests {
                     vec![
                         "atlas-platform-service-gateway",
                         "feat/very-long-branch-name-for-streaming-diff-engine",
-                        "+1,554",
-                        "\u{2212}420",
+                        "+19,885",
+                        "\u{2212}3,910",
                         "refactor scanner queue",
                         "alpha, beta",
                         "beacon-clean",
@@ -834,8 +837,8 @@ mod tests {
             vec![
                 "atlas-platform-service-gateway",
                 "feat/very-long-branch-name-for-streaming-diff-engine",
-                "+1,554",
-                "\u{2212}420",
+                "+19,885",
+                "\u{2212}3,910",
                 "refactor scanner queue",
                 "beacon-clean",
                 "release prep",
