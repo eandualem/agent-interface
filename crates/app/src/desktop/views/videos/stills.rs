@@ -33,16 +33,17 @@ struct Held {
     /// card left and came back.
     image: Option<Arc<RenderImage>>,
     bytes: usize,
-    /// The longest side it was decoded for.
+    /// The longest side it was last read for: the image is smaller when that
+    /// read failed.
     side: u32,
     /// The frame that last wanted it.
     wanted: u64,
 }
 
+/// A read, until its thread ended: cancelled, it still takes one of
+/// [`AT_ONCE`], as nothing stops a decode that runs.
 struct Reading {
     cancel: StreamCancel,
-    /// Which read this is: a later one of the same still is another.
-    turn: u64,
     _task: Task<()>,
 }
 
@@ -63,7 +64,6 @@ pub(super) struct Stills {
     /// want.
     wants: Vec<(Arc<Record>, u32)>,
     frame: u64,
-    turn: u64,
     bytes: usize,
     loaded: usize,
     cancelled: usize,
@@ -118,6 +118,31 @@ impl Stills {
         }
     }
 
+    /// Take what a read of `id` for `side` gave. An image that could not be
+    /// read again larger stays. Returns the image it replaces.
+    fn take(
+        &mut self,
+        id: u64,
+        image: Option<Arc<RenderImage>>,
+        side: u32,
+    ) -> Option<Arc<RenderImage>> {
+        if image.is_none()
+            && let Some(held) = self.held.get_mut(&id)
+            && held.image.is_some()
+        {
+            held.side = side;
+            return None;
+        }
+        self.loaded += usize::from(image.is_some());
+        let held = Held {
+            bytes: image.as_deref().map_or(0, pixels),
+            image,
+            side,
+            wanted: self.frame,
+        };
+        self.keep(id, held)
+    }
+
     /// Keep `held` as `id`. Returns the image it replaces.
     fn keep(&mut self, id: u64, held: Held) -> Option<Arc<RenderImage>> {
         self.bytes += held.bytes;
@@ -163,14 +188,12 @@ pub(super) fn settle(
 ) {
     let stills = &mut view.stills;
     let wants = std::mem::take(&mut stills.wants);
-    stills.reading.retain(|id, reading| {
-        let wanted = wants.iter().any(|(want, _)| want.id == *id);
-        if !wanted {
+    for (id, reading) in &stills.reading {
+        if reading.cancel.is_live() && !wants.iter().any(|(want, _)| want.id == *id) {
             reading.cancel.stop();
             stills.cancelled += 1;
         }
-        wanted
-    });
+    }
     let frame = stills.frame;
     stills
         .held
@@ -191,8 +214,6 @@ pub(super) fn settle(
         if known || stills.reading.contains_key(&id) {
             continue;
         }
-        stills.turn += 1;
-        let turn = stills.turn;
         let cancel = StreamCancel::new();
         let task = cx.spawn({
             let (source, cancel) = (source.clone(), cancel.clone());
@@ -207,18 +228,14 @@ pub(super) fn settle(
                 .flatten();
                 let _ = view.update(cx, |view, cx| {
                     let stills = &mut view.stills;
-                    if stills.reading.get(&id).is_none_or(|read| read.turn != turn) {
+                    let Some(read) = stills.reading.remove(&id) else {
                         return;
-                    }
-                    stills.reading.remove(&id);
-                    stills.loaded += usize::from(image.is_some());
-                    let held = Held {
-                        bytes: image.as_deref().map_or(0, pixels),
-                        image,
-                        side,
-                        wanted: stills.frame,
                     };
-                    if let Some(old) = stills.keep(id, held) {
+                    // Cancelled, it only makes room for the next: its card
+                    // left, or came back and reads it anew.
+                    if read.cancel.is_live()
+                        && let Some(old) = stills.take(id, image, side)
+                    {
                         cx.drop_image(old, None);
                     }
                     cx.notify();
@@ -229,7 +246,6 @@ pub(super) fn settle(
             id,
             Reading {
                 cancel,
-                turn,
                 _task: task,
             },
         );
@@ -289,5 +305,9 @@ mod tests {
         // Kept again at another size, it counts once.
         assert!(stills.keep(seen, held(70, 5)).is_some());
         assert_eq!(stills.count().bytes, 70);
+        // Not read larger, it stays and is not asked for at that size again.
+        assert!(stills.take(seen, None, 2 * STEP).is_none());
+        assert!(stills.held[&seen].image.is_some());
+        assert_eq!(stills.held[&seen].side, 2 * STEP);
     }
 }

@@ -74,6 +74,10 @@ struct Shelf {
     away: std::sync::atomic::AtomicBool,
     /// How many stills wait to be cancelled, when they are not refused.
     waiting: Option<std::sync::atomic::AtomicUsize>,
+    /// How many stills were asked for.
+    begun: std::sync::atomic::AtomicUsize,
+    /// Whether they wait on, cancelled, as a decode does.
+    decoding: std::sync::atomic::AtomicBool,
 }
 
 impl Shelf {
@@ -109,13 +113,26 @@ impl Source for Shelf {
         let Some(waiting) = &self.waiting else {
             return Err(api::Error::Missing);
         };
+        self.begun.fetch_add(1, Ordering::SeqCst);
         waiting.fetch_add(1, Ordering::SeqCst);
-        while cancel.is_live() {
+        while cancel.is_live() || self.decoding.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(1));
         }
         waiting.fetch_sub(1, Ordering::SeqCst);
         Err(api::Error::Cancelled)
     }
+}
+
+/// `records`, each with a still.
+fn with_stills(mut records: Vec<Record>) -> Vec<Record> {
+    for record in &mut records {
+        record.still = Some(api::Still {
+            media_type: "image/png".into(),
+            bytes: 1,
+            sha256: String::new(),
+        });
+    }
+    records
 }
 
 /// `count` videos, one an hour, titled by their number.
@@ -260,16 +277,8 @@ fn a_change_moves_nothing_until_the_list_is_at_its_top(cx: &mut gpui::TestAppCon
 
 #[gpui::test]
 fn a_search_that_finds_nothing_stops_the_stills_being_read(cx: &mut gpui::TestAppContext) {
-    let mut records = shelf(30);
-    for record in &mut records {
-        record.still = Some(api::Still {
-            media_type: "image/png".into(),
-            bytes: 1,
-            sha256: String::new(),
-        });
-    }
     let source = Arc::new(Shelf {
-        records: records.into(),
+        records: with_stills(shelf(30)).into(),
         waiting: Some(Default::default()),
         ..Shelf::default()
     });
@@ -283,6 +292,33 @@ fn a_search_that_finds_nothing_stops_the_stills_being_read(cx: &mut gpui::TestAp
     until(cx, &view, "their end", |view| {
         view.next == Next::End && waiting() == 0
     });
+}
+
+#[gpui::test]
+fn a_cancelled_still_keeps_its_place_until_its_thread_ends(cx: &mut gpui::TestAppContext) {
+    let source = Arc::new(Shelf {
+        records: with_stills(shelf(200)).into(),
+        waiting: Some(Default::default()),
+        decoding: true.into(),
+        ..Shelf::default()
+    });
+    let (view, cx) = open(cx, source.clone());
+    let begun = || source.begun.load(Ordering::SeqCst);
+    until(cx, &view, "the stills", |_| begun() == 4);
+    view.read_with(cx, |view, _| {
+        let handle = view.reveal.handle();
+        handle.set_offset(gpui::point(px(0.), -handle.max_offset().y));
+    });
+    until(cx, &view, "their cancelling", |view| {
+        view.stills.count().cancelled == 4
+    });
+    for _ in 0..10 {
+        until(cx, &view, "a draw", |_| true);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(begun(), 4);
+    source.decoding.store(false, Ordering::SeqCst);
+    until(cx, &view, "the stills in sight", |_| begun() == 8);
 }
 
 #[gpui::test]

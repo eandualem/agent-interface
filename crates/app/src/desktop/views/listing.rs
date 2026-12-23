@@ -572,9 +572,11 @@ impl Reveal {
         &self.scroll
     }
 
-    /// Back to the top, for another page of the list.
+    /// Back to the top, for another page of the list. A [`Long`] page keeps no
+    /// place from before.
     pub(super) fn to_top(&self) {
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.stood.take();
     }
 
     /// Show what was just opened whole, or from its top, the next time it is
@@ -924,7 +926,7 @@ pub(super) fn order_button<V: 'static>(
             let pick = pick.clone();
             menu = menu.child(
                 ui::menu_item(
-                    SharedString::from(if reversed && filter.sort != order {
+                    SharedString::from(if reversed {
                         format!("{id}-{sort:?}-reversed")
                     } else {
                         format!("{id}-{sort:?}")
@@ -1062,6 +1064,13 @@ impl Groups {
         kept.1.clone()
     }
 
+    /// Whether these are the groups of `old`, with or without more cards at
+    /// their end.
+    fn continues(&self, old: &Self) -> bool {
+        let last = old.count();
+        self.cards.starts_with(&old.cards[..last]) && self.cards.get(last) >= old.cards.get(last)
+    }
+
     /// The group the card at `place` stands in.
     fn of(&self, place: usize) -> usize {
         self.cards.partition_point(|&before| before <= place) - 1
@@ -1151,10 +1160,11 @@ impl Stand {
 
     /// How far down this page is what stood `top` down it as `old`, at
     /// another width or number of columns: the first card in sight stays
-    /// there, with as much of it scrolled past.
+    /// there, with as much of it scrolled past. More cards may have come at
+    /// the end meanwhile.
     fn same_place(&self, old: &Self, top: f64) -> f64 {
         let group = old.group_past(top);
-        if top <= 0.0 || group >= old.groups.count() || old.groups.cards != self.groups.cards {
+        if top <= 0.0 || group >= old.groups.count() || !self.groups.continues(&old.groups) {
             return top;
         }
         let (first, end) = (old.groups.cards[group], old.groups.cards[group + 1]);
@@ -1966,9 +1976,16 @@ mod tests {
         let top = old.card(3).1 - 4.0;
         assert_eq!(new.same_place(&old, top), new.card(3).1 - 4.0);
         assert_eq!(new.same_place(&old, 0.0), 0.0);
+        // A page of more cards came meanwhile, some of them of the last day.
+        let top = old.card(13).1 + 25.0;
+        new.groups = Rc::new(Groups::new([3, 60, 7]));
+        new.lines = new.groups.lines(3);
+        assert_eq!(new.same_place(&old, top), new.card(13).1 + 15.0);
         // Another list has no such card.
-        new.groups = Rc::new(Groups::new([1]));
-        assert_eq!(new.same_place(&old, 300.0), 300.0);
+        for other in [vec![1], vec![3, 39, 9], vec![4, 60]] {
+            new.groups = Rc::new(Groups::new(other));
+            assert_eq!(new.same_place(&old, 300.0), 300.0);
+        }
     }
 
     #[test]
