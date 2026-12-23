@@ -7,6 +7,8 @@
 //! program is written over, without a word of theirs. What a [`Save`] finds on
 //! the disk goes the same way.
 
+mod draft;
+mod kept;
 mod late;
 mod save;
 #[cfg(test)]
@@ -24,6 +26,8 @@ use crate::{
     text::Text,
     write::{Late, Unwritten},
 };
+pub use draft::{Draft, DraftError};
+pub use kept::Unsaved;
 pub use late::{Found, Look};
 use save::Running;
 pub use save::{Ran, Save};
@@ -145,13 +149,14 @@ struct State {
     /// save runs.
     news: Option<(Reading, Result<OnDisk, Arc<Unread>>)>,
     /// The newest one that is: it was no other text, or it went in, or the
-    /// person has answered it, or a save came after it.
+    /// person has answered it, or a save came after it, or the file was left.
     dealt: Reading,
     /// The read that began last, or the save that ended last.
     last: Reading,
-    /// A save ended without a word on what the disk holds. What the person has
-    /// stays theirs until that is known, also where it reads like the text that
-    /// was shown: the one they had when the save began can be in the file.
+    /// A save ended without a word on what the disk holds, or this comes from a
+    /// [`Draft`]. What the person has stays theirs until that is known, also
+    /// where it reads like the text that was shown: the one they had when the
+    /// save began can be in the file.
     is_owed: bool,
     /// See [`Disk::wants_read`].
     wants_read: bool,
@@ -198,6 +203,14 @@ impl State {
             .is_some_and(|(newest, _)| *newest <= reading)
         {
             self.news = None;
+        }
+    }
+
+    /// Let the news go that waits. It counts as dealt with, or a read that is
+    /// older would be taken after it, also one from before the last save ended.
+    fn drop_news(&mut self) {
+        if let Some((reading, _)) = self.news.take() {
+            self.dealt = reading;
         }
     }
 }

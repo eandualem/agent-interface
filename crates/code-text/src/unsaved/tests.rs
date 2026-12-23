@@ -8,6 +8,7 @@ use crate::{
     undo::{Kind, Typed},
 };
 
+mod drafts;
 mod saves;
 
 const HEIGHTS: Heights = Heights {

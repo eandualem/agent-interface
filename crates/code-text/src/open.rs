@@ -108,6 +108,21 @@ impl Open {
         }
     }
 
+    /// Leave the file: what stays of it, for [`Open::resume`].
+    pub(crate) fn leave(self) -> (Text, Steps, Selection) {
+        (self.text, self.steps, self.selection)
+    }
+
+    /// Go on where a file was left that had this text.
+    pub(crate) fn resume(self, steps: Steps, selection: Selection) -> Self {
+        Self {
+            steps,
+            selection,
+            placed: true,
+            ..self
+        }
+    }
+
     /// The text the changes are counted from.
     pub fn base(&self) -> &Text {
         &self.base

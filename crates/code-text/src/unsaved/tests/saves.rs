@@ -1,5 +1,7 @@
 //! Saving, with real files and with others at work between its steps.
 
+mod left;
+
 use std::{
     fs::OpenOptions,
     io::{self, Seek as _, Write as _},

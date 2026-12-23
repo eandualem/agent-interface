@@ -132,7 +132,7 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
+| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -3492,6 +3492,25 @@ been in the middle of writing. The last one is kept as long as the file is open.
 One before it goes once two looks have found nothing in it. Which one is the last
 is told by the number that the end of its save took, as looks can come back in any
 order.
+
+A file that is left with something unsaved, or while a save runs, stays as an
+`Unsaved`: the text, its steps, the selection and the `Disk`. The save goes on to
+its end, and the file can be opened again before that. News that waited is
+dropped, as the file is read anew when it is opened, but it counts as dealt with:
+else a read from before the save ended would be the newest one. As soon as nothing
+is unsaved the value goes, after a last look at the old files and at what failed:
+if a save was cut short, only that failure tells the name under which the text of
+another program now lies. After a save that failed the app reads the file once
+more, or nobody would know.
+
+`Disk::draft` is what the app stores against a crash: the text, the one of the
+disk that it was made from, and the selection, without the steps. It has something
+as long as anything is unsaved or a save runs, and nothing after a save, also if
+the folder was not synced then. A text that comes from a draft counts as unsaved
+until the file was read, as after a save that failed: the app can have died in a
+save, with either text in the file. The stored form starts with a name and a
+number. One with a higher number, and one that is cut short or broken, are two
+errors, and the app keeps the file in both cases.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save
