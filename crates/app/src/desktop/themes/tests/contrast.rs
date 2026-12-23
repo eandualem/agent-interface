@@ -120,7 +120,6 @@ const KEPT: &str = "
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
     catppuccin-latte accent_text: tint on outgoing_surface 4.08
-    catppuccin-latte code: added line 4.29, removed line 4.26
     catppuccin-latte muted: selected 3.49, status row 3.38, tint in status row 2.92, added line 4.13
     catppuccin-latte muted: removed line 4.10, removed word 2.94
     catppuccin-latte text: status row hover 4.46
@@ -150,7 +149,6 @@ const NOT_YET: &str = "
     github-dark muted: added line 4.42, added word 2.52, removed word 2.57
     github-light accent_text: tint on outgoing_surface 4.35, tint in status row 3.43
     github-light attention_text: tint in status row 3.48
-    github-light code: added line 4.45, removed line 4.40, inline code 4.42
     github-light muted: tint in status row 3.20
     gruvbox-dark accent_text: lifted accent tint 3.76, quick accent tint 3.93
     gruvbox-dark accent_text: lifted tint on panel 4.46, quick tint on panel 4.36
@@ -199,8 +197,7 @@ const NOT_YET: &str = "
     solarized-dark accent_text: tint on outgoing_surface 4.16
     solarized-dark attention_text: lifted surface 4.33, quick surface 4.47, menu 4.12
     solarized-dark attention_text: quick attention tint 4.15
-    solarized-dark code: added line 3.95, removed line 4.49, added word 2.73, inline code 4.32
-    solarized-dark code: lifted inline code 3.60, quick inline code 3.72
+    solarized-dark code: lifted inline code 4.10, quick inline code 4.23
     solarized-dark info: lifted surface 4.44
     solarized-dark muted: lifted surface 4.05, quick surface 4.18, lifted selected 3.44, menu 3.76
     solarized-dark muted: added line 4.01, added word 2.77
@@ -210,8 +207,6 @@ const NOT_YET: &str = "
     solarized-dark text: window chosen 4.45, button hover 4.42
     solarized-dark text_2: lifted selected 4.14, quick selected 4.27, menu row 4.00, added word 3.41
     solarized-light accent_text: tint on outgoing_surface 4.22
-    solarized-light code: surface 4.27, added line 3.71, removed line 3.76, added word 2.76
-    solarized-light code: removed word 2.83, inline code 4.00, lifted panel 3.76
     solarized-light muted: surface 4.30, selected 3.40, status row 3.23, tint in status row 2.85
     solarized-light muted: status row hover 2.91, added line 3.73, removed line 3.78
     solarized-light muted: added word 2.78, removed word 2.84
