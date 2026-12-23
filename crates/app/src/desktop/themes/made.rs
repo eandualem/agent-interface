@@ -22,6 +22,9 @@ const TERMINAL_GROUND: &str = "terminal.background";
 const TERMINAL_TEXT: &str = "terminal.text";
 /// The contrast words need on what they stand on.
 const READS: f32 = 4.5;
+/// The contrast that leaves half a terminal's pair as it is beside the half a
+/// file chose: a dim text chosen on purpose must not move the ground.
+const STAYS: f32 = 3.0;
 /// What the code view's words stand on: the pane and its changed lines.
 const CODE: &[&str] = &[SURFACE, "color.added_wash", "color.removed_wash"];
 
@@ -231,14 +234,17 @@ impl Rule {
 
 /// The rules a theme over `parent` leaves open. `set` holds the colours the
 /// parent's files set: one of those was chosen and is kept, unless it is just
-/// what its rule makes of the parent's own colours.
+/// what its rule makes of the parent's own colours, or words on a fill that
+/// are the parent's surface or text, however they read there.
 pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> {
     RULES
         .iter()
         .filter(|rule| {
+            let hex = |name| colour(parent, name).map(design::to_hex);
+            let now = hex(rule.name);
             !set.contains(rule.name)
-                || rule.make(parent).map(design::to_hex)
-                    == colour(parent, rule.name).map(design::to_hex)
+                || rule.make(parent).map(design::to_hex) == now
+                || matches!(rule.how, How::On(_)) && (hex(SURFACE) == now || hex(TEXT) == now)
         })
         .collect()
 }
@@ -273,29 +279,33 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
     if changed.contains(TERMINAL_GROUND) || changed.contains(TERMINAL_TEXT) {
         match (chosen(TERMINAL_GROUND), chosen(TERMINAL_TEXT)) {
             (true, true) => {}
-            (false, true) => pair(table, TERMINAL_TEXT, TERMINAL_GROUND, SURFACE),
-            (_, false) => pair(table, TERMINAL_GROUND, TERMINAL_TEXT, TEXT),
+            (false, true) => pair(table, TERMINAL_TEXT, TERMINAL_GROUND, SURFACE, STAYS),
+            (true, false) => pair(table, TERMINAL_GROUND, TERMINAL_TEXT, TEXT, STAYS),
+            (false, false) => pair(table, TERMINAL_GROUND, TERMINAL_TEXT, TEXT, READS),
         }
     }
 }
 
-/// Keep one half of the terminal's pair. Where the `other` does not read with
-/// it, that becomes the first that does of the interface's `own`, Dark's,
-/// Light's, black and white, one of which always reads.
-fn pair(table: &mut Table, kept: &str, other: &str, own: &str) {
-    let Some(kept) = colour(table, kept) else {
+/// Keep one half of the terminal's pair. Where the `other` has less than
+/// `least` contrast to it, that becomes the first that reads of the
+/// interface's `own`, Dark's, Light's, black and white; one of them always
+/// does.
+fn pair(table: &mut Table, kept: &str, other: &str, own: &str, least: f32) {
+    let (Some(kept), Some(now)) = (colour(table, kept), colour(table, other)) else {
         return;
     };
-    let reads = |half: &Rgba| contrast(*half, kept) >= READS;
+    if contrast(now, kept) >= least {
+        return;
+    }
     let first = [
-        colour(table, other),
         colour(table, own),
         colour(design::base(false), other),
         colour(design::base(true), other),
         Some(gpui::rgb(0x000000)),
         Some(gpui::rgb(0xffffff)),
     ];
-    if let Some(half) = first.into_iter().flatten().find(reads) {
+    let mut first = first.into_iter().flatten();
+    if let Some(half) = first.find(|half| contrast(*half, kept) >= READS) {
         put(table, other, half);
     }
 }
@@ -446,9 +456,11 @@ mod tests {
                     })
                     .collect();
                 let sets = |name| picked.iter().any(|(picked, _)| *picked == name);
-                if sets(TERMINAL_GROUND) && sets(TERMINAL_TEXT) {
-                    continue;
-                }
+                let least = match (sets(TERMINAL_GROUND), sets(TERMINAL_TEXT)) {
+                    (true, true) => continue,
+                    (false, false) => READS,
+                    _ => STAYS,
+                };
                 // Each colour set by the theme's parent or by the theme.
                 for split in 0..1usize << picked.len() {
                     let part = |own: usize| -> Vec<(&str, &str)> {
@@ -460,7 +472,7 @@ mod tests {
                     let ground = colour(&table, TERMINAL_GROUND).unwrap();
                     let ratio = contrast(ground, colour(&table, TERMINAL_TEXT).unwrap());
                     let theme = (light, part(0), part(1), terminal(&table));
-                    assert!(ratio >= READS, "{theme:?}: {ratio:.2}");
+                    assert!(ratio >= least, "{theme:?}: {ratio:.2}");
                 }
             }
         }

@@ -247,6 +247,12 @@ fn a_terminal_with_one_half_chosen_stays_readable() {
             "#fdf6e3",
             "#657b83",
         ),
+        // nor beside a dim text chosen on purpose, 4.1:1,
+        (
+            r##"{ "terminal": { "text": "#7a7a7a" } }"##,
+            "#18191d",
+            "#7a7a7a",
+        ),
         (
             r##"{ "terminal": { "background": "#101010" } }"##,
             "#101010",
@@ -304,6 +310,15 @@ fn a_child_theme_remakes_what_its_parent_did_not_choose() {
     assert_eq!(design::to_hex(child.focus), "#a0ffa073");
     assert_eq!(child.chrome, nord.chrome);
     assert_eq!(child.panel, nord.panel);
+    // Tokyo Night's words on its accent are its text, which do not read on a
+    // light accent.
+    let child = resolve_text(
+        "mine",
+        r##"{ "extends": "tokyo-night", "color": { "accent": "#e0af68" } }"##,
+    )
+    .unwrap()
+    .colors;
+    assert!(made::contrast(child.on_accent, child.accent) >= 4.5);
 }
 
 #[test]
