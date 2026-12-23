@@ -33,6 +33,8 @@ const WORDS: &str = "
     muted | chrome, foot, raised, raised_hover | 3.5 | pane
     accent_text, attention_text, ok, info | surface | 4.5 | pane, lifted, quick
     accent_text, attention_text, ok | raised | 4.5 | pane
+    text, text_2, attention_text | outgoing_surface | 4.5 | pane
+    muted | outgoing_surface | 3.5 | pane
     attention_text | panel, field | 4.5 | pane, lifted, quick
     attention_text | hover | 3.5 | pane, quick
     ok | panel, field | 4.5 | pane, quick
@@ -125,7 +127,6 @@ const KEPT: &str = "
 
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
-    catppuccin-latte accent_text: tint on outgoing_surface 4.08
     catppuccin-latte muted: selected 3.49, tint in status row 3.04, added line 4.13
     catppuccin-latte muted: removed line 4.10
     catppuccin-latte text_2: selected 4.45, added word 4.27, removed word 4.23
@@ -137,11 +138,9 @@ const NOT_YET: &str = "
     github-dark attention_text: menu 3.97
     github-dark hover: surface 1.01
     github-dark muted: menu 3.67, menu row 2.84
-    github-light accent_text: tint on outgoing_surface 4.35
     github-light muted: tint in status row 3.27
     gruvbox-dark attention_text: tint in status row 3.15, menu 3.68, menu row 2.96
     gruvbox-dark muted: tint in status row 3.46, menu 4.04
-    nord accent_text: tint on outgoing_surface 4.22
     nord attention_text: tint in status row 3.47, menu 3.87
     nord muted: menu 4.05
     nord text_2: menu row 4.05, added word 4.14
@@ -150,15 +149,12 @@ const NOT_YET: &str = "
     one-dark muted: removed line 3.91, added word 2.63
     one-dark text: menu row 4.23
     one-dark text_2: menu 4.43, menu row 3.77, added word 3.35, removed word 3.88
-    one-light accent_text: tint on outgoing_surface 4.29
     one-light muted: status row 3.48, tint in status row 3.09
-    solarized-dark accent_text: tint on outgoing_surface 4.16
     solarized-dark attention_text: menu 4.12
     solarized-dark muted: menu 3.76, added line 4.01
     solarized-dark selected: hover 1.02
     solarized-dark text: menu row 4.04, window chosen 4.45, button hover 4.42
     solarized-dark text_2: menu row 4.00, added word 3.88
-    solarized-light accent_text: tint on outgoing_surface 4.22
     solarized-light muted: surface 4.30, selected 3.40, status row 3.34, tint in status row 2.94
     solarized-light muted: added line 3.73, removed line 3.78
     solarized-light text: selected 4.36, status row 4.28, tab well hover 4.30, window chosen 4.30
@@ -184,6 +180,7 @@ fn seen(c: &Colors, name: &str) -> Rgba {
         "field" => c.field,
         "raised" => c.raised,
         "raised_hover" => c.raised_hover,
+        "outgoing_surface" => c.outgoing_surface,
         "chrome" => c.chrome,
         "menu" => c.menu,
         "text" => c.text,

@@ -2,7 +2,7 @@
   "name": "Solarized Light",
   "extends": "light",
   "color": {
-    "outgoing_surface": "#eae0c0",
+    "outgoing_surface": "#f1e8cc",
     "outgoing_border": "#d3cbb7",
     "ground": "#e4ddc8",
     "chrome": "#eee7d3",

@@ -2,7 +2,7 @@
   "name": "Solarized Dark",
   "extends": "dark",
   "color": {
-    "outgoing_surface": "#003846",
+    "outgoing_surface": "#00313e",
     "outgoing_border": "#2b4c55",
     "ground": "#001e26",
     "chrome": "#0c3541",
