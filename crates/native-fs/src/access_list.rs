@@ -34,7 +34,10 @@ impl List {
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENODATA | libc::ENOTSUP) => Ok(None),
+            Some(libc::ENOENT | libc::ENODATA) => Ok(None),
+            // Two numbers on a Mac. The page of `acl_get_fd(3)` names the
+            // second for a file system that does not support access lists.
+            Some(libc::ENOTSUP | libc::EOPNOTSUPP) => Ok(None),
             _ => Err(error),
         }
     }
