@@ -162,6 +162,115 @@ fn remote_run_rechecks_retained_output_on_each_reconnect_and_stops_when_core_ref
     assert_eq!(requests, [path.as_str(), "/api/terminals/open"].repeat(4));
 }
 
+/// How often `core` was asked to open a terminal.
+fn terminal_opens(core: &FakeCore) -> usize {
+    let asked = core.requests();
+    let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
+    opens.count()
+}
+
+/// A window at the service of a machine that joined the profile, whose home is
+/// another one, and its pane with `worker`'s first screen.
+fn worker_away_from_the_home(
+    core: &FakeCore,
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    WindowHandle<Browser>,
+    VisualTestContext,
+    String,
+) {
+    let mut profile = core.identity_json();
+    profile["home"] = json!(false);
+    core.route("GET", "/api/profile", FakeReply::ok(profile));
+    route_default_core(core);
+    place_worker(core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+    let (dir, window, mut vcx) = open_bound_browser(core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
+    (dir, window, vcx, pane)
+}
+
+fn press_open_again(vcx: &mut VisualTestContext) {
+    vcx.refresh().unwrap();
+    let again = vcx.debug_bounds("reopen-remote").expect("Open again");
+    vcx.simulate_click(again.center(), Modifiers::none());
+}
+
+/// A home that is stopping ends every terminal and takes a machine that asks for
+/// one then for a machine that was removed from the profile, which costs that
+/// machine all its agents. So a pane asks for nothing while the home does not
+/// answer, not even when it is shown again or a person presses Open again.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_away_from_the_home_asks_for_its_terminal_once_the_home_answers(cx: &mut TestAppContext) {
+    let core = FakeCore::start("home-stops");
+    let (_dir, window, mut vcx, pane) = worker_away_from_the_home(&core, cx);
+    let before = terminal_opens(&core);
+    core.route(
+        "GET",
+        "/api/agents",
+        FakeReply::refused(503, "home_unreachable", "The home cannot be reached."),
+    );
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    pass_a_minute(&mut vcx);
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            // The next frame shows it again.
+            browser.terminals[&pane].update(cx, |terminal, cx| terminal.hide(cx));
+        })
+        .unwrap();
+    vcx.refresh().unwrap();
+    pass_a_minute(&mut vcx);
+    press_open_again(&mut vcx);
+    pass_a_minute(&mut vcx);
+    assert_eq!(terminal_opens(&core), before, "while the home is away");
+    assert_eq!(
+        pane_error(window, &vcx, &pane).as_deref(),
+        Some("Cannot reach the profile's home.")
+    );
+
+    place_worker(&core, "other-machine", "busy");
+    pass_a_minute(&mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert_eq!(terminal_opens(&core), before + 1, "once it is back");
+    close_browser(window, &mut vcx);
+}
+
+/// Away from the home, that its access ended may also mean that the home is
+/// stopping. The pane leaves the next open to a person.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_away_from_the_home_waits_for_a_person_after_its_access_ended(cx: &mut TestAppContext) {
+    let core = FakeCore::start("access-ended-away");
+    let (_dir, window, mut vcx, pane) = worker_away_from_the_home(&core, cx);
+    let before = terminal_opens(&core);
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("access_ended");
+    });
+    pass_a_minute(&mut vcx);
+    assert_eq!(terminal_opens(&core), before, "by itself");
+    assert_eq!(
+        pane_error(window, &vcx, &pane).as_deref(),
+        Some(crate::view::remote::ACCESS_ENDED)
+    );
+
+    press_open_again(&mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert_eq!(terminal_opens(&core), before + 1);
+    close_browser(window, &mut vcx);
+}
+
 /// Core says that access ended also when a grant was renewed too late, so the
 /// pane asks again. Only a refusal leaves it to a person.
 #[gpui::test]
@@ -183,12 +292,7 @@ fn an_agents_pane_opens_again_after_its_access_ended_until_core_refuses(cx: &mut
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
     assert_eq!(pane_error(window, &vcx, &pane), None);
 
-    let opens = || {
-        let asked = core.requests();
-        let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
-        opens.count()
-    };
-    let before = opens();
+    let before = terminal_opens(&core);
     let refused = refuse_remote_terminal(&core, "worker");
     end_session(window, &mut vcx, &pane, || {
         core.end_remote_terminal("access_ended");
@@ -200,7 +304,8 @@ fn an_agents_pane_opens_again_after_its_access_ended_until_core_refuses(cx: &mut
     let last = window.read_with(&vcx, |browser, _| read(browser)).unwrap();
     wait_until(&mut vcx, window, |browser, _| read(browser) > last);
     pass_a_minute(&mut vcx);
-    assert_eq!(opens() - before, 1, "one open, refused, and no other");
+    let opens = terminal_opens(&core) - before;
+    assert_eq!(opens, 1, "one open, refused, and no other");
     assert_eq!(pane_error(window, &vcx, &pane).as_deref(), Some(refused));
     close_browser(window, &mut vcx);
 }

@@ -38,6 +38,104 @@ fn request(socket: &mut UnixStream, expected: &str) {
     assert_eq!(actual, body.as_bytes());
 }
 
+/// What a service is asked for, in order, when `agent`'s terminal is opened, and
+/// the kind of error that comes of it. Its profile says `home`, if anything, and
+/// it answers the list of agents with `status`.
+fn asked_to_open(
+    home: Option<serde_json::Value>,
+    status: u16,
+    agent: &'static str,
+) -> (Vec<String>, Option<io::ErrorKind>) {
+    use agent_interface_test_support::unix_http;
+    let (directory, connection, listener) = crate::transport::tests::served_connection();
+    listener.set_nonblocking(false).unwrap();
+    let mut profile = serde_json::json!({
+        "protocol_version": 2, "profile_id": "0a1b2c3d4e5f",
+        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "machine": {"id": "5f2c9e0d1b7a4e38"},
+    });
+    if let Some(home) = home {
+        profile["home"] = home;
+    }
+    let service = thread::spawn(move || {
+        let mut asked = Vec::new();
+        loop {
+            let (mut socket, _) = listener.accept().unwrap();
+            // A connection that asks for nothing ends the service.
+            let Ok(headers) = unix_http::read_headers(&mut socket) else {
+                return asked;
+            };
+            let lower = headers.to_ascii_lowercase();
+            unix_http::read_body(&mut socket, &lower, FRAME).unwrap();
+            let route = headers.split(" HTTP/1.1").next().unwrap().to_owned();
+            let (status, body) = match route.as_str() {
+                "GET /api/profile" => (200, profile.to_string()),
+                "GET /api/agents" => (status, r#"{"items":[]}"#.to_owned()),
+                "POST /api/terminals/open" => {
+                    write!(
+                        socket,
+                        "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: {CARRIER}\r\n\r\n{{\"type\":\"opened\",\"agent\":\"{agent}\",\"access\":\"watch\",\"cols\":80,\"rows\":24}}\n"
+                    )
+                    .unwrap();
+                    asked.push(route);
+                    continue;
+                }
+                _ => {
+                    let run = include_str!("../runs/fixtures/run-stop-confirmed.json");
+                    (200, run.to_owned())
+                }
+            };
+            unix_http::write_response(&mut socket, status, &body).unwrap();
+            asked.push(route);
+        }
+    });
+    let error = connection.open_terminal(agent).err();
+    drop(UnixStream::connect(directory.path().join("api.sock")).unwrap());
+    (service.join().unwrap(), error.map(|error| error.kind()))
+}
+
+/// A home that is stopping refuses the opening of a terminal as if the machine
+/// that asks had been removed from the profile, and that machine believes it.
+/// Most of that time it refuses every other request too, so one that it answers
+/// comes first.
+#[test]
+fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() {
+    use serde_json::json;
+    const CHECK: &str = "GET /api/profile";
+    const HOME: &str = "GET /api/agents";
+    const OPEN: &str = "POST /api/terminals/open";
+    const RUN: &str = "GET /api/runs/0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
+    for (agent, lookup) in [
+        ("worker", None),
+        ("run-0193a1b2c3d47e5f8a9b0c1d2e3f4a61", Some(RUN)),
+    ] {
+        let after_the_check = |then: &[&str]| -> Vec<String> {
+            let asked = std::iter::once(CHECK).chain(lookup);
+            asked.chain(then.iter().copied()).map(Into::into).collect()
+        };
+        assert_eq!(
+            asked_to_open(Some(json!(true)), 503, agent),
+            (after_the_check(&[OPEN, CHECK]), None),
+            "{agent} at home"
+        );
+        for home in [Some(json!(false)), None, Some(json!("true"))] {
+            assert_eq!(
+                asked_to_open(home.clone(), 503, agent),
+                (
+                    after_the_check(&[HOME]),
+                    Some(io::ErrorKind::HostUnreachable)
+                ),
+                "{agent}, home {home:?}, which does not answer"
+            );
+            assert_eq!(
+                asked_to_open(home.clone(), 200, agent),
+                (after_the_check(&[HOME, OPEN, CHECK]), None),
+                "{agent}, home {home:?}, which answers"
+            );
+        }
+    }
+}
+
 #[test]
 fn service_wire_examples_over_private_sockets() {
     let fixtures: Fixtures = serde_json::from_str(include_str!("wire.json")).unwrap();
