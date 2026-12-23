@@ -7453,7 +7453,6 @@ mod tests {
                     .as_ref()
                     .is_some_and(|o| o.is_idle() && o.tree.is_some())
             });
-            super::super::test_core::draw_window(&mut visual);
             let elapsed = start.elapsed().as_secs_f64() * 1e3;
             window
                 .read_with(&visual, |code, _| {
@@ -7500,7 +7499,6 @@ mod tests {
                     .as_ref()
                     .is_some_and(|o| o.is_idle() && o.tree.is_some())
             });
-            super::super::test_core::draw_window(&mut visual);
             let elapsed = start.elapsed().as_secs_f64() * 1e3;
             window
                 .read_with(&visual, |code, _| {
