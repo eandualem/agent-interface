@@ -1003,6 +1003,44 @@ fn a_new_account_beside_the_default_keeps_it_unless_made_default_or_pinned(
     harness.finish();
 }
 
+#[gpui::test]
+fn a_click_on_an_agents_name_ticks_it_and_a_drag_over_it_does_not(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let dialog = signed_in_to_c(&mut harness, &accounts, with_new_account(false));
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| dialog.set_use(super::Use::Only, cx));
+    });
+    harness.draw();
+    let chosen = |harness: &mut BoundViewHarness| {
+        harness.update(|_, _, cx| match &dialog.read(cx).stage {
+            super::Stage::Users(users) => users.chosen.clone(),
+            _ => unreachable!(),
+        })
+    };
+    let name = harness
+        .visual
+        .debug_bounds("sign-in-user-name-r1")
+        .expect("an agent to choose");
+    let none = gpui::Modifiers::none();
+    harness.visual.simulate_click(name.center(), none);
+    assert_eq!(chosen(&mut harness), ["r1"]);
+    harness.visual.simulate_click(name.center(), none);
+    assert!(chosen(&mut harness).is_empty());
+
+    // Selecting the name to copy it is not a click on the row.
+    let left = gpui::MouseButton::Left;
+    let start = gpui::point(name.left() + gpui::px(1.0), name.center().y);
+    harness.visual.simulate_mouse_down(start, left, none);
+    harness
+        .visual
+        .simulate_mouse_move(name.center(), left, none);
+    harness.visual.simulate_mouse_up(name.center(), left, none);
+    let selects = harness.update(|_, _, cx| dialog.read(cx).selection.borrow().has_selection());
+    assert!(selects);
+    assert!(chosen(&mut harness).is_empty());
+    harness.finish();
+}
+
 /// `snapshot` at a later revision and configuration revision.
 fn at(mut snapshot: Value, revision: u64, config_revision: u64) -> Value {
     snapshot["revision"] = revision.into();
