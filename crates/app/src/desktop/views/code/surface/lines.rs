@@ -27,7 +27,10 @@ use agent_interface_code_text::{
 use gpui::{Font, Pixels, Rgba, ShapedLine, SharedString, TextRun, Window, px};
 
 use crate::{
-    desktop::design::{Colors, Design, TextStyle, colors, tokens},
+    desktop::{
+        design::{Colors, Design, TextStyle, colors, tokens},
+        views::code::list::format_count,
+    },
     view::terminal_font,
 };
 
@@ -246,7 +249,39 @@ impl Lines {
             Rc::new(line)
         })
     }
+
+    /// The words on the row of a fold. There are few of them in sight, and
+    /// what the last frame drew gpui does not shape again.
+    pub(super) fn fold(
+        &self,
+        hidden: usize,
+        name: Option<&str>,
+        colour: Rgba,
+        window: &Window,
+    ) -> Vec<ShapedLine> {
+        let t = &self.design.text;
+        let shape = |words: String, font: &Font, style: &TextStyle| {
+            let run = run(words.len(), font, colour);
+            let text = window.text_system();
+            text.shape_line(words.into(), style.size(), &[run], None)
+        };
+        let mut font = gpui::font(self.design.font.ui.clone());
+        font.weight = t.status.weight();
+        let hidden = format!("{} hidden lines", format_count(hidden as u64));
+        let mut words = vec![shape(hidden, &font, &t.status)];
+        if let Some(name) = name {
+            words.push(shape(
+                name.chars().take(NAME).collect(),
+                &self.font,
+                &t.meta,
+            ));
+        }
+        words
+    }
 }
+
+/// The longest name that is shown, in characters: a heading can be a paragraph.
+const NAME: usize = 200;
 
 /// One line: where it is cut, and how wide its pieces are.
 pub(super) struct Line {

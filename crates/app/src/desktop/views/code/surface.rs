@@ -8,8 +8,8 @@ use std::{ops::Range, time::Instant};
 
 use agent_interface_code_text::{open::Open, place::Heights, rows::Mode};
 use gpui::{
-    Bounds, Context, FocusHandle, Focusable, IntoElement, MouseButton, Pixels, Render,
-    ScrollWheelEvent, Window, canvas, div, prelude::*, px,
+    Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, IntoElement, MouseButton,
+    Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*, px,
 };
 
 use crate::desktop::{Copy, SelectAll, design::tokens};
@@ -17,6 +17,7 @@ use crate::desktop::{Copy, SelectAll, design::tokens};
 #[cfg(test)]
 mod bench;
 mod element;
+mod fold;
 mod lines;
 mod select;
 #[cfg(test)]
@@ -53,6 +54,8 @@ struct Frame {
     numbers: Pixels,
     /// The most the text can be scrolled sideways.
     across: f64,
+    /// The first line of the fold that was under the pointer.
+    pointed: Option<usize>,
 }
 
 impl Surface {
@@ -155,10 +158,17 @@ impl Render for Surface {
             .on_action(cx.listener(|surface, _: &SelectAll, _, cx| surface.select_all(cx)))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, cx| {
-                        surface.update(cx, |surface, cx| surface.draw(bounds, window, cx));
-                        select::follow_pointer(&surface, window);
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        let pointer = hitbox.is_hovered(window).then(|| window.mouse_position());
+                        let pointed = surface.update(cx, |surface, cx| {
+                            surface.draw(bounds, pointer, window, cx);
+                            surface.last.pointed
+                        });
+                        if pointed.is_some() {
+                            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                        }
+                        select::follow_pointer(&surface, &hitbox, window);
                     },
                 )
                 .size_full(),

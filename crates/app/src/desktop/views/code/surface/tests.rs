@@ -453,6 +453,46 @@ fn lines_taken_out_are_selected_only_by_themselves(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_opens_a_fold_and_a_drag_from_it_selects(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let look = |cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| {
+            (surface.open.rows().row(0), surface.last.pointed)
+        })
+    };
+    let closed = Some(Row::Fold(0..17));
+    let fold = spot(&surface, 0, 4, cx);
+    assert_eq!(look(cx), (closed.clone(), None));
+    cx.simulate_mouse_move(fold, None, Modifiers::none());
+    assert_eq!(look(cx), (closed.clone(), Some(0)));
+
+    // Back where it began, a drag is still no click.
+    press(fold, 1, cx);
+    drag(spot(&surface, 1, 7, cx), cx);
+    assert_eq!(selected(&surface, cx), ["", "let val"]);
+    assert_eq!(look(cx), (closed.clone(), None));
+    drag(fold, cx);
+    release(fold, cx);
+    assert_eq!(look(cx), (closed.clone(), Some(0)));
+    // Nor is a press that is released over something else.
+    press(fold, 1, cx);
+    release(spot(&surface, 1, 7, cx), cx);
+    assert_eq!(look(cx).0, closed);
+
+    // A hand is never quite still. At its numbers, a fold opens as well.
+    let beside = point(px(5.0), fold.y);
+    press(beside, 1, cx);
+    drag(beside + point(px(2.0), px(-2.0)), cx);
+    assert_eq!(selected(&surface, cx), ["", ""]);
+    release(beside, cx);
+    let first = Row::Same {
+        base: 0,
+        current: 0,
+    };
+    assert_eq!(look(cx), (Some(first), None));
+}
+
+#[gpui::test]
 fn a_drag_goes_on_while_the_file_is_written(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Whole), cx);
     press(spot(&surface, 2, 4, cx), 1, cx);

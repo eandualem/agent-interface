@@ -7,11 +7,11 @@ use agent_interface_code_text::{
     rows::{Hunk, Mode, Row, Rows},
 };
 use gpui::{
-    App, Bounds, ContentMask, Pixels, ShapedLine, TextAlign, Window, fill, point, px, size,
+    App, Bounds, ContentMask, Pixels, Point, ShapedLine, TextAlign, Window, fill, point, px, size,
 };
 
 use super::{
-    Frame, Surface,
+    Frame, Surface, fold,
     lines::{Label, Lines, Piece, Side, text as text_of, width},
     select::part_of,
 };
@@ -61,7 +61,14 @@ fn taken_out(changes: &[Hunk], line: usize) -> bool {
 }
 
 impl Surface {
-    pub(super) fn draw(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    /// Draw what is in sight. `pointer` is where it is if it is over the code.
+    pub(super) fn draw(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        pointer: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let (t, c) = (tokens(), colors());
         let kept = self.lines.take().filter(Lines::are_current);
         let mut lines = kept.unwrap_or_else(|| Lines::new(window));
@@ -87,7 +94,9 @@ impl Surface {
             text,
             numbers: gutter,
             across: furthest(lines.longest),
+            pointed: None,
         };
+        self.last.pointed = self.pointed(pointer);
         let (heights, across) = (self.heights(), self.across.min(self.last.across));
 
         // Rows meet on whole pixels of the screen, or a line would show
@@ -113,7 +122,8 @@ impl Surface {
                 let bar = t.size.code_bar;
                 let (side, line, sign) = match row {
                     Row::Fold(hidden) => {
-                        window.paint_quad(fill(ground, wash(false)));
+                        let pointed = self.last.pointed == Some(hidden.start);
+                        window.paint_quad(fill(ground, wash(pointed)));
                         // What is hidden is copied too, so it is to be seen.
                         let text = open.text();
                         if !selected.is_empty()
@@ -122,6 +132,14 @@ impl Surface {
                         {
                             window.paint_quad(fill(ground, tint));
                         }
+                        // The one that goes on after the fold: a name above it
+                        // can have ended in there.
+                        let name = open.colours().and_then(|colours| {
+                            let name = colours.around(hidden.end)?;
+                            Some(colours.text_of(name))
+                        });
+                        let words = (hidden.len(), name.as_deref());
+                        fold::draw(ground, words, pointed, &lines, window, cx);
                         continue;
                     }
                     Row::Same { current, .. } => (Side::Current, current, None),
@@ -244,7 +262,7 @@ fn tinted(
         .reduce(|(from, to), (one, other)| (from.min(one), to.max(other)))
 }
 
-fn paint(
+pub(super) fn paint(
     text: &ShapedLine,
     x: Pixels,
     y: Pixels,

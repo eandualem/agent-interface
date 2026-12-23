@@ -12,13 +12,14 @@ use agent_interface_code_text::{
     text::Selection,
 };
 use gpui::{
-    ClipboardItem, Context, DispatchPhase, Entity, KeyDownEvent, Keystroke, MouseButton,
+    ClipboardItem, Context, DispatchPhase, Entity, Hitbox, KeyDownEvent, Keystroke, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, px,
 };
 
 use super::{
     Frame, Heights, Surface,
     element::{Placed, in_sight},
+    fold::is_drag,
     lines::{Side, text, width},
 };
 
@@ -41,6 +42,9 @@ pub(super) struct Drag {
     by: By,
     /// Where the pointer is.
     at: Point<Pixels>,
+    /// The fold that was pressed, as long as this can be the click that opens
+    /// it. Nothing is selected until then.
+    pub(super) fold: Option<Range<usize>>,
 }
 
 /// What two parts and all between them select.
@@ -183,12 +187,18 @@ impl Surface {
             _ => By::Line,
         };
         self.drag = None;
+        let fold = self.fold_at(event.position);
         if let Some(from) = self.part_at(event.position, by, window) {
-            self.select(between(&self.open, &from, &from), cx);
+            let mut pressed = from.clone();
+            if fold.is_some() {
+                pressed.1.end = pressed.1.start;
+            }
+            self.select(between(&self.open, &pressed, &pressed), cx);
             self.drag = Some(Drag {
                 from,
                 by,
                 at: event.position,
+                fold,
             });
         }
     }
@@ -199,6 +209,10 @@ impl Surface {
             self.drag = None;
         }
         if let Some(drag) = &mut self.drag {
+            if drag.fold.is_some() && !is_drag(drag.at, event.position) {
+                return;
+            }
+            drag.fold = None;
             drag.at = event.position;
             self.reach(window, cx);
             self.go_on_past_edge(window, cx);
@@ -207,7 +221,13 @@ impl Surface {
 
     /// Select as far as the pointer is, if a selection is being made.
     pub(super) fn reach(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(Drag { from, by, at }) = self.drag.clone() else {
+        let Some(Drag {
+            from,
+            by,
+            at,
+            fold: None,
+        }) = self.drag.clone()
+        else {
             return;
         };
         if let Some(to) = self.part_at(at, by, window) {
@@ -393,17 +413,25 @@ impl Surface {
 
 /// Follow the pointer wherever it goes while a selection is made. Always, so
 /// that a press and its release before the next frame are both heard.
-pub(super) fn follow_pointer(surface: &Entity<Surface>, window: &mut Window) {
-    let moving = surface.downgrade();
+pub(super) fn follow_pointer(surface: &Entity<Surface>, over: &Hitbox, window: &mut Window) {
+    let (moving, code) = (surface.downgrade(), over.clone());
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture {
-            let _ = moving.update(cx, |surface, cx| surface.drag(event, window, cx));
+            let pointer = code.is_hovered(window).then_some(event.position);
+            let _ = moving.update(cx, |surface, cx| {
+                surface.drag(event, window, cx);
+                surface.point(pointer, cx);
+            });
         }
     });
-    let released = surface.downgrade();
-    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+    let (released, code) = (surface.downgrade(), over.clone());
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-            let _ = released.update(cx, |surface, _| surface.drag = None);
+            let pointer = code.is_hovered(window).then_some(event.position);
+            let _ = released.update(cx, |surface, cx| {
+                surface.release(event.position, cx);
+                surface.point(pointer, cx);
+            });
         }
     });
 }

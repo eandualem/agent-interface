@@ -3080,6 +3080,11 @@ followed on the window, so a release anywhere ends a drag. Held past an edge, it
 scrolls with the next frame, which is asked for only while something still
 moves.
 
+A row that stands for hidden lines says how many, and the innermost name that
+goes on in the line after them. A click opens it. It is a click until the
+pointer has moved 4 pixels, and from then on a drag that selects, also if it
+comes back.
+
 ### Agent Plans
 
 Plans reads Core's agent plans (`roster::views::agent_plans`) over the
