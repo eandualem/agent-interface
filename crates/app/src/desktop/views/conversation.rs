@@ -1875,6 +1875,9 @@ impl Conversation {
         let record = drafts::get(&binding.profile_id, &binding.key);
         if value == self.last_shared_text {
             self.apply_store_draft(record.as_ref(), cx);
+            if !self.draft_images.is_empty() {
+                self.persist_draft_images(cx);
+            }
             self.redraw(cx);
             return;
         }
@@ -1897,6 +1900,9 @@ impl Conversation {
             .to_owned();
         if added.is_empty() {
             self.apply_store_draft(record.as_ref(), cx);
+            if !self.draft_images.is_empty() {
+                self.persist_draft_images(cx);
+            }
             self.redraw(cx);
             return;
         }
@@ -1913,13 +1919,17 @@ impl Conversation {
         self.redraw(cx);
     }
 
-    /// Once this pane replaces a draft gen that an unposted message had
-    /// captured, detach that gen from it so it still goes out without clearing
-    /// the newer draft.
-    fn detach_waiting_draft_gen(&mut self, replaced_gen: u64) {
+    /// Once this pane replaces a draft gen with a new gen, detach that gen
+    /// from any unposted message that had captured it so it still goes out
+    /// without clearing the newer draft. A no-op save returning the same gen
+    /// replaces nothing and keeps the row attached.
+    fn detach_waiting_draft_gen(&mut self, prev_gen: u64, new_gen: u64) {
+        if new_gen == prev_gen {
+            return;
+        }
         for message in &mut self.messages {
             if matches!(message.delivery, Delivery::Sending | Delivery::NotSent(_))
-                && message.captured_draft_gen == Some(replaced_gen)
+                && message.captured_draft_gen == Some(prev_gen)
             {
                 message.captured_draft_gen = None;
             }
@@ -1941,7 +1951,7 @@ impl Conversation {
             self.draft_present = false;
             self.last_shared_text.clear();
             if prev_present {
-                self.detach_waiting_draft_gen(prev_gen);
+                self.detach_waiting_draft_gen(prev_gen, edit_gen);
             }
         } else if prev_present {
             self.sync_draft(cx);
@@ -1978,7 +1988,7 @@ impl Conversation {
             self.draft_present = true;
             self.last_shared_text = text;
             if prev_present {
-                self.detach_waiting_draft_gen(prev_gen);
+                self.detach_waiting_draft_gen(prev_gen, edit_gen);
             }
         } else {
             self.sync_draft(cx);
@@ -2004,18 +2014,13 @@ impl Conversation {
         }
         let prev_gen = self.draft_edit_gen;
         let data = self.build_draft_data(&binding, text.clone());
-        if let Some(edit_gen) = drafts::save_draft_if_state(
-            &binding.profile_id,
-            &binding.key,
-            prev_gen,
-            true,
-            data,
-            cx,
-        ) {
+        if let Some(edit_gen) =
+            drafts::save_draft_if_state(&binding.profile_id, &binding.key, prev_gen, true, data, cx)
+        {
             self.draft_edit_gen = edit_gen;
             self.draft_present = true;
             self.last_shared_text = text;
-            self.detach_waiting_draft_gen(prev_gen);
+            self.detach_waiting_draft_gen(prev_gen, edit_gen);
         }
     }
 
@@ -2056,7 +2061,7 @@ impl Conversation {
             self.draft_present = true;
             self.last_shared_text = text;
             if prev_present {
-                self.detach_waiting_draft_gen(prev_gen);
+                self.detach_waiting_draft_gen(prev_gen, edit_gen);
             }
         }
     }

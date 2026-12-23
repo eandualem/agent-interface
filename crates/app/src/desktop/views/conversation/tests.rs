@@ -3632,11 +3632,7 @@ mod view_tests {
             .update(&mut vis_a, |c, window, cx| {
                 c.field.update(cx, |field, cx| {
                     gpui::EntityInputHandler::replace_text_in_range(
-                        field,
-                        None,
-                        "total",
-                        window,
-                        cx,
+                        field, None, "total", window, cx,
                     );
                 });
             })
@@ -3755,11 +3751,7 @@ mod view_tests {
             .update(&mut vis_a, |c, window, cx| {
                 c.field.update(cx, |field, cx| {
                     gpui::EntityInputHandler::replace_text_in_range(
-                        field,
-                        None,
-                        "gross ",
-                        window,
-                        cx,
+                        field, None, "gross ", window, cx,
                     );
                 });
             })
@@ -3805,9 +3797,7 @@ mod view_tests {
     }
 
     #[gpui::test]
-    fn ime_committed_word_after_other_pane_send_keeps_only_new_word(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn ime_committed_word_after_other_pane_send_keeps_only_new_word(cx: &mut gpui::TestAppContext) {
         let conv_base = format!("/api/conversations/document/{DOC_ID}");
         let conv_path = format!("{conv_base}?limit=50");
         let msg_path = format!("{conv_base}/messages");
@@ -3827,7 +3817,7 @@ mod view_tests {
             &msg_path,
             FakeReply::ok(json!({
                 "result": "accepted",
-                "entry": entry_json(311, true, "Check total ", Some("delivered"))
+                "entry": entry_json(311, true, "あ", Some("delivered"))
             })),
         );
 
@@ -3836,27 +3826,25 @@ mod view_tests {
 
         win_a
             .update(&mut vis_a, |c, _, cx| {
-                c.set_draft_for_test("Check total ", cx);
+                c.set_draft_for_test("あ", cx);
             })
             .unwrap();
         wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
             drafts::get(&profile_id, &draft_key).is_some_and(|r| {
-                matches!(
-                    r.draft,
-                    Some(DraftData::Discussion { ref text, .. }) if text == "Check total "
-                )
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "あ")
             })
         });
         vis_b.run_until_parked();
 
-        // A starts composing; B does not see the uncommitted text and sends the shared draft.
+        // A composes at 0..0 (UTF-16) ahead of "あ"; B does not see the
+        // uncommitted text and sends "あ".
         win_a
             .update(&mut vis_a, |c, window, cx| {
                 c.field.update(cx, |field, cx| {
                     gpui::EntityInputHandler::replace_and_mark_text_in_range(
                         field,
-                        None,
-                        "ni",
+                        Some(0..0),
+                        "あ",
                         None,
                         window,
                         cx,
@@ -3879,23 +3867,20 @@ mod view_tests {
         });
         vis_a.run_until_parked();
 
-        // A commits "next": only "next" remains (not the already-sent prefix).
+        // A commits "あい" (field holds "あいあ"): marked range yields "あい"
+        // rather than a text diff's ambiguous "いあ".
         win_a
             .update(&mut vis_a, |c, window, cx| {
                 c.field.update(cx, |field, cx| {
                     gpui::EntityInputHandler::replace_text_in_range(
-                        field,
-                        None,
-                        "next",
-                        window,
-                        cx,
+                        field, None, "あい", window, cx,
                     );
                 });
             })
             .unwrap();
         wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |_, _| {
             drafts::get(&profile_id, &draft_key).is_some_and(|r| {
-                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "next")
+                matches!(r.draft, Some(DraftData::Discussion { ref text, .. }) if text == "あい")
             })
         });
         vis_a.run_until_parked();
@@ -3917,10 +3902,10 @@ mod view_tests {
         close_doc_conv(win_a, &mut vis_a);
         drop(core);
 
-        assert_eq!(a_after, "next");
-        assert_eq!(b_after, "next");
+        assert_eq!(a_after, "あい");
+        assert_eq!(b_after, "あい");
         assert_eq!(posts.len(), 1);
-        assert_eq!(posts[0]["text"], json!("Check total "));
+        assert_eq!(posts[0]["text"], json!("あ"));
     }
 
     #[gpui::test]
@@ -3993,6 +3978,15 @@ mod view_tests {
             "waiting send must keep the draft on disk until posted"
         );
 
+        // Entering the same text again returns the same edit_gen and replaces
+        // nothing, so A's waiting row must keep its captured_draft_gen.
+        win_a
+            .update(&mut vis_a, |c, _, cx| {
+                c.set_draft_for_test("Verify total", cx);
+            })
+            .unwrap();
+        vis_a.run_until_parked();
+
         // B sends the same draft while A's first GET is still running.
         win_b.update(&mut vis_b, |c, _, cx| c.send(cx)).unwrap();
         wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
@@ -4034,17 +4028,11 @@ mod view_tests {
             matches!(&a_delivery, Delivery::NotSent(why) if why.contains("another pane")),
             "expected NotSent noting change/send in another pane, got {a_delivery:?}"
         );
-        assert_eq!(
-            posts.len(),
-            1,
-            "waiting send posted a duplicate: {posts:?}"
-        );
+        assert_eq!(posts.len(), 1, "waiting send posted a duplicate: {posts:?}");
     }
 
     #[gpui::test]
-    fn waiting_send_posts_and_keeps_newer_draft_typed_in_same_pane(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn waiting_send_posts_and_keeps_newer_draft_typed_in_same_pane(cx: &mut gpui::TestAppContext) {
         let conv_base = format!("/api/conversations/document/{DOC_ID}");
         let conv_path = format!("{conv_base}?limit=50");
         let msg_path = format!("{conv_base}/messages");
@@ -4486,33 +4474,32 @@ mod view_tests {
     fn waking_hidden_pane_when_follow_panel_opens_chat_clears_sent_draft(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (mut harness, _meta42, profile_id, draft_key, _msg_path) =
-            open_two_revision_document(
-                "doc-wake-follow-panel-sync",
-                |core, conv_base| {
-                    let msg_path = format!("{conv_base}/messages");
-                    let read_path = format!("{conv_base}/read");
-                    core.route(
-                        "POST",
-                        &read_path,
-                        FakeReply::ok(json!({ "read_through": 341, "unread": 0, "total": 1 })),
-                    );
-                    core.enqueue(
-                        "POST",
-                        &msg_path,
-                        FakeReply::ok(json!({
-                            "result": "accepted",
-                            "entry": entry_json(
-                                341,
-                                true,
-                                "Sent while hidden",
-                                Some("delivered")
-                            )
-                        })),
-                    );
-                },
-                cx,
-            );
+        let (mut harness, _meta42, profile_id, draft_key, _msg_path) = open_two_revision_document(
+            "doc-wake-follow-panel-sync",
+            |core, conv_base| {
+                let msg_path = format!("{conv_base}/messages");
+                let read_path = format!("{conv_base}/read");
+                core.route(
+                    "POST",
+                    &read_path,
+                    FakeReply::ok(json!({ "read_through": 341, "unread": 0, "total": 1 })),
+                );
+                core.enqueue(
+                    "POST",
+                    &msg_path,
+                    FakeReply::ok(json!({
+                        "result": "accepted",
+                        "entry": entry_json(
+                            341,
+                            true,
+                            "Sent while hidden",
+                            Some("delivered")
+                        )
+                    })),
+                );
+            },
+            cx,
+        );
 
         // Type draft in pane A, close its chat panel, then hide pane A.
         harness.update(|pane, _, cx| {
