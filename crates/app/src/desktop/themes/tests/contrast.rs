@@ -97,13 +97,16 @@ const APART_LEAST: f32 = 5.0;
 /// Under their floor on purpose: Dark and Light are the measure for the other
 /// themes and do not move. Dark's dangerous menu items, its errors on their tint
 /// in a quick view and its comments put in; in Light's status row, the word whose
-/// view is open and the counts beside words that are lit.
+/// view is open and the counts beside words that are lit. Nord's red stays the
+/// one of its palette: a disc, a bar or a dot in it shows by its hue, and words
+/// stand beside it.
 const KEPT: &str = "
     dark attention_text: menu 4.39, quick attention tint 4.22
     dark muted: added word 2.97
     light accent_text: tint in status row 3.37
     light attention_text: tint in status row 3.11, status row hover 2.99
     light muted: tint in status row 3.46
+    nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.11
 ";
 
 /// Faults the bundled themes still have. A fix takes its pairs out.
@@ -163,7 +166,6 @@ const NOT_YET: &str = "
     gruvbox-dark violet: removed word 2.09, quick surface 2.62
     nord accent_text: lifted accent tint 3.77, quick accent tint 3.92, quick tint on panel 4.44
     nord accent_text: tint on outgoing_surface 4.22
-    nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.11
     nord attention_text: lifted surface 3.74, quick surface 3.92, field 4.27
     nord attention_text: tint in status row 3.29, menu 3.66, menu row 2.98
     nord attention_text: quick attention tint 3.59, quick attention tint on hover 3.27

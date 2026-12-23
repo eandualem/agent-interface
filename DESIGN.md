@@ -332,9 +332,10 @@ and `attention_text` are words they keep 4.5:1. The test also tells the states
 of a row from each other, and the colours of the code and of an agent's state.
 
 A pair under its floor stands in the test by name with the contrast it has.
-Three are Dark's and four are Light's, on purpose; the others are faults of the
-bundled themes that are not mended yet. A new pair of colour and ground gets a
-row in the test.
+Three are Dark's and four are Light's, on purpose, and so is Nord's `attention`
+as a shape: it stays the red of Nord's palette and shows by its hue, with words
+beside it. The others are faults of the bundled themes that are not mended yet.
+A new pair of colour and ground gets a row in the test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
