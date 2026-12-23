@@ -101,7 +101,8 @@ pub enum Stand {
 /// Why the person is asked.
 #[derive(Clone, Debug)]
 pub enum Question {
-    /// Another program has written this text. [`Disk::keep_mine`] is an answer.
+    /// Another program has written this text. [`Disk::keep_mine`] and
+    /// [`Disk::use_new`] are the answers.
     Changed(OnDisk, Reading),
     /// The file is gone.
     Gone,
@@ -110,7 +111,8 @@ pub enum Question {
     Unreadable,
 }
 
-/// A text of the disk that can go in, see [`Disk::put_in`].
+/// A text of the disk that can go in, see [`Disk::put_in`] and
+/// [`Disk::use_new`].
 #[derive(Debug)]
 pub struct Prepared {
     on_disk: OnDisk,
@@ -119,8 +121,9 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    /// Prepare the text of [`Stand::Show`], as [`Arrived::new`] does with the
-    /// same `base` and `left`. In the background, and one at a time.
+    /// Prepare the text of [`Stand::Show`] or of [`Question::Changed`], as
+    /// [`Arrived::new`] does with the same `base` and `left`. In the background,
+    /// and one at a time.
     pub fn new(base: &Text, left: &Text, on_disk: OnDisk, reading: Reading) -> Self {
         Self {
             arrived: Arrived::new(base, left, &on_disk.text),
@@ -326,18 +329,59 @@ impl Disk {
     /// was dealt with. One that is not the newest may, or a program that writes
     /// without a pause would keep it out for ever.
     pub fn put_in(&mut self, open: &mut Open, heights: Heights, prepared: Prepared) -> bool {
+        let state = lock(&self.state);
+        let (shown, dealt) = (state.shown.clone(), state.dealt);
+        let is_open = state.is_open();
+        drop(state);
+        !is_open
+            && prepared.reading > dealt
+            && shown.reads_like(open.text())
+            && self.let_in(open, heights, prepared)
+    }
+
+    /// The person takes the text of [`Question::Changed`] in the place of what
+    /// they have. Nothing brings that back, and all steps end with it. So
+    /// `put_away` is the text that was written into a file of its own before.
+    ///
+    /// Returns `false` if nothing has gone in, and nothing has moved then. Ask
+    /// [`Disk::weigh`] how to go on. If [`Question::Changed`] stands no longer
+    /// there is nothing to choose, and that file can go. If the person has
+    /// another text by now, that is to be put away and the new one prepared
+    /// again, and else only the latter: a newer one has come.
+    pub fn use_new(
+        &mut self,
+        open: &mut Open,
+        heights: Heights,
+        prepared: Prepared,
+        put_away: &Text,
+    ) -> bool {
+        let is_in = put_away.version() == open.text().version()
+            && self.asked(open.text(), prepared.reading).is_some()
+            && self.let_in(open, heights, prepared);
+        if is_in {
+            // It was made from the text that was shown and never from theirs. So
+            // nobody can tell whose a line is that stands in both, and a step
+            // could take out one that the other program has written.
+            open.forget_steps();
+        }
+        is_in
+    }
+
+    /// The text of [`Question::Changed`], if the one with this number stands.
+    fn asked(&mut self, text: &Text, reading: Reading) -> Option<OnDisk> {
+        match self.weigh(text) {
+            Stand::Ask(Question::Changed(on_disk, newest)) if newest == reading => Some(on_disk),
+            _ => None,
+        }
+    }
+
+    /// `Open` takes the text, and only if it has does that count as shown.
+    fn let_in(&mut self, open: &mut Open, heights: Heights, prepared: Prepared) -> bool {
         let Prepared {
             on_disk,
             reading,
             arrived,
         } = prepared;
-        let state = lock(&self.state);
-        let (shown, dealt) = (state.shown.clone(), state.dealt);
-        let is_open = state.is_open();
-        drop(state);
-        if is_open || reading <= dealt || !shown.reads_like(open.text()) {
-            return false;
-        }
         // `Open` refuses the text if the person has scrolled or clicked. Were it
         // to count as shown before that, the text there is would seem to be
         // typed by them, and a save would write it over the other one.
@@ -349,12 +393,15 @@ impl Disk {
         true
     }
 
-    /// The person keeps what they have over the text of [`Question::Changed`].
-    /// Undo then takes back what they type from here on before anything else.
+    /// The person keeps what they have over the text of [`Question::Changed`],
+    /// the one with this number. Undo then takes back what they type from here
+    /// on before anything else.
+    ///
     /// Returns `false` if that is not what they are asked by now: then nothing
-    /// is answered.
-    pub fn keep_mine(&mut self, open: &mut Open) -> bool {
-        let Stand::Ask(Question::Changed(on_disk, reading)) = self.weigh(open.text()) else {
+    /// is answered. A newer text can have come since the question was drawn, and
+    /// a save would go over that though they have never heard of it.
+    pub fn keep_mine(&mut self, open: &mut Open, reading: Reading) -> bool {
+        let Some(on_disk) = self.asked(open.text(), reading) else {
             return false;
         };
         lock(&self.state).deal_with(reading, on_disk);

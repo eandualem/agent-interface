@@ -8,6 +8,7 @@ use crate::{
     undo::{Kind, Typed},
 };
 
+mod answers;
 mod drafts;
 mod saves;
 
@@ -85,10 +86,13 @@ impl File {
         }
     }
 
+    /// The text that is to be shown, or that the person is asked about.
     fn new_text(&mut self) -> (OnDisk, Reading) {
         match self.disk.weigh(self.open.text()) {
-            Stand::Show(on_disk, reading) => (on_disk, reading),
-            other => panic!("there is nothing to show: {other:?}"),
+            Stand::Show(on_disk, reading) | Stand::Ask(Question::Changed(on_disk, reading)) => {
+                (on_disk, reading)
+            }
+            other => panic!("there is no new text: {other:?}"),
         }
     }
 
@@ -122,8 +126,10 @@ impl File {
         self.open.undo(HEIGHTS).unwrap();
     }
 
+    /// Whatever the newest news is, the answer is for that.
     fn keep_mine(&mut self) -> bool {
-        self.disk.keep_mine(&mut self.open)
+        let newest = lock(&self.disk.state).last;
+        self.disk.keep_mine(&mut self.open, newest)
     }
 }
 

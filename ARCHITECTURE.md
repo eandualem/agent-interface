@@ -3439,9 +3439,8 @@ and the person's text `Disk::weigh` gives the one answer there is:
 - The file reads like the person's text: nothing is unsaved.
 - It reads like the text that was shown: whatever was asked before has an end.
 - It has another text and nothing is unsaved: that one is to be shown.
-- It has another text and something is unsaved: the person is asked. They type
-  on meanwhile. If they keep theirs, it counts from then on as made from the
-  text of the disk.
+- It has another text and something is unsaved: the person is asked. They type on
+  meanwhile, and answer with `Disk::keep_mine` or `Disk::use_new`.
 - It is gone or cannot be read: with nothing unsaved there is no text to show,
   else the person is told, and has no choice but to wait for another text or to
   copy theirs. A file that is not UTF-8 is shown, but asks like one that cannot
@@ -3453,6 +3452,19 @@ unsaved by then and neither this news nor a newer one was dealt with. It counts
 as shown only once `Open` has taken it, which it does not after a scroll or a
 click: else the old text would seem to be typed by the person and be saved over
 the new one.
+
+If they keep theirs, it counts from then on as made from the text of the disk.
+That answers only the question that was drawn: if another text has come since, a
+save would write over that though they have never heard of it, so they are asked
+again.
+
+If they take the new text, theirs is gone from the view, and nothing brings it
+back. So the app first writes it into a file of its own. The new text goes in
+only if it is still the newest one, the person is still asked about it, and what
+they have is still what was put away. All steps end then. The new text was made
+from the one that was shown and never from theirs, so of a line that stands in
+both nobody can tell whose it is, and Undo could take out one that the other
+program has written.
 
 `Disk::save` begins to save the text of that moment, and `Save::run` writes it in
 the background. All that follows is settled there and not on the interface

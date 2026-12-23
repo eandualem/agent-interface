@@ -250,6 +250,11 @@ impl Open {
         self.steps.end();
     }
 
+    /// Nothing that was done until now can be taken back or done again.
+    pub(crate) fn forget_steps(&mut self) {
+        self.steps = Steps::default();
+    }
+
     /// Edit the text for the person, as [`Text::edit`] does, and put the
     /// cursor where they are then. No step comes of this: what they do goes
     /// through [`Open::change`].
@@ -293,8 +298,9 @@ impl Open {
         self.left.as_ref().map_or(&self.text, |left| &left.text)
     }
 
-    /// Show a new text from the disk, in the place of one that holds nothing
-    /// unsaved. The person stays where they are. Returns `false` if they have
+    /// Show a new text from the disk in the place of the one there is, with all
+    /// that is unsaved in it: [`Disk`](crate::unsaved::Disk) says whether it may
+    /// go in. The person stays where they are. Returns `false` if they have
     /// moved to another text since [`Open::left`] was asked.
     ///
     /// One with the bytes of that text is the same one again and keeps its
