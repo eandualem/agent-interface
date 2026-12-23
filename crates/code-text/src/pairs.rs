@@ -1,0 +1,157 @@
+//! Brackets and quotes that close themselves.
+//!
+//! A closing sign that came by itself is typed over and deleted together with
+//! its opening one, but only as long as the cursor has not left the pair. One
+//! the person typed, or that was there before, is text like any other.
+
+#[cfg(test)]
+mod tests;
+
+use std::ops::Range;
+
+use crate::{
+    colour::Language,
+    indent::closing_of,
+    text::{Edited, Keeps, Selection, Text},
+    typing::{self, Reach},
+    undo::{Kind, Typed},
+};
+
+/// What a sign may stand before and still close itself, besides a blank and
+/// the end of the line. Anything else is likely to belong into the brackets.
+const BEFORE: &str = ";:.,=)]}>";
+
+/// The pairs around the cursor whose closing sign came by itself.
+#[derive(Clone, Debug, Default)]
+pub struct Pairs {
+    /// Where the two signs of each start, from the outer to the inner pair.
+    put: Vec<Range<usize>>,
+}
+
+impl Pairs {
+    /// Letters typed, as [`typing::insert`] puts them in, but an opening sign
+    /// with its closing one, or around what is selected. A closing one that
+    /// came by itself is passed.
+    pub fn insert(
+        &self,
+        text: &Text,
+        language: Option<Language>,
+        selection: Selection,
+        letters: &str,
+    ) -> Typed {
+        let mut typed = typing::insert(text, language, selection, letters);
+        let mut all = letters.chars();
+        let (Some(sign), None) = (all.next(), all.next()) else {
+            return typed;
+        };
+        let bytes = selection.bytes();
+        if !bytes.is_empty() {
+            return around(text, selection, sign).unwrap_or(typed);
+        }
+        let next = text.slice(bytes.start..text.past(bytes.start));
+        let is_own = self.put.last().is_some_and(|pair| pair.end == bytes.start);
+        if is_own && next == letters {
+            typed.edits.clear();
+            typed.selection = Selection::at(bytes.start + letters.len());
+        } else if let Some(closing) = closes(text, language, bytes.start, sign)
+            && next
+                .chars()
+                .next()
+                .is_none_or(|next| next.is_whitespace() || BEFORE.contains(next))
+        {
+            typed.edits[0].1.push(closing);
+        }
+        typed
+    }
+
+    /// Delete as [`typing::delete_back`] does, and an empty pair as a whole if
+    /// its closing sign came by itself.
+    pub fn delete_back(&self, text: &Text, selection: Selection, reach: Reach) -> Typed {
+        match self.put.last() {
+            Some(pair) if pair.len() == 1 && pair.end == selection.head && reach != Reach::Line => {
+                let both = pair.start..pair.end + 1;
+                typing::delete(selection, both, reach, Kind::DeletingBack)
+            }
+            _ => typing::delete_back(text, selection, reach),
+        }
+    }
+
+    /// Remember the closing sign that was put in, if one was: only that is
+    /// text typed behind the cursor.
+    pub(crate) fn put(&mut self, typed: &Typed) {
+        let head = typed.selection.head;
+        if typed.kind == Kind::Typing
+            && let [(bytes, with)] = typed.edits.as_slice()
+            && head < bytes.start + with.len()
+        {
+            self.put.push(bytes.start..head);
+        }
+    }
+
+    /// Stay with the pairs after an edit. One whose closing sign is gone is
+    /// forgotten, and so is one the cursor has left.
+    pub(crate) fn follow(&mut self, edited: &Edited, cursor: usize) {
+        self.put.retain_mut(|pair| {
+            let after = edited.follow(pair.end + 1, Keeps::Before);
+            *pair = edited.follow(pair.start, Keeps::After)..edited.follow(pair.end, Keeps::After);
+            after == pair.end + 1
+        });
+        self.keep_around(cursor);
+    }
+
+    /// Forget the pairs the cursor is not in.
+    pub(crate) fn keep_around(&mut self, cursor: usize) {
+        self.put
+            .retain(|pair| pair.start < cursor && cursor <= pair.end);
+    }
+}
+
+/// Put a sign and its closing one around what is selected. `None` for another
+/// character, around blanks, and for a quote typed over a quote.
+fn around(text: &Text, selection: Selection, sign: char) -> Option<Typed> {
+    let closing = closing_of(sign).or(is_quote(sign).then_some(sign))?;
+    let Range { start, end } = selection.bytes();
+    let selected = text.slice(start..end);
+    let is_replaced = is_quote(sign) && selected.len() == 1 && selected.starts_with(is_quote);
+    (!is_replaced && !selected.trim().is_empty()).then(|| Typed {
+        edits: vec![(start..start, sign.into()), (end..end, closing.into())],
+        selection: Selection {
+            anchor: selection.anchor + sign.len_utf8(),
+            head: selection.head + sign.len_utf8(),
+        },
+        kind: Kind::Command,
+    })
+}
+
+/// The sign that closes one typed at a byte, if that opens something there.
+fn closes(text: &Text, language: Option<Language>, byte: usize, sign: char) -> Option<char> {
+    if let Some(closing) = closing_of(sign) {
+        return Some(closing);
+    }
+    let quotes = match language? {
+        Language::Rust | Language::Json => "\"",
+        Language::Python | Language::Toml => "\"'",
+        Language::Script | Language::TypeScript | Language::Shell => "\"'`",
+    };
+    let before = text.slice(text.start_of(text.line_of(byte))..byte);
+    let word = before
+        .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+        .next();
+    let word = word.unwrap_or_default().to_ascii_lowercase();
+    // After a letter it ends something, or is an apostrophe, but some letters
+    // belong to the string after them.
+    let may_open = match language? {
+        Language::Rust => matches!(word.as_str(), "" | "b" | "r" | "br" | "c" | "cr"),
+        Language::Python => matches!(
+            word.as_str(),
+            "" | "b" | "f" | "r" | "u" | "br" | "rb" | "fr" | "rf"
+        ),
+        _ => word.is_empty(),
+    };
+    // Three in a row are typed as they are.
+    (quotes.contains(sign) && may_open && !before.ends_with(sign)).then_some(sign)
+}
+
+fn is_quote(sign: char) -> bool {
+    matches!(sign, '"' | '\'' | '`')
+}

@@ -73,8 +73,14 @@ pub fn delete_forward(text: &Text, selection: Selection, reach: Reach) -> Typed 
     delete(selection, byte..to, reach, Kind::DeletingForward)
 }
 
-/// Only characters deleted one by one are taken back together.
-fn delete(selection: Selection, beside: Range<usize>, reach: Reach, kind: Kind) -> Typed {
+/// Delete what is selected, or else what is `beside` the cursor. Only characters
+/// deleted one by one are taken back together.
+pub(crate) fn delete(
+    selection: Selection,
+    beside: Range<usize>,
+    reach: Reach,
+    kind: Kind,
+) -> Typed {
     let selected = selection.bytes();
     if !selected.is_empty() {
         replace(selected, String::new(), Kind::Command)

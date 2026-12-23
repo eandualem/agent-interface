@@ -12,6 +12,7 @@ pub mod diff;
 pub mod indent;
 pub mod motion;
 pub mod open;
+pub mod pairs;
 pub mod place;
 pub mod reading;
 pub mod rows;

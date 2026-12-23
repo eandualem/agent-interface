@@ -11,6 +11,7 @@ use crate::{
     coloured::Coloured,
     diff,
     motion::{self, Motion},
+    pairs::Pairs,
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows},
     text::{Edited, Selection, Text},
@@ -35,6 +36,7 @@ pub struct Open {
     /// The column Up and Down keep to, until the person does something else.
     aimed: Option<usize>,
     steps: Steps,
+    pairs: Pairs,
     /// The person has put the cursor where it is.
     placed: bool,
     /// Where the person was before a program wrote the file. `None` once
@@ -95,6 +97,7 @@ impl Open {
             selection,
             aimed: None,
             steps: Steps::default(),
+            pairs: Pairs::default(),
             placed: false,
             left: None,
             compared: false,
@@ -157,6 +160,11 @@ impl Open {
         self.selection
     }
 
+    /// The brackets and quotes that closed themselves around the cursor.
+    pub fn pairs(&self) -> &Pairs {
+        &self.pairs
+    }
+
     /// Whether the changes are known. Until the first comparison there seem to
     /// be none.
     pub fn is_compared(&self) -> bool {
@@ -196,6 +204,7 @@ impl Open {
         let before = self.selection;
         let edited = self.edit(heights, &typed.edits, typed.selection);
         self.steps.record(typed, edited, before);
+        self.pairs.put(typed);
     }
 
     /// Take the last step back. Returns `false` if there is none, or if the
@@ -245,6 +254,7 @@ impl Open {
         self.place.follow(self.rows.mode(), edited);
         self.selection = selection.within(&self.text);
         self.aimed = None;
+        self.pairs.follow(edited, self.selection.head);
         self.placed = true;
         self.left = None;
         if self.compared {
@@ -285,6 +295,7 @@ impl Open {
         self.place = left.place;
         self.place.follow(self.rows.mode(), &edited);
         self.selection = left.selection.follow(&edited).within(edited.after());
+        self.pairs = Pairs::default();
         self.colours.clone_from(&left.colours);
         if let Some(colours) = &mut self.colours {
             colours.follow(&edited);
@@ -323,6 +334,7 @@ impl Open {
         self.place.settle(&self.rows, heights);
         self.selection = selection.within(&self.text);
         self.aimed = None;
+        self.pairs.keep_around(self.selection.head);
         self.placed = true;
         self.left = None;
     }
