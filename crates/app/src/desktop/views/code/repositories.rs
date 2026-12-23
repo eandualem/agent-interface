@@ -3050,6 +3050,7 @@ mod tests {
                 name: format!("agent-{i:03}"),
                 folder,
                 working: i.is_multiple_of(2),
+                swarm: false,
             });
         }
 
