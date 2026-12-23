@@ -151,6 +151,15 @@ impl Cover {
             let there = unsure.iter().chain(&work.names).cloned();
             let asked: Vec<PathBuf> = there.chain(gone).collect();
             let ignored = rules.ignored(&asked, &self.soon())?;
+            // Git looks at the disk. Where a folder has taken the place of a
+            // file, it speaks of the folder, and nobody knows of the file.
+            work.names.retain(|name| {
+                let replaced = ignored.contains(name) && self.is_folder(name);
+                if replaced {
+                    learned.add(name.clone());
+                }
+                !replaced
+            });
             self.shared
                 .desk()
                 .answered(work, |name| ignored.contains(name));
@@ -192,8 +201,7 @@ impl Cover {
             let above = folder.parent().unwrap_or(Path::new(""));
             if !below
                 && self.hub.holds(self.id, &Folder::of_files(above))
-                && fs::symlink_metadata(self.shared.place.top.join(folder))
-                    .is_ok_and(|found| found.is_dir())
+                && self.is_folder(folder)
             {
                 outermost.push(folder.clone());
             }
@@ -227,6 +235,10 @@ impl Cover {
             .filter(|name| name != ".git")
             .map(|name| folder.join(name))
             .collect())
+    }
+
+    fn is_folder(&self, path: &Path) -> bool {
+        fs::symlink_metadata(self.shared.place.top.join(path)).is_ok_and(|found| found.is_dir())
     }
 
     fn is_other_repository(&self, folder: &Path) -> bool {

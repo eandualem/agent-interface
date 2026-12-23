@@ -254,6 +254,29 @@ fn tells_a_new_folder_that_is_gone_before_it_is_watched() {
 }
 
 #[test]
+fn tells_a_link_that_gave_way_to_an_ignored_folder() {
+    let repo = Repo::new();
+    // The rule is for folders alone, so to Git the link is a file like others.
+    let link = repo.top.join("target");
+    let make = || std::os::unix::fs::symlink("src", &link).unwrap();
+    make();
+    let told = Told::of(&repo.place());
+
+    told.watch.set_active(false);
+    fs::remove_file(&link).unwrap();
+    fs::create_dir(&link).unwrap();
+    told.watch.set_active(true);
+    told.until_named(&["target"]);
+    told.quiet();
+
+    // What Git said of the folder is not remembered of the link.
+    fs::remove_dir(&link).unwrap();
+    told.assert_silent(&repo);
+    make();
+    assert_eq!(told.until_named(&["target"]), named(&["target"]));
+}
+
+#[test]
 fn stays_complete_when_a_changed_folder_became_a_link() {
     let repo = Repo::new();
     repo.write("a/file", "text\n");
