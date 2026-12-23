@@ -146,7 +146,7 @@ pub(crate) enum Step {
     List,
     /// It gets the mode.
     Mode,
-    /// It is synced and looked at.
+    /// It is looked at and synced.
     Settle,
     /// The folder is opened again.
     Compare,
@@ -315,9 +315,8 @@ impl Save<'_> {
         (self.stop)(Step::Mode)?;
         like::open_up(was, new)?;
         (self.stop)(Step::Settle)?;
-        // This can take long, and others can change the old file meanwhile.
-        new.sync_all()?;
         like::check(old, was, new)?;
+        new.sync_all()?;
         Ok(list)
     }
 

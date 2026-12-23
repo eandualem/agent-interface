@@ -3505,10 +3505,10 @@ person's was made, and whether it did is found out from the file that gave way:
    could read that one. List and mode are only given to it once the old file
    still has its owner, group and mode, and the same list before and after that
    look, so that all stood side by side: of two moments they could let in
-   somebody whom the file let in at neither. Then it is synced. That the system
-   took a value says nothing, so all is read back, and what differs is refused by
-   name, but for the marks that the system sets as it likes
-   (`com.apple.provenance`, `com.apple.macl`, `security.*`).
+   somebody whom the file let in at neither. That the system took a value says
+   nothing, so all is read back, and what differs is refused by name, but for
+   the marks that the system sets as it likes (`com.apple.provenance`,
+   `com.apple.macl`, `security.*`). Then it is synced.
 4. The folder is opened again. If it was moved meanwhile, nothing is exchanged.
 5. The two files exchange their names in one step, and what came out is read. If
    it holds the text that was shown, its owner, group, mode and number of names

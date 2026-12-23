@@ -52,10 +52,10 @@ fn a_late_list_stays(is_other: bool, keep_out: impl Fn(&Path)) {
             }
             assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
             list = list_at(&file);
-            assert!(list.is_some());
         }
         Ok(())
     });
+    assert!(list.is_some());
     assert_eq!(written.word(), "failed", "{:?}", written.result);
     assert_eq!(list_at(&disk.file()), list);
     assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
