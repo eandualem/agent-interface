@@ -158,7 +158,7 @@ impl Pane {
                     .child(selection::text(
                         self,
                         &format!(
-                            "Each member of a swarm {name} starts from now on begins with this. \
+                            "When {name} starts a new swarm, each member begins with this. \
                              {name} itself gets nothing by it, and swarms already running keep \
                              what they have."
                         ),
@@ -306,8 +306,11 @@ impl Pane {
                 (line(false).child(target("git-branch", &key, name)), level)
             }
             _ => {
+                let (t, c) = (tokens(), colors());
                 let words = selection::text(self, "A grant this version can't read", cx);
-                (line(false).child(target("circle-help", &key, words)), None)
+                return line(false)
+                    .child(ui::icon("circle-help", t.size.icon, c.muted))
+                    .child(div().text_color(c.text).child(words));
             }
         };
         let row = row.child(div().flex_1());
