@@ -4,8 +4,11 @@
 //! simple rules per language. All it carries from one line to the next is a
 //! [`State`], so a line can be coloured alone, and after an edit the lines
 //! below need another look only until a state comes out as it was. A very long
-//! line is taken in pieces, each from a [`Place`] inside it.
+//! line is taken in pieces, each from a [`Place`] inside it. A language can
+//! hold another: the lines of a fence in Markdown are read by the rules of the
+//! language that the fence names.
 
+mod guests;
 mod languages;
 mod names;
 mod scanner;
@@ -16,6 +19,7 @@ mod tests;
 
 use std::{ops::Range, path::Path};
 
+use guests::Inside;
 use scanner::Lexer;
 pub use state::State;
 
@@ -36,6 +40,8 @@ pub enum Language {
     Json,
     /// TOML.
     Toml,
+    /// Markdown.
+    Markdown,
 }
 
 /// What a piece of a line is. Text that is none of these has no span.
@@ -99,6 +105,13 @@ impl Language {
         languages::rules(self).block_comment
     }
 
+    /// The language of a line that starts in `state` in a file of this one, by
+    /// at least its first [`AHEAD`] bytes and one more, or all there are.
+    /// `None` for a fence whose language is not known.
+    pub(crate) fn of_line(self, state: State, line: &[u8]) -> Option<Self> {
+        guests::language_of(self, state, line)
+    }
+
     /// Whether a line that stands as far left as a definition still belongs
     /// to it, by what the language says.
     pub(crate) fn is_clause(self, line: &[u8]) -> bool {
@@ -133,28 +146,46 @@ impl Language {
         length: usize,
         out: &mut impl Sink,
     ) -> usize {
+        let from = if place.started {
+            0
+        } else {
+            guests::line_starts(self, place, text, out)
+        };
+        if from >= length && from < text.len() {
+            // All of this piece belongs to the languages around.
+            return from;
+        }
+        let rest = &text[from..];
         if place.last == 0 {
-            place.indent = text
+            place.indent = rest
                 .iter()
                 .position(|byte| !matches!(byte, b' ' | b'\t'))
-                .unwrap_or(text.len());
+                .unwrap_or(rest.len());
         }
+        let mut inside;
+        let (below, out): (&[u8], &mut dyn Sink) = if place.state.guests.depth() == 0 {
+            (below, out)
+        } else {
+            // What follows can be the end of the guest, or a mark of a quote.
+            inside = Inside { out, from };
+            (b"", &mut inside)
+        };
         let mut lexer = Lexer {
-            rules: languages::rules(self),
-            text,
+            rules: guests::rules(self, place.state),
+            text: rest,
             below,
             at: 0,
-            end: length.min(text.len()),
+            end: length.min(text.len()).saturating_sub(from),
             place: *place,
             out,
         };
         lexer.read();
         let read = lexer.at;
         *place = lexer.place;
-        if let Some(last) = text[..read].last() {
+        if let Some(last) = rest[..read].last() {
             place.last = *last;
         }
-        read
+        from + read
     }
 }
 
@@ -168,7 +199,13 @@ pub const AHEAD: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
     state: State,
-    /// The byte before, 0 at the start of a line.
+    /// The languages around were asked whether they go on in this line.
+    started: bool,
+    /// The line is no longer than [`AHEAD`]. What needs all of a line to tell
+    /// is only looked for in such a one: of a longer one the view sees a part,
+    /// and would find something else than the background.
+    short: bool,
+    /// The byte before in this language, 0 at the start of a line.
     last: u8,
     /// How far the line is indented.
     indent: usize,
@@ -186,6 +223,8 @@ impl Place {
     pub fn start(state: State) -> Self {
         Self {
             state,
+            started: false,
+            short: false,
             last: 0,
             indent: 0,
             fresh: true,

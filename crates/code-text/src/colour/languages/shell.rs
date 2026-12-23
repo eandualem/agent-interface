@@ -22,6 +22,7 @@ pub(super) static RULES: Rules = Rules {
         ".zprofile",
     ],
     programs: &["sh", "bash", "zsh", "ksh", "dash"],
+    names: &["shell", "shellscript"],
     line_comment: Some(b"#"),
     holes: Some(Holes {
         quote: b'"',

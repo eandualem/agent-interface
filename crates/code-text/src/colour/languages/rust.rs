@@ -11,6 +11,7 @@ use crate::colour::{
 
 pub(super) static RULES: Rules = Rules {
     endings: &["rs"],
+    names: &["rust"],
     line_comment: Some(b"//"),
     block_comment: Some((b"/*", b"*/")),
     nested_comments: true,

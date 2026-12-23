@@ -253,6 +253,16 @@ impl Coloured {
         self.read.as_ref().map(|_| state_at(&self.states, line))
     }
 
+    /// The language a line is in: the file's, or in Markdown the one of the
+    /// fence around it. `None` if that is not known. After an edit it goes by
+    /// what was known, like [`Coloured::state`].
+    pub fn language(&self, line: usize) -> Option<Language> {
+        let Range { start, end } = self.text.line(line);
+        let text = self.text.slice(start..self.past(start, end));
+        let state = state_at(&self.states, line);
+        self.language.of_line(state, text.as_bytes())
+    }
+
     /// The end of what the lexer looks at past a byte, in whole characters.
     fn past(&self, byte: usize, end: usize) -> usize {
         if end - byte <= AHEAD + 4 {
@@ -558,9 +568,18 @@ mod tests {
             "</p>\n",
             "é",
             "\r\n",
+            "~~~js\n",
+            "~~~\n",
+            "> ",
+            "- ",
             &long,
         ];
-        for language in [Language::Rust, Language::Script, Language::Python] {
+        for language in [
+            Language::Rust,
+            Language::Script,
+            Language::Python,
+            Language::Markdown,
+        ] {
             let mut dice = Dice(33);
             let mut text = Text::new("");
             let mut kept = Coloured::new(language, &text);
@@ -571,7 +590,7 @@ mod tests {
                 let length = [0, 0, 3, 40, end][dice.below(5) * usize::from(dice.below(3) > 0)];
                 let last = text.whole((start + length).min(end));
                 let count = dice.below(6);
-                let with: String = (0..count).map(|_| pieces[dice.below(21)]).collect();
+                let with: String = (0..count).map(|_| pieces[dice.below(25)]).collect();
                 kept.follow(&text.edit(&[(start..last, &with)]));
                 // The view asks before the background has read anything.
                 for line in 0..text.lines().min(9) {
@@ -666,6 +685,35 @@ mod tests {
         assert_eq!(in_code(&kept), [true, true, false, true]);
         kept.follow(&text.edit(&[(0..5, "")]));
         assert_eq!(in_code(&kept), [true, false, true, true]);
+    }
+
+    #[test]
+    fn a_line_says_which_language_it_is_in() {
+        let text = "a\n> ~~~~md\n> ~~~js\n> b\n> ~~~\n> ~~~~\n~~~what\nc\n~~~\n";
+        let kept = whole(Language::Markdown, &Text::new(text));
+        for line in 0..9 {
+            let language = match line {
+                3 => Some(Language::Script),
+                7 => None,
+                _ => Some(Language::Markdown),
+            };
+            assert_eq!(kept.language(line), language, "{line}");
+        }
+    }
+
+    /// Of a long line the view sees only the start, and must find in it what
+    /// the background found in all of it.
+    #[test]
+    fn a_line_too_long_to_be_seen_whole_opens_and_closes_no_fence() {
+        let long = " ".repeat(2 * AHEAD);
+        let text = Text::new(&format!("~~~js{long}\nlet\n~~~js\n~~~{long}\nlet\n"));
+        let kept = whole(Language::Markdown, &text);
+        assert_eq!(drawn(&kept, 0, 0..5), "     ");
+        assert_eq!(drawn(&kept, 1, 0..3), "   ");
+        assert_eq!(drawn(&kept, 2, 0..5), "PPPTT");
+        assert_eq!(drawn(&kept, 3, 0..3), "PPP");
+        assert_eq!(kept.language(3), Some(Language::Script));
+        assert_eq!(drawn(&kept, 4, 0..3), "KKK");
     }
 
     #[test]
