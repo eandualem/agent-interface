@@ -689,12 +689,6 @@ impl Render for BrowserView {
         if !(focused && live) {
             (self.typed, self.marked) = (None, None);
         }
-        if let Some(stream) = &self.stream {
-            stream.set_focused(focused && live);
-            if !live {
-                stream.set_hovered(false);
-            }
-        }
         let address = self.address();
         let site = site_name(self.title().as_deref(), address.as_deref());
         let refused = self.open_refused(address.as_deref());
@@ -993,13 +987,7 @@ fn listen(
             }
             window.focus(&focus, cx);
             let at = point(event.position, false);
-            let _ = view.update(cx, |view, _| {
-                // A click with no move before it is over the page too.
-                if let Some(stream) = &view.stream {
-                    stream.set_hovered(true);
-                }
-                view.pressed(event, at);
-            });
+            let _ = view.update(cx, |view, _| view.pressed(event, at));
         }
     });
     window.on_mouse_event({
@@ -1023,9 +1011,6 @@ fn listen(
                 let at = (held || over)
                     .then(|| point(event.position, held))
                     .flatten();
-                if let Some(stream) = &view.stream {
-                    stream.set_hovered(over);
-                }
                 view.moved(event, at);
             });
         }
@@ -1038,9 +1023,6 @@ fn listen(
             }
             // The pointer left the window, from over the page or not.
             let _ = view.update(cx, |view, _| {
-                if let Some(stream) = &view.stream {
-                    stream.set_hovered(false);
-                }
                 let modifiers = mouse_modifiers(&event.modifiers);
                 let left = view
                     .pointing
