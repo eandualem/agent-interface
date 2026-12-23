@@ -1085,10 +1085,12 @@ mod tests {
                 {"id": "machine-machines-pro", "name": "laptop", "home": true, "state": "online"}
             ]})),
         );
+        // As long as Agent Interface Core writes one.
+        let issued = "e".repeat(1_480);
         server.route(
             "POST",
             "/api/profile/join-codes",
-            FakeReply::ok(json!({"code": "JOIN-1234", "expires_at": "2099-01-01T00:00:00Z"})),
+            FakeReply::ok(json!({"code": issued, "expires_at": "2099-01-01T00:00:00Z"})),
         );
         server.route(
             "GET",
@@ -1143,7 +1145,10 @@ mod tests {
         assert_eq!(codes(), 1);
         section.read_with(cx, |s, cx| {
             assert!(s.held.is_none());
-            assert_eq!(s.code.as_ref().map(|(c, _)| c.as_str()), Some("JOIN-1234"));
+            assert_eq!(
+                s.code.as_ref().map(|(c, _)| c.as_str()),
+                Some(issued.as_str())
+            );
             // Before the code is used: the machine that would hold it back.
             assert!(s.rootless_note().unwrap().contains("laptop"));
             assert!(
