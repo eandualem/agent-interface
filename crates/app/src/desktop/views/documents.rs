@@ -3379,7 +3379,7 @@ mod tests {
             let check_menu = |harness: &mut BoundViewHarness,
                               name: &str,
                               open_fn: fn(&mut ViewPane, &mut Context<ViewPane>),
-                              menu_selector: &str,
+                              menu_selector: &'static str,
                               scroll_check: bool| {
                 harness.update(|pane, _, cx| {
                     pane.documents.surface.borrow().set_focused_for_test(true);
