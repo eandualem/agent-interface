@@ -188,6 +188,10 @@ impl Code {
 
         div()
             .debug_selector(|| "code-files-column".into())
+            // The second press of a double click selects a word and goes no
+            // further, so the open file would keep the keyboard and Copy with
+            // it. A click on a file gives it back.
+            .capture_any_mouse_down(cx.listener(|code, _, window, cx| code.focus(window, cx)))
             .flex_shrink_0()
             .w(px(side_w))
             .h_full()

@@ -3068,11 +3068,13 @@ fn messages_and_file_switch_cancellation_through_code(cx: &mut gpui::TestAppCont
     super::super::test_core::close_window(&mut visual, window);
 }
 
-#[gpui::test]
-fn a_clicked_file_has_the_keyboard_until_escape_leads_back(cx: &mut gpui::TestAppContext) {
+/// A pane with the keyboard and `a.rs` open, the first of two new files.
+fn pane_with_two_files(
+    dir: &Path,
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::WindowHandle<Code>, gpui::VisualTestContext) {
     cx.executor().allow_parking();
-    let dir = tempfile::tempdir().unwrap();
-    let wt = dir.path().join("keys-repo");
+    let wt = dir.join("keys-repo");
     init_repo(&wt, "initial");
     fs::write(wt.join("a.rs"), "fn a() {}\n").unwrap();
     fs::write(wt.join("b.rs"), "fn b() {}\n").unwrap();
@@ -3086,37 +3088,62 @@ fn a_clicked_file_has_the_keyboard_until_escape_leads_back(cx: &mut gpui::TestAp
     });
     wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
     let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
-        let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+        let mut code = Code::new(repos, Rc::new(Cell::new(true)), window, cx);
         code.set_shown(true, cx);
-        code.open_worktree(common.clone(), wt.clone(), cx);
+        code.open_worktree(common, wt, cx);
         code.focus(window, cx);
         code
     });
-    let is_shown = |cx: &mut gpui::TestAppContext, text: &str| {
-        wait_code_cx(cx, &window, |c, app| {
-            let file = c.file.read(app);
-            c.open.as_ref().is_some_and(Opened::is_idle)
-                && file.is_idle()
-                && file.text().as_deref() == Some(text)
-        });
-    };
-    is_shown(cx, "fn a() {}\n");
-    super::super::test_core::draw_window(&mut visual);
+    wait_for_text("fn a() {}\n", &window, &mut visual, cx);
+    (window, visual)
+}
 
-    let row = window
+/// Wait until the open file has this text and is drawn.
+fn wait_for_text(
+    text: &str,
+    window: &gpui::WindowHandle<Code>,
+    visual: &mut gpui::VisualTestContext,
+    cx: &mut gpui::TestAppContext,
+) {
+    wait_code_cx(cx, window, |c, app| {
+        let file = c.file.read(app);
+        c.open.as_ref().is_some_and(Opened::is_idle)
+            && file.is_idle()
+            && file.text().as_deref() == Some(text)
+    });
+    super::super::test_core::draw_window(visual);
+}
+
+/// The first letter of a name in the files column.
+fn name_in_column(
+    name: &str,
+    window: &gpui::WindowHandle<Code>,
+    visual: &gpui::VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let bounds = window.read_with(visual, |code, _| {
+        let selection = code.text_selection.borrow();
+        let part = selection.texts().iter().position(|text| text == name);
+        selection.painted_at(part.unwrap()).unwrap()
+    });
+    let bounds = bounds.unwrap();
+    point(bounds.left() + px(2.0), bounds.center().y)
+}
+
+#[gpui::test]
+fn a_clicked_file_has_the_keyboard_until_escape_leads_back(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    window
         .update(&mut visual, |code, window, cx| {
             assert!(
                 !code.is_in_file(window, cx),
                 "a file that opens with the pane leaves the keyboard where it is"
             );
-            let selection = code.text_selection.borrow();
-            let name = selection.texts().iter().position(|text| text == "b.rs");
-            selection.painted_at(name.unwrap()).unwrap()
         })
         .unwrap();
-    visual.simulate_click(row.center(), gpui::Modifiers::default());
-    is_shown(cx, "fn b() {}\n");
-    super::super::test_core::draw_window(&mut visual);
+    let name = name_in_column("b.rs", &window, &visual);
+    visual.simulate_click(name, gpui::Modifiers::default());
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
     visual.simulate_keystrokes("secondary-a secondary-c");
     let copied = visual.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("fn b() {}\n"));
@@ -3128,6 +3155,35 @@ fn a_clicked_file_has_the_keyboard_until_escape_leads_back(cx: &mut gpui::TestAp
             assert!(code.focus.is_focused(window), "the list has the keys");
         })
         .unwrap();
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn a_name_selected_by_a_double_click_on_its_row_can_be_copied(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    let name = name_in_column("b.rs", &window, &visual);
+    // The first click opens the file, which then has the keyboard.
+    visual.simulate_click(name, gpui::Modifiers::default());
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
+    visual.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: name,
+        click_count: 2,
+        ..Default::default()
+    });
+    visual.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position: name,
+        click_count: 2,
+        ..Default::default()
+    });
+    let selected = window.read_with(&visual, |code, _| code.text_selection.borrow().selected());
+    assert_eq!(selected.unwrap(), "b.rs");
+    visual.simulate_keystrokes("secondary-c");
+    let copied = visual.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("b.rs"));
 
     super::super::test_core::close_window(&mut visual, window);
 }
