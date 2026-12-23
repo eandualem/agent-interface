@@ -448,11 +448,6 @@ impl Default for Bindings {
     }
 }
 
-/// Whether `id` names a command in the settings file.
-pub(super) fn is_command(id: &str) -> bool {
-    COMMANDS.iter().any(|(_, known, ..)| *known == id)
-}
-
 impl Bindings {
     pub fn chord(&self, command: Command) -> Option<&Chord> {
         self.0.get(&command)
@@ -489,6 +484,26 @@ impl Bindings {
             Some(chord) => self.0.insert(command, chord.clone()),
             None => self.0.remove(&command),
         };
+    }
+
+    /// Give each of `commands` the chord it had `before`.
+    pub(super) fn take_back(&mut self, commands: &[Command], before: &Self) {
+        for command in commands {
+            self.take_from(before, *command);
+        }
+    }
+
+    /// Whether the settings file may keep `text` for the command `id`: it
+    /// says what these bindings have, or this version has no such command.
+    pub(super) fn holds(&self, id: &str, text: Option<&str>) -> bool {
+        let Some((command, ..)) = COMMANDS.iter().find(|(_, known, ..)| *known == id) else {
+            return true;
+        };
+        match (self.0.get(command), text) {
+            (Some(chord), Some(text)) => Chord::parse(text).as_ref() == Some(chord),
+            (None, text) => text == Some(""),
+            (Some(_), None) => false,
+        }
     }
 
     /// Whether another command has the chord of `command` too.

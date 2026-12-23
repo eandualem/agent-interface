@@ -183,7 +183,6 @@ impl StatusRow {
     /// `order` lists the views by name, `off` what is switched off, `fold`
     /// the folded groups. A view the file does not name keeps its place after
     /// those it does, and shows; a name it no longer knows is passed over.
-    /// Without `off`, off is what is so without a file.
     fn parse(table: &toml::Table) -> Self {
         let names = |key| -> Vec<&str> {
             table
@@ -206,16 +205,7 @@ impl StatusRow {
                 views.push(kind);
             }
         }
-        let usual = Self::default();
-        let on = |name: &str| {
-            if table.contains_key("off") {
-                return !off.contains(&name);
-            }
-            usual
-                .views
-                .iter()
-                .all(|(kind, on)| *on || kind.id() != name)
-        };
+        let on = |name: &str| !off.contains(&name);
         Self {
             views: views
                 .into_iter()
@@ -1024,23 +1014,52 @@ fn bounded(text: String) -> io::Result<String> {
     Ok(text)
 }
 
-/// `saved`, the file these settings replace, with their changes made in it:
-/// `read` is that file as this version of the app reads and writes it, and
-/// what these settings would write the same way stays as it is there, known
-/// to this version or not.
-fn encode_over(settings: &Settings, saved: &str, read: &str) -> io::Result<String> {
+/// `saved`, the text of the file these settings replace, with their changes
+/// made in it. `read` is what this version of the app reads in it: what is
+/// the same there stays as it is written, known to this version or not.
+fn encode_over(settings: &Settings, read: &Settings, saved: &str) -> io::Result<String> {
+    use toml::Value;
     let table = |text: &str| text.parse::<toml::Table>().unwrap_or_default();
-    let (mut file, read) = (table(saved), table(read));
-    // A shortcut left out of a command that is known has a key it can't have,
-    // or one of another command, and would take others down with it again.
-    if let Some(toml::Value::Table(shortcuts)) = file.get_mut("shortcuts") {
-        let taken = read.get("shortcuts").and_then(toml::Value::as_table);
-        shortcuts.retain(|id, _| {
-            !super::shortcuts::is_command(id) || taken.is_some_and(|taken| taken.contains_key(id))
-        });
+    let mut file = table(saved);
+    // The two sections that leave out what is so without them are told apart
+    // by what they mean.
+    let rest = |settings: &Settings| {
+        let mut rest = table(&settings.to_toml());
+        rest.remove("shortcuts");
+        rest.remove("status_row");
+        rest
+    };
+    change(&mut file, &rest(read), &rest(settings));
+    if settings.status_row != read.status_row {
+        let mut row = take_section(&mut file, "status_row");
+        let after = table(&settings.status_row.to_toml());
+        let before = table(&read.status_row.to_toml());
+        let lists =
+            |table: &toml::Table| table["status_row"].as_table().cloned().unwrap_or_default();
+        change(&mut row, &lists(&before), &lists(&after));
+        // A row that is written says all of it: without `off`, every view shows.
+        for (name, list) in lists(&after) {
+            row.entry(name).or_insert(list);
+        }
+        file.insert("status_row".into(), Value::Table(row));
     }
-    change(&mut file, &read, &table(&settings.to_toml()));
+    if settings.shortcuts != read.shortcuts {
+        let mut shortcuts = take_section(&mut file, "shortcuts");
+        shortcuts.retain(|id, text| settings.shortcuts.holds(id, text.as_str()));
+        for (id, chord) in settings.shortcuts.changed() {
+            shortcuts.insert(id.into(), Value::String(chord));
+        }
+        file.insert("shortcuts".into(), Value::Table(shortcuts));
+    }
     bounded(toml::to_string(&file).map_err(io::Error::other)?)
+}
+
+/// The section `name` of `file`, taken out of it, or an empty one.
+fn take_section(file: &mut toml::Table, name: &str) -> toml::Table {
+    match file.remove(name) {
+        Some(toml::Value::Table(section)) => section,
+        _ => toml::Table::new(),
+    }
 }
 
 /// Make in `file` what changed from `before` to `after`, at any depth.
@@ -1109,8 +1128,11 @@ fn save_with(
         }
         saved => saved?,
     };
-    set_known(path, settings);
-    Ok(refused)
+    // A shortcut that was not saved is still a change of this copy.
+    let mut saved = settings.clone();
+    saved.shortcuts.take_back(&refused, &known(path).shortcuts);
+    set_known(path, &saved);
+    Ok(settings.shortcuts.refusal(&refused))
 }
 
 /// A file appeared where a save found none.
@@ -1125,11 +1147,12 @@ impl std::fmt::Display for Appeared {
 
 impl std::error::Error for Appeared {}
 
+/// Answers the commands whose new shortcut was not saved.
 fn save_once(
     settings: &Settings,
     path: &Path,
     before_publish: &dyn Fn(&Path),
-) -> io::Result<Option<String>> {
+) -> io::Result<Vec<super::shortcuts::Command>> {
     let own = encode(settings)?;
     let original = path;
     let directory = path
@@ -1161,7 +1184,7 @@ fn save_once(
     let temporary = directory.join(format!(".settings.toml.{}.{save}.new", std::process::id()));
     let found = load_text(path);
     let missing = matches!(&found, Err(error) if error.kind() == io::ErrorKind::NotFound);
-    let mut refused = None;
+    let mut refused = Vec::new();
     let (content, kept) = match found {
         Ok(text) => {
             // A panel width that only another theme takes stays as it is,
@@ -1172,10 +1195,9 @@ fn save_once(
                 conversation_width: 0.,
                 ..super::design::builtin(false).size.clone()
             });
-            let read = file.to_toml();
-            let commands = settings.bring_changes(&known(original), &mut file);
-            refused = settings.shortcuts.refusal(&commands);
-            (encode_over(&file, &text, &read)?, None)
+            let read = file.clone();
+            refused = settings.bring_changes(&known(original), &mut file);
+            (encode_over(&file, &read, &text)?, None)
         }
         // A file that is there but can't be read was never loaded: the
         // settings being saved are the defaults, not the person's. Keep it
