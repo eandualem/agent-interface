@@ -3,6 +3,7 @@
 use std::{ops::Range, rc::Rc};
 
 use agent_interface_code_text::{
+    open::Open,
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows},
 };
@@ -120,7 +121,7 @@ impl Surface {
                     fill(Bounds::new(origin, size(px(width), height)), colour)
                 };
                 let bar = t.size.code_bar;
-                let (side, line, sign) = match row {
+                let (side, line, sign, change) = match row {
                     Row::Fold(hidden) => {
                         let pointed = self.last.pointed == Some(hidden.start);
                         window.paint_quad(fill(ground, wash(pointed)));
@@ -142,20 +143,20 @@ impl Surface {
                         fold::draw(ground, words, pointed, &lines, window, cx);
                         continue;
                     }
-                    Row::Same { current, .. } => (Side::Current, current, None),
+                    Row::Same { current, .. } => (Side::Current, current, None, None),
                     Row::Added { change, current } if whole => {
                         let new = changes[change].base.is_empty();
                         let colour = if new { c.ok } else { c.accent };
                         window.paint_quad(mark(top, bar, bottom - top, colour));
-                        (Side::Current, current, None)
+                        (Side::Current, current, None, None)
                     }
-                    Row::Added { current, .. } => {
+                    Row::Added { change, current } => {
                         window.paint_quad(fill(ground, c.added_wash));
-                        (Side::Current, current, Some(Label::Added))
+                        (Side::Current, current, Some(Label::Added), Some(change))
                     }
-                    Row::Removed { base, .. } => {
+                    Row::Removed { change, base } => {
                         window.paint_quad(fill(ground, c.removed_wash));
-                        (Side::Base, base, Some(Label::Removed))
+                        (Side::Base, base, Some(Label::Removed), Some(change))
                     }
                 };
                 if whole {
@@ -199,6 +200,13 @@ impl Surface {
                     pieces.push((start, words.columns.bytes(piece).start, shaped));
                     piece += 1;
                 }
+                let marks = change.map_or_else(Vec::new, |change| {
+                    marked(open, &mut lines, change, (side, line), &pieces)
+                });
+                let strong = match side {
+                    Side::Base => c.removed_strong,
+                    Side::Current => c.added_strong,
+                };
                 let selected = match side {
                     Side::Base => &removed,
                     Side::Current => &selected,
@@ -208,6 +216,12 @@ impl Surface {
                     .flatten();
                 let at = |x: f64| left + px((x - across) as f32);
                 window.with_content_mask(Some(ContentMask { bounds: text }), |window| {
+                    let inset = px(t.space.s2);
+                    for (from, to) in marks {
+                        let corners = (point(at(from), top + inset), point(at(to), bottom - inset));
+                        let ground = Bounds::from_corners(corners.0, corners.1);
+                        window.paint_quad(fill(ground, strong).corner_radii(inset));
+                    }
                     if let Some((part, goes_on)) = part {
                         let end = (goes_on && piece == count)
                             .then(|| (x, x + width(lines.advance) / 2.0));
@@ -261,6 +275,35 @@ fn tinted(
         })
         .chain(end)
         .reduce(|(from, to), (one, other)| (from.min(one), to.max(other)))
+}
+
+/// From where to where the changed words of a line reach, of the pieces in
+/// sight.
+pub(super) fn marked(
+    open: &Open,
+    lines: &mut Lines,
+    change: usize,
+    (side, line): (Side, usize),
+    pieces: &[(f64, usize, Rc<Piece>)],
+) -> Vec<(f64, f64)> {
+    let (Some((_, first, _)), Some((_, last, piece))) = (pieces.first(), pieces.last()) else {
+        return Vec::new();
+    };
+    let (all, change) = (lines.changed(open, change), &open.rows().changes()[change]);
+    let (words, top) = match side {
+        Side::Base => (&all.removed, change.base.start),
+        Side::Current => (&all.added, change.current.start),
+    };
+    // They are counted from the first line of the change.
+    let text = text_of(open, side);
+    let start = text.start_of(line) - text.start_of(top);
+    let shown = start + first..start + last + piece.length;
+    let next = words.partition_point(|word| word.end <= shown.start);
+    words[next..]
+        .iter()
+        .take_while(|word| word.start < shown.end)
+        .filter_map(|word| tinted(pieces, &(word.start - start..word.end - start), None))
+        .collect()
 }
 
 pub(super) fn paint(

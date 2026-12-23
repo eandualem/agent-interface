@@ -3070,8 +3070,9 @@ has the lines in sight read again but shapes only those that look different.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
 stands, so only those in sight are shaped. In other text the shaped pieces
 before it say so, for the first 32 of a line, and an estimate past those.
-Another theme throws all of it away. `surface/bench.rs` measures frames with the
-system's own fonts.
+The changed words of a change in sight are found once and kept until the file
+changes. Another theme throws all of it away. `surface/bench.rs` measures frames
+with the system's own fonts.
 
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and

@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::{
-    element::{Placed, in_sight},
+    element::{Placed, in_sight, marked},
     lines::{Lines, Side, text, width},
     *,
 };
@@ -451,6 +451,34 @@ fn lines_taken_out_are_selected_only_by_themselves(cx: &mut TestAppContext) {
         assert!(surface.drag.is_none());
     });
     assert_eq!(selected(&surface, cx), ["", ""]);
+}
+
+#[gpui::test]
+fn changed_words_stand_where_they_are_in_their_line(cx: &mut TestAppContext) {
+    let base = Text::new("use one;\nlet quay = 1;\nlet left = 2;\n");
+    let text = Text::new("use one;\nlet ferry = 1;\nlet left = 3;\n");
+    let (surface, cx) = shown(compared(base, text, Mode::Changed), cx);
+    cx.update(|window, cx| {
+        surface.update(cx, |surface, _| {
+            let (open, lines) = (&surface.open, surface.lines.as_mut().unwrap());
+            for (side, line, word) in [
+                (Side::Base, 1, 4.0..8.0),
+                (Side::Base, 2, 11.0..12.0),
+                (Side::Current, 1, 4.0..9.0),
+                (Side::Current, 2, 11.0..12.0),
+            ] {
+                let words = lines.line(open, side, line);
+                let piece = lines.piece(open, (side, line, 0), &words, 0.0, window);
+                let found = marked(open, lines, 0, (side, line), &[(0.0, 0, piece)]);
+                let [(from, to)] = found[..] else {
+                    panic!("{found:?} in line {line} of {side:?}");
+                };
+                let advance = width(lines.advance);
+                assert!((from - word.start * advance).abs() < 1e-3, "{from}");
+                assert!((to - word.end * advance).abs() < 1e-3, "{to}");
+            }
+        });
+    });
 }
 
 #[gpui::test]

@@ -8,7 +8,7 @@ use agent_interface_code_text::{
     diff,
     open::{Arrived, Open},
     place::Heights,
-    rows::Mode,
+    rows::{Hunk, Mode},
     text::{Selection, Text},
 };
 
@@ -137,9 +137,16 @@ fn main() {
             .collect();
         let added = removed.replace("quay", "harbour").replace("let", "const");
         let bytes = removed.len() + added.len();
+        let (removed, added) = (Text::new(&removed), Text::new(&added));
+        let change = Hunk {
+            base: 0..lines,
+            current: 0..lines,
+        };
         show(
             &format!("{lines} lines, {bytes} bytes"),
-            rounds(99, || drop(black_box(diff::words(&removed, &added)))),
+            rounds(99, || {
+                drop(black_box(diff::words(&removed, &added, &change)))
+            }),
         );
     }
 }

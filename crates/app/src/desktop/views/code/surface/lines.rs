@@ -20,6 +20,7 @@ use std::{
 use agent_interface_code_text::{
     colour::{Class, Kind, Sink},
     columns::{Columns, TAB},
+    diff::{self, Words as Changed},
     open::Open,
     stops::Stops,
     text::Text,
@@ -72,6 +73,8 @@ pub(super) struct Lines {
     /// By text, line and piece of the line.
     pieces: Kept<(Side, usize, usize), Rc<Piece>>,
     labels: Kept<Label, Rc<ShapedLine>>,
+    /// The changed words, by the number of the change.
+    changed: Kept<usize, Rc<Changed>>,
     /// The same pieces by what they show.
     shaped: HashMap<Words, Rc<Piece>>,
     /// How often something was shaped.
@@ -104,6 +107,7 @@ impl Lines {
             lines: Kept::new(),
             pieces: Kept::new(),
             labels: Kept::new(),
+            changed: Kept::new(),
             shaped: HashMap::new(),
             #[cfg(test)]
             shapes: 0,
@@ -122,6 +126,7 @@ impl Lines {
     pub(super) fn forget(&mut self) {
         self.lines = Kept::new();
         self.pieces = Kept::new();
+        self.changed = Kept::new();
     }
 
     /// Let go of what has been out of sight for long. To be called after each
@@ -134,6 +139,7 @@ impl Lines {
         self.lines.end_frame();
         self.pieces.end_frame();
         self.labels.end_frame();
+        self.changed.end_frame();
         // Each piece holds one of these, so more of them are not in use.
         if self.shaped.len() > self.pieces.found.len() {
             self.shaped.retain(|_, line| Rc::strong_count(line) > 1);
@@ -228,6 +234,14 @@ impl Lines {
             *width = shaped.width;
         }
         shaped
+    }
+
+    pub(super) fn changed(&mut self, open: &Open, change: usize) -> Rc<Changed> {
+        self.changed.get(&change, || {
+            let changes = open.rows().changes();
+            let words = diff::words(open.base(), open.text(), &changes[change]);
+            Rc::new(words)
+        })
     }
 
     pub(super) fn label(&mut self, label: Label, window: &Window) -> Rc<ShapedLine> {

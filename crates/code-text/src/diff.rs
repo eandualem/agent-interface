@@ -171,10 +171,18 @@ pub struct Words {
 
 /// Compare the lines of one change word by word. A line that has little in
 /// common with the other text has no such words: all of it is new.
-pub fn words(removed: &str, added: &str) -> Words {
-    if removed.is_empty() || added.is_empty() || removed.len() + added.len() > WORDS {
+pub fn words(base: &Text, current: &Text, change: &Hunk) -> Words {
+    let bytes =
+        |text: &Text, lines: &Range<usize>| text.start_of(lines.start)..text.start_of(lines.end);
+    let (old, new) = (bytes(base, &change.base), bytes(current, &change.current));
+    // Asked before any of it is copied out of the ropes.
+    if old.is_empty() || new.is_empty() || old.len() + new.len() > WORDS {
         return Words::default();
     }
+    words_of(&base.slice(old), &current.slice(new))
+}
+
+fn words_of(removed: &str, added: &str) -> Words {
     let (old, new) = (parts(removed), parts(added));
     let mut input = InternedInput::default();
     input.update_before(old.iter().copied());
@@ -444,7 +452,12 @@ mod tests {
     }
 
     fn marked(removed: &str, added: &str) -> (Vec<String>, Vec<String>) {
-        let words = words(removed, added);
+        let (base, current) = (Text::new(removed), Text::new(added));
+        let change = Hunk {
+            base: 0..base.lines(),
+            current: 0..current.lines(),
+        };
+        let words = words(&base, &current, &change);
         let cut = |text: &str, marks: &[Range<usize>]| -> Vec<String> {
             marks
                 .iter()
