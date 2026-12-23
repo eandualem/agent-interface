@@ -388,11 +388,12 @@ impl Browser {
             list = list.child(
                 ui::menu_item(
                     SharedString::from(format!("jump-{position}")),
-                    None,
+                    // The keys' row; the one under the pointer has the wash too.
+                    chosen.then(|| ui::icon("chevron-right", t.size.menu_icon, c.accent_text)),
                     hit.label.clone(),
                     None,
                 )
-                .when(chosen, |el| el.bg(colors().selected))
+                .when(chosen, |el| el.bg(ui::wash(true)))
                 .when_some(hit.agent, |el, state| el.child(ui::agent_symbol(state)))
                 .when(!hit.meta.is_empty(), |el| {
                     el.child(

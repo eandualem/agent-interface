@@ -57,6 +57,12 @@ pub fn icon(name: &str, size: f32, color: Rgba) -> Svg {
         .text_color(color)
 }
 
+/// The tick of the one chosen, on a menu or a pane. On an accent fill it is
+/// an [`icon`] in `on_accent`.
+pub fn tick(size: f32) -> Svg {
+    icon("check", size, colors().accent_text)
+}
+
 /// A square button showing one icon.
 pub fn icon_button(id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
     icon_button_in(id, name, colors().muted)

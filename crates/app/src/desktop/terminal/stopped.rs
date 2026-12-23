@@ -508,7 +508,7 @@ impl LiveTerminal {
     fn start_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.card.menu.as_ref()?;
         let (own, others) = self.card.clis();
-        let (t, c) = (tokens(), colors());
+        let t = tokens();
         let scale = window.scale_factor();
         // `cli` names the CLI it starts in, when known.
         let row = |id: SharedString,
@@ -526,7 +526,7 @@ impl LiveTerminal {
                 .px(px(t.space.s10))
                 .rounded(px(t.radius.menu_item))
                 .cursor_pointer()
-                .hover(|el| el.bg(colors().selected))
+                .hover(|el| el.bg(ui::wash(true)))
                 .child(
                     div()
                         .w(px(t.size.icon))
@@ -544,9 +544,7 @@ impl LiveTerminal {
                         .text_ellipsis()
                         .child(label),
                 )
-                .when(ticked, |el| {
-                    el.child(ui::icon("check", t.size.icon, c.accent))
-                })
+                .when(ticked, |el| el.child(ui::tick(t.size.icon)))
                 .on_click(cx.listener(move |terminal, _, _, cx| {
                     terminal.pick(runtime.clone(), cli.clone(), cx)
                 }))
