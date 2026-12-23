@@ -114,6 +114,7 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
+| `code-text` | The text of one working file: reading it below its worktree without following links, colouring it and finding its definitions line by line, and estimating the columns of long lines; no GPUI, no Git |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -2558,7 +2559,11 @@ build-time advisory exception are described below.
   and Arabic numbers (classes R, AL and AN) in command requests, grants and
   runs so text layout preserves argument and path order.
 - **`unicode-segmentation` 1.13.3:** MIT OR Apache-2.0, pinned exactly.
-  Grapheme boundaries for the app's text fields, theme editor and selection.
+  Grapheme boundaries for the app's text fields, theme editor and selection,
+  and for cutting long lines in `code-text`.
+- **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
+  GPUI already brings. `code-text` estimates with it where the pieces of a long
+  line stand before they are shaped.
 - **`unicode-properties` 0.1.4:** MIT/Apache-2.0, pinned exactly with only its
   general categories, with which `core`, `store`, `tmux` and the app's name
   field classify the characters of names and queries, such as keeping out
@@ -2566,10 +2571,10 @@ build-time advisory exception are described below.
 - **`caseless` 0.2.2:** MIT, pinned exactly. Full Unicode case folding for
   attachment filters in `core`.
 - **`memchr` 2.8.3:** Unlicense OR MIT. Fast byte searches in the `tmux`
-  control-mode decoder, `term`'s escape-sequence scanning, and `app`'s Document
-  marker precheck and HTML tag-boundary scanning.
+  control-mode decoder, `term`'s escape-sequence scanning, `code-text`'s colouring, and `app`'s
+  Document marker precheck and HTML tag-boundary scanning.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
-  `term` and `tmux`.
+  `term`, `tmux` and `code-text`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
   private tmux servers of tests and benchmarks on an interrupt. The
   benchmark's agent-style output generator also watches for resizes with it,

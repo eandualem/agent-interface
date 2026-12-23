@@ -1,0 +1,189 @@
+//! How long colouring takes: `cargo run --release --example colour`.
+//!
+//! The text is made up. Each time is the middle one of several rounds.
+
+use std::{hint::black_box, ops::Range, time::Instant};
+
+use agent_interface_code_text::{
+    colour::{AHEAD, Class, Kind, Language, Place, Sink, State},
+    columns::{self, Columns},
+};
+
+const RUST: &str = r##"/// How far the ferry is from `quay`, in metres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ferry<'a> {
+    name: &'a str,
+    speed: f32,
+}
+
+impl<'a> Ferry<'a> {
+    pub fn arrives(&self, quay: &Quay, now: u64) -> Option<u64> {
+        let left = quay.distance.checked_sub(self.speed as u64 * now)?;
+        if left == 0 || self.name.starts_with("north \"wind\"") {
+            return None; // Already there.
+        }
+        /* A slow crossing counts double. */
+        Some(now + left.max(MIN_CROSSING) * 2 + 0x1f)
+    }
+}
+"##;
+
+const SCRIPT: &str = r#"import { quay } from "./quay";
+
+/** A crossing on the board. */
+export class Crossing extends Row<Ferry> {
+  private readonly label = `to ${this.quay.name ?? "nowhere"}`;
+
+  async arrive(now: number): Promise<boolean> {
+    const left = this.path.replace(/[^\d]+/g, "").length / 2;
+    if (left === 0 || now > 1.5e3) return false; // Too late.
+    return await this.board({ label: this.label, left });
+  }
+}
+"#;
+
+#[derive(Default)]
+struct Kept {
+    spans: usize,
+    names: usize,
+}
+
+impl Sink for Kept {
+    fn span(&mut self, range: Range<usize>, class: Class) {
+        self.spans += 1;
+        black_box((range, class));
+    }
+
+    fn name(&mut self, range: Range<usize>, kind: Kind, indent: usize) {
+        self.names += 1;
+        black_box((range, kind, indent));
+    }
+}
+
+/// `unit` over and over, up to `bytes`.
+fn repeated(unit: &str, bytes: usize) -> String {
+    unit.repeat(bytes.div_ceil(unit.len()))
+}
+
+/// The middle time of `rounds`, in microseconds.
+fn time(rounds: usize, mut work: impl FnMut()) -> f64 {
+    let mut times: Vec<f64> = (0..rounds)
+        .map(|_| {
+            let start = Instant::now();
+            work();
+            start.elapsed().as_secs_f64() * 1e6
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times[rounds / 2]
+}
+
+/// Colour all lines and return the state each starts in.
+fn states(language: Language, text: &str) -> Vec<State> {
+    let mut out = Kept::default();
+    let mut state = State::default();
+    let mut states = vec![state];
+    let mut from = 0;
+    for end in memchr::memchr_iter(b'\n', text.as_bytes()) {
+        state = language.line(state, &text.as_bytes()[from..end], &mut out);
+        states.push(state);
+        from = end + 1;
+    }
+    black_box(out.names + out.spans);
+    states
+}
+
+fn main() {
+    for (name, language, unit) in [
+        ("Rust", Language::Rust, RUST),
+        ("TypeScript", Language::Script, SCRIPT),
+    ] {
+        for megabytes in [1, 10] {
+            let text = repeated(unit, megabytes << 20);
+            let lines = memchr::memchr_iter(b'\n', text.as_bytes()).count();
+            let took = time(9, || {
+                black_box(states(language, &text));
+            });
+            println!(
+                "{name}, whole file, {megabytes} MB, {lines} lines: {:.2} ms",
+                took / 1e3
+            );
+        }
+        let lines: Vec<&str> = unit.lines().collect();
+        let took = time(99, || {
+            for _ in 0..100 {
+                for line in &lines {
+                    let mut out = Kept::default();
+                    language.line(State::default(), line.as_bytes(), &mut out);
+                    black_box(out.spans);
+                }
+            }
+        });
+        println!(
+            "{name}, one line: {:.3} us",
+            took / 100.0 / lines.len() as f64
+        );
+    }
+
+    // A quote typed in line 3 changes the state of every line below it.
+    let text = repeated(RUST, RUST.len() * 200_000 / RUST.lines().count());
+    let third = text.match_indices('\n').nth(2).expect("a third line").0;
+    let mut quoted = text.clone();
+    quoted.insert(third, '"');
+    let took = time(9, || {
+        black_box(states(Language::Rust, &quoted));
+    });
+    println!(
+        "a string opened in line 3 of {}: {:.2} ms",
+        text.lines().count(),
+        took / 1e3
+    );
+
+    for (name, unit) in [
+        ("code", "let a=b(\"c\")/2;"),
+        ("expressions that never close", "a=/[ "),
+        ("one string", "'x"),
+    ] {
+        let mut line = repeated(unit, 1 << 20);
+        if name == "one string" {
+            line = format!("'{}'", line.replace('\'', "x"));
+        }
+        let whole = time(9, || {
+            let mut out = Kept::default();
+            black_box(Language::Script.line(State::default(), line.as_bytes(), &mut out));
+        });
+        let mut pieces = Vec::new();
+        let (mut at, mut place) = (0, Place::start(State::default()));
+        while at < line.len() {
+            let window = &line.as_bytes()[at..line.len().min(at + 256 + AHEAD)];
+            let start = Instant::now();
+            at += Language::Script.piece(&mut place, window, 256, &mut Kept::default());
+            pieces.push(start.elapsed().as_secs_f64() * 1e6);
+        }
+        pieces.sort_by(f64::total_cmp);
+        println!(
+            "a line of 1 MB, {name}: whole {:.2} ms, 256 bytes of it {:.2} us, 99 of 100 under {:.2} us",
+            whole / 1e3,
+            pieces[pieces.len() / 2],
+            pieces[pieces.len() * 99 / 100],
+        );
+    }
+
+    for (name, unit) in [
+        ("ASCII", "let a = b; "),
+        ("tabs", "let\ta;"),
+        ("wide", "漢字e\u{301} "),
+    ] {
+        let line = repeated(unit, 100_000);
+        println!(
+            "columns of a line of 100 kB, {name}: cut {:.1} us, only counted {:.1} us",
+            time(99, || {
+                black_box(Columns::of(&line));
+            }),
+            time(99, || {
+                black_box(columns::width(&line));
+            }),
+        );
+    }
+    println!("held for each line: {} bytes", size_of::<State>());
+}

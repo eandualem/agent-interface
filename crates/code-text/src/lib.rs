@@ -1,0 +1,10 @@
+//! The text of one file of a person's checkout, for the app's code view.
+//!
+//! Nothing here knows how it is drawn, and this crate depends on no other
+//! project crate (`ARCHITECTURE.md`).
+
+#![forbid(unsafe_code)]
+
+pub mod colour;
+pub mod columns;
+pub mod reading;
