@@ -397,7 +397,9 @@ fn in_angles(text: &[u8], at: usize) -> Option<(usize, Class)> {
     let ends = |byte: &u8| blank(*byte) || matches!(byte, b'<' | b'>');
     let end = 1 + rest[1..].iter().position(ends)?;
     let inside = &rest[1..end];
-    let scheme = inside.iter().position(|byte| !byte.is_ascii_alphanumeric())?;
+    let scheme = inside
+        .iter()
+        .position(|byte| !byte.is_ascii_alphanumeric())?;
     // `<https://…>` or `<name@…>`.
     let is_address = rest[end] == b'>'
         && ((scheme > 1 && inside[scheme] == b':') || (scheme > 0 && inside.contains(&b'@')));

@@ -206,7 +206,10 @@ fn heading_starts(lexer: &mut Lexer<'_>, at: usize) -> bool {
 /// it is called.
 fn is_underlined(lexer: &mut Lexer<'_>, at: usize) -> bool {
     let below = &lexer.below[..lexer.below.len().min(AHEAD)];
-    let line = below.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let line = below
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
     let (blanks, start) = indentation(line, 0, usize::MAX);
     let line = line[blanks..].trim_ascii_end();
     if !lexer.place.short || start > 3 || line.len() < 3 {

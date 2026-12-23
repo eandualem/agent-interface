@@ -47,7 +47,8 @@ impl Guests {
 
     pub(super) fn keep(&mut self, kept: u32) {
         debug_assert!(kept <= u32::MAX >> KEPT);
-        if let Some(host) = self.0.get_mut(self.depth()) {
+        let depth = self.depth();
+        if let Some(host) = self.0.get_mut(depth) {
             *host = kept << KEPT;
         }
     }
@@ -56,7 +57,8 @@ impl Guests {
     /// known. Two in each other are the most.
     pub(super) fn let_in(&mut self, guest: Option<Language>) {
         let number = languages::ALL.iter().position(|one| Some(*one) == guest);
-        if let Some(host) = self.0.get_mut(self.depth()) {
+        let depth = self.depth();
+        if let Some(host) = self.0.get_mut(depth) {
             *host |= number.map_or(GUEST, |number| number as u32 + 1);
         }
     }
