@@ -12,17 +12,16 @@ use std::{
     mem::size_of,
     ops::Range,
     path::PathBuf,
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+    sync::{Arc, LazyLock, Mutex},
 };
 
+pub use agent_interface_code::Until;
+
+use agent_interface_code::git;
+
 mod checkout;
-pub(crate) mod git;
 #[cfg(test)]
-pub(crate) use git::tests::repository;
+pub(crate) use agent_interface_code::git::fixtures::repository;
 mod json;
 mod pointer;
 pub(crate) use pointer::tag_start;
@@ -45,56 +44,6 @@ pub const POLL_REPLY_BYTE_LIMIT: usize = POLL_BATCH_LIMIT * 21 + 2;
 /// Commits never change, so answers are kept until the cache is full and then
 /// cleared; evicted entries reload cleanly from the local checkout on demand.
 const CACHE_LIMIT: usize = 64 * 1024 * 1024;
-
-/// When work stops: at its deadline, or as soon as it is cancelled.
-#[derive(Clone, Debug)]
-pub struct Until {
-    at: Instant,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl Until {
-    /// Until `at`, unless cancelled first.
-    pub fn new(at: Instant) -> Self {
-        Self {
-            at,
-            cancelled: Default::default(),
-        }
-    }
-
-    /// Until `at`, sharing `cancelled` with an enclosing page or worker scope.
-    pub fn with_cancel(at: Instant, cancelled: Arc<AtomicBool>) -> Self {
-        Self { at, cancelled }
-    }
-
-    /// Same cancellation flag with a new deadline `wait` from now.
-    pub fn renewed(&self, wait: Duration) -> Self {
-        Self {
-            at: Instant::now() + wait,
-            cancelled: Arc::clone(&self.cancelled),
-        }
-    }
-
-    /// Stop the work, and all work bounded by a clone, at its next check.
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether this scope was explicitly cancelled (distinct from timing out).
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    /// Whether the work must stop now.
-    pub fn passed(&self) -> bool {
-        self.is_cancelled() || Instant::now() >= self.at
-    }
-
-    /// The deadline.
-    pub fn at(&self) -> Instant {
-        self.at
-    }
-}
 
 /// Result of resolving one prevalidated figure or tagged JSON entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1290,9 +1239,9 @@ fn answer_from_checkouts(pointer: &Pointer, checkouts: &[Checkout], until: &Unti
 
 #[cfg(test)]
 mod tests {
-    use super::git::tests::{git, repository};
     use super::*;
-    use std::time::Duration;
+    use agent_interface_code::git::fixtures::{git, repository};
+    use std::time::{Duration, Instant};
 
     /// Far enough off that a loaded machine running every test at once
     /// still finishes well before it.

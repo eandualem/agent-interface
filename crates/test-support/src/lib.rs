@@ -492,8 +492,20 @@ fn stop(tmpdir: &Path, socket_name: &str) {
     let pids: Vec<&str> = pids.split_whitespace().collect();
     // The result is ignored because the server may already have exited.
     let _ = run_within(tmpdir, socket_name, &["kill-server"], ANSWER);
+    if let Err(error) = end(&pids, socket_name) {
+        eprintln!(
+            "could not check that the private tmux server {socket_name} stopped \
+             (processes {}): {error}",
+            pids.join(", ")
+        );
+    }
+}
+
+/// Waits for those of `pids` still on the server `socket_name` to exit, and
+/// signals the ones that do not.
+fn end(pids: &[&str], socket_name: &str) -> io::Result<()> {
     for signal in [None, Some("TERM"), Some("KILL")] {
-        let mut left = running(&pids, socket_name);
+        let mut left = running(pids, socket_name)?;
         if let Some(signal) = signal {
             for pid in &left {
                 let _ = Command::new("kill")
@@ -505,12 +517,13 @@ fn stop(tmpdir: &Path, socket_name: &str) {
         let deadline = Instant::now() + Duration::from_secs(1);
         while !left.is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
-            left = running(&pids, socket_name);
+            left = running(pids, socket_name)?;
         }
         if left.is_empty() {
-            return;
+            break;
         }
     }
+    Ok(())
 }
 
 /// Sweep only private fixture directories no live fixture holds locked. A
@@ -671,19 +684,22 @@ fn stop_stale(dir: &Path, path: &Path, budget: Instant) -> io::Result<bool> {
 }
 
 /// Returns those of `pids` that are still running a tmux command on the
-/// server named `socket_name`.
-fn running(pids: &[&str], socket_name: &str) -> Vec<String> {
+/// server named `socket_name`, or an error if `ps` may not say, as in a
+/// sandbox.
+fn running(pids: &[&str], socket_name: &str) -> io::Result<Vec<String>> {
     if pids.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(output) = Command::new("ps")
+    let output = Command::new("ps")
         .args(["-o", "pid=,args=", "-p", &pids.join(",")])
-        .stderr(Stdio::null())
         .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
+        .map_err(|error| io::Error::new(error.kind(), format!("ps: {error}")))?;
+    // Without a match `ps` fails too, but says nothing.
+    if !output.status.success() && !output.stderr.is_empty() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(io::Error::other(format!("ps: {}", said.trim())));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -694,7 +710,7 @@ fn running(pids: &[&str], socket_name: &str) -> Vec<String> {
                 .any(|pair| pair == ["-L", socket_name])
                 .then(|| pid.to_owned())
         })
-        .collect()
+        .collect())
 }
 
 /// The servers this process has started, so that an interrupt can stop

@@ -27,6 +27,7 @@
     "agent_browser_session": "poster"
   },
   "devtools": "ws://127.0.0.1:53121/devtools/browser/4f1c9a07d2e85b3360a7c1e9f8d24b56a3907e1c5d68f2b4097ae3c1d5f68b20",
+  "launch_scale": 2,
   "grants": [
     {
       "agent": "poster",

@@ -83,10 +83,12 @@ fn documents<'a>(
                     title: metadata.title.clone(),
                     who: metadata.author().to_owned(),
                     author: metadata.author_id.clone(),
+                    others: Vec::new(),
                     at: agent_interface_roster::views::epoch_seconds(&metadata.created_at)
                         .filter(|at| at.is_finite())
                         .unwrap_or(0.0),
                     tag: (!seen).then_some(if known { "updated" } else { "new" }),
+                    active: false,
                     pinned,
                     archived,
                     rows: None,

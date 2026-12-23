@@ -137,9 +137,17 @@ impl NewPane {
                             ui::icon("file-text", t.size.icon, c.muted).into_any_element(),
                             shelf_line(self.documents_count.as_deref(), &self.documents),
                         ),
-                        _ => (
+                        Section::Sheets => (
                             ui::icon("sheet", t.size.icon, c.muted).into_any_element(),
                             shelf_line(self.sheets_count.as_deref(), &self.sheets),
+                        ),
+                        Section::Code => (
+                            ui::icon("code", t.size.icon, c.muted).into_any_element(),
+                            SharedString::default(),
+                        ),
+                        _ => (
+                            ui::icon("file-text", t.size.icon, c.muted).into_any_element(),
+                            SharedString::default(),
                         ),
                     };
                     let row = entry_row(
