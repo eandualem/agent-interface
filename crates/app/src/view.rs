@@ -3414,10 +3414,22 @@ mod tests {
                 let grid = view.grid.borrow();
                 assert!(grid.screens[&PaneId(1)].mouse_input());
                 assert_ne!(grid.session_size(), own, "the session has another size");
-                grid.bounds.unwrap().center()
+                let origin = grid.bounds.unwrap().origin;
+                point(
+                    origin.x + grid.cell.width * 2.5,
+                    origin.y + grid.cell.height * 0.5,
+                )
             });
             backend.sizes.lock().unwrap().clear();
             vcx.simulate_click(at, Modifiers::none());
+            let sent = backend.wait_sent(2);
+            assert!(matches!(
+                sent[..],
+                [
+                    (_, Input::Mouse(_, MouseAction::Press(Button::Left))),
+                    (_, Input::Mouse(_, MouseAction::Release(Button::Left))),
+                ]
+            ));
             vcx.executor().advance_clock(Duration::from_secs(1));
             vcx.run_until_parked();
             vcx.refresh().unwrap();
