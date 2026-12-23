@@ -495,7 +495,7 @@ impl Pane {
                 return None;
             }
             let mut notice = notice_frame(&format!("The request wasn’t sent. {error}"), false);
-            if self.live.stream_ok && !self.live.sending {
+            if self.can_send_again() {
                 let (id, name) = (id.clone(), name.clone());
                 notice = notice.child(self.live_button(
                     "retry-request",
@@ -531,7 +531,7 @@ impl Pane {
                         },
                     ));
                 }
-            } else if self.live.stream_ok && !self.live.sending {
+            } else if self.can_send_again() {
                 notice = notice.child(self.live_button(
                     "retry-action",
                     "Retry action",
