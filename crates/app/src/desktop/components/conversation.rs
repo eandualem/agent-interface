@@ -154,6 +154,7 @@ pub fn conversation_header(agent: Option<impl IntoElement>, minimize: Stateful<D
     let (t, c) = (tokens(), colors());
     text(
         div()
+            .debug_selector(|| "conversation-header".into())
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -654,6 +655,7 @@ pub fn composer(
         .child(field);
     let row = div().flex().items_center().gap(px(t.space.s4));
     div()
+        .debug_selector(|| "conversation-composer".into())
         .w_full()
         .min_h_0()
         .flex()

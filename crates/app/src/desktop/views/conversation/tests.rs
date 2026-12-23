@@ -4722,6 +4722,239 @@ mod view_tests {
         assert!(store_empty_after_replace);
         assert_eq!(spaces_after_replace, "   ");
     }
+
+    // `debug_bounds` is recorded only with debug assertions.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_long_draft_in_a_short_pane_keeps_header_thread_and_composer_in_the_card(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::io::Write;
+
+        struct ShortPane {
+            height: gpui::Pixels,
+            conversation: Entity<Conversation>,
+        }
+
+        impl gpui::Render for ShortPane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .w(px(400.))
+                    .h(self.height)
+                    .flex()
+                    .flex_col()
+                    .child(self.conversation.clone())
+            }
+        }
+
+        let t = crate::desktop::design::tokens();
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let entries: Vec<Value> = (1..=40)
+            .map(|id| {
+                entry_json(
+                    id,
+                    id % 2 == 1,
+                    &format!("Message {id} in a thread that must stay visible"),
+                    Some("delivered"),
+                )
+            })
+            .collect();
+        let initial = conversation_page(entries, Some(40), None);
+        let core = FakeCore::start("conv-short-pane-draft");
+        core.route("GET", &path, FakeReply::ok(initial));
+        core.route(
+            "POST",
+            &read_path,
+            FakeReply::ok(json!({ "read_through": 40, "unread": 0, "total": 40 })),
+        );
+
+        let connection = core.connection();
+        let visible = Rc::new(Cell::new(true));
+        let (window, mut visual) = open_window(cx, move |window, cx| {
+            let conversation = cx.new(|cx| {
+                let mut conv = Conversation::about_reference(
+                    ReferenceTarget {
+                        connection,
+                        kind: Kind::Document,
+                        id: DOC_ID.into(),
+                    },
+                    visible,
+                    window,
+                    cx,
+                );
+                conv.set_active(true, cx);
+                conv
+            });
+            ShortPane {
+                height: px(280.),
+                conversation,
+            }
+        });
+        let conv = window
+            .read_with(&visual, |pane, _| pane.conversation.clone())
+            .unwrap();
+        wait_until(&mut visual, window, TEST_TIMEOUT, |pane, cx| {
+            pane.conversation
+                .read(cx)
+                .stored
+                .as_ref()
+                .is_some_and(|s| s.page.is_some())
+        });
+
+        let settle = |visual: &mut VisualTestContext| {
+            for _ in 0..4 {
+                draw_window(visual);
+            }
+        };
+        let bounds = |visual: &VisualTestContext, name: &str| {
+            visual
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("missing debug bounds for {name}"))
+        };
+
+        // Long draft in a short pane (~280px card inside a taller viewport):
+        // header + close stay whole, thread keeps at least `thread_least`,
+        // composer + send stay inside the card, and the field scrolls.
+        let long_draft = "Long draft line that wraps and grows past the pane height.\n".repeat(40);
+        visual.update(|_, cx| {
+            conv.update(cx, |c, cx| c.set_draft_for_test(&long_draft, cx));
+        });
+        settle(&mut visual);
+
+        let card = bounds(&visual, "conversation-card");
+        let header = bounds(&visual, "conversation-header");
+        let close = bounds(&visual, "conversation-close");
+        let thread = bounds(&visual, "conversation-thread");
+        let composer = bounds(&visual, "conversation-composer");
+        let send = bounds(&visual, "conversation-send");
+        let tol = px(1.0);
+        assert!(
+            header.top() >= card.top() - tol && header.bottom() <= card.bottom() + tol,
+            "header {header:?} escaped card {card:?}"
+        );
+        assert!(
+            header.size.height >= px(t.size.conversation_header) - tol,
+            "header shrunk below token height: {:?}",
+            header.size.height
+        );
+        assert!(
+            close.top() >= card.top() - tol && close.bottom() <= card.bottom() + tol,
+            "close button {close:?} escaped card {card:?}"
+        );
+        assert!(
+            thread.size.height >= px(t.size.thread_least) - tol,
+            "thread shrunk below thread_least ({}): {:?}",
+            t.size.thread_least,
+            thread.size.height
+        );
+        assert!(
+            thread.bottom() <= composer.top() + tol,
+            "thread {thread:?} overlapped composer {composer:?}"
+        );
+        assert!(
+            composer.bottom() <= card.bottom() + tol && send.bottom() <= card.bottom() + tol,
+            "composer {composer:?} or send {send:?} clipped past card {card:?}"
+        );
+
+        // Attach a picture on top of the answer quote (`anchor` is already set
+        // by `about_reference`) and shrink the pane below
+        // `header + thread_least + composer_min`: header first, then composer
+        // (with quote + picture + field + send), then messages.
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+        visual.update(|_, cx| {
+            conv.update(cx, |c, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            });
+        });
+        wait_until(&mut visual, window, TEST_TIMEOUT, |pane, cx| {
+            let c = pane.conversation.read(cx);
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        window
+            .update(&mut visual, |pane, _, cx| {
+                pane.height = px(250.);
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut visual);
+
+        let card = bounds(&visual, "conversation-card");
+        let header = bounds(&visual, "conversation-header");
+        let close = bounds(&visual, "conversation-close");
+        let thread = bounds(&visual, "conversation-thread");
+        let composer = bounds(&visual, "conversation-composer");
+        let send = bounds(&visual, "conversation-send");
+        assert!(
+            header.size.height >= px(t.size.conversation_header) - tol
+                && close.bottom() <= card.bottom() + tol,
+            "header {header:?} or close {close:?} did not stay whole in ultra-short card {card:?}"
+        );
+        assert!(
+            composer.top() >= header.bottom() - tol
+                && composer.bottom() <= card.bottom() + tol
+                && send.bottom() <= card.bottom() + tol,
+            "composer {composer:?} or send {send:?} escaped ultra-short card {card:?}"
+        );
+        assert!(
+            thread.size.height >= px(0.) && thread.bottom() <= composer.top() + tol,
+            "thread {thread:?} overlapped composer {composer:?} in ultra-short pane"
+        );
+
+        // Growing the pane back up restores at least `thread_least` for messages.
+        window
+            .update(&mut visual, |pane, _, cx| {
+                pane.height = px(380.);
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut visual);
+        let card = bounds(&visual, "conversation-card");
+        let thread = bounds(&visual, "conversation-thread");
+        let composer = bounds(&visual, "conversation-composer");
+        assert!(
+            thread.size.height >= px(t.size.thread_least) - tol,
+            "thread did not recover to thread_least after growing pane: {:?}",
+            thread.size.height
+        );
+        assert!(
+            thread.bottom() <= composer.top() + tol && composer.bottom() <= card.bottom() + tol,
+            "recovered layout overlapped or clipped: thread={thread:?} composer={composer:?} card={card:?}"
+        );
+
+        // Long thread with a short draft still scrolls without expanding `said`
+        // past the composer.
+        visual.update(|_, cx| {
+            conv.update(cx, |c, cx| c.set_draft_for_test("hi", cx));
+        });
+        settle(&mut visual);
+        let card = bounds(&visual, "conversation-card");
+        let header = bounds(&visual, "conversation-header");
+        let thread = bounds(&visual, "conversation-thread");
+        let composer = bounds(&visual, "conversation-composer");
+        let send = bounds(&visual, "conversation-send");
+        assert!(
+            header.size.height >= px(t.size.conversation_header) - tol
+                && thread.size.height >= px(t.size.thread_least) - tol
+                && thread.bottom() <= composer.top() + tol
+                && composer.bottom() <= card.bottom() + tol
+                && send.bottom() <= card.bottom() + tol,
+            "long thread pushed composer: header={header:?} thread={thread:?} composer={composer:?} send={send:?} card={card:?}"
+        );
+
+        let _ = visual.update(|_, cx| {
+            conv.update(cx, |c, cx| {
+                c.visible.set(false);
+                c.set_active(false, cx);
+            });
+        });
+        close_window(&mut visual, window);
+        visual.run_until_parked();
+        drop(core);
+    }
 }
 
 #[gpui::test]

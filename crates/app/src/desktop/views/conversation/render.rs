@@ -1106,6 +1106,7 @@ impl Conversation {
             (entity.clone(), self.thread.list.clone(), draw.clone());
         let thread = div()
             .id("conversation-thread")
+            .debug_selector(|| "conversation-thread".into())
             .relative()
             .w_full()
             .flex_1()
@@ -1414,6 +1415,7 @@ impl Conversation {
                     .on_click(cx.listener(|conversation, _, _, cx| conversation.choose_images(cx)))
             }),
             ui::send_button("conversation-send", can_send)
+                .debug_selector(|| "conversation-send".into())
                 .role(gpui::accesskit::Role::Button)
                 .aria_label("Send")
                 .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
@@ -1432,6 +1434,7 @@ impl Conversation {
             .child(ui::conversation_header(
                 header,
                 ui::icon_button("conversation-close", "chevron-down")
+                    .debug_selector(|| "conversation-close".into())
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Put the chat away")
                     .on_click(
