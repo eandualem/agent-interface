@@ -50,6 +50,7 @@ pub(super) enum ReadOutcome {
         read_seq: u64,
         repo: Arc<Repository>,
         read: Arc<WorktreeRead>,
+        /// The changes hold everything from before this.
         read_at: Instant,
     },
     WorktreeError {
@@ -95,6 +96,8 @@ pub(super) fn spawn_read_worker(
             if cancel.load(Ordering::Acquire) {
                 return;
             }
+            // Not later: the changes are read against what the repository was now.
+            let read_at = Instant::now();
             let repo_seq = ctx.read_seq.fetch_add(1, Ordering::SeqCst);
             let Some(place) = place::find(&top).filter(|p| p.common == common && p.top == top)
             else {
@@ -168,7 +171,6 @@ pub(super) fn spawn_read_worker(
             };
 
             let read_seq = ctx.read_seq.fetch_add(1, Ordering::SeqCst);
-            let read_at = Instant::now();
             #[cfg(test)]
             if let Some(gate) = &gate {
                 gate(&top);
@@ -176,7 +178,7 @@ pub(super) fn spawn_read_worker(
             if cancel.load(Ordering::Acquire) {
                 return;
             }
-            let until = Until::with_cancel(read_at + changes::TIMEOUT, Arc::clone(&cancel));
+            let until = Until::with_cancel(Instant::now() + changes::TIMEOUT, Arc::clone(&cancel));
             match changes::read(&repo, wt, Some(&ctx.merge_base_cache), &until) {
                 Ok(ch) => {
                     if cancel.load(Ordering::Acquire) {

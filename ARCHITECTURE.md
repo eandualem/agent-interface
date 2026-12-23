@@ -3240,6 +3240,7 @@ the workspace pane bar using the shared `desktop::views::listing` chrome. One
 joins a scan that is already running when it brings no new folders (otherwise a
 new scan replaces it); once a scan finishes, unchanged repositories start no
 Git and a worktree is read again only when its last read is older than 30 s,
+counted from when its repository was looked at, as its changes are read against that,
 while a repository whose stamp changed has its worktrees read again at once.
 Reopening the section draws immediately from cached state. Background worker threads (up to four concurrent workers per scan,
 repositories first and then worktrees newest commit first) discover checkouts

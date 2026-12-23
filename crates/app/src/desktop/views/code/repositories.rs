@@ -298,6 +298,7 @@ pub(super) struct RepoState {
     /// read yet (`known.worktrees` is empty), used only for agent mapping.
     discovered_top: Option<PathBuf>,
     pub(super) changes: HashMap<PathBuf, Arc<WorktreeRead>>,
+    /// When the last good read of a worktree began, its repository included.
     pub(super) worktree_read_at: HashMap<PathBuf, Instant>,
     /// Last worktree read sequence number applied per worktree top. Kept apart
     /// from `worktree_read_at`, which `apply_repository` clears for freshness only.
@@ -518,8 +519,22 @@ struct ScanQueue {
     phase: Phase,
     repo_jobs: VecDeque<Place>,
     active_repo_workers: usize,
-    ready_repos: Vec<(Arc<Repository>, bool)>,
-    worktree_jobs: VecDeque<(Arc<Repository>, Worktree)>,
+    ready_repos: Vec<ReadyRepo>,
+    worktree_jobs: VecDeque<WorktreeJob>,
+}
+
+struct ReadyRepo {
+    repo: Arc<Repository>,
+    stamp_changed: bool,
+    /// When it was looked at. The changes of its worktrees are read against
+    /// what it was then, however much later that is.
+    seen_at: Instant,
+}
+
+struct WorktreeJob {
+    repo: Arc<Repository>,
+    worktree: Worktree,
+    seen_at: Instant,
 }
 
 struct ScanShared {
@@ -550,6 +565,7 @@ impl ScanShared {
                 }
             };
             let repo_seq = self.read_seq.fetch_add(1, Ordering::SeqCst);
+            let seen_at = Instant::now();
             let stamp = repository::stamp(&place);
             let unchanged = self.cached.get(&place.common).and_then(|cached| {
                 (cached.stamp == stamp && cached.repo.worktree_dirs_match())
@@ -557,7 +573,11 @@ impl ScanShared {
             });
             if let Some(repo) = unchanged {
                 let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-                q.ready_repos.push((repo, false));
+                q.ready_repos.push(ReadyRepo {
+                    repo,
+                    stamp_changed: false,
+                    seen_at,
+                });
             } else {
                 let until = Until::with_cancel(
                     Instant::now() + repository::TIMEOUT,
@@ -573,7 +593,11 @@ impl ScanShared {
                             stamp,
                         });
                         let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-                        q.ready_repos.push((repo, true));
+                        q.ready_repos.push(ReadyRepo {
+                            repo,
+                            stamp_changed: true,
+                            seen_at,
+                        });
                     }
                     Err(err) => {
                         if self.cancel.load(Ordering::Acquire) {
@@ -601,8 +625,13 @@ impl ScanShared {
             if q.active_repo_workers == 0 {
                 if !self.cancel.load(Ordering::Acquire) {
                     let now = Instant::now();
-                    let mut wt_jobs: Vec<(Arc<Repository>, Worktree)> = Vec::new();
-                    for (repo, stamp_changed) in std::mem::take(&mut q.ready_repos) {
+                    let mut wt_jobs: Vec<WorktreeJob> = Vec::new();
+                    for ready in std::mem::take(&mut q.ready_repos) {
+                        let ReadyRepo {
+                            repo,
+                            stamp_changed,
+                            seen_at,
+                        } = ready;
                         let cached_times =
                             self.cached.get(&repo.common).map(|c| &c.worktree_read_at);
                         for wt in &repo.worktrees {
@@ -614,14 +643,19 @@ impl ScanShared {
                                     now.saturating_duration_since(*at) < WORKTREE_FRESH
                                 });
                             if !fresh {
-                                wt_jobs.push((Arc::clone(&repo), wt.clone()));
+                                wt_jobs.push(WorktreeJob {
+                                    repo: Arc::clone(&repo),
+                                    worktree: wt.clone(),
+                                    seen_at,
+                                });
                             }
                         }
                     }
                     wt_jobs.sort_by(|a, b| {
-                        b.1.committer_time
-                            .cmp(&a.1.committer_time)
-                            .then_with(|| a.1.top.cmp(&b.1.top))
+                        let (a, b) = (&a.worktree, &b.worktree);
+                        b.committer_time
+                            .cmp(&a.committer_time)
+                            .then_with(|| a.top.cmp(&b.top))
                     });
                     q.worktree_jobs = wt_jobs.into();
                 }
@@ -643,7 +677,11 @@ impl ScanShared {
             if self.cancel.load(Ordering::Acquire) {
                 break;
             }
-            let (repo, wt) = {
+            let WorktreeJob {
+                repo,
+                worktree: wt,
+                seen_at,
+            } = {
                 let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
                 match q.worktree_jobs.pop_front() {
                     Some(job) => job,
@@ -651,12 +689,12 @@ impl ScanShared {
                 }
             };
             let read_seq = self.read_seq.fetch_add(1, Ordering::SeqCst);
-            let read_at = Instant::now();
             #[cfg(test)]
             if let Some(gate) = &self.worktree_gate {
                 gate(&wt.top);
             }
-            let until = Until::with_cancel(read_at + changes::TIMEOUT, Arc::clone(&self.cancel));
+            let until =
+                Until::with_cancel(Instant::now() + changes::TIMEOUT, Arc::clone(&self.cancel));
             match changes::read(&repo, &wt, Some(&self.merge_base_cache), &until) {
                 Ok(ch) => {
                     let read = Arc::new(WorktreeRead::from_changes(ch));
@@ -667,7 +705,7 @@ impl ScanShared {
                         top: wt.top.clone(),
                         repo: Arc::clone(&repo),
                         read,
-                        read_at,
+                        read_at: seen_at,
                     });
                 }
                 Err(ChangesError::Cancelled) => break,
@@ -2151,6 +2189,43 @@ mod tests {
         repos.update(cx, |r, _| r.unregister_pane(2));
         assert!(!repos.read_with(cx, |r, _| r.scanning));
         assert_eq!(git::spawned_count(), before_wake);
+    }
+
+    /// More worktrees than are read at once, and a commit before the last of
+    /// them has its turn. It is not in that read, however late it began.
+    #[gpui::test]
+    fn a_read_counts_from_when_its_repository_was_looked_at(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let root = tempfile::tempdir().unwrap();
+        let (common, main_top, ..) = init_repo_with_worktrees(root.path());
+        for number in 0..2 {
+            let top = root.path().join(format!("more-{number}"));
+            let top = top.to_str().unwrap();
+            fixtures::git(&main_top, &["worktree", "add", "-q", "--detach", top]);
+        }
+        let (gate, entered) = (TestGate::new(), Arc::new(AtomicU64::new(0)));
+        let (repos, _) = new_test_repos("p-read-at", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            let (gate, entered) = (Arc::clone(&gate), Arc::clone(&entered));
+            r.scan_worktree_gate = Some(Arc::new(move |_: &Path| {
+                entered.fetch_add(1, Ordering::SeqCst);
+                gate.pause();
+            }));
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |_| {
+            entered.load(Ordering::SeqCst) == WORKERS as u64
+        });
+
+        let committed = Instant::now();
+        gate.release();
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+        repos.read_with(cx, |r, _| {
+            let read_at = &r.repos[&common].worktree_read_at;
+            assert_eq!(read_at.len(), WORKERS + 1);
+            assert!(read_at.values().all(|at| *at < committed));
+        });
     }
 
     #[gpui::test]
