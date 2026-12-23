@@ -704,9 +704,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         shot(v, "swarms-narrow-top")
                         ui.resize(W, H)
                         scroll(20)
-                        if click("Read", tries=5):  # the repository's level, which is Read + issues
+                        # The repository's Read, left of the level it has: Read + issues, whose first word is the same.
+                        mark, level = len(requests), ui.find("issues", min_x=280, max_y=ui.size[1] - 40)
+                        if level:
+                            ui.click_at(level["left"] - 85, ui.middle(level)[1])
                             scroll(20)
                             shot(v, "swarms-control-refused")
+                        if not any(r.startswith("PUT ") for r in requests[mark:]):
+                            print("missing a refused control")
                         if click("Add", tries=5):
                             ui.command("xdotool", "type", "--delay", "40", "/srv/notes")
                             ui.key("Return")
