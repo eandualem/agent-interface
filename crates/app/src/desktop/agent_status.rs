@@ -449,12 +449,20 @@ fn build_status(value: &str, details: Option<&agent_interface_roster::AgentDetai
 
 /// One agent running on this machine, with its working folder and whether
 /// it is currently working.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LocalAgent {
     pub name: String,
     pub folder: std::path::PathBuf,
     pub working: bool,
+}
+
+/// Whether `details` describes an agent that runs on `local` (the connected
+/// machine, or no named machine).
+fn runs_on_machine(details: &agent_interface_roster::AgentDetails, local: &str) -> bool {
+    details
+        .machine
+        .as_ref()
+        .is_none_or(|machine| machine.id == local)
 }
 
 /// Clones share the same current observation, including across native windows.
@@ -600,12 +608,7 @@ impl LiveAgents {
             .as_ref()
             .filter(|s| s.error.is_none())
             .and_then(|snapshot| snapshot.details.get(name))
-            .is_some_and(|details| {
-                details
-                    .machine
-                    .as_ref()
-                    .is_none_or(|machine| machine.id == local)
-            })
+            .is_some_and(|details| runs_on_machine(details, local))
     }
 
     /// The profile this roster is read from.
@@ -706,7 +709,6 @@ impl LiveAgents {
 
     /// Agents of the current observation that run on this machine (matching
     /// [`Self::runs_here`]) and have a folder, with whether each is working.
-    #[allow(dead_code)]
     pub fn local_agents(&self) -> Vec<LocalAgent> {
         let Some(local) = self
             .0
@@ -723,18 +725,13 @@ impl LiveAgents {
         snapshot
             .details
             .iter()
-            .filter(|(_, details)| {
-                details
-                    .machine
-                    .as_ref()
-                    .is_none_or(|machine| machine.id == local)
-            })
+            .filter(|(_, details)| runs_on_machine(details, local))
             .filter_map(|(name, details)| {
                 let dir = details.dir.as_deref().filter(|dir| !dir.is_empty())?;
                 let working = current
                     .statuses
                     .get(name)
-                    .is_some_and(|status| status.state.working());
+                    .is_some_and(|status| status.state.working() && !status.stale);
                 Some(LocalAgent {
                     name: name.clone(),
                     folder: std::path::PathBuf::from(dir),

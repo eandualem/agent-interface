@@ -54,6 +54,7 @@ mod archive;
 pub(super) mod artifact_web;
 mod bound_snapshot;
 mod clock;
+mod code;
 mod connections;
 pub(super) use connections::clock as local_clock;
 mod decisions;
@@ -407,6 +408,8 @@ pub(super) struct ViewPane {
     visible: Rc<Cell<bool>>,
     documents: documents::State,
     sheets: Option<Entity<sheets::Sheets>>,
+    code_pane_id: u64,
+    code_repos: Option<Entity<code::Repositories>>,
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
     reviews: Option<Entity<reviews::Reviews>>,
@@ -965,7 +968,7 @@ impl ViewPane {
                     sheets.update(cx, |sheets, cx| sheets.wake(cx));
                 }
             }
-            Shown::Code => {}
+            Shown::Code => self.code_shown(true, cx),
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
@@ -1156,6 +1159,8 @@ impl ViewPane {
         if view.kind == ViewKind::Reports && view.feed == Some(Section::Documents) {
             reports.query = views::ReportQuery::Documents(None, None);
         }
+        static NEXT_CODE_PANE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let code_pane_id = NEXT_CODE_PANE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut pane = Self {
             agents,
             folders,
@@ -1207,6 +1212,8 @@ impl ViewPane {
             visible: Rc::new(Cell::new(true)),
             documents: documents::State::default(),
             sheets: None,
+            code_pane_id,
+            code_repos: None,
             plans: None,
             interactions: None,
             reviews: None,
@@ -1311,10 +1318,25 @@ impl ViewPane {
                     menu.stopping = None;
                 }
                 let now = pane.agents.revision();
-                if std::mem::replace(&mut drawn, now) != now && pane.visible.get() {
-                    cx.notify();
+                if std::mem::replace(&mut drawn, now) != now {
+                    if let Some(repos) = pane.code_repos.clone() {
+                        let agents = pane.agents.local_agents();
+                        repos.update(cx, |repos, cx| repos.update_agents(agents, cx));
+                    }
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
                 }
             }));
+        // Remove this pane's registered workspace folders from the shared Code
+        // store on close without starting a new scan.
+        cx.on_release(|pane: &mut Self, cx| {
+            if let Some(repos) = &pane.code_repos {
+                let id = pane.code_pane_id;
+                repos.update(cx, |repos, _| repos.unregister_pane(id));
+            }
+        })
+        .detach();
         if pane.connection.is_none() && pane.view.registration_id.is_some() {
             pane.error = Some("This saved agent view requires its original profile.");
             return pane;
@@ -1818,8 +1840,18 @@ impl ViewPane {
         }
     }
 
-    /// Whether the Code section is selected.
-    fn code_shown(&self, _shown: bool, _cx: &mut Context<Self>) {}
+    /// Notify the shared Code repository store when this pane shows or wakes
+    /// its Code section; hiding leaves registered folders intact until close.
+    fn code_shown(&self, shown: bool, cx: &mut Context<Self>) {
+        if shown && let Some(repos) = self.code_repos.clone() {
+            let pane_id = self.code_pane_id;
+            let folders = (self.folders)(cx);
+            let agents = self.agents.local_agents();
+            repos.update(cx, |repos, cx| {
+                repos.pane_shown(pane_id, folders, agents, cx);
+            });
+        }
+    }
 
     fn show_plans(&mut self, cx: &mut Context<Self>) {
         self.interactions_shown(false, cx);
@@ -1902,6 +1934,20 @@ impl ViewPane {
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
         self.switch_section(Shown::Code, cx);
+        if self.code_repos.is_none() {
+            let origin = self
+                .connection
+                .as_ref()
+                .map(|connection| seen::origin_key(connection.identity()))
+                .unwrap_or_default();
+            let repos = code::shared(origin, cx);
+            self._search.push(cx.observe(&repos, |pane, _, cx| {
+                if pane.visible.get() && pane.shown == Shown::Code {
+                    cx.notify();
+                }
+            }));
+            self.code_repos = Some(repos);
+        }
         self.code_shown(true, cx);
         cx.notify();
     }
@@ -3041,7 +3087,21 @@ impl ViewPane {
         }
         if self.shown == Shown::Code {
             self.selection.take();
-            let frame = reports::section_frame(self, listing::nothing("No repositories yet"), cx);
+            let body = match self.code_repos.as_ref().map(|r| r.read(cx)) {
+                Some(repos) => match repos.loading_state() {
+                    code::LoadingState::Empty => div().into_any_element(),
+                    code::LoadingState::Reading => listing::nothing("Reading…").into_any_element(),
+                    code::LoadingState::Nothing => {
+                        listing::nothing("No repositories yet").into_any_element()
+                    }
+                    code::LoadingState::Ready => {
+                        let _ = repos.entries();
+                        div().into_any_element()
+                    }
+                },
+                None => listing::nothing("No repositories yet").into_any_element(),
+            };
+            let frame = reports::section_frame(self, body, cx);
             return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(sheets) = sheets {
