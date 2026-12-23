@@ -46,6 +46,8 @@ struct Open {
     agent: String,
     /// The agent of that name whose plan is read.
     registration: String,
+    /// Whether it may have a plan to speak of: a swarm's agent has none.
+    planned: bool,
     place: Place,
     at: Point<Pixels>,
     /// Whether the pointer has rested long enough.
@@ -101,11 +103,14 @@ impl Browser {
             self.keep_peek();
             return;
         }
-        let (Some(connection), Some(place), Some(registration)) = (
+        let (Some(connection), Some(place), Some((registration, planned))) = (
             self.quick_connection(),
             self.peek_place(),
-            self.active_agents()
-                .and_then(|agents| agents.registration_id(agent)),
+            self.active_agents().and_then(|agents| {
+                let registration = agents.registration_id(agent)?;
+                let planned = !agents.is_swarm_agent(&registration);
+                Some((registration, planned))
+            }),
         ) else {
             self.close_peek(cx);
             return;
@@ -115,7 +120,7 @@ impl Browser {
         let (name, registered) = (agent.to_owned(), registration.clone());
         let read = cx
             .background_executor()
-            .spawn(async move { content::agent_peek(&connection, &name, &registered) });
+            .spawn(async move { content::agent_peek(&connection, &name, &registered, planned) });
         let read = cx.spawn(async move |browser, cx| {
             let read = read.await;
             let _ = browser.update(cx, |browser, cx| {
@@ -128,6 +133,7 @@ impl Browser {
         self.peek.open = Some(Open {
             agent: agent.to_owned(),
             registration,
+            planned,
             place,
             at,
             shown,
@@ -220,7 +226,7 @@ impl Browser {
         let open = self.peek.open.as_ref().filter(|open| open.shown)?;
         let status = self.active_agents()?.get(&open.agent);
         let t = tokens();
-        let body = with_lifted(|| card(&open.agent, &status, open.read.as_ref()));
+        let body = with_lifted(|| card(&open.agent, &status, open.read.as_ref(), open.planned));
         let drawn = self.peek.drawn.clone();
         let browser = cx.entity().downgrade();
         let measure = gpui::canvas(
@@ -286,8 +292,14 @@ impl Browser {
     }
 }
 
-/// The card's content, from the agent's status and what was read of it.
-fn card(agent: &str, status: &Status, read: Option<&Result<AgentPeek, content::Error>>) -> Div {
+/// The card's content, from the agent's status and what was read of it. It
+/// says nothing of a plan unless the agent is one `planned` for.
+fn card(
+    agent: &str,
+    status: &Status,
+    read: Option<&Result<AgentPeek, content::Error>>,
+    planned: bool,
+) -> Div {
     let (t, c) = (tokens(), colors());
     let peek = read.and_then(|read| read.as_ref().ok());
     let quiet = |text: String| {
@@ -318,13 +330,8 @@ fn card(agent: &str, status: &Status, read: Option<&Result<AgentPeek, content::E
                         .gap(px(t.space.s10))
                         .child(
                             ui::text(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(c.text),
+                                // Whole: the row it opens from may shorten it.
+                                div().flex_1().min_w_0().text_color(c.text),
                                 &t.text.group_title,
                             )
                             .child(agent.to_owned()),
@@ -351,8 +358,10 @@ fn card(agent: &str, status: &Status, read: Option<&Result<AgentPeek, content::E
             .pt(px(t.space.s10))
             .border_t(px(t.size.hairline))
             .border_color(c.line)
+            .debug_selector(|| "plan-peek-plan".into())
     };
     card = match (read, peek.and_then(|peek| peek.plan.as_ref())) {
+        _ if !planned => card,
         (None, _) => card.child(body().child(quiet("Reading its plan…".into()))),
         (Some(Err(_)), _) => card.child(body().child(quiet("Its plan could not be read.".into()))),
         (Some(Ok(_)), None) => card.child(body().child(quiet("No plan published yet.".into()))),
@@ -639,6 +648,67 @@ mod tests {
                 assert_eq!(browser.peek.bounds(), None);
             })
             .unwrap();
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn only_a_standing_agents_card_speaks_of_a_plan(cx: &mut TestAppContext) {
+        let mut snapshot = Snapshot::default();
+        for (name, swarm_agent) in [("builder", false), ("helper", true)] {
+            snapshot.states.insert(name.into(), "idle".into());
+            snapshot.details.insert(
+                name.into(),
+                AgentDetails {
+                    registration_id: Some(format!("{name}-id")),
+                    swarm_agent,
+                    ..AgentDetails::default()
+                },
+            );
+        }
+        let (harness, mut vcx) = BrowserHarness::start(Some("peek-plan"), true, snapshot, cx);
+        let server = harness.server.as_ref().unwrap();
+        for name in ["builder", "helper"] {
+            server.route(
+                "GET",
+                &format!("/api/agents/{name}/inspect?expected_registration_id={name}-id"),
+                FakeReply::ok(json!({ "name": name, "description": "Fixes the build." })),
+            );
+            server.route(
+                "GET",
+                &format!("/api/agent-plans/{name}-id?limit=20"),
+                FakeReply::refused(404, "agent_plan_not_found", "No plan."),
+            );
+        }
+        // Neither has a plan: only the standing agent's card says so.
+        for (name, speaks) in [("builder", true), ("helper", false)] {
+            harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    browser.peek_agent(name, true, point(px(240.), px(200.)), cx);
+                })
+                .unwrap();
+            vcx.executor().advance_clock(REST);
+            harness.wait_until(&mut vcx, |browser| {
+                let open = browser.peek.open.as_ref();
+                open.is_some_and(|open| open.agent == name && open.shown && open.read.is_some())
+            });
+            vcx.refresh().unwrap();
+            harness
+                .window
+                .read_with(&vcx, |browser, _| {
+                    let read = browser.peek.open.as_ref().unwrap().read.as_ref().unwrap();
+                    let peek = read.as_ref().unwrap();
+                    assert_eq!(peek.purpose, "Fixes the build.", "{name}");
+                    assert_eq!(peek.plan, None, "{name}");
+                })
+                .unwrap();
+            assert!(vcx.debug_bounds("plan-peek").is_some(), "{name}");
+            assert_eq!(
+                vcx.debug_bounds("plan-peek-plan").is_some(),
+                speaks,
+                "{name}"
+            );
+        }
         harness.close(&mut vcx);
     }
 

@@ -607,19 +607,25 @@ impl TerminalView {
         }
     }
 
-    /// Go on saying what the `lost` view this one replaces said of input that
-    /// was not sent, or only in part, until the terminal is clicked.
-    pub(crate) fn keep_unsent(&mut self, lost: &Self) {
+    /// Take the place of the `lost` view of the same pane: the keys stay in it,
+    /// and it goes on saying what the lost one said of input that was not
+    /// sent, or only in part, until the terminal is clicked.
+    pub(crate) fn replace(&mut self, lost: &Self) {
+        self.focus = lost.focus.clone();
+        self.input_rejection = lost.unsent().map(until_clicked);
+    }
+
+    /// What it says of typed input that was not sent, or only in part.
+    fn unsent(&self) -> Option<&'static str> {
         let shown = |said: &&str| {
-            [&lost.input_rejection, &lost.input_error]
+            [&self.input_rejection, &self.input_error]
                 .into_iter()
                 .flatten()
                 .any(|shown| shown.starts_with(*said))
         };
-        self.input_rejection = [remote::SENT_IN_PART, remote::NOT_SENT]
+        [remote::SENT_IN_PART, remote::NOT_SENT]
             .into_iter()
             .find(shown)
-            .map(|said| format!("{said} Click the terminal to dismiss."));
     }
 
     /// Use another font or colours. A new font size changes the cell size, so
@@ -920,18 +926,6 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
-        let Some(input) = self.input.filter(|input| {
-            self.grid
-                .borrow()
-                .layout
-                .iter()
-                .any(|pane| pane.id == *input)
-                && self.grid.borrow().screens.contains_key(input)
-                && !self.panes().is_finished()
-        }) else {
-            return;
-        };
-        let key = &event.keystroke;
         let paste = (key.modifiers.platform
             && !key.modifiers.control
             && !key.modifiers.alt
@@ -947,11 +941,31 @@ impl TerminalView {
                 && !key.modifiers.alt
                 && !key.modifiers.platform
                 && key.key == "insert");
-        let scroll = if key.modifiers.shift
+        let scrolls = key.modifiers.shift
             && !key.modifiers.control
             && !key.modifiers.alt
             && !key.modifiers.platform
-        {
+            && matches!(key.key.as_str(), "pageup" | "pagedown" | "home" | "end");
+        let Some(input) = self.input.filter(|input| {
+            self.grid
+                .borrow()
+                .layout
+                .iter()
+                .any(|pane| pane.id == *input)
+                && self.grid.borrow().screens.contains_key(input)
+                && !self.panes().is_finished()
+        }) else {
+            // Its session has ended, or the next one has no screen yet. One
+            // that takes no typing has nothing to say of it.
+            let typed = paste || (!scrolls && input_key(key, event.is_held).is_some());
+            if typed && !self.panes().read_only() {
+                let said = self.unsent().unwrap_or(remote::NOT_SENT);
+                self.input_rejection = Some(until_clicked(said));
+                cx.notify();
+            }
+            return;
+        };
+        let scroll = if scrolls {
             let rows = self
                 .grid
                 .borrow()
@@ -1439,6 +1453,8 @@ impl Render for TerminalView {
             || self.panes().closed(),
             || self.panes().failure(),
         );
+        // Above a card over the last output, as the screen is.
+        let foot = self.grid.borrow().clear_foot;
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
@@ -1628,7 +1644,7 @@ impl Render for TerminalView {
                 el.child(
                     div()
                         .absolute()
-                        .bottom_0()
+                        .bottom(foot)
                         .left_0()
                         .bg(alert)
                         .text_color(alert_text)
@@ -1637,6 +1653,11 @@ impl Render for TerminalView {
                 )
             })
     }
+}
+
+/// A message that stays until the terminal is clicked.
+fn until_clicked(said: &str) -> String {
+    format!("{said} Click the terminal to dismiss.")
 }
 
 /// The message painted over a terminal, if any. `finished` is whether its

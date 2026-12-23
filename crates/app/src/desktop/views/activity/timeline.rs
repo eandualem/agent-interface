@@ -77,8 +77,11 @@ pub(super) struct Window {
 }
 
 impl Window {
-    fn holds(&self, began: f64, ended: Option<f64>) -> bool {
-        began <= self.end && ended.is_none_or(|ended| ended > self.start)
+    /// Whether what ended at `ended`, none while it lasts, reaches into this
+    /// time. What was read has begun, so one that began a moment after `end`,
+    /// a whole second or another machine's clock, is under way now.
+    fn holds(&self, ended: Option<f64>) -> bool {
+        ended.is_none_or(|ended| ended > self.start)
     }
 }
 
@@ -111,7 +114,7 @@ fn stretches(changes: &[&Change], window: &Window) -> Vec<Mark> {
         .filter_map(|(index, change)| {
             let (began, tone) = (change.at?, Tone::of(&change.state)?);
             let ended = changes.get(index + 1).and_then(|next| next.at);
-            (ended.is_none_or(|ended| ended > began) && window.holds(began, ended))
+            (ended.is_none_or(|ended| ended > began) && window.holds(ended))
                 .then(|| Mark::new(began, ended, tone))
         })
         .collect()
@@ -353,14 +356,12 @@ pub(super) fn lanes<'a>(
             let line = joined(line, window.pause);
             let swarms: Vec<Swarm<'a>> = part(&activity.ran.swarms)
                 .iter()
-                .filter(|swarm| swarm.initiator == name && window.holds(swarm.began, swarm.ended))
+                .filter(|swarm| swarm.initiator == name && window.holds(swarm.ended))
                 .map(|swarm| Swarm::new(swarm, changes, window))
                 .collect();
             let reviews: Vec<&ReviewRun> = part(&activity.ran.reviews)
                 .iter()
-                .filter(|review| {
-                    review.requester == name && window.holds(review.began, review.ended)
-                })
+                .filter(|review| review.requester == name && window.holds(review.ended))
                 .rev()
                 .collect();
             let ran = swarms
@@ -380,13 +381,13 @@ pub(super) fn lanes<'a>(
                 browsers: grouped(
                     part(&activity.ran.holds)
                         .iter()
-                        .filter(|hold| hold.agent == name && window.holds(hold.began, hold.ended)),
+                        .filter(|hold| hold.agent == name && window.holds(hold.ended)),
                     |hold| hold.browser.as_str(),
                 ),
                 commands: grouped(
                     part(&activity.ran.commands)
                         .iter()
-                        .filter(|run| run.agent == name && window.holds(run.began, run.ended)),
+                        .filter(|run| run.agent == name && window.holds(run.ended)),
                     |run| (run.program.as_str(), run.argv.as_slice()),
                 )
                 .into_iter()

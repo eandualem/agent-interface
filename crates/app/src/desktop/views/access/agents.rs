@@ -26,8 +26,6 @@ const MAIN_SHOWN: usize = 8;
 /// may open both come from it.
 pub(super) struct Listing<'a> {
     pub groups: model::Groups<'a>,
-    /// Whether each of `groups.swarms` shows its members.
-    pub open: Vec<bool>,
     /// The main agents in the list's order, those running first.
     pub main: Vec<&'a Agent>,
     /// How many of `main` are drawn before "N more".
@@ -36,22 +34,12 @@ pub(super) struct Listing<'a> {
 }
 
 impl<'a> Listing<'a> {
-    /// Every listed agent in the list's order, with the closed swarm its row
-    /// is folded under. "N more" never folds the chosen agent away, nor the
-    /// first one drawn.
-    pub(super) fn rows(&self) -> Vec<(&'a Agent, Option<&str>)> {
+    /// Every listed agent in the list's order. "N more" never folds the
+    /// chosen agent away, nor the first one drawn.
+    pub(super) fn rows(&self) -> impl Iterator<Item = &'a Agent> {
         let groups = &self.groups;
-        let mut rows = Vec::new();
-        for agent in groups.orchestrators.iter().chain(&groups.coordinators) {
-            rows.push((*agent, None));
-        }
-        for (swarm, open) in groups.swarms.iter().zip(&self.open) {
-            let closed = (!open).then_some(swarm.name.as_str());
-            rows.extend(swarm.members.iter().map(|agent| (*agent, closed)));
-        }
-        rows.extend(self.main.iter().map(|agent| (*agent, None)));
-        rows.extend(groups.reviewers.iter().map(|agent| (*agent, None)));
-        rows
+        let leads = groups.orchestrators.iter().chain(&groups.coordinators);
+        leads.chain(&self.main).chain(&groups.reviewers).copied()
     }
 }
 
@@ -205,12 +193,6 @@ impl Pane {
         let query = self.query.read(cx).value().to_owned();
         let finding = !query.trim().is_empty();
         let groups = model::matching(model, self.filter, &query);
-        // Found by name, a swarm shows the members that matched.
-        let open = groups
-            .swarms
-            .iter()
-            .map(|swarm| finding || self.open_swarms.contains(&swarm.name))
-            .collect();
         let (main, running) =
             model::by_attention(&groups.main, |name| self.agents.get(name).online);
         // Only agents that don't run are folded away, and never while
@@ -227,7 +209,6 @@ impl Pane {
         };
         Listing {
             groups,
-            open,
             main,
             main_shown,
             finding,
@@ -288,68 +269,12 @@ impl Pane {
                 "Orchestrators"
             }));
             first = false;
-            list = list.children(
-                groups
-                    .orchestrators
-                    .iter()
-                    .map(|a| self.agent_row(a, false, cx)),
-            );
+            list = list.children(groups.orchestrators.iter().map(|a| self.agent_row(a, cx)));
         }
         if !groups.coordinators.is_empty() {
             list = list.child(heading("Coordinators"));
             first = false;
-            list = list.children(
-                groups
-                    .coordinators
-                    .iter()
-                    .map(|a| self.agent_row(a, false, cx)),
-            );
-        }
-        if !groups.swarms.is_empty() {
-            list = list.child(heading("Swarms"));
-            first = false;
-            for (swarm, &open) in groups.swarms.iter().zip(&listing.open) {
-                let name = swarm.name.clone();
-                let members = swarm.members.len();
-                let count = format!("{members} agent{}", if members == 1 { "" } else { "s" });
-                let note = SharedString::from(match &swarm.initiator {
-                    Some(by) => format!("{count} · started by {by}"),
-                    None => count,
-                });
-                list = list.child(
-                    reader::list_row_led(
-                        SharedString::from(format!("access-swarm-{name}")),
-                        ui::icon("users", t.size.icon, c.muted),
-                        swarm.name.clone(),
-                        false,
-                    )
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_expanded(open)
-                    .child(ui::icon(
-                        if open {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        t.size.icon,
-                        c.muted,
-                    ))
-                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(note.clone())).into())
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        // While finding, every swarm is open to its matches.
-                        if finding {
-                            return;
-                        }
-                        if !pane.open_swarms.remove(&name) {
-                            pane.open_swarms.insert(name.clone());
-                        }
-                        cx.notify();
-                    })),
-                );
-                if open {
-                    list = list.children(swarm.members.iter().map(|a| self.agent_row(a, true, cx)));
-                }
-            }
+            list = list.children(groups.coordinators.iter().map(|a| self.agent_row(a, cx)));
         }
         if !listing.main.is_empty() {
             list = list.child(heading("Main agents"));
@@ -359,7 +284,7 @@ impl Pane {
                     .main
                     .iter()
                     .take(listing.main_shown)
-                    .map(|a| self.agent_row(a, false, cx)),
+                    .map(|a| self.agent_row(a, cx)),
             );
             let more = listing.main.len().saturating_sub(listing.main_shown);
             if more > 0 {
@@ -379,12 +304,7 @@ impl Pane {
         if !groups.reviewers.is_empty() {
             list = list.child(heading("Reviewers"));
             first = false;
-            list = list.children(
-                groups
-                    .reviewers
-                    .iter()
-                    .map(|a| self.agent_row(a, false, cx)),
-            );
+            list = list.children(groups.reviewers.iter().map(|a| self.agent_row(a, cx)));
         }
         if first {
             // An empty column would read as still loading.
@@ -401,8 +321,8 @@ impl Pane {
     }
 
     /// An agent's row: in a bulk edit, its box ticked when it is chosen
-    /// for it; a swarm's `member` sits under the swarm's name.
-    fn agent_row(&self, agent: &Agent, member: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// for it.
+    fn agent_row(&self, agent: &Agent, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         // While a bulk edit is open, a row is chosen for it instead.
         let selected = match &self.bulk {
@@ -422,12 +342,9 @@ impl Pane {
                 }),
             None => reader::list_row(id, agent.name.clone(), selected, false),
         };
-        row.when(member, |row| {
-            row.pl(px(t.space.s10 + t.size.icon + t.space.s8))
-        })
         // Words for how it runs are on hover; the mark says it is not
         // sandboxed now or from its next start.
-        .when_some(row_mode(agent.access.confinement()), |row, mode| {
+        row.when_some(row_mode(agent.access.confinement()), |row, mode| {
             let tip = SharedString::from(capitalized(mode));
             row.child(
                 div()
@@ -535,7 +452,7 @@ impl Pane {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(!model.overview.agents.is_empty(), |el| {
+                        .when(model.listed().next().is_some(), |el| {
                             el.child(meta("Choose an agent to see what it may reach.".to_owned()))
                         }),
                 );
@@ -977,7 +894,7 @@ impl Pane {
             self.busy(dropdown("access-role".into(), role_text.into(), false)),
             true,
             |cx| {
-                Role::ALL
+                Role::CHOICES
                     .into_iter()
                     .map(|choice| {
                         let name = agent.name.clone();
@@ -1016,9 +933,7 @@ impl Pane {
                     std::iter::once(None)
                         .chain(
                             model
-                                .overview
-                                .agents
-                                .iter()
+                                .listed()
                                 .filter(|other| other.name != agent.name)
                                 .map(|other| Some(other.name.clone())),
                         )

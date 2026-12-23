@@ -628,7 +628,7 @@ impl NewPane {
                     key,
                 )
                 .children(tag(machine))
-                .children(ui::glance_counts(counts, None))
+                .children(ui::glance_counts(counts))
                 .when(*children, |row| row.child(slot))
                 .into_any_element()
             }

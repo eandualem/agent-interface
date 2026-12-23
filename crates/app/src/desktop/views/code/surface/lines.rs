@@ -624,10 +624,10 @@ pub(super) fn text(open: &Open, side: Side) -> &Text {
 fn colour(class: Option<Class>) -> Rgba {
     let c = colors();
     match class {
-        None => c.text_2,
-        Some(Class::Keyword) => c.violet,
-        Some(Class::Type) => c.info,
-        Some(Class::Function) => c.code,
+        None | Some(Class::Strong | Class::Emphasis | Class::StrongEmphasis) => c.text_2,
+        Some(Class::Keyword | Class::Heading) => c.violet,
+        Some(Class::Type | Class::Link) => c.info,
+        Some(Class::Function | Class::Literal) => c.code,
         Some(Class::Comment | Class::Punctuation) => c.muted,
         Some(Class::String) => c.code_string,
         Some(Class::Number) => c.code_number,

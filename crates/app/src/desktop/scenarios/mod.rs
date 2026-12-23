@@ -9,6 +9,7 @@
 mod access;
 mod core_terminals;
 mod input_and_resize;
+mod moved_agents;
 #[cfg(target_os = "macos")]
 pub(in crate::desktop) mod pictures;
 mod roster_redraw;

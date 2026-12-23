@@ -32,6 +32,8 @@
     "violet": "#b48ead",
     "green": "#a3be8c",
     "code": "#ebcb8b",
+    "code_string": "#a3be8c",
+    "code_number": "#c6a9c1",
     "shadow": "#00000066",
     "mark_from": "#44464c",
     "mark_to": "#2a2b2f",

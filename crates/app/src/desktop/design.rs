@@ -911,6 +911,18 @@ pub fn hex(text: &str) -> Option<Rgba> {
     })
 }
 
+/// `colour` with each channel rounded to the byte it is written in, so that
+/// what is measured of it, such as its contrast, holds for what is drawn.
+pub fn byte_exact(colour: Rgba) -> Rgba {
+    let part = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+    Rgba {
+        r: part(colour.r),
+        g: part(colour.g),
+        b: part(colour.b),
+        a: colour.a,
+    }
+}
+
 /// A colour as `#rrggbb`, with `aa` added when it is not opaque.
 pub fn to_hex(colour: Rgba) -> String {
     let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;

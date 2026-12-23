@@ -147,7 +147,7 @@ impl LiveTerminal {
         {
             self.launch_result = None;
             self.launch_result_agent = None;
-            self.launched = false;
+            self.awaited = false;
         }
     }
 
@@ -169,7 +169,7 @@ impl LiveTerminal {
                 if started
                     && self.agent.is_some()
                     && self.target.remote().is_some()
-                    && !self.launched
+                    && !self.awaited
                     && !self.connecting =>
             {
                 self.error.clone().map(Over::Unopened)
