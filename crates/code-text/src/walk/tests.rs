@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::{
-    rows::{Hunk, Mode},
-    wraps::Widths,
+    place::top_of,
+    rows::{Hunk, Mode, Wrapped},
+    wraps::{Widths, Wraps},
 };
 
 const HEIGHTS: Heights = Heights {
@@ -171,4 +174,68 @@ fn a_step_is_no_longer_than_some_views_and_the_end_is_held() {
     let rows = Rows::new(Mode::Whole, Vec::new(), 0);
     let empty = walk(&rows, HEIGHTS);
     assert_eq!((empty.first(), empty.last()), (None, None));
+}
+
+#[test]
+fn where_no_line_is_broken_the_sums_end_where_the_search_does() {
+    let numbered = |lines: &[usize]| {
+        let lines: Vec<String> = lines.iter().map(|n| format!("line {n}")).collect();
+        Text::new(&lines.join("\n"))
+    };
+    let all: Vec<usize> = (0..100).collect();
+    let base = numbered(&all);
+    let gone = |base, current| Hunk {
+        base,
+        current: current..current,
+    };
+    let narrow = Room {
+        columns: 3,
+        wide: 1.66,
+        widths: Widths::default(),
+    };
+    // With the changes alone the last row is a fold, then a line taken out.
+    // The last text is empty: all of it was taken out.
+    for changes in [
+        vec![gone(10..12, 10)],
+        vec![gone(10..12, 10), gone(97..100, 95)],
+        vec![gone(0..100, 0)],
+    ] {
+        let mut left = all.clone();
+        left.retain(|line| !changes.iter().any(|change| change.base.contains(line)));
+        let text = numbered(&left);
+        for mode in [Mode::Changed, Mode::Whole] {
+            let mut rows = Rows::new(mode, changes.clone(), text.lines());
+            // Counts of a time when lines were broken do not matter.
+            rows.wrap(Some(Wrapped {
+                base: Arc::new(Wraps::new(&base, &narrow)),
+                current: Arc::new(Wraps::new(&text, &narrow)),
+            }));
+            for (below, foot) in [(0.0, 60.0), (0.0, 0.0), (52.0, 8.0)] {
+                let heights = |view| Heights {
+                    below,
+                    foot,
+                    view,
+                    ..HEIGHTS
+                };
+                let end = top_of(&rows, HEIGHTS, rows.count_rows()) + below;
+                // It just fits, and is higher by less, as much and more than
+                // the foot. Then every other view, up to one with room left.
+                let near = [0.0, 0.5, 4.0, foot - 0.5, foot, foot + 0.5].map(|over| end - over);
+                let views = (1_u32..).map(|n| f64::from(n) * 17.5);
+                let views = views.take_while(|view| *view < end + 90.0);
+                for view in near.into_iter().chain(views) {
+                    let walk = Walk {
+                        rows: &rows,
+                        base: &base,
+                        text: &text,
+                        room: None,
+                        heights: heights(view),
+                    };
+                    let found = walk.searched();
+                    assert_eq!(found.is_some(), rows.count_rows() > 0);
+                    assert_eq!(walk.last(), found, "{mode:?}, {view} of {end}");
+                }
+            }
+        }
+    }
 }

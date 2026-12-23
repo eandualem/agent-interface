@@ -185,7 +185,7 @@ pub fn top_of(rows: &Rows, heights: Heights, row: usize) -> f64 {
 }
 
 /// The row a distance from the top falls on, and how far into it.
-fn split(rows: &Rows, heights: Heights, top: f64) -> (usize, f64) {
+pub(crate) fn split(rows: &Rows, heights: Heights, top: f64) -> (usize, f64) {
     let (mut row, mut below) = (0, rows.count_rows().max(1));
     while below - row > 1 {
         let middle = row.midpoint(below);
@@ -198,7 +198,8 @@ fn split(rows: &Rows, heights: Heights, top: f64) -> (usize, f64) {
     (row, top - top_of(rows, heights, row))
 }
 
-fn most(rows: &Rows, heights: Heights) -> f64 {
+/// How many pixels there can be above the view, where no line is broken.
+pub(crate) fn most(rows: &Rows, heights: Heights) -> f64 {
     let end = top_of(rows, heights, rows.count_rows()) + heights.below;
     let over = (end - heights.view).max(0.0);
     over + over.min(heights.foot)

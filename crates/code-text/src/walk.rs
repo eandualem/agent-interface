@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use crate::{
-    place::Heights,
+    place::{Heights, most, split},
     rows::{Row, Rows},
     text::Text,
     wraps::{Room, Side, screen_line, screen_lines},
@@ -132,9 +132,25 @@ impl Walk<'_> {
         })
     }
 
-    /// The last place, found from the end up. A text that fits in the view has
-    /// only the first one.
+    /// The last place. A text that fits in the view has only the first one.
+    ///
+    /// Where no line is broken, the heights of the rows add up to it. Only the
+    /// room says so: what `rows` counted can be older than the text.
     pub fn last(&self) -> Option<Spot> {
+        if self.room.is_some() {
+            return self.searched();
+        }
+        (self.rows.count_rows() > 0).then(|| {
+            let (row, above) = split(self.rows, self.heights, most(self.rows, self.heights));
+            Spot {
+                part: self.part(row, 0, Side::After),
+                above,
+            }
+        })
+    }
+
+    /// The last place, found from the end up.
+    fn searched(&self) -> Option<Spot> {
         let Heights {
             head,
             below,
