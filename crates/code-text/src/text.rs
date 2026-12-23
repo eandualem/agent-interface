@@ -111,6 +111,27 @@ impl Text {
         self.blanks(line).end < self.line(line).end
     }
 
+    /// Those of some lines that have words, each with the blanks it starts
+    /// with. This goes from line to line, as finding each one in the text
+    /// takes many times as long.
+    pub(crate) fn with_words(
+        &self,
+        lines: Range<usize>,
+    ) -> impl Iterator<Item = (usize, Range<usize>)> {
+        let first = self.first();
+        let mut next = self.start_of(lines.start);
+        let all = self.rope.lines_at(lines.start);
+        lines.zip(all).filter_map(move |(line, text)| {
+            let (above, start) = (next, next.max(first));
+            next += text.len_bytes();
+            let mut rest = text.bytes_at(start - above).enumerate();
+            let (blanks, byte) = rest.find(|(_, byte)| !matches!(byte, b' ' | b'\t'))?;
+            let is_ending =
+                byte == b'\n' || byte == b'\r' && matches!(rest.next(), Some((_, b'\n')));
+            (!is_ending).then_some((line, start..start + blanks))
+        })
+    }
+
     /// A piece of the text, between two whole characters.
     pub fn slice(&self, bytes: Range<usize>) -> Cow<'_, str> {
         self.rope.byte_slice(bytes).into()
@@ -787,6 +808,24 @@ mod tests {
             text.replace_range(change.before.clone(), &after[change.after.clone()]);
         }
         text
+    }
+
+    #[test]
+    fn lines_with_words_are_the_same_from_line_to_line_as_one_by_one() {
+        for text in [
+            MIXED,
+            "",
+            "\u{feff}",
+            "\u{feff}  a\n \t\r\n\t\n\r\n \ra\n \r",
+        ] {
+            let text = Text::new(text);
+            for first in 0..=text.lines() {
+                let found: Vec<_> = text.with_words(first..text.lines()).collect();
+                let lines = (first..text.lines()).filter(|line| text.has_words(*line));
+                let wanted: Vec<_> = lines.map(|line| (line, text.blanks(line))).collect();
+                assert_eq!(found, wanted);
+            }
+        }
     }
 
     #[test]
