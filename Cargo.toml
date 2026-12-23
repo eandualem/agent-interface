@@ -131,3 +131,13 @@ opt-level = 1
 
 [profile.dev.package.memchr]
 opt-level = 1
+
+# Unoptimized, laying out took most of the time of the tests that draw views;
+# with these two optimized they need about a quarter of the processor time.
+# taffy's generic code is compiled in gpui-pre, which takes 12 s longer to
+# build, once.
+[profile.dev.package.taffy]
+opt-level = 1
+
+[profile.dev.package.gpui-pre]
+opt-level = 1
