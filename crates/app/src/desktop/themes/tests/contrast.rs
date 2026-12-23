@@ -139,7 +139,7 @@ const NOT_YET: &str = "
     dracula code_number: added word 2.38
     dracula muted: menu 4.20, added word 2.47
     dracula text_2: added word 3.85
-    dracula violet: added line 4.33, added word 2.28
+    dracula violet: added word 2.38
     github-dark accent: menu 2.87
     github-dark accent_text: menu 4.10, lifted accent tint 4.01, quick accent tint 4.21
     github-dark accent_text: lifted tint on panel 4.40, quick tint on panel 4.44
@@ -158,14 +158,13 @@ const NOT_YET: &str = "
     gruvbox-dark attention_text: menu 3.68, menu row 2.96, quick attention tint 3.55
     gruvbox-dark attention_text: quick attention tint on panel 3.94
     gruvbox-dark attention_text: quick attention tint on hover 3.21
-    gruvbox-dark code_number: added word 2.73
+    gruvbox-dark code_number: added word 2.70
     gruvbox-dark info: lifted surface 4.17, quick surface 4.39, added word 2.70
     gruvbox-dark muted: lifted surface 4.11, quick surface 4.32, lifted selected 3.21
     gruvbox-dark muted: quick selected 3.36, tint in status row 3.14, menu 3.67, menu row 2.95
     gruvbox-dark muted: added line 4.11, added word 2.45
     gruvbox-dark text_2: added word 3.97
-    gruvbox-dark violet: surface 3.48, added line 2.70, removed line 3.02, added word 1.61
-    gruvbox-dark violet: removed word 2.09, quick surface 2.62
+    gruvbox-dark violet: added word 2.73
     nord accent_text: lifted accent tint 3.77, quick accent tint 3.92, quick tint on panel 4.44
     nord accent_text: tint on outgoing_surface 4.22
     nord attention_text: lifted surface 3.95, quick surface 4.14, tint in status row 3.47, menu 3.87
@@ -178,8 +177,7 @@ const NOT_YET: &str = "
     nord muted: tint in status row 3.36, menu 3.74, added line 4.20, added word 2.61
     nord ok: lifted surface 4.32
     nord text_2: lifted selected 4.04, quick selected 4.21, menu row 4.05, added word 3.47
-    nord violet: surface 4.41, added line 3.42, removed line 3.91, added word 2.12
-    nord violet: removed word 2.98
+    nord violet: added word 2.80
     one-dark accent_text: lifted accent tint 4.19, quick accent tint 4.34
     one-dark attention_text: lifted surface 4.43, menu 4.04, quick attention tint 3.96
     one-dark attention_text: quick attention tint on panel 4.36
@@ -191,8 +189,7 @@ const NOT_YET: &str = "
     one-dark text: menu row 4.23
     one-dark text_2: lifted hover 4.48, lifted selected 4.03, quick selected 4.18, menu 4.43
     one-dark text_2: menu row 3.77, added word 2.71, removed word 3.45
-    one-dark violet: surface 4.05, added line 3.11, removed line 3.45, added word 1.87
-    one-dark violet: removed word 2.38
+    one-dark violet: added word 2.75
     one-light accent: status row 2.84
     one-light accent_text: tint on outgoing_surface 4.29, tint in status row 3.49
     one-light attention_text: tint in status row 3.45
@@ -212,8 +209,6 @@ const NOT_YET: &str = "
     solarized-dark text: lifted selected 4.18, quick selected 4.31, menu row 4.04
     solarized-dark text: window chosen 4.45, button hover 4.42
     solarized-dark text_2: lifted selected 4.14, quick selected 4.27, menu row 4.00, added word 3.41
-    solarized-dark violet: surface 3.30, added line 2.79, removed line 3.17, added word 1.93
-    solarized-dark violet: removed word 2.60, quick surface 2.84
     solarized-light accent_text: tint on outgoing_surface 4.22
     solarized-light code: surface 4.27, added line 3.71, removed line 3.76, added word 2.76
     solarized-light code: removed word 2.83, inline code 4.00, lifted panel 3.76
@@ -225,8 +220,6 @@ const NOT_YET: &str = "
     solarized-light text: status row hover 3.73
     solarized-light text_2: selected 4.36, tab well 4.41, status row 4.14, tab well hover 4.16
     solarized-light text_2: added word 3.56, removed word 3.64
-    solarized-light violet: surface 4.21, added line 3.66, removed line 3.71, added word 2.73
-    solarized-light violet: removed word 2.79
     tokyo-night accent: menu 2.84
     tokyo-night muted: surface 4.42, lifted surface 3.92, quick surface 4.07, lifted selected 3.22
     tokyo-night muted: quick selected 3.34, tint in status row 3.45, menu 3.37, menu row 2.83
