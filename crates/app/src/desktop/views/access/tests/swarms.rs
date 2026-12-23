@@ -51,11 +51,12 @@ fn change(h: &mut AccessHarness, selector: &'static str, reply: FakeReply) -> Va
     body
 }
 
-fn type_folder(h: &mut AccessHarness, path: &str) {
+/// Open the form `slot` at the access it opens with and type `text`.
+fn type_in(h: &mut AccessHarness, slot: Slot, text: &str) {
     h.window
         .update(&mut h.visual, |pane, window, cx| {
-            pane.start_add(Adding::SwarmFolder, window, cx);
-            pane.set_add_field(path, cx);
+            pane.start_add(slot.first(), window, cx);
+            pane.set_add_field(text, cx);
         })
         .unwrap();
     h.settle();
@@ -76,6 +77,7 @@ fn only_an_agent_outside_a_swarm_shows_it_and_only_from_a_core_that_has_it(
                 agent["swarm_access"] = setting.clone();
             }
             agents["items"][1]["role"] = json!("swarm_member");
+            agents["items"][1]["tags"] = json!(["swarm:x"]);
         });
         h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
         h.settle();
@@ -140,12 +142,26 @@ fn each_change_sends_the_whole_setting_and_keeps_a_grant_it_cannot_read(
     now["revision"] = json!(12);
     let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
     grants.push(folder);
-    type_folder(&mut h, NOTES);
+    type_in(&mut h, Slot::SwarmFolder, NOTES);
     serve(&mut h, &now);
     let submit = "access-add-swarm-folder-submit";
     assert_eq!(change(&mut h, submit, FakeReply::ok(&now)), sent);
     assert!(!h.drawn(submit));
     assert_eq!(h.lines(NOTES), 1);
+
+    let repository = json!({"kind": "repository", "repo": "example/notes", "access": "read"});
+    sent["expected_revision"] = json!(12);
+    let grants = sent["grants"].as_array_mut().unwrap();
+    grants.push(repository.clone());
+    now["revision"] = json!(13);
+    let grants = now["swarm_access"]["grants"].as_array_mut().unwrap();
+    grants.push(repository);
+    type_in(&mut h, Slot::SwarmRepository, "example/notes");
+    serve(&mut h, &now);
+    let submit = "access-add-swarm-repo-submit";
+    assert_eq!(change(&mut h, submit, FakeReply::ok(&now)), sent);
+    assert!(!h.drawn(submit));
+    assert_eq!(h.lines("example/notes"), 1);
     h.finish();
 }
 
@@ -154,7 +170,7 @@ fn a_folder_outside_the_root_stays_typed_and_the_form_says_how_to_grant_it(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut h = open(cx, "swarms-refused", &record());
-    type_folder(&mut h, "/srv/handbook");
+    type_in(&mut h, Slot::SwarmFolder, "/srv/handbook");
     let submit = "access-add-swarm-folder-submit";
     change(&mut h, submit, outside_root("/srv/handbook"));
     assert!(h.drawn(submit));
@@ -182,7 +198,7 @@ fn a_saved_folder_now_outside_the_root_is_named_instead_of_the_one_typed(
     });
     now["swarm_access"]["grants"] = json!(saved);
     let mut h = open(cx, "swarms-root-moved", &now);
-    type_folder(&mut h, "/home/user/work/notes");
+    type_in(&mut h, Slot::SwarmFolder, "/home/user/work/notes");
     let submit = "access-add-swarm-folder-submit";
     change(&mut h, submit, outside_root("/srv/old"));
     h.window
