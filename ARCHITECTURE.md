@@ -113,7 +113,7 @@ grant needs an explicit reopen, and an expired view stays ended.
 | `store` | Initializing, reading and transactionally saving schema-v2 `layouts.db` files |
 | `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
-| `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
+| `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -2972,6 +2972,49 @@ visibly. The first integration does not claim full Excel formula compatibility,
 Google account integration, macros, network formulas, charts, pivots or live keystroke
 coediting. The provider isolates calculation in a bounded worker; macOS resident
 memory monitoring can overshoot between samples and is not a hard allocation sandbox.
+
+### Videos
+
+`agent-interface-roster::videos` reads the videos agents made through the same
+authenticated private Unix socket. Agent Interface Core keeps the files and
+their metadata; the app stores neither. A page holds up to 200 records, each
+the latest version of its video, and names the place the next one starts at.
+The client refuses a page with more records than it asked for, an invalid
+record, or a next place that would repeat the request. A still is read with
+`If-Match` on its digest and is at most 10 MiB. Every read takes a cancel
+handle. `videos::Source` is the trait the list reads through, so the benchmark
+can put invented videos in the client's place.
+
+`desktop::views::videos` lists them. It is not opened from a pane yet. It is
+built for a very large number:
+
+- Core orders by newest, oldest or title and filters by author and search, over
+  all videos. The list holds the pages read so far and reads the next one, one
+  at a time, once a card within half a page of the last record is built. A new
+  search, author or order cancels the running read; the old cards stay for up
+  to 150 ms so that a quick answer replaces them without a blank list.
+- After a change is reported the list reads its first page again, but only at
+  its top, and then starts anew from it. Further down nothing moves under the
+  person. A video that comes again on a later page, because it got a new
+  version in between, is skipped, so each is listed once.
+- `listing::long` lays out any number of cards under their headings. A card's
+  height follows from its width, so the page knows its own height and what is
+  in sight without building anything. It builds the cards in sight, those half
+  a screen above and below, and the keyboard's card. When the width changes,
+  the first card in sight keeps its place. Its input is `listing::Groups`, the
+  number of cards under each heading.
+- Only cards in or near sight read their stills, four at once. A still is
+  decoded to the size its card shows, in steps of 128 pixels. A read is
+  cancelled when its card leaves. The cache is trimmed to 64 MiB of pixels, the
+  longest unseen first. That is a target and not a ceiling: stills in or near
+  sight always stay. GPUI's atlas holds the drawn ones again on the graphics
+  card.
+
+Each read runs on a thread of its own and a still is decoded there, so a Core
+that hangs holds neither the interface nor the workers other views share.
+Closing the list cancels every read and lets go of every still.
+`crates/app/examples/videos-list.rs` measures building and painting a frame
+with 1,000 to 50,000 videos and draws pictures of the list.
 
 ### Agent Plans
 
