@@ -469,7 +469,7 @@ Views follow five rules:
   first and those agents beneath it on a guide, the card that most needs a
   look first. Swarms are short teams of an agent, and a person manages the
   agent, so a swarm and its agents stand under that agent in the navigation
-  panel and in Activity, never in Team. A row is a state, a name and a CLI; Resume sits on a stopped
+  panel and in Activity, never in Team or Access. A row is a state, a name and a CLI; Resume sits on a stopped
   agent's row, the rest (its card, a new session, Restart, Stop) in the menu
   at the row's end, and what the row no longer spells out (state in words,
   what it waits on, tags, machine, folder) is the tip on its name. Stop, in a

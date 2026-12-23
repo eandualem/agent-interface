@@ -1504,19 +1504,18 @@ to. Open it from **Access** in the status row or from Jump (type `access` or
 between **Agents**, **Browsers** and **GitHub**.
 
 The agent list, under a find field, shows one line per agent, grouped
-under **ORCHESTRATOR**, **COORDINATORS**, **SWARMS**, **MAIN AGENTS** and
-**REVIEWERS** (configured agents without a role,
-with an unrecognized role, or swarm agents with neither a usable swarm tag nor
-a matching swarm membership entry appear under **MAIN AGENTS**
-so none are hidden). A swarm is one line; click it to list its members under
-it. A shield marks an agent that runs unsandboxed now or from its next start;
-hover it to see which. Under **MAIN AGENTS**, agents
-that are running come first, so none of them is folded away under **N
-more**. Finding by name opens the swarms with members that match; when nothing
-matches, the list says **Nothing by that name.** A filter that leaves out the
+under **ORCHESTRATOR**, **COORDINATORS**, **MAIN AGENTS** and
+**REVIEWERS** (configured agents without a role or with an unrecognized one
+appear under **MAIN AGENTS**). A swarm's agents are neither listed nor offered
+in a menu here, as they are gone when its work is done; a browser one of them
+was given can still be taken away under **Browsers**. A shield marks an agent
+that runs unsandboxed now or from its next start; hover it to see which. Under
+**MAIN AGENTS**, agents that are running come first, so none of them is folded away under **N
+more**. When no name matches what you type, the list says
+**Nothing by that name.** A filter that leaves out the
 open agent opens the first agent the list shows, or none; a filter chosen
-during a bulk edit does so when you click **Done**. An open agent folded away
-in a closed swarm or under **N more** is shown again. When the quick view is
+during a bulk edit does so when you click **Done**. An open agent is never
+folded away under **N more**. When the quick view is
 narrow, the list and the chosen agent take turns: choose one to open it, and
 **Agents** or Escape returns to the list. Choose an agent to see its access
 on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and

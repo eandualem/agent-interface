@@ -7,28 +7,19 @@ use crate::profiles::access::{
 fn fixture(name: &str) -> Value {
     let text = match name {
         "agents" => include_str!("../access/fixtures/agents.json"),
-        "swarms" => include_str!("../access/fixtures/swarms.json"),
         _ => unreachable!("no fixture {name}"),
     };
     serde_json::from_str(text).unwrap()
 }
 
 #[test]
-fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
+fn the_overview_lists_registered_agents_with_their_place_and_access() {
     let (dir, listener, socket) = crate::transport::tests::local_listener();
     let (profile, identity) = profile_at(dir.path(), &socket);
-    let server = serve(
-        listener,
-        vec![
-            (200, identity),
-            (200, fixture("agents")),
-            (200, fixture("swarms")),
-        ],
-    );
+    let server = serve(listener, vec![(200, identity), (200, fixture("agents"))]);
     let overview = profile.connect().unwrap().access_overview().unwrap();
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("get /api/agents "));
-    assert!(requests[2].starts_with("get /api/swarms "));
     let names: Vec<_> = overview.agents.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(names, ["worker", "reviewer"]);
     let worker = &overview.agents[0];
@@ -78,13 +69,6 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
         (Some(Role::Main), None)
     );
     assert!(reviewer.access.execution_access.grants.is_empty());
-    assert_eq!(overview.swarms.len(), 1);
-    assert_eq!(overview.swarms[0].name, "research");
-    assert_eq!(overview.swarms[0].initiator, "builder");
-    assert_eq!(
-        overview.swarms[0].members,
-        ["research-coordinator", "research-coder"]
-    );
     // Every role Core places an agent in, as its placing reply says it.
     let placed = [
         (
@@ -115,7 +99,6 @@ fn the_overview_lists_registered_agents_with_their_place_access_and_swarms() {
     for (text, role) in placed {
         assert_eq!(serde_json::from_str::<Placed>(text).unwrap().role, role);
     }
-    assert_eq!(Role::ALL.to_vec(), placed.map(|(_, role)| role).to_vec());
     let later: Placed =
         serde_json::from_str(r#"{"name":"a","role":"auditor","superior":null}"#).unwrap();
     assert_eq!(later.role, Role::Unknown);

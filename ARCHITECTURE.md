@@ -953,7 +953,7 @@ under `crates/roster/src/profiles/access/fixtures/`.
 The pane reads an agent's own record on selection, on an `agent.access` event
 with a newer revision for the agent named in the event (selected or not), and
 for the selected agent after a resync. Separately, while visible, the pane
-polls every three seconds for the agents/swarms overview, browsers and open
+polls every three seconds for the agents, browsers and open
 browser requests, plus the selected browser's detail when the Browsers tab
 is open. It skips a poll while
 an agent's own record is still being read, which the list would overtake. It refreshes
@@ -1300,7 +1300,7 @@ immediately and then two seconds after each completed request, or 15 seconds
 after the start of a good one while the push stream is open, or 15 seconds
 after each while no navigation window is visible. After a good
 roster it also reads, all at once, the swarms list and the profile's machines (`GET /api/status/services`), each waiting at most ten seconds, and the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms arrange agents in the
-navigation panel alone, folded under their initiator; machines are a tag in the panel and groups in the Team view. Team leaves out the agents swarms brought, told from an agent's own record (`is_swarm_agent`: a swarm role and a `swarm:NAME` tag) and not from the swarms list, so a failed read of that list shows or hides nobody there. A failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
+navigation panel alone, folded under their initiator; machines are a tag in the panel and groups in the Team view. Team and Access leave out the agents swarms brought, told from an agent's own record (`is_swarm_agent`: a swarm role and a `swarm:NAME` tag) and not from the swarms list, so a failed read of that list shows or hides nobody there. Access keeps their records, since a browser given to one is still taken away in its Browsers tab. A failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
 states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; an offline agent, on this machine or another, keeps a row only while its active reviews or swarms need one, and on another machine it is a dimmed row sorted last unless something under it lifts it, and an agent's active review runs, its browser and its swarms with their members fold under it. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached.
 
 The same swarms response supplies optional integration stages. The roster

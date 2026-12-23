@@ -542,8 +542,10 @@ impl Pane {
                     .child(agent_name(&given.agent))
                     .child(meta(format!("{by}{at}{uses}")).flex_1().min_w_0())
                     .children(revoked.map(|id| {
+                        let remove = format!("{key}-remove");
                         self.busy(
-                            ui::icon_button(SharedString::from(format!("{key}-remove")), "x")
+                            ui::icon_button(SharedString::from(remove.clone()), "x")
+                                .debug_selector(move || remove)
                                 .on_click(cx.listener({
                                     let key = key.clone();
                                     move |pane, _, _, cx| {
@@ -566,7 +568,7 @@ impl Pane {
         // Only an agent whose record this version writes is given it.
         let choosable =
             |agent: &&Agent| agent.access.writable() && !given.contains(agent.name.as_str());
-        let has_choices = model.overview.agents.iter().any(|agent| choosable(&agent));
+        let has_choices = model.listed().any(|agent| choosable(&agent));
         let browser_id = browser.id.clone();
         lines = lines.child(self.with_menu(
             Menu::BrowserUser,
@@ -574,9 +576,7 @@ impl Pane {
             has_choices,
             |cx| {
                 model
-                    .overview
-                    .agents
-                    .iter()
+                    .listed()
                     .filter(choosable)
                     .map(|agent| {
                         let grant = browser_grant(browser);
@@ -728,9 +728,7 @@ impl Pane {
         let givers: std::collections::HashSet<&str> =
             detail.givers.iter().map(|g| g.agent.as_str()).collect();
         let has_choices = model
-            .overview
-            .agents
-            .iter()
+            .listed()
             .any(|agent| !givers.contains(agent.name.as_str()));
         let browser_id = browser.id.clone();
         let add_row = add_line(
@@ -747,9 +745,7 @@ impl Pane {
             has_choices,
             |cx| {
                 model
-                    .overview
-                    .agents
-                    .iter()
+                    .listed()
                     .filter(|agent| !givers.contains(agent.name.as_str()))
                     .map(|agent| {
                         let name = agent.name.clone();
@@ -1336,7 +1332,7 @@ impl Pane {
             new.offered.iter().map(String::as_str).collect();
         let other =
             |agent: &&Agent| agent.access.writable() && !offered.contains(agent.name.as_str());
-        let has_others = model.overview.agents.iter().any(|agent| other(&agent));
+        let has_others = model.listed().any(|agent| other(&agent));
         chips.child(
             self.with_menu(
                 Menu::BrowserAnother,
@@ -1362,9 +1358,7 @@ impl Pane {
                 has_others && !saving,
                 |cx| {
                     model
-                        .overview
-                        .agents
-                        .iter()
+                        .listed()
                         .filter(other)
                         .map(|agent| {
                             let name = agent.name.clone();
