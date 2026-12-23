@@ -26,6 +26,9 @@ pub struct Text {
     version: u64,
 }
 
+/// What some files start with, to say how they are written.
+const MARK: char = '\u{feff}';
+
 /// The bytes on each side of a place that tell where characters start.
 const AROUND: usize = 128;
 
@@ -49,6 +52,15 @@ impl Text {
     /// version than the one shown is out of date.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The first byte a cursor can stand at. A mark that some files start with
+    /// stays above it, whatever is typed or taken out there.
+    pub fn first(&self) -> usize {
+        match self.rope.get_char(0) {
+            Some(MARK) => MARK.len_utf8(),
+            _ => 0,
+        }
     }
 
     /// The length in bytes, where a cursor stands at the end.
@@ -150,7 +162,7 @@ impl Text {
 
     /// The nearest place at or before a byte where a cursor can stand: not
     /// inside a character of several parts, nor in a line ending.
-    fn stop(&self, byte: usize) -> usize {
+    pub(crate) fn stop(&self, byte: usize) -> usize {
         let line = self.line(self.line_of(byte));
         if byte >= line.end {
             return line.end;
@@ -159,7 +171,17 @@ impl Text {
         let start = self.whole(byte.saturating_sub(AROUND).max(line.start));
         let text = self.slice(start..self.whole((byte + AROUND).min(line.end)));
         let mut stops = text.grapheme_indices(true).map(|(at, _)| start + at);
-        stops.rfind(|stop| *stop <= byte).unwrap_or(byte)
+        let stop = stops.rfind(|stop| *stop <= byte).unwrap_or(byte);
+        stop.max(self.first())
+    }
+
+    /// Where the character ends that starts at a byte. A line ending is none:
+    /// this gives the same byte there.
+    pub(crate) fn past(&self, byte: usize) -> usize {
+        // Not all of a long line.
+        let end = self.line(self.line_of(byte)).end;
+        let text = self.slice(byte..self.whole((byte + AROUND).min(end)));
+        byte + text.graphemes(true).next().map_or(0, str::len)
     }
 
     /// The word at a place, or the one that ends there. Where there is none:
@@ -167,45 +189,24 @@ impl Text {
     /// in code, so `_` belongs to it and `.` does not. An accent or another
     /// mark without a width goes with the character it stands on.
     pub fn word(&self, byte: usize) -> Range<usize> {
-        #[derive(PartialEq)]
-        enum Kind {
-            Word,
-            Blank,
-            Other,
-        }
-        // `None` for a mark: that is as what it stands on.
-        let kind = |c: char| match c {
-            // A line ending, and the mark some files start with.
-            '\r' | '\n' | '\u{feff}' => Some(Kind::Other),
-            c if c.is_alphanumeric() || c == '_' => Some(Kind::Word),
-            c if c.width() == Some(0) => None,
-            c if c.is_whitespace() => Some(Kind::Blank),
-            _ => Some(Kind::Other),
-        };
         let byte = self.stop(byte);
         let following = self.rope.chars_at(self.rope.byte_to_char(byte));
         let preceding = following.clone().reversed();
-        let after = following.clone().next().and_then(kind);
-        let before = preceding.clone().find_map(kind);
+        let after = following.clone().next().and_then(sort);
+        let before = preceding.clone().find_map(sort);
         let wanted = match (before, after) {
-            (_, Some(Kind::Word)) | (Some(Kind::Word), _) => Kind::Word,
-            (_, Some(Kind::Blank)) => Kind::Blank,
-            _ => {
-                // Not all of a long line.
-                let end = self.line(self.line_of(byte)).end;
-                let text = self.slice(byte..self.whole((byte + AROUND).min(end)));
-                let next = text.graphemes(true).next().map_or(0, str::len);
-                return byte..byte + next;
-            }
+            (_, Some(Sort::Word)) | (Some(Sort::Word), _) => Sort::Word,
+            (_, Some(Sort::Blank)) => Sort::Blank,
+            _ => return byte..self.past(byte),
         };
-        let same = |c: &char| kind(*c).is_none_or(|kind| kind == wanted);
+        let same = |c: &char| sort(*c).is_none_or(|sort| sort == wanted);
         let after: usize = following.take_while(same).map(char::len_utf8).sum();
         // Going back, a mark comes before what it stands on, and only counts
         // once that belongs to the word.
         let (mut before, mut passed) = (0, 0);
         for c in preceding.take_while(same) {
             passed += c.len_utf8();
-            if kind(c).is_some() {
+            if sort(c).is_some() {
                 before = passed;
             }
         }
@@ -215,6 +216,25 @@ impl Text {
     /// The start of the character a byte is in.
     pub(crate) fn whole(&self, byte: usize) -> usize {
         self.rope.char_to_byte(self.rope.byte_to_char(byte))
+    }
+}
+
+/// What sort of character it is, to tell words apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sort {
+    Word,
+    Blank,
+    Other,
+}
+
+/// The sort of a character. `None` for a mark: that is as what it stands on.
+pub(crate) fn sort(c: char) -> Option<Sort> {
+    match c {
+        '\r' | '\n' | MARK => Some(Sort::Other),
+        c if c.is_alphanumeric() || c == '_' => Some(Sort::Word),
+        c if c.width() == Some(0) => None,
+        c if c.is_whitespace() => Some(Sort::Blank),
+        _ => Some(Sort::Other),
     }
 }
 
@@ -446,6 +466,15 @@ impl Selection {
         Self {
             anchor: byte,
             head: byte,
+        }
+    }
+
+    /// The same, but nowhere before the first place a cursor can stand at.
+    pub(crate) fn within(self, text: &Text) -> Self {
+        let first = text.first();
+        Self {
+            anchor: self.anchor.max(first),
+            head: self.head.max(first),
         }
     }
 

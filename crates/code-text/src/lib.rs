@@ -9,6 +9,7 @@ pub mod colour;
 pub mod coloured;
 pub mod columns;
 pub mod diff;
+pub mod motion;
 pub mod open;
 pub mod place;
 pub mod reading;
