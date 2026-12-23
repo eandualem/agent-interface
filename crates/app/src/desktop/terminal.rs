@@ -854,6 +854,12 @@ impl LiveTerminal {
         self.connecting
     }
 
+    /// Why its session is not shown, if it says so.
+    #[cfg(test)]
+    pub(super) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     #[cfg(test)]
     pub(super) fn access(&self) -> Option<agent_interface_roster::profiles::terminal::Access> {
         self.access

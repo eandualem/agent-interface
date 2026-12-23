@@ -18,6 +18,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+use super::moved_agents::{open_worker, place_worker};
 use super::{
     SCENARIO_TIMEOUT, close_browser, copy_chord, end_session, focus_terminal_pane,
     open_bound_browser, paste_chord, reload_layout, route_default_core, start_tmux_session,
@@ -58,8 +59,42 @@ fn retained_run(core: &FakeCore) -> (String, String) {
     (path, session)
 }
 
+/// Refuse every later open of `agent`'s terminal, and give what a pane then says.
+fn refuse_remote_terminal(core: &FakeCore, agent: &str) -> &'static str {
+    core.withdraw_remote_terminal(agent);
+    core.route(
+        "POST",
+        "/api/terminals/open",
+        FakeReply::refused(403, "forbidden", "This terminal is not shared with you."),
+    );
+    "This terminal is not shared with you. (forbidden)"
+}
+
+/// Let a minute pass: longer than a shown pane waits between two tries.
+fn pass_a_minute(vcx: &mut VisualTestContext) {
+    for _ in 0..30 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        vcx.run_until_parked();
+    }
+}
+
+/// Why `pane` does not show its session, if it says so.
+fn pane_error(
+    window: WindowHandle<Browser>,
+    vcx: &VisualTestContext,
+    pane: &str,
+) -> Option<String> {
+    window
+        .read_with(vcx, |browser, cx| {
+            let terminal = browser.terminals[pane].read(cx);
+            terminal.error().map(str::to_owned)
+        })
+        .unwrap()
+}
+
 #[gpui::test]
-fn remote_run_rechecks_retained_output_on_reconnect_and_stops_when_access_ends(
+fn remote_run_rechecks_retained_output_on_each_reconnect_and_stops_when_core_refuses(
     cx: &mut TestAppContext,
 ) {
     let core = FakeCore::start("remote-run");
@@ -109,7 +144,13 @@ fn remote_run_rechecks_retained_output_on_reconnect_and_stops_when_access_ends(
     core.enable_remote_terminal(&session, "watch", 100, 24, b"RECONNECTED".to_vec());
     end(&mut vcx, "connection_lost");
     wait_for_terminal_text(window, &mut vcx, &pane, "RECONNECTED");
+    core.enable_remote_terminal(&session, "watch", 100, 24, b"ALLOWED_AGAIN".to_vec());
     end(&mut vcx, "access_ended");
+    wait_for_terminal_text(window, &mut vcx, &pane, "ALLOWED_AGAIN");
+    let refused = refuse_remote_terminal(&core, &session);
+    end(&mut vcx, "access_ended");
+    pass_a_minute(&mut vcx);
+    assert_eq!(pane_error(window, &vcx, &pane).as_deref(), Some(refused));
     close_browser(window, &mut vcx);
     let requests = core
         .requests()
@@ -117,10 +158,51 @@ fn remote_run_rechecks_retained_output_on_reconnect_and_stops_when_access_ends(
         .map(|r| r.path)
         .filter(|p| p == &path || p == "/api/terminals/open")
         .collect::<Vec<_>>();
-    assert_eq!(
-        requests,
-        [&path, "/api/terminals/open", &path, "/api/terminals/open"]
-    );
+    // The first open, two that brought it back, and the one refused.
+    assert_eq!(requests, [path.as_str(), "/api/terminals/open"].repeat(4));
+}
+
+/// Core says that access ended also when a grant was renewed too late, so the
+/// pane asks again. Only a refusal leaves it to a person.
+#[gpui::test]
+fn an_agents_pane_opens_again_after_its_access_ended_until_core_refuses(cx: &mut TestAppContext) {
+    let core = FakeCore::start("access-ended");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+
+    core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("access_ended");
+    });
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert_eq!(pane_error(window, &vcx, &pane), None);
+
+    let opens = || {
+        let asked = core.requests();
+        let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
+        opens.count()
+    };
+    let before = opens();
+    let refused = refuse_remote_terminal(&core, "worker");
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("access_ended");
+    });
+    pass_a_minute(&mut vcx);
+    assert_eq!(pane_error(window, &vcx, &pane).as_deref(), Some(refused));
+    // The roster goes on listing the agent running, which opens nothing.
+    let read = |browser: &Browser| browser.active_agents().unwrap().observed_at();
+    let last = window.read_with(&vcx, |browser, _| read(browser)).unwrap();
+    wait_until(&mut vcx, window, |browser, _| read(browser) > last);
+    pass_a_minute(&mut vcx);
+    assert_eq!(opens() - before, 1, "one open, refused, and no other");
+    assert_eq!(pane_error(window, &vcx, &pane).as_deref(), Some(refused));
+    close_browser(window, &mut vcx);
 }
 
 /// The message outlives the view it was said in: a pane whose connection is

@@ -23,7 +23,7 @@ const AGENTS_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/access/fixtures/agents.json");
 
 /// Serve a roster in which `worker` runs on `machine`, or is offline there.
-fn place_worker(core: &FakeCore, machine: &str, state: &str) {
+pub(super) fn place_worker(core: &FakeCore, machine: &str, state: &str) {
     list_worker(core, machine, state, None);
 }
 
@@ -76,7 +76,7 @@ fn hand_over(
 }
 
 /// Go to the worker as a click on its row does, and give its pane's ID.
-fn open_worker(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) -> String {
+pub(super) fn open_worker(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) -> String {
     wait_until(vcx, window, |browser, _| {
         browser
             .active_agents()

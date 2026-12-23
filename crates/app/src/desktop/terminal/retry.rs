@@ -579,8 +579,9 @@ mod tests {
     fn a_remote_pane_retries_only_a_transient_loss() {
         use std::io::ErrorKind;
         assert!(retries_after_end(crate::view::remote::CONNECTION_LOST));
+        // Core also says so when a grant was renewed too late.
+        assert!(retries_after_end(crate::view::remote::ACCESS_ENDED));
         assert!(!retries_after_end("Invalid remote terminal response"));
-        assert!(!retries_after_end(crate::view::remote::ACCESS_ENDED));
         assert!(!retries_after_end(crate::view::remote::PROCESS_EXITED));
         let refused = |kind, code: &str| {
             std::io::Error::new(
