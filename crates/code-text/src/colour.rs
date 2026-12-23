@@ -90,8 +90,13 @@ impl Language {
     }
 
     /// What starts a comment that goes on to the end of the line.
-    pub(crate) fn line_comment(self) -> Option<&'static [u8]> {
+    pub fn line_comment(self) -> Option<&'static [u8]> {
         languages::rules(self).line_comment
+    }
+
+    /// What starts and what ends a comment that can go over many lines.
+    pub fn block_comment(self) -> Option<(&'static [u8], &'static [u8])> {
+        languages::rules(self).block_comment
     }
 
     /// Whether a line that stands as far left as a definition still belongs

@@ -247,6 +247,12 @@ impl Coloured {
             .piece(&mut place, text, below, to - at, &mut out);
     }
 
+    /// What a line starts inside of, `None` before the text was read. After an
+    /// edit it is what was known, until the text is read again.
+    pub fn state(&self, line: usize) -> Option<State> {
+        self.read.as_ref().map(|_| state_at(&self.states, line))
+    }
+
     /// The end of what the lexer looks at past a byte, in whole characters.
     fn past(&self, byte: usize, end: usize) -> usize {
         if end - byte <= AHEAD + 4 {
@@ -645,6 +651,21 @@ mod tests {
         let read = kept.read(&AtomicBool::new(false)).unwrap();
         assert!(kept.take(&read));
         assert_eq!(kept.text_of(kept.around(6).unwrap()), "d");
+    }
+
+    #[test]
+    fn a_line_says_what_it_starts_inside_of() {
+        let mut text = Text::new("a();\n/* b\nc */\nd();\n");
+        let mut kept = Coloured::new(Language::Rust, &text);
+        assert_eq!(kept.state(2), None, "not read yet");
+        kept = whole(Language::Rust, &text);
+        let in_code = |kept: &Coloured| -> Vec<bool> {
+            let states = (0..4).map(|line| kept.state(line).unwrap());
+            states.map(State::in_code).collect()
+        };
+        assert_eq!(in_code(&kept), [true, true, false, true]);
+        kept.follow(&text.edit(&[(0..5, "")]));
+        assert_eq!(in_code(&kept), [true, false, true, true]);
     }
 
     #[test]
