@@ -76,6 +76,24 @@ fn a_dark_menu_comes_down_to_where_its_words_read() {
 }
 
 #[test]
+fn a_menus_words_read_on_a_row_washed_with_a_see_through_text() {
+    use crate::desktop::components::over;
+    let c = resolve_text(
+        "mine",
+        r##"{ "color": { "text": "#ffffffaa", "text_2": "#a0a0a0", "muted": "#999999" } }"##,
+    )
+    .unwrap()
+    .colors;
+    // As `components::wash` paints it: the text's alpha is replaced.
+    let wash = gpui::Rgba {
+        a: c.wash_strong,
+        ..c.text
+    };
+    let ratio = contrast(c.text_2, over(wash, c.menu));
+    assert!(ratio >= 4.5, "{ratio:.2} on {}", design::to_hex(c.menu));
+}
+
+#[test]
 fn a_theme_without_raised_colours_takes_them_from_its_own() {
     let own = resolve_text(
         "mine",

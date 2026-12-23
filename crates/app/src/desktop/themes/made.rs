@@ -393,9 +393,10 @@ fn behind(table: &Table, tint: Rgba, line: Rgba) -> Option<Rgba> {
 /// from there on which its words read, but never nearer than `MENU_LEAST`.
 fn menu(table: &Table) -> Option<Rgba> {
     let (surface, text) = (colour(table, SURFACE)?, colour(table, TEXT)?);
+    // As `components::wash` paints it: the text's own alpha is replaced.
     let wash = Rgba {
         a: number(table, WASH_STRONG)?,
-        ..text
+        ..written(table, TEXT)?
     };
     let words: Vec<(Rgba, f32, f32)> = ON_MENU
         .iter()
