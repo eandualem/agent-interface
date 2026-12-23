@@ -120,7 +120,7 @@ WINDOW_RS_CHANGED = """//! Sliding backpressure window for paired packet queues.
 
 use std::collections::VecDeque;
 
-/// Maximum frames held in flight before pausing the upstream reader.
+/// Maximum frames held in flight before pausing the upstream reader; once the ring reaches high-water, paired workers pause reads until an acknowledgement drains the queue below threshold and restores normal streaming throughput.
 pub const DEFAULT_LIMIT: usize = 128;
 
 /// High-water ratio at which the queue pauses upstream reads.
@@ -161,7 +161,7 @@ impl QueueWindow {
         }
     }
 
-    /// Queue a frame sequence number and report the resulting flow state; once the ring reaches high-water, upstream paired workers pause reads until an acknowledgement drains the queue below threshold and restores normal streaming throughput.
+    /// Queue a frame sequence number and report the resulting flow state.
     pub fn push(&mut self, seq: u64) -> FlowState {
         if self.pending.len() >= self.limit {
             self.dropped_frames = self.dropped_frames.saturating_add(1);
@@ -593,6 +593,19 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     missed.append(msg)
                 return found
 
+            def scroll_horiz(x, y, *, left=False, times=30):
+                ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(y))
+                ui.command(
+                    "xdotool",
+                    "click",
+                    "--repeat",
+                    str(times),
+                    "--delay",
+                    "40",
+                    "6" if left else "7",
+                )
+                time.sleep(1.5)
+
             # 01: Full list at wide size (several days, two long tags with large
             # counts, one tag, clean repos, unreadable repo, two agents, one working).
             wait_for(lambda: polls["n"] >= 1, "initial agents poll", 60)
@@ -691,6 +704,14 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ):
                     ui.still()
                     ui.shot("09-code-open-changed")
+
+                    # 09b: Same file scrolled sideways to the right stop so the
+                    #      final word of the longest line is visible whole.
+                    scroll_horiz(PANEL + 600, H // 2, left=False, times=30)
+                    ui.still()
+                    ui.shot("09b-code-open-scrolled-right")
+                    scroll_horiz(PANEL + 600, H // 2, left=True, times=30)
+                    ui.still()
 
                 # 10: All files with a deep file revealed (indent guides, folder
                 #     change dots, M/A/D/R badges).
