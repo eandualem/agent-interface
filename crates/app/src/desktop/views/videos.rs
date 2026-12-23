@@ -314,8 +314,10 @@ impl Videos {
         self.reveal.to_top();
     }
 
-    /// Videos were published or corrected. The list takes that in once it is
-    /// at its top: nothing moves under a person who is further down.
+    /// Videos were published or corrected, or the connection came back. The
+    /// list takes that in once it is at its top: nothing moves under a person
+    /// who is further down. A first page that failed, or that Core did not
+    /// have, is read again too.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
         self.read_authors(cx);
@@ -335,10 +337,7 @@ impl Videos {
         if self.reading.is_some() {
             return;
         }
-        // Without a first page there is none to read again; a later one that
-        // failed is no reason not to.
-        let without = matches!(self.next, Next::First | Next::Failed(None));
-        if self.stale && self.at_top() && !without {
+        if self.stale && self.at_top() && self.next != Next::First {
             self.stale = false;
             self.read(None, true, cx);
         } else if !self.held.records.is_empty() && self.built + AHEAD >= self.held.records.len() {
@@ -420,7 +419,12 @@ impl Videos {
     /// from it, in any order. Meanwhile scrolled down, it is for the next
     /// time at the top; not read, what is held stays until the next change.
     fn take_again(&mut self, read: Result<Page, api::Error>) {
-        if !self.at_top() {
+        if matches!(self.next, Next::First | Next::Absent | Next::Failed(None)) {
+            // None is held, so this is its answer, whatever it says. `First`
+            // is the person who asked for it again meanwhile.
+            self.next = Next::First;
+            self.take(None, read);
+        } else if !self.at_top() {
             self.stale = true;
         } else if let Ok(page) = read {
             let cursor = self.list.cursor.take();

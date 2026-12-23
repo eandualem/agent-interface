@@ -2993,12 +2993,14 @@ built for a very large number:
   at a time, once a card within half a page of the last record is built. A new
   search, author or order cancels the running read; the old cards stay for up
   to 150 ms so that a quick answer replaces them without a blank list.
-- After a change is reported the list reads its first page again, but only at
-  its top, and then starts anew from it. Further down nothing moves under the
-  person. A video that comes again on a later page, because it got a new
-  version in between, is skipped, so each is listed once.
+- After a change is reported, or the connection came back, the list reads its
+  first page again, but only at its top, and then starts anew from it. Further
+  down nothing moves under the person. A video that comes again on a later
+  page, because it got a new version in between, is skipped, so each is listed
+  once.
 - A Core without videos answers the first page with 404. The list says that
-  videos need a newer Core, and reads the page again after a reported change.
+  videos need a newer Core. That page, or a first page that failed, is read
+  again in the same way, once for each report.
 - `listing::long` lays out any number of cards under their headings. A card's
   height follows from its width, so the page knows its own height and what is
   in sight without building anything. It builds the cards in sight, those half

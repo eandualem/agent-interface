@@ -73,6 +73,8 @@ struct Shelf {
     slow: Option<&'static str>,
     /// Whether nothing answers.
     away: std::sync::atomic::AtomicBool,
+    /// How many pages were asked for.
+    asked: std::sync::atomic::AtomicUsize,
     /// Whether it is a Core without videos.
     without: std::sync::atomic::AtomicBool,
     /// How many stills wait to be cancelled, when they are not refused.
@@ -103,6 +105,7 @@ impl Source for Shelf {
         limit: usize,
         cancel: &StreamCancel,
     ) -> Result<Page, api::Error> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         self.answers()?;
         while self.slow == Some(query.search.as_str()) && cancel.is_live() {
             std::thread::sleep(Duration::from_millis(1));
@@ -349,7 +352,7 @@ fn trying_again_brings_back_the_list_and_who_made_it(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
-fn a_core_without_videos_is_no_failure_and_its_first_ones_come(cx: &mut gpui::TestAppContext) {
+fn a_change_brings_the_first_page_that_was_absent_or_failed(cx: &mut gpui::TestAppContext) {
     let source = Arc::new(Shelf {
         records: shelf(3).into(),
         without: true.into(),
@@ -358,17 +361,52 @@ fn a_core_without_videos_is_no_failure_and_its_first_ones_come(cx: &mut gpui::Te
     cx.executor().allow_parking();
     let shown = source.clone();
     let (view, cx) = cx.add_window_view(|window, cx| Videos::new(shown, window, cx));
-    // Only a failure offers to try again.
-    until(cx, &view, "the answer", |view| view.next == Next::Absent);
-    source.without.store(false, Ordering::SeqCst);
-    view.update(cx, |view, cx| view.changed(cx));
+    let changed = |without: bool, away: bool, cx: &mut gpui::VisualTestContext| {
+        source.without.store(without, Ordering::SeqCst);
+        source.away.store(away, Ordering::SeqCst);
+        view.update(cx, |view, cx| view.changed(cx));
+    };
+    // No failure: only that offers to try again.
+    until(cx, &view, "a Core without videos", |view| {
+        view.next == Next::Absent
+    });
+    changed(true, true, cx);
+    until(cx, &view, "the failure", |view| {
+        view.next == Next::Failed(None)
+    });
+    // One change reads once, and the failure stays.
+    let asked = source.asked.load(Ordering::SeqCst);
+    changed(true, true, cx);
+    until(cx, &view, "another read", |view| {
+        source.asked.load(Ordering::SeqCst) > asked && view.reading.is_none()
+    });
+    for _ in 0..10 {
+        until(cx, &view, "a draw", |_| true);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(source.asked.load(Ordering::SeqCst), asked + 1);
+    view.read_with(cx, |view, _| assert_eq!(view.next, Next::Failed(None)));
+    changed(true, false, cx);
+    until(cx, &view, "a Core without videos again", |view| {
+        view.next == Next::Absent
+    });
+    changed(false, true, cx);
+    until(cx, &view, "the failure again", |view| {
+        view.next == Next::Failed(None)
+    });
+    changed(false, false, cx);
     until(cx, &view, "the list", |view| {
         view.held.records.len() == 3 && view.authors.as_ref().is_some_and(|all| all.len() == 1)
     });
-    // A page after the first cannot be missing for that reason.
     view.update(cx, |view, _| {
+        // A page after the first is not missing for that reason.
         view.take(Some(1), Err(api::Error::Missing));
         assert_eq!(view.next, Next::Failed(Some(1)));
+        // Tried again while a change already read it, and failed: it does
+        // not wait for an answer that never comes.
+        view.next = Next::First;
+        view.take_again(Err(api::Error::Unavailable));
+        assert_eq!(view.next, Next::Failed(None));
     });
 }
 
