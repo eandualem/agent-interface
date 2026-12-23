@@ -381,7 +381,8 @@ impl Hub {
             if take_at.is_some_and(|at| at <= now) {
                 take_at = None;
                 self.take(&mut events)?;
-                members.iter().for_each(|shared| shared.nudge());
+                // Also whoever has joined since the start of this turn.
+                self.members().iter().for_each(|shared| shared.nudge());
                 // However much there is, half of the time is left to others.
                 pause = PAUSE.max(now.elapsed());
             }
