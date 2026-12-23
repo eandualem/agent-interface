@@ -82,7 +82,7 @@ pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixe
 /// Returns the font for terminal text: `family`, or the font that stands in
 /// for it ([`monospace_family`]), with ligatures and other contextual
 /// substitutions off, so that each character keeps its own cell.
-fn terminal_font(text_system: &TextSystem, family: &SharedString) -> Font {
+pub(crate) fn terminal_font(text_system: &TextSystem, family: &SharedString) -> Font {
     let mut font = gpui::font(monospace_family(text_system, family));
     font.features = FontFeatures(Arc::new(
         ["calt", "liga", "dlig", "clig"]

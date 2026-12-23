@@ -42,6 +42,11 @@ use crate::desktop::{
 };
 
 mod list;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no pane opens a file yet, only tests do")
+)]
+mod surface;
 
 const KNOWN_FILE: &str = "code.json";
 

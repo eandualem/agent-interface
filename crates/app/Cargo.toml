@@ -54,6 +54,7 @@ agent-interface-model = { path = "../core" }
 agent-interface-store = { path = "../store" }
 agent-interface-roster = { path = "../roster" }
 agent-interface-code = { path = "../code" }
+agent-interface-code-text = { path = "../code-text" }
 agent-interface-term = { path = "../term" }
 agent-interface-tmux = { path = "../tmux" }
 agent-interface-install = { path = "../install" }
