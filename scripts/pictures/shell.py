@@ -276,12 +276,23 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 # Strip: 8 from the panel's left and foot, 4 inside, 32 slots 3.66 apart, 40 tall.
                 return left + 8 + 4 + 32 + 4 + 16, int(geometry["HEIGHT"]) - bottom - 8 - 20
 
+            def open_icons(column):
+                """Open the icon picker from the workspace's menu. Where the grid's first
+                row has the icon of that column, from the heading over it."""
+                if ui.click("Awesome", max_x=PANEL):
+                    if ui.click("Choose", max_x=W // 2) and (heading := ui.wait("CHOOSE", max_x=W // 2)):
+                        return heading["left"] + 14 + 34 * column, heading["top"] + heading["height"] + 28
+                    close_popover()
+                return None
+
             PANEL = 270
             upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
             ui.shot("17-stopped")
             # Start new opens the CLI menu of the focused (lower) stopped pane.
             if ui.click("Start", **lower):
                 ui.shot("18-start-menu", rest=False)
+                if ui.hover("Claude", **lower):
+                    ui.shot("18-start-menu-hover", rest=False)
                 ui.key("Escape", settle=1)
             # The upper stopped pane has nothing to resume: the service refuses.
             if ui.click("Resume", **upper):
@@ -324,6 +335,21 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 if ui.click("Awesome", max_x=PANEL):
                     ui.shot("01-pop-space")
                     close_popover()
+                # The icon picker with one icon chosen and the pointer on another;
+                # then the number again, as the other pictures show it.
+                if chosen := open_icons(1):
+                    ui.click_at(*chosen)
+                    if other := open_icons(3):
+                        ui.hover_at(*other)
+                        ui.shot("01-pop-icon", rest=False)
+                        if not ui.click("Show", max_x=W // 2):
+                            close_popover()
+                # Jump, its third result chosen with the keys, the pointer on the fifth.
+                ui.key("ctrl+shift+k")
+                ui.key("Down", "Down")
+                ui.hover("perf", max_x=W // 2)
+                ui.shot("01-pop-jump", rest=False)
+                close_popover()
                 ui.click_at(*new_workspace_button())
                 time.sleep(2)
                 ui.shot("01-pop-new")

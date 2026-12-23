@@ -448,6 +448,19 @@ fn agent_name(view: &Interactions, agent: &str) -> String {
         .map(|a| a.agent.name.clone())
         .unwrap_or_default()
 }
+
+/// A chip on a menu: one that is on is filled with the menu's own wash.
+fn menu_chip(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
+    ui::interaction_chip(id, label, on).when(on, |el| {
+        el.bg(ui::wash(true))
+            .border_color(gpui::transparent_black())
+    })
+}
+
 fn menus(
     view: &Interactions,
     window: &Window,
@@ -480,7 +493,7 @@ fn menus(
                 )
                 .child("Local time · YYYY-MM-DD HH:MM")
                 .child(
-                    ui::interaction_chip("interaction-custom-apply", "Apply", true)
+                    menu_chip("interaction-custom-apply", "Apply", true)
                         .on_click(cx.listener(|view, _, _, cx| view.apply_custom(cx))),
                 )
                 .children(
@@ -511,7 +524,7 @@ fn menus(
             .gap(px(t.space.s6))
             .p(px(t.space.s8))
             .child(
-                ui::interaction_chip("interaction-peer-all", "Anyone", view.peer.is_none())
+                menu_chip("interaction-peer-all", "Anyone", view.peer.is_none())
                     .role(gpui::accesskit::Role::MenuItemRadio)
                     .aria_selected(view.peer.is_none())
                     .debug_selector(|| "interaction-peer-all".into())
@@ -525,7 +538,7 @@ fn menus(
             let key = actor_key(peer);
             let name = SharedString::from(actor_name(peer).to_owned());
             choices = choices.child(
-                ui::interaction_chip(
+                menu_chip(
                     SharedString::from(format!("interaction-peer-{key}")),
                     actor_name(peer).to_owned(),
                     view.peer.as_ref() == Some(&key),

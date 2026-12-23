@@ -88,7 +88,9 @@ backgrounds become the washes behind changed code when code can be read on
 them, and `terminal.*` keys set the terminal colours. Of the syntax colours
 (`tokenColors`) it reads those of strings and numbers; where one would not
 read on the pane or on a changed line, it is made lighter or darker, its hue
-kept, until it reaches 4.5:1. What the theme leaves out is [made from its own
+kept, until it reaches 4.5:1. The line numbers' colour becomes `faint`, moved
+toward `muted` where it would not show, and `muted` itself where it is brighter
+than that. What the theme leaves out is [made from its own
 colours](#colours-made-from-others). A theme file's `include`d parents are
 read first, and whether a theme is light comes from its own `type` or the
 nearest included parent's, then, for **Import from VS Code**, its extension's
@@ -131,8 +133,8 @@ built-in settings that a theme file cannot override.
 | `line`, `line_strong` | Hairlines and rules; field and keycap borders |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
-| `faint` | Quiet shapes (idle ring, chevrons, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
-| `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text; text on an accent fill; tint fills |
+| `faint` | Quiet shapes (idle ring, chevrons, the code view's line numbers, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
+| `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text and the tick of the one chosen; text on an accent fill; tint fills |
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
 | `ok` | Active presence dot, connected, done |
@@ -145,7 +147,7 @@ built-in settings that a theme file cannot override.
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
-| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu item's hover and the Chat toggle open or hovered |
+| `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu's row under the pointer or chosen, and the Chat toggle open or hovered |
 | `well` | The shaded block the pinned tabs sit in |
 | `layout_agent`, `layout_pane` | Opacity of the text colour for an agent's pane, and for any other pane, in a tab's picture of its layout |
 
@@ -168,7 +170,7 @@ parent's own colours is made again. A theme counts as light here when its
 | `raised_hover`, `menu_line` | `surface`, `text` | 8% and 22% toward `text` (3% and 17%) |
 | `hover`, `selected` | `surface`, `text` | 2.5% and 5.5% toward `text` (6.5% and 10%) |
 | `line`, `line_strong` | `surface`, `text` | 5% and 11% toward `text` (11% and 18%) |
-| `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `text_2` and `muted` go on until they read or are `text` itself, `text_2` on `chrome` and at the window's foot too |
+| `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `text_2` and `muted` go on until they read or are `text` itself, `text_2` on `chrome` and at the window's foot too; `faint` goes on until it has 3:1 on `surface`, 2.4:1 at the window's foot and 2.9:1 on the changed lines' washes, or is `muted` itself, which it never goes past. Where a theme changes only what these are drawn on, as `chrome`, its parent's are kept and go on in the same way if they no longer show there |
 | `accent_text`, `attention_text` | `accent`, `attention` | The same colour, made to read |
 | `on_accent`, `on_attention` | `accent`, `attention`, `surface`, `text` | `surface` or `text`, whichever reads better on the fill; black or white where neither reaches 4.5:1 |
 | `accent_soft`, `focus`, `focus_halo`, `attention_soft` | `accent`, `attention` | The same colour at the built-in theme's opacity |

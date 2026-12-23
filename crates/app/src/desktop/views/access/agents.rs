@@ -901,7 +901,7 @@ impl Pane {
                         let current = agent.role == Some(choice);
                         ui::menu_item(
                             SharedString::from(format!("access-role-{choice:?}")),
-                            current.then(|| ui::icon("check", t.size.icon, c.accent)),
+                            current.then(|| ui::tick(t.size.icon)),
                             model::role_label(choice),
                             None,
                         )
@@ -943,7 +943,7 @@ impl Pane {
                             let label = choice.clone().unwrap_or_else(|| "you".into());
                             ui::menu_item(
                                 SharedString::from(format!("access-superior-{label}")),
-                                current.then(|| ui::icon("check", t.size.icon, c.accent)),
+                                current.then(|| ui::tick(t.size.icon)),
                                 label,
                                 None,
                             )

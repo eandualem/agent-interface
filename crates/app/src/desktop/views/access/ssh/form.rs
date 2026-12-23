@@ -716,9 +716,9 @@ fn option(
                 .items_center()
                 .justify_center()
                 .border_1()
-                .border_color(if on { c.accent } else { c.line_strong })
+                .border_color(if on { c.accent_text } else { c.line_strong })
                 .when(matches!(choice, Choice::Key(_)), |el| el.rounded_full())
-                .children(on.then(|| ui::icon("check", t.size.icon - 2.0, c.accent))),
+                .children(on.then(|| ui::tick(t.size.icon - 2.0))),
         )
         .child(div().flex_1().min_w_0().child(line(label)))
         .on_click(cx.listener(move |pane, _, _, cx| pane.choose_ssh(seq, choice, cx)))

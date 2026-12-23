@@ -541,7 +541,7 @@ pub(super) fn version_row(
                 .text_color(c.muted)
                 .child(writer),
         )
-        .children(shown.then(|| ui::icon("check", t.size.icon - 1.0, c.accent)))
+        .children(shown.then(|| ui::tick(t.size.icon - 1.0)))
 }
 
 /// A quiet line at the foot of a bar menu: one that reads more, or says it
