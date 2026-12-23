@@ -25,7 +25,8 @@ impl Pane {
             let segment = |kind: ScopeKind| {
                 let name = agent.name.clone();
                 let on = scope.kind == kind;
-                ui::segment(
+                ui::segment_if(
+                    self.sending.is_none(),
                     SharedString::from(format!("access-scope-{}", model::scope_label(kind))),
                     model::scope_label(kind),
                     on,
@@ -69,7 +70,8 @@ impl Pane {
                         .when(writable, |el| {
                             el.child(
                                 self.busy(
-                                    ui::icon_button(
+                                    ui::icon_button_if(
+                                        self.sending.is_none(),
                                         SharedString::from(format!("{key}-remove")),
                                         "x",
                                     )

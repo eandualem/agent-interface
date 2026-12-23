@@ -1854,7 +1854,8 @@ impl GitHub {
         }
         let segment = |choice: Choice, label: &'static str| {
             let on = identity.default_choice == choice;
-            ui::segment(
+            ui::segment_if(
+                !self.sending,
                 SharedString::from(format!("access-github-default-{label}")),
                 label,
                 on,
