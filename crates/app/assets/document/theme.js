@@ -398,21 +398,31 @@
   let interactive = false;
   // Whether the document styles its own selection.
   let selecting = false;
+  // Whether any rule or sheet depends on viewport or container size.
+  let responsive = false;
 
   // Every style declaration the document wrote: rules, nested rules, inline.
   const declarations = () => {
     const out = [];
     interactive = false;
     selecting = false;
+    responsive = false;
+    const sized = (rule) =>
+      rule.type === CSSRule.MEDIA_RULE ||
+      (typeof CSSContainerRule !== 'undefined' && rule instanceof CSSContainerRule) ||
+      'containerQuery' in rule ||
+      Boolean(rule.media && rule.media.length > 0);
     const walk = (rules) => {
       for (const rule of rules) {
         if (rule.type === CSSRule.KEYFRAMES_RULE || rule.type === CSSRule.FONT_FACE_RULE) continue;
+        if (sized(rule)) responsive = true;
         if (rule.style) out.push([rule.style, rule.selectorText ? rule : null]);
         if (STATES.test(rule.selectorText || '')) interactive = true;
         if ((rule.selectorText || '').includes('::selection')) selecting = true;
         if (rule.cssRules) walk(rule.cssRules);
         // An imported sheet the document may read, such as a data: URL.
         if (rule.styleSheet) {
+          if (rule.styleSheet.media?.length > 0) responsive = true;
           try {
             walk(rule.styleSheet.cssRules);
           } catch {
@@ -423,6 +433,9 @@
     };
     for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) {
       if (sheet.ownerNode === S.style) continue;
+      if (sheet.media?.length > 0 || sheet.ownerNode?.getAttribute?.('media')?.trim()) {
+        responsive = true;
+      }
       try {
         walk(sheet.cssRules);
       } catch {
@@ -467,51 +480,73 @@
   // The fill an element is read against: its own, else the nearest behind
   // it; null when that is an image or gradient.
   // Translucent fills are laid over what is behind them.
-  const behind = (element) => {
-    const layers = [];
+  const behind = (element, cache) => {
+    const chain = [];
     let base = theme.page;
     for (let at = element; at; at = at.parentElement) {
-      const style = getComputedStyle(at);
-      if (style.backgroundImage !== 'none') return null;
-      const fill = parse(style.backgroundColor);
-      if (!fill || fill.a <= 0) continue;
-      if (fill.a >= 0.999) {
-        base = fill;
+      if (cache?.has(at)) {
+        base = cache.get(at);
         break;
       }
-      layers.push(fill);
+      const style = getComputedStyle(at);
+      if (style.backgroundImage !== 'none') {
+        base = null;
+        cache?.set(at, null);
+        break;
+      }
+      const fill = parse(style.backgroundColor);
+      if (fill && fill.a >= 0.999) {
+        base = fill;
+        cache?.set(at, fill);
+        break;
+      }
+      chain.push([at, fill && fill.a > 0 ? fill : null]);
     }
-    return layers.reduceRight((under, layer) => mix(under, layer, layer.a), base);
+    let result = base;
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      const [at, fill] = chain[i];
+      if (result && fill) result = mix(result, fill, fill.a);
+      cache?.set(at, result);
+    }
+    return result;
   };
 
-  // Mark `element` when the theme's `color` would not read against what is
-  // behind it. The mark says which of the theme's text and page colours
-  // reads better there, for an element the document gives no colour.
-  const mark = (element, color) => {
-    const fill = behind(element);
-    if (fill && color && contrast(fill, color) >= 3) {
-      element.removeAttribute('data-ai-own');
-      return;
-    }
+  // The `data-ai-own` value for `element`, or null when the theme's `color`
+  // reads against what is behind it. The mark says which of the theme's text
+  // and page colours reads better there, for an element the document gives no
+  // colour.
+  const ownMark = (element, color, cache) => {
+    const fill = behind(element, cache);
+    if (fill && color && contrast(fill, color) >= 3) return null;
     const ink = fill && contrast(fill, theme.text) >= contrast(fill, theme.page);
-    element.setAttribute('data-ai-own', fill ? (ink ? 'ink' : 'page') : '');
+    return fill ? (ink ? 'ink' : 'page') : '';
   };
 
   // Whether every piece of text in `element` reads on `fill`, apart from
   // parts that have a fill of their own.
   const fits = (element, fill) => {
     const seen = new Set();
-    for (const part of [element, ...element.querySelectorAll('*')]) {
-      const text = Array.from(part.childNodes).some(
-        (node) => node.nodeType === Node.TEXT_NODE && node.data.trim(),
-      );
-      if (!text) continue;
+    const check = (part) => {
+      let text = false;
+      for (let node = part.firstChild; node; node = node.nextSibling) {
+        if (node.nodeType === Node.TEXT_NODE && node.data.trim()) {
+          text = true;
+          break;
+        }
+      }
+      if (!text) return true;
       const style = getComputedStyle(part);
-      if (part !== element && (parse(style.backgroundColor)?.a || 0) > 0.5) continue;
-      if (seen.has(style.color)) continue;
+      if (part !== element && (parse(style.backgroundColor)?.a || 0) > 0.5) return true;
+      if (seen.has(style.color)) return true;
       seen.add(style.color);
       const ink = parse(style.color);
-      if (!ink || contrast(ink, fill) < 3) return false;
+      return Boolean(ink && contrast(ink, fill) >= 3);
+    };
+    if (!check(element)) return false;
+    if (element.firstElementChild) {
+      for (const part of element.querySelectorAll('*')) {
+        if (!check(part)) return false;
+      }
     }
     return true;
   };
@@ -519,17 +554,28 @@
   // The stylesheet gives links, inline code and quotes the theme's link, code
   // and muted colours, except where that would be hard to read against what
   // is behind them; those keep the text colour mapped for their fill.
+  // Reads run before writes in each phase: fill checks then fill marks, then
+  // link/code/quote checks (which depend on those fill marks) then their marks.
   const readable = (root) => {
     if (!root) return;
     // A code block or header takes the default fill only where all its text
     // reads on it; otherwise it keeps the fill behind it, such as its row's.
     const blocks = root.matches?.(FILLS) ? [root] : [];
+    const fillWrites = [];
     for (const element of [...blocks, ...root.querySelectorAll(FILLS)]) {
       if (!element.matches('pre, th') && element.closest('pre')) continue;
       const fill = fills.find(([selector]) => element.matches(selector))[1];
-      element.toggleAttribute('data-ai-own-fill', !fill || !fits(element, fill));
+      const ownFill = !fill || !fits(element, fill);
+      if (element.hasAttribute('data-ai-own-fill') !== ownFill) {
+        fillWrites.push([element, ownFill]);
+      }
+    }
+    for (const [element, ownFill] of fillWrites) {
+      element.toggleAttribute('data-ai-own-fill', ownFill);
     }
     const found = root.matches?.(OWN) ? [root] : [];
+    const fillsCache = new Map();
+    const ownWrites = new Map();
     for (const element of [...found, ...root.querySelectorAll(OWN)]) {
       // Code in a code block takes the block's colour; a link there is still
       // given the link colour, so it is checked.
@@ -537,15 +583,21 @@
       // Inside a link the link colour wins, so that is the colour to check.
       const link = element.parentElement?.closest('a');
       const color = (link ? own[0] : own.find(([selector]) => element.matches(selector)))[1];
-      mark(element, color);
+      ownWrites.set(element, ownMark(element, color, fillsCache));
       // The link colour reaches inside a link too: a part with its own fill
       // keeps its own colour where the link colour would not read on it.
-      if (!element.matches('a')) continue;
+      if (!element.matches('a') || !element.firstElementChild) continue;
       for (const part of element.querySelectorAll('*')) {
         const style = getComputedStyle(part);
         const filled = style.backgroundImage !== 'none' || (parse(style.backgroundColor)?.a || 0) > 0;
-        if (filled) mark(part, color);
-        else part.removeAttribute('data-ai-own');
+        ownWrites.set(part, filled ? ownMark(part, color, fillsCache) : null);
+      }
+    }
+    for (const [element, value] of ownWrites) {
+      if (value === null) {
+        if (element.hasAttribute('data-ai-own')) element.removeAttribute('data-ai-own');
+      } else if (element.getAttribute('data-ai-own') !== value) {
+        element.setAttribute('data-ai-own', value);
       }
     }
   };
@@ -585,7 +637,7 @@
       return [svg, [...props].map((name) => [name, style.getPropertyValue(name)])];
     });
     return () => {
-      let css = '';
+      const updates = [];
       authored.forEach(([svg, values], index) => {
         // Only the properties whose value here the mapping changed, aliases
         // of mapped properties included: a layout value such as a width keeps
@@ -595,11 +647,14 @@
           .filter(([name, value]) => value && now.getPropertyValue(name) !== value)
           .map(([name, value]) => `${name}:${value.trim()};`)
           .join('');
-        if (!held) return;
+        if (held) updates.push([svg, index, held]);
+      });
+      let css = '';
+      for (const [svg, index, held] of updates) {
         svg.setAttribute('data-ai-pin', index);
         css += `:where(svg[data-ai-pin="${index}"]){${held}}`;
         S.pins += 1;
-      });
+      }
       return css;
     };
   };
@@ -610,6 +665,7 @@
   const column = () => {
     if (!document.body) return;
     const near = [...document.body.children].flatMap((child) => [child, ...child.children]);
+    const marks = [];
     for (const element of near) {
       if (element.hasAttribute('data-ai-column') || element.closest('svg')) continue;
       const style = getComputedStyle(element);
@@ -620,18 +676,28 @@
         !/^(?:transparent|rgba\(0, 0, 0, 0\))$/.test(style.backgroundColor) ||
         style.backgroundImage !== 'none' ||
         ['Top', 'Right', 'Bottom', 'Left'].some((side) => parseFloat(style[`border${side}Width`]) > 0);
-      element.setAttribute('data-ai-column', paints ? 'card' : 'bare');
+      marks.push([element, paints ? 'card' : 'bare']);
+    }
+    for (const [element, kind] of marks) {
+      element.setAttribute('data-ai-column', kind);
     }
   };
 
-  const apply = () => {
+  // Whether `all` holds the same declarations as at the last pass.
+  const same = (all) =>
+    Boolean(S.last) &&
+    all.length === S.last.length &&
+    all.every(([style], i) => S.last[i][0] === style && S.last[i][1] === style.cssText);
+
+  const apply = (ifChanged) => {
     if (!document.documentElement) return;
+    const all = declarations();
+    if (ifChanged === true && same(all)) return;
     S.observer?.disconnect();
     S.busy = true;
     try {
       const style = host();
       style.textContent = HOLD;
-      const all = declarations();
       if (all.some(([declared]) => declared.cssText.includes('light-dark('))) {
         style.textContent = SCHEME + HOLD;
       }
@@ -659,7 +725,9 @@
       // Releasing the hold after the new colours are in place animates nothing.
       settle();
       style.textContent = css;
+      S.last = all.map(([style]) => [style, style.cssText]);
       S.interactive = interactive;
+      S.responsive = responsive;
     } finally {
       S.busy = false;
     }
@@ -677,13 +745,16 @@
   };
 
   // Map the whole document again, once, shortly after a change to its rules.
-  S.schedule = () => {
+  S.schedule = (ifChanged) => {
+    if (ifChanged !== true) S.force = true;
     if (S.queued) return;
     S.queued = true;
     // A timer, not a frame: a hidden page gets no frames.
     setTimeout(() => {
+      const force = S.force;
       S.queued = false;
-      window[KEY].apply();
+      S.force = false;
+      window[KEY].apply(!force);
     }, 16);
   };
 
@@ -729,8 +800,13 @@
       'load',
       (event) => {
         const node = event.target;
-        if (node && node !== S.style && (node.nodeName === 'LINK' || node.nodeName === 'STYLE')) {
-          window[KEY].schedule();
+        if (
+          document.readyState !== 'loading' &&
+          node &&
+          node !== S.style &&
+          (node.nodeName === 'LINK' || node.nodeName === 'STYLE')
+        ) {
+          window[KEY].schedule(true);
         }
       },
       true,
@@ -747,7 +823,7 @@
       // A media query can change the page's own colours, which are measured
       // again, and the values a graphic should hold.
       clearTimeout(state.resizing);
-      state.resizing = setTimeout(() => state.apply(), 150);
+      state.resizing = setTimeout(() => state.apply(!state.responsive), 150);
     });
   }
 
@@ -761,7 +837,7 @@
         const result = original.apply(this, values);
         const state = window[KEY];
         if (!state.busy && (!rules || this.parentRule)) {
-          if (result instanceof Promise) result.then(state.schedule, () => {});
+          if (result instanceof Promise) result.then(() => state.schedule(), () => {});
           else state.schedule();
         }
         return result;
@@ -859,10 +935,17 @@
   };
   S.apply = apply;
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', apply, { once: true });
-  } else {
+  if (!S.booted) {
+    S.booted = true;
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => window[KEY].apply(), { once: true });
+    } else {
+      apply();
+    }
+    if (document.readyState !== 'complete') {
+      window.addEventListener('load', () => window[KEY].apply(true), { once: true });
+    }
+  } else if (document.readyState !== 'loading') {
     apply();
   }
-  if (document.readyState !== 'complete') window.addEventListener('load', apply, { once: true });
 })();
