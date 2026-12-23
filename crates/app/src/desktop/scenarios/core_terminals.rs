@@ -525,9 +525,11 @@ fn open_again_while_core_is_down_closes_no_pane(cx: &mut TestAppContext) {
 /// What a pane shows, says and sends when its stream ends for `reason` and
 /// opens again with no screen yet: its text and what it says of a "z" typed
 /// then, and what has arrived once the new screen is there and "y" is typed.
+/// With `moved_to`, no open succeeds before the roster lists the agent there.
 fn typed_before_the_new_screen(
     label: &str,
     reason: &str,
+    moved_to: Option<&str>,
     cx: &mut TestAppContext,
 ) -> (String, Option<String>, Vec<String>) {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -540,8 +542,25 @@ fn typed_before_the_new_screen(
     wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
     focus_terminal_pane(window, &mut vcx, &pane);
 
+    let end = |vcx: &mut VisualTestContext| {
+        end_session(window, vcx, &pane, || core.end_remote_terminal(reason));
+    };
+    if let Some(machine) = moved_to {
+        core.withdraw_remote_terminal("worker");
+        core.route("POST", "/api/terminals/open", FakeReply::raw(503, ""));
+        end(&mut vcx);
+        // One that has just been started there has no state yet.
+        place_worker(&core, machine, "unknown");
+        wait_until(&mut vcx, window, |browser, _| {
+            let agents = browser.active_agents();
+            let listed = agents.and_then(|agents| agents.machine("worker"));
+            listed.is_some_and(|listed| listed.id == machine)
+        });
+    }
     let received = core.enable_remote_terminal("worker", "type", 80, 24, Vec::new());
-    end_session(window, &mut vcx, &pane, || core.end_remote_terminal(reason));
+    if moved_to.is_none() {
+        end(&mut vcx);
+    }
     vcx.executor()
         .advance_clock(std::time::Duration::from_secs(4));
     wait_until(&mut vcx, window, |browser, cx| {
@@ -581,7 +600,8 @@ fn typed_before_the_new_screen(
 fn a_reconnected_pane_keeps_its_last_screen_and_its_keys_until_the_new_one(
     cx: &mut TestAppContext,
 ) {
-    let (shown, said, typed) = typed_before_the_new_screen("last-screen", "connection_lost", cx);
+    let (shown, said, typed) =
+        typed_before_the_new_screen("last-screen", "connection_lost", None, cx);
     assert!(
         shown.contains("FIRST_SCREEN"),
         "once reconnected: {shown:?}"
@@ -592,9 +612,13 @@ fn a_reconnected_pane_keeps_its_last_screen_and_its_keys_until_the_new_one(
 
 /// The next session is another program: an answer typed to the last one's
 /// question must not reach it.
-#[gpui::test]
-fn a_pane_whose_agent_exited_takes_no_keys_until_the_next_ones_screen(cx: &mut TestAppContext) {
-    let (shown, said, typed) = typed_before_the_new_screen("next-program", "process_exited", cx);
+fn takes_no_keys_until_the_next_programs_screen(
+    label: &str,
+    reason: &str,
+    moved_to: Option<&str>,
+    cx: &mut TestAppContext,
+) {
+    let (shown, said, typed) = typed_before_the_new_screen(label, reason, moved_to, cx);
     assert!(!shown.contains("FIRST_SCREEN"), "once opened: {shown:?}");
     assert!(
         said.as_ref()
@@ -602,6 +626,21 @@ fn a_pane_whose_agent_exited_takes_no_keys_until_the_next_ones_screen(cx: &mut T
         "typed before the new screen: {said:?}"
     );
     assert_eq!(typed, ["y"]);
+}
+
+#[gpui::test]
+fn a_pane_whose_agent_exited_takes_no_keys_until_the_next_ones_screen(cx: &mut TestAppContext) {
+    takes_no_keys_until_the_next_programs_screen("next-program", "process_exited", None, cx);
+}
+
+/// An agent can go from one other machine to a second one while its pane has
+/// no session, and the window may never see it stopped.
+#[gpui::test]
+fn a_pane_whose_agent_moved_while_its_connection_was_lost_takes_no_keys_until_its_screen(
+    cx: &mut TestAppContext,
+) {
+    let third = Some("third-machine");
+    takes_no_keys_until_the_next_programs_screen("moved-while-lost", "connection_lost", third, cx);
 }
 
 /// The message outlives the view it was said in: a pane whose connection is
