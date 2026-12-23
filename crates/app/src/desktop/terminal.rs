@@ -1,5 +1,6 @@
 //! Connect each saved leaf to its actual existing tmux session.
 
+mod moved;
 #[cfg(test)]
 mod profile_isolation_tests;
 mod retry;
@@ -350,8 +351,21 @@ pub(super) struct LiveTerminal {
     /// Whether a remote pane's error is what its agent's restart causes, so
     /// the automatic retry may open it again while the restart is under way.
     remote_restarting: bool,
-    /// This pane started its remote agent: keep opening it until it runs.
-    launched: bool,
+    /// Its remote agent was started here, or the roster lists it running:
+    /// keep opening it until its session is there.
+    awaited: bool,
+    /// Whether the roster lists its agent running where this pane reaches it,
+    /// in a read since `gone`.
+    running: bool,
+    /// When its remote session ended or an open found none: what the roster
+    /// said before says nothing of the next one.
+    gone: Option<Instant>,
+    /// The registration of the agent it was last attached to, once the roster
+    /// has given one.
+    registration: Option<String>,
+    /// Whether the roster last listed another agent under its agent's name,
+    /// which changes what the pane says and holds while no read succeeds.
+    renamed: bool,
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
     error: Option<String>,
@@ -531,7 +545,7 @@ impl LiveTerminal {
         if self.agent != agent {
             // Another stopped state is not the one this pane started from.
             if agent.is_some() {
-                self.launched = false;
+                self.awaited = false;
             }
             let keep_refusal = matches!(
                 self.launch_result,
@@ -572,7 +586,7 @@ impl LiveTerminal {
         let seen = Observation::of(&agents, &name);
         let status = agents.get(&name);
         self.set_stopped_detail(status.since, status.runtime.clone(), cx);
-        self.roster = Some(agents);
+        self.roster = Some(agents.clone());
         let Some(seen) = seen else {
             return;
         };
@@ -581,8 +595,11 @@ impl LiveTerminal {
         // never reached one says nothing.
         let step = self.restarts.list(&seen, self.client_gone(cx));
         self.restart_step(step, cx);
+        self.follow_agent(&agents, &name, &seen, cx);
         self.sync_reconnect_task(cx);
-        if self.restarts != before {
+        let renamed = self.another_agent().is_some();
+        if self.restarts != before || self.renamed != renamed {
+            self.renamed = renamed;
             self.redraw(cx);
         }
     }
@@ -664,6 +681,7 @@ impl LiveTerminal {
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
+        self.choose_listed();
         let name = agent.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
@@ -689,10 +707,10 @@ impl LiveTerminal {
                     // A remote stream that opened meanwhile stays as it is.
                     let closed = !remote || terminal.error.is_some();
                     let refused = matches!(result, Outcome::Refused(_));
-                    terminal.launched = remote
+                    terminal.awaited = remote
                         && closed
                         && matches!(result, Outcome::Accepted(_) | Outcome::AlreadyRunning);
-                    if terminal.launched {
+                    if terminal.awaited {
                         // Open it as soon as it is up, not after an earlier backoff.
                         terminal.retry = Retry::default();
                     }
@@ -858,7 +876,11 @@ impl LiveTerminal {
             refresh_on_reopen: false,
             remote_retry: false,
             remote_restarting: false,
-            launched: false,
+            awaited: false,
+            running: false,
+            gone: None,
+            registration: None,
+            renamed: false,
             view: None,
             access: None,
             error: None,
@@ -899,7 +921,7 @@ impl LiveTerminal {
     }
 
     fn maintenance(&self) -> MaintenanceTasks {
-        maintenance_tasks(
+        let mut tasks = maintenance_tasks(
             self.is_actively_shown(),
             self.target.remote().is_some(),
             self.target.leaf.attachment.is_some(),
@@ -907,7 +929,9 @@ impl LiveTerminal {
             self.remote_retry,
             self.remote_restarting,
             &self.restarts,
-        )
+        );
+        tasks.reconnect &= self.another_agent().is_none();
+        tasks
     }
 
     fn sync_maintenance(&mut self, cx: &mut Context<Self>) {
@@ -1062,11 +1086,12 @@ impl LiveTerminal {
         cx.notify();
     }
 
-    /// Open a remote pane again, or refresh its profile first when the open
+    /// Open the pane again, or refresh its profile first when a remote open
     /// found the profile unavailable.
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
         cx.emit(Starting);
+        self.choose_listed();
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
@@ -1094,6 +1119,13 @@ impl LiveTerminal {
         })
         .detach();
         self.bind_files(&view, cx);
+        if let Some(lost) = &self.view {
+            view.update(cx, |view, cx| view.replace(lost.read(cx)));
+        }
+        // Another window of a session still shown is no new session.
+        if !self.attached(cx) {
+            self.registration = None;
+        }
         self.view = Some(view);
         self.sync_reconnect_task(cx);
         cx.emit(Connected);
@@ -1205,13 +1237,14 @@ impl LiveTerminal {
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
+                    Ok(_) if terminal.another_agent().is_some() => terminal.refuse_another(cx),
                     Ok((remote, size, access, updates)) => {
                         terminal.error = None;
                         terminal.error_is_end = false;
                         terminal.remote_retry = false;
                         terminal.remote_restarting = false;
                         terminal.restarts.connected(false);
-                        terminal.launched = false;
+                        terminal.awaited = false;
                         terminal.launch_result = None;
                         terminal.launch_result_agent = None;
                         terminal.access = Some(access);
@@ -1225,9 +1258,6 @@ impl LiveTerminal {
                                 cx,
                             )
                         });
-                        if let Some(lost) = &terminal.view {
-                            view.update(cx, |view, cx| view.keep_unsent(lost.read(cx)));
-                        }
                         if terminal.hold_size {
                             view.update(cx, |view, cx| view.hold_size(true, cx));
                         }
@@ -1259,6 +1289,8 @@ impl LiveTerminal {
                                 }
                                 terminal.error = Some(error);
                                 terminal.error_is_end = true;
+                                terminal.awaited = false;
+                                terminal.lose_session();
                                 terminal.restarts.disconnected();
                                 terminal.sync_reconnect_task(cx);
                                 cx.notify();
@@ -1271,11 +1303,14 @@ impl LiveTerminal {
                             error.kind(),
                             std::io::ErrorKind::NotConnected | std::io::ErrorKind::PermissionDenied
                         );
-                        terminal.remote_retry = retries_after_open(&error, terminal.launched);
+                        terminal.remote_retry = retries_after_open(&error, terminal.awaited);
                         let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
                             == Some("not_found");
                         terminal.remote_restarting = missing && !terminal.target.is_run_view();
-                        terminal.launched &= terminal.remote_retry;
+                        terminal.awaited &= terminal.remote_retry;
+                        if !terminal.awaited {
+                            terminal.lose_session();
+                        }
                         if error.kind() == std::io::ErrorKind::AddrNotAvailable {
                             cx.emit(RefreshProfile);
                         }
@@ -1366,6 +1401,9 @@ impl LiveTerminal {
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
+                    Ok(_) if !switching && terminal.another_agent().is_some() => {
+                        terminal.refuse_another(cx);
+                    }
                     Ok(mut ready) => {
                         terminal.retry = Retry::default();
                         terminal.error = None;
@@ -1512,7 +1550,11 @@ impl LiveTerminal {
             refresh_on_reopen: false,
             remote_retry: false,
             remote_restarting: false,
-            launched: false,
+            awaited: false,
+            running: false,
+            gone: None,
+            registration: None,
+            renamed: false,
             access: None,
             view: Some(view),
             error: None,
@@ -1579,19 +1621,23 @@ impl Render for LiveTerminal {
             .font_family(t.font.ui.clone())
             .child(text)
         };
-        let attached = self.view.is_some() && !self.client_gone(cx);
-        let followed = follows_restart(
-            self.target.remote().is_some(),
-            self.error.is_some(),
-            self.remote_retry,
-            self.remote_restarting,
-        );
+        let attached = self.attached(cx);
+        let another = self.error.as_ref().and_then(|_| self.another_agent());
+        let another = another.map(str::to_owned);
+        // Another agent's restart is not followed.
+        let followed = another.is_none()
+            && follows_restart(
+                self.target.remote().is_some(),
+                self.error.is_some(),
+                self.remote_retry,
+                self.remote_restarting,
+            );
         let none = Restarts::default();
         let restarts = if followed { &self.restarts } else { &none };
         let restart = restarts.shown(attached);
         let agent = startable(self.agent.as_deref(), followed, &self.restarts).map(str::to_owned);
         let agent = agent.as_deref();
-        let drawn = drawn(
+        let mut drawn = drawn(
             restarts,
             self.error.as_deref(),
             self.error_is_end,
@@ -1600,6 +1646,15 @@ impl Render for LiveTerminal {
             self.target.leaf.attachment.is_some(),
             self.error.as_deref() == Some(SIGN_IN_ENDED),
         );
+        let renamed = another.is_some();
+        if let (Some(name), Some(ended)) = (another, &mut drawn.ended) {
+            let said = format!("Another agent is registered as {name} now.");
+            if agent.is_some() {
+                ended.reason = Some(said);
+            } else {
+                ended.message = said;
+            }
+        }
         let card = self.stopped_card(drawn.ended.as_ref(), agent, window, cx);
         // A stopped agent's ended session is no error either.
         let quiet_end = drawn.quiet_end || card.is_some();
@@ -1672,8 +1727,10 @@ impl Render for LiveTerminal {
                             }
                         }
                     })
+                    // The last screen of a session that ended stays until the
+                    // next one is there.
                     .children(
-                        (!self.connecting || self.error.is_some())
+                        (!self.connecting || self.error.is_some() || !attached)
                             .then(|| self.view.clone())
                             .flatten(),
                     ),
@@ -1703,7 +1760,7 @@ impl Render for LiveTerminal {
                             }
                             .map(|error| line(error, c.attention_text)),
                         )
-                        .when(!remote || view_ended, |el| {
+                        .when(!remote || view_ended || renamed, |el| {
                             el.child(line(ended.message, c.muted))
                         })
                         // Shown whole, wrapping, as the service wrote it.
@@ -1718,22 +1775,28 @@ impl Render for LiveTerminal {
                         .px(gpui::px(t.space.s12))
                         .pb(gpui::px(t.space.s8))
                         // The roster may lag; the remote open says what is wrong.
-                        .when(self.target.remote_bound() && !view_ended, |el| {
-                            el.child(
-                                ui::button(
-                                    "reopen-remote",
-                                    "Open again",
-                                    if remote {
-                                        ui::Button::Primary
-                                    } else {
-                                        ui::Button::Secondary
-                                    },
+                        .when(
+                            (self.target.remote_bound() || renamed) && !view_ended,
+                            |el| {
+                                el.child(
+                                    ui::button(
+                                        "reopen-remote",
+                                        "Open again",
+                                        if remote || renamed {
+                                            ui::Button::Primary
+                                        } else {
+                                            ui::Button::Secondary
+                                        },
+                                    )
+                                    .debug_selector(|| "reopen-remote".into())
+                                    .on_click(
+                                        cx.listener(|terminal, _, _, cx| {
+                                            terminal.reopen_remote(cx)
+                                        }),
+                                    ),
                                 )
-                                .on_click(
-                                    cx.listener(|terminal, _, _, cx| terminal.reopen_remote(cx)),
-                                ),
-                            )
-                        })
+                            },
+                        )
                         .when(remote, |el| {
                             el.child(
                                 ui::button("detach-remote", "Detach", ui::Button::Secondary)
@@ -2400,9 +2463,8 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             vcx.run_until_parked();
-            let opened = terminal.read_with(vcx, |terminal, _| {
-                !terminal.connecting && !terminal.launched
-            });
+            let opened =
+                terminal.read_with(vcx, |terminal, _| !terminal.connecting && !terminal.awaited);
             if opened {
                 break;
             }
@@ -2475,7 +2537,7 @@ mod tests {
         }
         terminal.read_with(vcx, |terminal, _| {
             assert!(terminal.launch_result.is_none());
-            assert!(!terminal.launched);
+            assert!(!terminal.awaited);
         });
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("resume-agent").is_some());

@@ -1,7 +1,9 @@
-//! Team: who works where. Agents grouped by lead, tag, swarm or machine, with
-//! their states; ⌥-click opens an agent's card beside this pane.
+//! Team: who works where. Agents grouped by lead, tag or machine, with their
+//! states; ⌥-click opens an agent's card beside this pane. The agents of
+//! swarms are not here: they come and go with their work, and stand in the
+//! sidebar under the agent that started them and in Activity.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use agent_interface_model::View;
 use agent_interface_roster::views::{Member, Team};
@@ -39,15 +41,10 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         &[
             ("Lead", Grouping::Lead),
             ("Tag", Grouping::Tag),
-            ("Swarm", Grouping::Swarm),
             ("Machine", Grouping::Machine),
         ]
     } else {
-        &[
-            ("Lead", Grouping::Lead),
-            ("Tag", Grouping::Tag),
-            ("Swarm", Grouping::Swarm),
-        ]
+        &[("Lead", Grouping::Lead), ("Tag", Grouping::Tag)]
     };
     for &(label, choice) in choices {
         grouping = grouping.child(
@@ -70,7 +67,6 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
     let column = match active_grouping {
         Grouping::Lead => leads(pane, team, cx),
         Grouping::Tag => by_tag(pane, team, cx),
-        Grouping::Swarm => swarms(pane, team, cx),
         Grouping::Machine => by_machine(pane, team, cx),
     };
     let notice = pane.team_notice.as_ref().map(|message| {
@@ -222,47 +218,7 @@ fn by_tag(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div
     column
 }
 
-fn swarms(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let mut column = div();
-    if team.swarms.is_empty() {
-        column = column.child(ui::group_note("No swarm is running."));
-    }
-    let mut in_swarm: HashSet<&str> = HashSet::new();
-    for swarm in &team.swarms {
-        let swarm_members: HashSet<&str> = swarm.members.iter().map(String::as_str).collect();
-        in_swarm.extend(swarm_members.iter().copied());
-        let members: Vec<&Member> = team
-            .members
-            .iter()
-            .filter(|member| swarm_members.contains(member.name.as_str()))
-            .collect();
-        let note = [
-            (!swarm.repo.is_empty()).then(|| swarm.repo.clone()),
-            swarm.issue.map(|n| format!("issue #{n}")),
-            Some(plural(members.len())),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        column = column
-            .child(ui::group_title(swarm.name.clone(), note))
-            .child(card(pane, &members, &swarm.name, None, cx));
-    }
-    let outside: Vec<&Member> = team
-        .members
-        .iter()
-        .filter(|member| !in_swarm.contains(member.name.as_str()))
-        .collect();
-    if !outside.is_empty() {
-        column = column
-            .child(ui::group_title("Not in a swarm", plural(outside.len())))
-            .child(card(pane, &outside, "", None, cx));
-    }
-    column
-}
-
-/// Group all configured agents by their full machine ID, showing each machine's
+/// Group the agents by their full machine ID, showing each machine's
 /// live reachability (`online`, `offline · last seen …`, `not in profile`, or
 /// `status unknown`), with local agents first and `machine: null` separately.
 fn by_machine(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div {
@@ -676,7 +632,6 @@ mod tests {
                 "runtime": "claude",
                 "dir": "/repo/coordinator",
                 "tags": ["web", "review"],
-                "swarm": "alpha",
                 "machine": { "id": "m-1", "name": "macbook" },
                 "online": true,
                 "state": "idle"
@@ -687,7 +642,6 @@ mod tests {
                 "runtime": "codex",
                 "dir": "/repo/worker",
                 "tags": ["web"],
-                "swarm": "alpha",
                 "machine": { "id": "m-2", "name": "linux-box" },
                 "online": false,
                 "state": "offline"
@@ -706,7 +660,6 @@ mod tests {
             View::of(ViewKind::Team),
             move |core| {
                 core.route("GET", "/api/agents", FakeReply::ok(agents_payload()));
-                core.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
                 setup(core);
             },
             cx,

@@ -166,6 +166,9 @@ and a clock counts queued runs. A ring with pause bars means the agent waits on
 its own runs between turns, and its row says how many. Under an agent, a running
 script shows a prompt with a blinking cursor and a running review a pulsing dot. If the panel is too narrow for a count, hover
 over the state symbol to read both counts. Offline rows and agents with no runs show neither count.
+An agent on another machine has that machine's name beside its own. In a narrow panel
+the agent's name shortens before the machine's: hover over the row for the whole
+name, and over the machine for its whole name and when it was last seen.
 What an agent started sits under it: its reviews, running or queued, its
 other runs that Agent Interface Core keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member
@@ -515,8 +518,10 @@ the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
 **Team** groups agents by lead (a card for each agent others answer to,
-with those agents beneath it), tag, swarm or (on multi-machine profiles)
-machine. A row shows an agent's state, name and CLI; hover over its name for
+with those agents beneath it), tag or (on multi-machine profiles) machine.
+A swarm's agents come and go with its work, so they are not listed here: find
+them in the navigation panel under the agent that started the swarm, and in
+**Activity**. A row shows an agent's state, name and CLI; hover over its name for
 its state in words, what it waits on, its tags, machine and folder. A stopped
 agent's row offers **Resume**, and the menu at a row's end holds **Open its
 card**, **Start a new session** for a stopped agent, and **Restart** and
@@ -970,7 +975,12 @@ source server. A pane tries at once, then less often after each failure, until i
 waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
 another machine retries in the same way after a dropped connection, and while
-its agent restarts. When the pane shows a stopped
+its agent restarts, and opens again once Agent Interface Core lists its agent
+running. When Agent Interface Core moves an agent to another machine, its open
+panes follow it there, and back, and show its last screen until then. What you
+type while a pane has no session is not sent, and the pane says so. If another agent
+has been registered under the name since, the pane says that instead of trying, and
+**Open again** opens that agent. When the pane shows a stopped
 Agent Interface Core agent, a card over its last output says how long ago it stopped.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
 agent's saved runtime and model. **Start new** starts a new conversation in the
@@ -1502,19 +1512,18 @@ to. Open it from **Access** in the status row or from Jump (type `access` or
 between **Agents**, **Browsers** and **GitHub**.
 
 The agent list, under a find field, shows one line per agent, grouped
-under **ORCHESTRATOR**, **COORDINATORS**, **SWARMS**, **MAIN AGENTS** and
-**REVIEWERS** (configured agents without a role,
-with an unrecognized role, or swarm agents with neither a usable swarm tag nor
-a matching swarm membership entry appear under **MAIN AGENTS**
-so none are hidden). A swarm is one line; click it to list its members under
-it. A shield marks an agent that runs unsandboxed now or from its next start;
-hover it to see which. Under **MAIN AGENTS**, agents
-that are running come first, so none of them is folded away under **N
-more**. Finding by name opens the swarms with members that match; when nothing
-matches, the list says **Nothing by that name.** A filter that leaves out the
+under **ORCHESTRATOR**, **COORDINATORS**, **MAIN AGENTS** and
+**REVIEWERS** (configured agents without a role or with an unrecognized one
+appear under **MAIN AGENTS**). A swarm's agents are neither listed nor offered
+in a menu here, as they are gone when its work is done; a browser one of them
+was given can still be taken away under **Browsers**. A shield marks an agent
+that runs unsandboxed now or from its next start; hover it to see which. Under
+**MAIN AGENTS**, agents that are running come first, so none of them is folded away under **N
+more**. When no name matches what you type, the list says
+**Nothing by that name.** A filter that leaves out the
 open agent opens the first agent the list shows, or none; a filter chosen
-during a bulk edit does so when you click **Done**. An open agent folded away
-in a closed swarm or under **N more** is shown again. When the quick view is
+during a bulk edit does so when you click **Done**. An open agent is never
+folded away under **N more**. When the quick view is
 narrow, the list and the chosen agent take turns: choose one to open it, and
 **Agents** or Escape returns to the list. Choose an agent to see its access
 on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
@@ -2540,7 +2549,8 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
-reads them every 20 seconds while it is shown.
+reads them every 20 seconds while it is shown. A swarm works on one task of the
+agent that started it, so its agents have no plan here.
 
 Agents are grouped by how they are, each group on its own card:
 
@@ -2589,7 +2599,8 @@ then closes the agent, then the view.
 
 To see what one agent is on without opening Plans, rest the pointer on its
 name in the panel or in its pane's header. A card shows its direction, work
-and step, how much of each is done, and what follows.
+and step, how much of each is done, and what follows. For a swarm's agent it
+shows what the agent is for and how it is, and nothing of a plan.
 
 ## Interactions
 
@@ -2794,7 +2805,9 @@ two worktrees currently being changed (those with changes from their base
 worked on within the last 14 days) with their `+` and `−` line counts (only the
 newest one in a pane narrower than 1,100 points), the newest commit subject (or
 any read error in place), the local agents
-working there, and when it last changed. Use the left column (or the bar's
+working there, and when it last changed. A swarm's work counts for the agent that
+started the swarm, under that agent's name, and its worktree is not among the two:
+find it under **Worktrees** once the repository is open. Use the left column (or the bar's
 search and choices menu in a narrow pane) to search by repository, worktree,
 agent or commit subject, filter to **All repositories**, **Being changed** (marked
 with a dot whenever any worktree is being changed), or a single agent under
@@ -2815,10 +2828,11 @@ start no Git and a worktree is read again only when its last read is older than
 again at once.
 
 Click a repository row (or press **Enter** on the selected row) to open its
-last opened worktree in this pane, or the worktree with the newest work; click
-a worktree tag to open that worktree directly. Repositories with no readable
-worktrees stay plain. Inside an open repository, the top bar shows **Code** to
-return to the list (along with **Escape**), the
+last opened worktree in this pane, or the worktree with the newest work. A
+swarm's worktree opens this way only if it was the last one open or the
+repository has no other. Click a worktree tag to open that worktree directly.
+Repositories with no readable worktrees stay plain. Inside an open repository,
+the top bar shows **Code** to return to the list (along with **Escape**), the
 repository name, and the active worktree. The files column switches between
 **Changed** (flat list of modified, added, deleted and renamed files with `+`
 and `−` counts; dimmed when a worktree has no changes) and **All files** (folder

@@ -516,8 +516,10 @@ impl Plans {
     }
 
     /// Open an agent, choose a direction or work item in it, or close it.
-    /// Another agent's plan, or a finished direction, is read whole.
+    /// Another agent's plan, or a finished direction, is read whole. A link
+    /// to a swarm agent's plan, which is not shown, leaves the fleet shown.
     pub(super) fn focus(&mut self, focus: Option<Focus>, cx: &mut Context<Self>) {
+        let focus = focus.filter(|focus| !self.agents.is_swarm_agent(&focus.author));
         self.reveal = None;
         self.pending = None;
         let author = |focus: &Option<Focus>| focus.as_ref().map(|focus| focus.author.clone());
@@ -1203,7 +1205,7 @@ pub(super) fn body(
             error.message(),
         )
         .into_any_element(),
-        (true, _) if frame.fleet.plans.is_empty() => ui::empty_state(
+        (true, _) if plan_tree::groups(&frame.fleet, &pane.agents).is_empty() => ui::empty_state(
             ui::empty_tile("activity", c.selected, c.muted),
             "No agent has published a plan yet",
             "An agent's plan shows here once it publishes one: its directions, the work in \

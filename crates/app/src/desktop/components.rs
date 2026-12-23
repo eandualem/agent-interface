@@ -705,38 +705,20 @@ pub fn machine_tag(name: &str, offline: bool) -> Div {
     )
 }
 
-/// What an agent's row counts of everything under it: each item an icon and
-/// a number, drawn open or folded. Where the row is too narrow, whole items
-/// give way from the end, starting with its own background runs.
-pub fn glance_counts(
+/// What an agent's row counts of everything under it, drawn open or folded:
+/// each item an icon and a number, its own background runs last. An item keeps
+/// its width, so on a line that wraps it shows whole or not at all.
+pub fn glance_items(
     counts: &super::agent_groups::Counts,
     runs: Option<agent_interface_roster::Background>,
-) -> Option<Div> {
+) -> Vec<Div> {
     use super::agent_groups::{Glance, Tone};
     let (t, c) = (tokens(), colors());
-    let items = counts.items(runs);
-    if items.is_empty() {
-        return None;
-    }
     let size = t.size.glance_icon;
-    let line = t.size.keycap;
-    Some(
-        text(
-            // One line that wraps what does not fit onto a second, hidden
-            // line: an item that does not fit goes whole, the last first.
-            // The empty first item lets the first count go too.
-            div()
-                .min_w_0()
-                .h(px(line))
-                .overflow_hidden()
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .whitespace_nowrap(),
-            &t.text.status,
-        )
-        .child(div().w(px(0.)).h(px(line)))
-        .children(items.into_iter().map(|(glance, number, tone)| {
+    counts
+        .items(runs)
+        .into_iter()
+        .map(|(glance, number, tone)| {
             let color = match tone {
                 Tone::Muted => c.muted,
                 Tone::Accent => c.accent_text,
@@ -749,17 +731,45 @@ pub fn glance_counts(
                 Glance::Queued => icon("clock", size, color).into_any_element(),
                 Glance::Browsers => icon("globe", size, color).into_any_element(),
             };
-            div()
-                .flex_shrink_0()
-                .h(px(line))
-                .pl(px(t.space.s8))
-                .flex()
-                .items_center()
-                .gap(px(t.space.s4))
-                .text_color(color)
-                .child(mark)
-                .children(number.map(|number| number.to_string()))
-        })),
+            text(
+                div()
+                    .flex_shrink_0()
+                    .h(px(t.size.keycap))
+                    .pl(px(t.space.s8))
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s4))
+                    .whitespace_nowrap()
+                    .text_color(color),
+                &t.text.status,
+            )
+            .child(mark)
+            .children(number.map(|number| number.to_string()))
+        })
+        .collect()
+}
+
+/// The [`glance_items`] of a row that gives them a place of their own. Where
+/// it is too narrow, whole items give way from the end.
+pub fn glance_counts(counts: &super::agent_groups::Counts) -> Option<Div> {
+    let items = glance_items(counts, None);
+    if items.is_empty() {
+        return None;
+    }
+    let line = tokens().size.keycap;
+    Some(
+        // One line that wraps what does not fit onto a second, hidden line:
+        // an item that does not fit goes whole, the last first. The empty
+        // first item lets the first count go too.
+        div()
+            .min_w_0()
+            .h(px(line))
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .child(div().w(px(0.)).h(px(line)))
+            .children(items),
     )
 }
 

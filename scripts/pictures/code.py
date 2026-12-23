@@ -249,7 +249,8 @@ def build_fixtures(repos_root):
     """Create invented private Git repositories spanning several days."""
     # 1. Two long changed worktrees with large counts, two agents (one working),
     #    plus realistic Rust files, duplicate basenames, deleted/renamed/binary
-    #    files, and four worktrees for the opened-repository views.
+    #    files, and four worktrees for the opened-repository views. A fifth, the
+    #    newest, is a swarm's: listed there, but no tag and no agent of its own.
     harbor = repos_root / "harbor-router"
     base_ts = NOW - 6 * 3600
     init_repo(
@@ -338,7 +339,9 @@ def build_fixtures(repos_root):
         "Route backpressure frames across paired workers",
         stamp=ts_stream,
     )
-    os.utime(wt_stream / "src/backpressure.rs", (ts_stream, ts_stream))
+    # The renamed file too has the time of its checkout until it is given one.
+    for changed in ("src/backpressure.rs", "crates/router/src/channel.rs"):
+        os.utime(wt_stream / changed, (ts_stream, ts_stream))
 
     wt_handshake = repos_root / "harbor-router-handshake"
     ts_handshake = NOW - 2 * 3600
@@ -378,6 +381,21 @@ def build_fixtures(repos_root):
         "main",
         stamp=ts_baseline,
     )
+
+    wt_limits = repos_root / "harbor-router-frame-limits"
+    ts_limits = NOW - 1200
+    git(
+        harbor,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "swarm/frame-limits",
+        str(wt_limits),
+        "main",
+        stamp=ts_limits,
+    )
+    write_lines(wt_limits / "src/frame_limits.rs", 260, "// limit", ts_limits)
 
     # 2. Today: one changed worktree tag, 16 worktrees total (for many-worktrees view).
     lantern = repos_root / "lantern-index"
@@ -492,6 +510,7 @@ def build_fixtures(repos_root):
         "finch": ("claude", "idle", 7200, quartz),
         "wren": ("antigravity", "idle", 9000, terracotta),
         "plover": ("codex", "idle", 5400, meadow),
+        "frame-limits-coder": ("claude", "busy", 240, wt_limits, "frame-limits", "kestrel"),
     }
 
 
@@ -505,13 +524,15 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
     polls = {"n": 0}
     requests = []
 
-    def agent_item(name, runtime, state, since, folder):
+    def agent_item(name, runtime, state, since, folder, swarm=None, superior=None):
         return dict(
             name=name,
             registration_id="r-" + name,
             runtime=runtime,
             model=None,
-            role="main",
+            role="swarm_member" if swarm else "main",
+            superior=superior,
+            tags=[f"swarm:{swarm}"] if swarm else [],
             state=state,
             online=True,
             state_since=NOW - since,
@@ -541,6 +562,19 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 body = dict(
                     items=[
                         agent_item(name, *agents_by_name[name]) for name in names
+                    ]
+                )
+            elif path == "/api/swarms":
+                crew = ["frame-limits-coder"]
+                body = dict(
+                    items=[
+                        dict(
+                            name="frame-limits",
+                            status="developing",
+                            initiator="kestrel",
+                            coordinator=crew[0],
+                            members=[dict(name=name) for name in crew],
+                        )
                     ]
                 )
             elif path.startswith("/api/conversations") or path == "/api/stream":
@@ -683,7 +717,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
 
             # 09: Changed open (realistic Rust file with a wide line for sideways
             #     scrolling, duplicate basenames with muted folders,
-            #     deleted/renamed/binary files, Worktrees at foot).
+            #     deleted/renamed/binary files, Worktrees at foot). The swarm's
+            #     worktree is newer, but the row does not open it by itself.
             if require_click(
                 "harbor-router",
                 "09-code-open-changed",

@@ -23,8 +23,8 @@ use crate::{
 /// Make comments of the lines, or if all are some, take that back. Blank lines
 /// among others are left out. Nothing happens in a language without comments.
 pub fn comment(text: &Text, language: Option<Language>, selection: Selection) -> Typed {
-    let Some(mark) = language.and_then(|language| str::from_utf8(language.line_comment()).ok())
-    else {
+    let mark = language.and_then(Language::line_comment);
+    let Some(mark) = mark.and_then(|mark| str::from_utf8(mark).ok()) else {
         return nothing(selection);
     };
     let lines = selection.lines(text);
