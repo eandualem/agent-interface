@@ -3,7 +3,7 @@
 #
 #   scripts/pictures/draw.sh OUT [PART...]
 #
-# A part is a script beside this file, or one of its views: shell, library,
+# A part is a script beside this file, or one of its views: shell, library, code,
 # views:usage, writing:sheets. Without any, all are drawn. Each part, theme and
 # size is a run of its own, on its own display, in OUT/PART-THEME-SIZE/ with its
 # words in run.txt. Settings: THEMES="dark light", SIZES="1710x1076", JOBS=4
@@ -28,7 +28,7 @@ fi
 [ $# -gt 0 ] || { sed -n '2,/^set/s/^# \{0,1\}//p' "$0" | sed '$d'; exit 2; }
 mkdir -p "$1" && out=$(cd "$1" && pwd) && shift
 if [ $# = 0 ]; then
-  set -- shell library
+  set -- shell library code
   for view in activity interactions access skills policies plans usage team reviews; do set -- "$@" "views:$view"; done
   for view in documents sheets beside short; do set -- "$@" "writing:$view"; done
 fi
