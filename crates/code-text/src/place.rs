@@ -82,14 +82,19 @@ impl Place {
         (self.top(rows, heights), most(rows, heights))
     }
 
-    /// An `f64` holds every row of any file to far less than a pixel.
     fn top(&self, rows: &Rows, heights: Heights) -> f64 {
+        self.raw(rows, heights).min(most(rows, heights))
+    }
+
+    /// Where the place is, also past the end of a text that got shorter. An
+    /// `f64` holds every row of any file to far less than a pixel.
+    fn raw(&self, rows: &Rows, heights: Heights) -> f64 {
         let row = match self.line {
             None => 0,
             Some(Line::Current { line, .. }) => rows.row_of(line),
             Some(Line::Base(line)) => rows.row_of_base(line),
         };
-        (row as f64 * heights.row + self.above).min(most(rows, heights))
+        row as f64 * heights.row + self.above
     }
 
     /// Start the view `top` pixels down, or as near to it as there is text.
@@ -104,6 +109,23 @@ impl Place {
     /// never left. What an agent then puts in above does not push it away.
     pub fn hold(&mut self, rows: &Rows) {
         self.line = self.line.or_else(|| line_on(rows, 0));
+    }
+
+    /// Take what is in sight as the place. In a text that got shorter that is
+    /// not the place as it was, and someone who clicks or types there means
+    /// what they see.
+    pub fn settle(&mut self, rows: &Rows, heights: Heights) {
+        let top = self.top(rows, heights);
+        if top < self.raw(rows, heights) {
+            self.set(rows, heights, top);
+        }
+    }
+
+    /// Find the line at the top in the base text, after a new comparison.
+    pub fn find_in_base(&mut self, rows: &Rows) {
+        if let Some(Line::Current { line, base }) = &mut self.line {
+            *base = rows.in_base(*line);
+        }
     }
 
     /// Stay at the same line after an edit of the text it was held in.

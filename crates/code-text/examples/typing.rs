@@ -6,8 +6,14 @@ use std::{hint::black_box, ops::Range, time::Instant};
 use agent_interface_code_text::{
     diff,
     open::{Arrived, Open},
+    place::Heights,
     rows::Mode,
     text::{Selection, Text},
+};
+
+const HEIGHTS: Heights = Heights {
+    row: 20.0,
+    view: 1000.0,
 };
 
 /// Some times in microseconds: the middle one, one in a hundred, the slowest.
@@ -61,10 +67,10 @@ fn type_in(what: &str, base: &str, text: &str, within: Range<usize>) {
         };
         let held = open.text().clone();
         typed.push(time(|| {
-            drop(black_box(open.edit(&[(at..at, "x")], cursor)))
+            drop(black_box(open.edit(HEIGHTS, &[(at..at, "x")], cursor)))
         }));
         deleted.push(time(|| {
-            drop(black_box(open.edit(&[(at..at + 1, "")], cursor)))
+            drop(black_box(open.edit(HEIGHTS, &[(at..at + 1, "")], cursor)))
         }));
         drop(held);
     }
@@ -76,6 +82,8 @@ fn main() {
     for (lines, every) in [(20_000, 100), (200_000, 200), (200_000, 4)] {
         let (base, new) = (text(lines, 0), text(lines, every));
         type_in(&format!("{lines} lines"), &base, &new, 0..lines);
+        // Every change below is behind the edit.
+        type_in(&format!("{lines} lines, the first"), &base, &new, 0..1);
         let (base, new) = (Text::new(&base), Text::new(&new));
         show(
             "in the background, compared as a whole",

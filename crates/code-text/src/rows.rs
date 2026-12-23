@@ -215,6 +215,17 @@ impl Rows {
         self.row_of(line - self.gap_in_base(change).start + self.gap(change).start)
     }
 
+    /// The line of the base text that is this line of the current one, if it
+    /// did not change.
+    pub fn in_base(&self, line: usize) -> Option<usize> {
+        let gap = self.next_at(line);
+        let within = line.checked_sub(self.gap(gap).start)?;
+        let change = self.changes.get(gap);
+        change
+            .is_none_or(|change| line < change.current.start)
+            .then(|| self.gap_in_base(gap).start + within)
+    }
+
     /// The first row of a change. In the whole file, a change that only takes
     /// lines out has none of its own: it gives the line below it, or the last
     /// one, or `None` where the current text is empty.

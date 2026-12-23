@@ -18,9 +18,14 @@ use crate::{
 pub struct Open {
     base: Text,
     text: Text,
+    /// Until the first comparison these show every line, as nobody knows yet
+    /// which of them are to be folded away.
     rows: Rows,
+    mode: Mode,
     place: Place,
     selection: Selection,
+    /// The person has put the cursor where it is.
+    placed: bool,
     /// Where the person was before a program wrote the file. `None` once
     /// they have moved in the text there is now.
     left: Option<Left>,
@@ -51,7 +56,9 @@ pub struct Arrived {
 
 impl Arrived {
     /// Compare a text with what it is to replace, [`Open::left`], and with the
-    /// base. This belongs in the background, once at a time.
+    /// base. This belongs in the background, and never beside another
+    /// comparison for the same file: [`Open::arrived`] knows the text it was
+    /// made from, but not which of two answers for that text is the newer one.
     pub fn new(base: &Text, left: &Text, text: &Text) -> Self {
         Self {
             edited: diff::between(left, text),
@@ -61,15 +68,17 @@ impl Arrived {
 }
 
 impl Open {
-    /// Show a file from its first row on. Its changes come later, through
-    /// [`Open::compared`].
+    /// Show a file from its first row on. Its changes come through
+    /// [`Open::compared`], at once or later. Until then every line is shown.
     pub fn new(base: Text, text: Text, mode: Mode) -> Self {
         Self {
-            rows: Rows::new(mode, Vec::new(), text.lines()),
+            rows: Rows::new(Mode::Whole, Vec::new(), text.lines()),
+            mode,
             base,
             text,
             place: Place::default(),
             selection: Selection::default(),
+            placed: false,
             left: None,
             compared: false,
             settled: false,
@@ -84,6 +93,11 @@ impl Open {
     /// The text as it is now.
     pub fn text(&self) -> &Text {
         &self.text
+    }
+
+    /// How the file is shown, or will be once it is compared.
+    pub fn mode(&self) -> Mode {
+        self.mode
     }
 
     /// Which line stands on which row.
@@ -115,19 +129,24 @@ impl Open {
             return false;
         }
         let in_sight = self.cursor_in_sight();
-        self.rows.replace(0..self.rows.changes().len(), changes, 0);
-        self.keep_in_sight(in_sight);
-        (self.compared, self.settled) = (true, true);
+        self.take_changes(changes, 0, in_sight);
         true
     }
 
     /// Edit the text for the person, as [`Text::edit`] does, and put the
     /// cursor where they are then.
-    pub fn edit(&mut self, edits: &[(Range<usize>, &str)], selection: Selection) -> Edited {
-        let edited = self.text.edit(edits);
+    pub fn edit(
+        &mut self,
+        heights: Heights,
+        edits: &[(Range<usize>, &str)],
+        selection: Selection,
+    ) -> Edited {
+        self.place.settle(&self.rows, heights);
         self.place.hold(&self.rows);
+        let edited = self.text.edit(edits);
         self.place.follow(self.rows.mode(), &edited);
         self.selection = selection;
+        self.placed = true;
         self.left = None;
         if self.compared {
             self.settled &= diff::follow(&mut self.rows, &self.base, &edited);
@@ -171,10 +190,7 @@ impl Open {
         }
         let longer = edited.after().lines() as isize - self.text.lines() as isize;
         self.text = edited.after().clone();
-        let all = 0..self.rows.changes().len();
-        self.rows.replace(all, changes, longer);
-        self.keep_in_sight(in_sight);
-        (self.compared, self.settled) = (true, true);
+        self.take_changes(changes, longer, in_sight);
         true
     }
 
@@ -199,19 +215,37 @@ impl Open {
     }
 
     /// Select something, or put the cursor somewhere.
-    pub fn select(&mut self, selection: Selection) {
+    pub fn select(&mut self, heights: Heights, selection: Selection) {
+        self.place.settle(&self.rows, heights);
         self.selection = selection;
+        self.placed = true;
         self.left = None;
     }
 
     /// Show the file the other way.
     pub fn set_mode(&mut self, mode: Mode) {
-        self.rows.set_mode(mode);
+        self.mode = mode;
+        if self.compared {
+            self.rows.set_mode(mode);
+        }
     }
 
     /// Open the fold that hides a line, if one does.
     pub fn unfold(&mut self, line: usize) {
-        self.rows.open(line);
+        if self.compared {
+            self.rows.open(line);
+        }
+    }
+
+    /// Put all changes of the text in the place of those there are. It is
+    /// `longer` by some lines than the one the rows are of.
+    fn take_changes(&mut self, changes: Vec<Hunk>, longer: isize, in_sight: bool) {
+        let all = 0..self.rows.changes().len();
+        self.rows.replace(all, changes, longer);
+        self.rows.set_mode(self.mode);
+        self.place.find_in_base(&self.rows);
+        self.keep_in_sight(in_sight);
+        (self.compared, self.settled) = (true, true);
     }
 
     fn left_from(&mut self, before: Place) {
@@ -223,7 +257,7 @@ impl Open {
     fn cursor_in_sight(&self) -> bool {
         let line = self.text.line_of(self.selection.head);
         let row = self.rows.row(self.rows.row_of(line));
-        self.compared && self.rows.mode() == Mode::Changed && !matches!(row, Some(Row::Fold(_)))
+        self.placed && self.mode == Mode::Changed && !matches!(row, Some(Row::Fold(_)))
     }
 
     /// The line the cursor was seen in never goes into a fold, as it would
@@ -283,10 +317,14 @@ mod tests {
         let mut open = open("", &numbered(0..200), mode);
         open.scroll_to(HEIGHTS, 150.0 * 20.0 + 5.0);
         let line = open.text().line(160);
-        open.select(Selection {
-            anchor: line.end,
-            head: line.start,
-        });
+        let head = line.start;
+        open.select(
+            HEIGHTS,
+            Selection {
+                anchor: line.end,
+                head,
+            },
+        );
         assert_eq!(top(&open), ("line 150;".to_owned(), 5.0));
         open
     }
@@ -321,6 +359,68 @@ mod tests {
         assert_eq!(top(&open), there);
     }
 
+    /// So does a click or a letter: it is meant for what is in sight.
+    #[test]
+    fn a_click_in_the_short_moment_keeps_what_is_in_sight() {
+        for types in [false, true] {
+            let mut open = reading(Mode::Whole);
+            arrive(&mut open, &numbered(0..30));
+            assert_eq!(top(&open), ("line 20;".to_owned(), 0.0));
+            let at = open.text().line(25).end;
+            let cursor = Selection {
+                anchor: at,
+                head: at,
+            };
+            if types {
+                open.edit(HEIGHTS, &[(at..at, "x")], cursor);
+            } else {
+                open.select(HEIGHTS, cursor);
+            }
+            arrive(&mut open, &numbered(0..200));
+            assert_eq!(top(&open), ("line 20;".to_owned(), 0.0));
+        }
+    }
+
+    #[test]
+    fn every_line_is_shown_until_the_file_is_compared() {
+        let base = numbered(0..100);
+        let text = base.replace("line 50;", "ferry");
+        let hidden = |open: &Open, line: usize| {
+            let row = open.rows().row(open.rows().row_of(line));
+            matches!(row, Some(Row::Fold(_)))
+        };
+        let compare = |open: &mut Open| {
+            let changes = diff::compare(open.base(), open.text());
+            assert!(open.compared(open.text().version(), changes));
+        };
+        let opened = || Open::new(Text::new(&base), Text::new(&text), Mode::Changed);
+
+        let mut open = opened();
+        assert_eq!(open.rows().count_rows(), 100);
+        assert_eq!(
+            open.rows().row(0),
+            Some(Row::Same {
+                base: 0,
+                current: 0
+            })
+        );
+        compare(&mut open);
+        assert_eq!(open.place().at(open.rows(), HEIGHTS), (0, 0.0));
+        assert_eq!(open.rows().row(0), Some(Row::Fold(0..47)));
+
+        // Someone typed already: they go on in a line they see.
+        let mut open = opened();
+        let at = open.text().line(10).end;
+        let cursor = Selection {
+            anchor: at,
+            head: at,
+        };
+        open.edit(HEIGHTS, &[(at..at, "x")], cursor);
+        open.select(HEIGHTS, Selection::default());
+        compare(&mut open);
+        assert!(!hidden(&open, 0) && !hidden(&open, 10) && hidden(&open, 80));
+    }
+
     #[test]
     fn lines_an_agent_puts_in_at_the_top_stay_above_a_file_just_opened() {
         let base = numbered(0..100);
@@ -345,7 +445,7 @@ mod tests {
         let version = open.text().version();
         let late = Arrived::new(open.base(), open.left(), &Text::new("late\n"));
         let end = open.text().end();
-        open.edit(&[(end..end, "typed")], open.selection());
+        open.edit(HEIGHTS, &[(end..end, "typed")], open.selection());
         assert!(!open.arrived(late));
         assert!(!open.compared(version, Vec::new()));
         assert!(open.text().chunks().collect::<String>().ends_with("typed"));
@@ -368,12 +468,12 @@ mod tests {
             anchor: at,
             head: at,
         };
-        open.edit(&[(line.clone(), "line 10;")], cursor(line.start));
+        open.edit(HEIGHTS, &[(line.clone(), "line 10;")], cursor(line.start));
         assert!(open.rows().changes().is_empty());
         assert!(!hidden(&open, 10));
         // Nor when the program that wrote it takes it back.
         let mut open = self::open(&text, &text.replace("line 30;", "ferry"), Mode::Changed);
-        open.select(cursor(open.text().start_of(30)));
+        open.select(HEIGHTS, cursor(open.text().start_of(30)));
         arrive(&mut open, "");
         arrive(&mut open, &text);
         assert!(!hidden(&open, 30));
@@ -388,7 +488,7 @@ mod tests {
     fn typing_before_the_first_comparison_only_counts_lines() {
         let text = numbered(0..10);
         let mut open = Open::new(Text::new(""), Text::new(&text), Mode::Whole);
-        open.edit(&[(0..0, "a\nb\n")], Selection::default());
+        open.edit(HEIGHTS, &[(0..0, "a\nb\n")], Selection::default());
         assert_eq!(open.rows().count_rows(), 12);
         assert!(open.wants_comparison());
     }
