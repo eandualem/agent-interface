@@ -131,8 +131,10 @@ built-in settings that a theme file cannot override.
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
 | `ok` | Active presence dot, connected, done |
-| `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (and JSON syntax tokens in the theme editor) |
-| `code` | Inline code in a document |
+| `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (and JSON syntax tokens in the theme editor). In the code view `info` is for types and `violet` for keywords |
+| `code` | Inline code in a document; functions in the code view |
+| `code_string`, `code_number` | Strings, and numbers and constants, in the code view |
+| `added_wash`, `added_strong`, `removed_wash`, `removed_strong` | In the code view, behind a line put in and the words put in there; behind a line taken out and the words taken out there. Give them an alpha, since the code is drawn on top |
 | `shadow` | Popover shadow |
 | `menu`, `menu_line` | A menu's ground and its edge. A theme that changes `surface` or `text` without setting them gets them made from its own colours: `menu` is `surface` mixed 14% toward `text` (80% toward white in a light theme), `menu_line` 22% toward `text` (17% in a light theme). Colours a parent theme sets itself are kept |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
