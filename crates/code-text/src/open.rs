@@ -78,7 +78,12 @@ struct Left {
 /// A new text of the file from the disk, prepared in the background.
 #[derive(Debug)]
 pub struct Arrived {
-    edited: Edited,
+    /// What the steps are taken back past: one change for all lines that
+    /// changed together.
+    for_steps: Edited,
+    /// What the place, the selection and the colours go by: a change at each
+    /// place. Both lead from the same text to the same one.
+    for_places: Edited,
     changes: Vec<Hunk>,
 }
 
@@ -88,8 +93,10 @@ impl Arrived {
     /// comparison for the same file: [`Open::arrived`] knows the text it was
     /// made from, but not which of two answers for that text is the newer one.
     pub fn new(base: &Text, left: &Text, text: &Text) -> Self {
+        let (for_steps, for_places) = diff::between(left, text);
         Self {
-            edited: diff::between(left, text),
+            for_steps,
+            for_places,
             changes: diff::compare(base, text),
         }
     }
@@ -396,11 +403,15 @@ impl Open {
     /// One with the bytes of that text is the same one again and keeps its
     /// version, so ask [`Open::text`] for the version that is on the disk.
     pub fn arrived(&mut self, heights: Heights, arrived: Arrived) -> bool {
-        let Arrived { edited, changes } = arrived;
+        let Arrived {
+            for_steps,
+            for_places: edited,
+            changes,
+        } = arrived;
         if edited.before().version() != self.left().version() {
             return false;
         }
-        self.steps.arrived(&edited, self.left.is_some());
+        self.steps.arrived(&for_steps, self.left.is_some());
         let left = self.left.take().unwrap_or_else(|| {
             self.hold_place(heights);
             Left {

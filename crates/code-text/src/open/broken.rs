@@ -293,3 +293,58 @@ fn the_screen_line_of_the_cursor_is_brought_in_not_just_its_row() {
     assert!(open.compared(HEIGHTS, open.text().version(), changes));
     assert!(open.cursor_in_view(HEIGHTS));
 }
+
+/// Twenty lines, one of four hundred words and some more lines.
+fn long() -> String {
+    let words: String = (0..400).map(|n| format!("w{n:03} ")).collect();
+    "above\n".repeat(20) + &words + "\n" + &"below\n".repeat(40)
+}
+
+/// What one write of a program puts in its place: more words near the start of
+/// the long line and, if `twice`, also another one near its end.
+fn written(twice: bool) -> String {
+    let more = "w010 ".to_owned() + &"agent ".repeat(84);
+    let text = long().replace("w010 ", &more);
+    if twice {
+        text.replace("w390 ", "other ")
+    } else {
+        text
+    }
+}
+
+fn read_on_after_a_write(twice: bool) {
+    for mode in [Mode::Changed, Mode::Whole] {
+        let mut open = open("", &long(), mode);
+        open.scroll_to(HEIGHTS, 20, 0, 0.0);
+        open.scroll(HEIGHTS, 1005.0);
+        assert_eq!(top(&open), ("w200 w201 w202 w203 ".to_owned(), 5.0));
+        arrive(&mut open, &written(twice));
+        let (read, above) = top(&open);
+        assert!(
+            read.contains("w200") && above == 5.0,
+            "{mode:?}: {read}, {above}"
+        );
+    }
+}
+
+#[test]
+fn what_is_read_stays_when_one_write_changes_its_line_above_it() {
+    read_on_after_a_write(false);
+}
+
+#[test]
+fn what_is_read_stays_when_one_write_changes_its_line_above_and_below_it() {
+    read_on_after_a_write(true);
+}
+
+#[test]
+fn the_cursor_stays_at_its_word_when_one_write_changes_its_line_around_it() {
+    for twice in [false, true] {
+        let mut open = open("", &long(), Mode::Whole);
+        open.select(HEIGHTS, Selection::at(long().find("w250").unwrap()));
+        arrive(&mut open, &written(twice));
+        let head = open.selection().head;
+        let word = open.text().slice(head..head + 4).into_owned();
+        assert_eq!(word, "w250", "changed on both sides: {twice}");
+    }
+}
