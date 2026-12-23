@@ -789,8 +789,10 @@ impl Pane {
                     .any(|pool| pool.capabilities.quota && !pool.items.is_empty())
             });
         if reads {
-            let refreshing = self.shown().reading || self.shown().asking;
-            let button = ui::icon_button("account-refresh", "refresh-cw")
+            let asking = self.shown().asking;
+            let refreshing = self.shown().reading || asking;
+            // While it only reads, a press still asks the providers.
+            let button = ui::icon_button_if(!asking, "account-refresh", "refresh-cw")
                 .debug_selector(|| "account-refresh".into())
                 .when(refreshing, |el| el.opacity(c.pane_dim))
                 .on_click(cx.listener(|pane, _, _, cx| pane.refresh(cx)));

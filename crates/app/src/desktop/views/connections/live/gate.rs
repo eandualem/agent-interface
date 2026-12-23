@@ -306,7 +306,11 @@ impl Pane {
             label,
             ui::Button::Primary,
         ));
-        let sign_in = start(ui::text_action("connect-sign-in", "Sign in"));
+        let sign_in = start(ui::text_action_if(
+            id.is_some(),
+            "connect-sign-in",
+            "Sign in",
+        ));
         let not_now = ui::text_action("connect-not-now", "Not now").on_click(cx.listener(
             |pane, _, window, cx| {
                 pane.close_connect(cx);
