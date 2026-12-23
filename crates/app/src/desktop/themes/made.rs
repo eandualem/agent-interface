@@ -431,7 +431,12 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
             put(table, rule.name, made);
         }
     }
-    if changed.contains(TERMINAL_GROUND) || changed.contains(TERMINAL_TEXT) {
+    // A see-through ground is seen on the pane, so it changes with it.
+    let through = written(table, TERMINAL_GROUND).is_some_and(|ground| ground.a < 1.0);
+    if changed.contains(TERMINAL_GROUND)
+        || changed.contains(TERMINAL_TEXT)
+        || through && changed.contains(SURFACE)
+    {
         match (chosen(TERMINAL_GROUND), chosen(TERMINAL_TEXT)) {
             (true, true) => {}
             (false, true) => pair(table, TERMINAL_TEXT, TERMINAL_GROUND, SURFACE, STAYS),
@@ -603,6 +608,33 @@ mod tests {
         let parent = child(&root(false), &[(SURFACE, "#ffffff"), (TEXT, "#000000")]);
         let (table, _) = child(&parent, &[(TERMINAL_GROUND, "#000000")]);
         assert_eq!(terminal(&table), ("#000000".into(), "#ffffff".into()));
+    }
+
+    #[test]
+    fn a_text_still_reads_on_a_see_through_ground_when_a_child_changes_the_pane() {
+        for (light, ground, surface) in [
+            (false, "#ffffff66", "#646464"),
+            (true, "#00000080", "#848484"),
+        ] {
+            let parent = child(&root(light), &[(TERMINAL_GROUND, ground)]);
+            let (table, _) = child(&parent, &[(SURFACE, surface)]);
+            let seen = |name| colour(&table, name).unwrap();
+            let ratio = contrast(seen(TERMINAL_TEXT), seen(TERMINAL_GROUND));
+            assert!(ratio >= STAYS, "{ground} on {surface}: {ratio:.2}");
+        }
+    }
+
+    #[test]
+    fn a_dim_pair_a_parent_wrote_whole_stays_when_a_child_changes_the_pane() {
+        // Its ground is what the rule makes of its pane, so it is open again.
+        let whole = [
+            (SURFACE, "#000000"),
+            (TERMINAL_GROUND, "#000000"),
+            (TERMINAL_TEXT, "#404040"),
+        ];
+        let parent = child(&root(false), &whole);
+        let (table, _) = child(&parent, &[(SURFACE, "#101010")]);
+        assert_eq!(terminal(&table), ("#000000".into(), "#404040".into()));
     }
 
     #[test]
