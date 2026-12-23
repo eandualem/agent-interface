@@ -250,13 +250,15 @@ impl Code {
                 let Some(cursor) = self.list.cursor.as_deref() else {
                     return false;
                 };
+                // Only a repository the list shows: one filtered out of sight
+                // keeps the cursor but nothing acts on it.
                 let target = {
                     let repos = self.repos.read(cx);
-                    repos
-                        .entries()
-                        .iter()
-                        .position(|entry| entry.key == cursor)
-                        .and_then(|idx| repos.repo_common(idx))
+                    let entries = repos.entries();
+                    listing::show(entries, &self.list, listing::today())
+                        .order()
+                        .find(|&i| entries[i].key == cursor)
+                        .and_then(|i| repos.repo_common(i))
                         .filter(|common| repos.has_openable_worktree(common))
                         .map(Path::to_path_buf)
                 };
