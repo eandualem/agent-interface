@@ -8,3 +8,4 @@
 pub mod colour;
 pub mod columns;
 pub mod reading;
+pub mod rows;
