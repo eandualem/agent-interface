@@ -402,6 +402,30 @@ fn words_in_place_of_a_text_keep_the_line_and_let_a_step_through(cx: &mut TestAp
     assert_eq!(position(&file, cx), 98);
 }
 
+/// F7 pressed twice, or held, where a deleted file is among the changed ones.
+#[gpui::test]
+fn no_step_skips_a_file_that_is_not_on_screen_yet(cx: &mut TestAppContext) {
+    let (pane, file, cx) = pane(cx);
+    file.update(cx, |file, cx| {
+        file.show_message("Deleted in this worktree", cx);
+    });
+    open(&file, "c", commit("one"), Begin::Change(GoTo::First), cx);
+    let (text, base) = (lines("c", many), lines("c", |_| false));
+    file.update(cx, |file, cx| {
+        for answer in both(&text, &base) {
+            file.take(answer, cx);
+        }
+        // All is read, but its view cannot be drawn yet, and the words are
+        // still those of the file before.
+        assert!(file.coming.is_some() && file.words.is_some());
+        assert!(file.key(&Keystroke::parse("f7").unwrap(), cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(steps(&pane, cx), []);
+    let shown = file.read_with(cx, |file, _| file.text());
+    assert_eq!(shown, Some(whole(&text)));
+}
+
 #[gpui::test]
 fn a_file_is_read_from_the_disk(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

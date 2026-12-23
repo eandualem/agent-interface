@@ -265,9 +265,9 @@ impl File {
         if key.key != "f7" || mods.control || mods.alt || mods.platform {
             return false;
         }
-        // Until the file is read, the words are of the one before, and a
-        // second step would skip this one.
-        if self.words.is_some() && self.job.is_none() {
+        // Until the file is there to be drawn, the words can be of the one
+        // before, and a second step would skip this one.
+        if self.words.is_some() && self.is_idle() {
             cx.emit(if mods.shift {
                 Step::Previous
             } else {
@@ -483,7 +483,6 @@ impl File {
     }
 
     /// Whether nothing more comes by itself.
-    #[cfg(test)]
     pub(super) fn is_idle(&self) -> bool {
         self.job.is_none() && self.patience.is_none() && self.coming.is_none()
     }
