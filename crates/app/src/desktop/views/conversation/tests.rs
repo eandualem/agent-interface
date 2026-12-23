@@ -2910,7 +2910,7 @@ mod view_tests {
     ) {
         let target_id = metadata.id;
         harness.update(|pane, _, cx| {
-            pane.occlude_web(true, cx);
+            pane.occlude_web(true);
             crate::desktop::views::documents::open(pane, metadata, cx);
         });
         harness.wait_until(|pane, _| {
@@ -4721,6 +4721,266 @@ mod view_tests {
 
         assert!(store_empty_after_replace);
         assert_eq!(spaces_after_replace, "   ");
+    }
+
+    // `debug_bounds` is recorded only with debug assertions.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_long_draft_in_a_short_pane_keeps_header_thread_and_composer_in_the_card(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::io::Write;
+
+        struct ShortPane {
+            height: gpui::Pixels,
+            conversation: Entity<Conversation>,
+        }
+
+        impl gpui::Render for ShortPane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .w(px(400.))
+                    .h(self.height)
+                    .flex()
+                    .flex_col()
+                    .child(self.conversation.clone())
+            }
+        }
+
+        let t = crate::desktop::design::tokens();
+        let base = format!("/api/conversations/document/{DOC_ID}");
+        let path = format!("{base}?limit=50");
+        let read_path = format!("{base}/read");
+        let entries: Vec<Value> = (1..=40)
+            .map(|id| {
+                entry_json(
+                    id,
+                    id % 2 == 1,
+                    &format!("Message {id} in a thread that must stay visible"),
+                    Some("delivered"),
+                )
+            })
+            .collect();
+        let initial = conversation_page(entries, Some(40), None);
+        let core = FakeCore::start("conv-short-pane-draft");
+        core.route("GET", &path, FakeReply::ok(initial));
+        core.route(
+            "POST",
+            &read_path,
+            FakeReply::ok(json!({ "read_through": 40, "unread": 0, "total": 40 })),
+        );
+
+        let connection = core.connection();
+        let visible = Rc::new(Cell::new(true));
+        let (window, mut visual) = open_window(cx, move |window, cx| {
+            let conversation = cx.new(|cx| {
+                let mut conv = Conversation::about_reference(
+                    ReferenceTarget {
+                        connection,
+                        kind: Kind::Document,
+                        id: DOC_ID.into(),
+                    },
+                    visible,
+                    window,
+                    cx,
+                );
+                conv.set_active(true, cx);
+                conv
+            });
+            ShortPane {
+                height: px(280.),
+                conversation,
+            }
+        });
+        let conv = window
+            .read_with(&visual, |pane, _| pane.conversation.clone())
+            .unwrap();
+        wait_until(&mut visual, window, TEST_TIMEOUT, |pane, cx| {
+            pane.conversation
+                .read(cx)
+                .stored
+                .as_ref()
+                .is_some_and(|s| s.page.is_some())
+        });
+
+        let settle = |visual: &mut VisualTestContext| {
+            for _ in 0..4 {
+                draw_window(visual);
+            }
+        };
+        let read_bounds = |visual: &mut VisualTestContext| {
+            let mut get = |name: &'static str| {
+                visual
+                    .debug_bounds(name)
+                    .unwrap_or_else(|| panic!("missing debug bounds for {name}"))
+            };
+            (
+                get("conversation-card"),
+                get("conversation-header"),
+                get("conversation-close"),
+                get("conversation-thread"),
+                get("conversation-composer"),
+                get("conversation-send"),
+            )
+        };
+
+        // Long draft in a short pane (280 px inside a taller viewport):
+        // header + close stay whole, thread keeps at least `thread_least`,
+        // composer + send stay inside the card, and the field shrinks below
+        // its wrapped text while keeping at least one line.
+        let long_draft = "Long draft line that wraps and grows past the pane height.\n".repeat(40);
+        visual.update(|_, cx| {
+            conv.update(cx, |c, cx| c.set_draft_for_test(&long_draft, cx));
+        });
+        settle(&mut visual);
+
+        let (card, header, close, thread, composer, send) = read_bounds(&mut visual);
+        let tol = px(1.0);
+        assert!(
+            header.top() >= card.top() - tol && header.bottom() <= card.bottom() + tol,
+            "header {header:?} escaped card {card:?}"
+        );
+        assert!(
+            header.size.height >= px(t.size.conversation_header) - tol,
+            "header shrunk below token height: {:?}",
+            header.size.height
+        );
+        assert!(
+            close.top() >= card.top() - tol && close.bottom() <= card.bottom() + tol,
+            "close button {close:?} escaped card {card:?}"
+        );
+        assert!(
+            thread.size.height >= px(t.size.thread_least) - tol,
+            "thread shrunk below thread_least ({}): {:?}",
+            t.size.thread_least,
+            thread.size.height
+        );
+        assert!(
+            thread.bottom() <= composer.top() + tol,
+            "thread {thread:?} overlapped composer {composer:?}"
+        );
+        assert!(
+            composer.bottom() <= card.bottom() + tol && send.bottom() <= card.bottom() + tol,
+            "composer {composer:?} or send {send:?} clipped past card {card:?}"
+        );
+        let (field_shown, field_total, line) = conv.read_with(&visual, |c, cx| {
+            let field = c.field.read(cx);
+            let (_, shown, total) = field.scrolled().expect("field did not paint");
+            (shown, total, f32::from(field.line_height()))
+        });
+        assert!(
+            field_shown >= line - 1.0 && field_shown < field_total,
+            "field height {field_shown} should stay between one line ({line}) and its text ({field_total})"
+        );
+
+        // Attach a picture on top of the answer quote (`anchor` is already set
+        // by `about_reference`) and shrink the pane to 250 px, below
+        // `header + thread_least + composer_min`: header first, then composer
+        // (with quote + picture + one-line field + send), then messages.
+        let mut file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        file.write_all(&tiny_png_bytes()).unwrap();
+        file.flush().unwrap();
+        visual.update(|_, cx| {
+            conv.update(cx, |c, cx| {
+                c.attach(vec![images::Source::File(file.path().to_path_buf())], cx);
+            });
+        });
+        wait_until(&mut visual, window, TEST_TIMEOUT, |pane, cx| {
+            let c = pane.conversation.read(cx);
+            c.loading_images == 0 && c.draft_images.len() == 1
+        });
+        window
+            .update(&mut visual, |pane, _, cx| {
+                pane.height = px(250.);
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut visual);
+
+        let (card, header, close, thread, composer, send) = read_bounds(&mut visual);
+        assert!(
+            header.size.height >= px(t.size.conversation_header) - tol
+                && close.bottom() <= card.bottom() + tol,
+            "header {header:?} or close {close:?} did not stay whole in ultra-short card {card:?}"
+        );
+        assert!(
+            composer.top() >= header.bottom() - tol
+                && composer.bottom() <= card.bottom() + tol
+                && send.bottom() <= card.bottom() + tol,
+            "composer {composer:?} or send {send:?} escaped ultra-short card {card:?}"
+        );
+        assert!(
+            thread.bottom() <= composer.top() + tol,
+            "thread {thread:?} overlapped composer {composer:?} in ultra-short pane"
+        );
+        let (field_shown, line) = conv.read_with(&visual, |c, cx| {
+            let field = c.field.read(cx);
+            let (_, shown, _) = field.scrolled().expect("field did not paint");
+            (shown, f32::from(field.line_height()))
+        });
+        assert!(
+            field_shown >= line - 1.0,
+            "field height {field_shown} shrunk below one line ({line}) in ultra-short pane"
+        );
+
+        // At 175 px (155 px card) with quote and attached picture,
+        // `conversation-above` keeps at least `1 * icon_button` so attachments
+        // stay reachable by scrolling while Send stays whole inside the card.
+        window
+            .update(&mut visual, |pane, _, cx| {
+                pane.height = px(175.);
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut visual);
+        let (card, _, _, _, _, send) = read_bounds(&mut visual);
+        let above = visual
+            .debug_bounds("conversation-above")
+            .expect("missing debug bounds for conversation-above");
+        assert!(
+            above.size.height >= px(t.size.icon_button) - tol,
+            "conversation-above shrunk below icon_button: {:?}",
+            above.size.height
+        );
+        assert!(
+            send.top() >= card.top() - tol && send.bottom() <= card.bottom() + tol,
+            "send {send:?} clipped past 175 px card {card:?}"
+        );
+
+        // At 250 px with a multi-line dropped-images notice naming three long
+        // files, `conversation-note` scrolls within the card instead of clipping.
+        window
+            .update(&mut visual, |pane, _, cx| {
+                pane.height = px(250.);
+                pane.conversation.update(cx, |c, cx| {
+                    c.dropped_images_notice = Some(
+                        "Attach these images again: quarterly-architecture-comparison-diagram-revision-42.png, production-latency-histogram-before-and-after-migration.png, desktop-composer-overflow-verification-screenshot-250px.png"
+                            .to_owned(),
+                    );
+                    cx.notify();
+                });
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut visual);
+        let (card, _, _, _, _, send) = read_bounds(&mut visual);
+        let note = visual
+            .debug_bounds("conversation-note")
+            .expect("missing debug bounds for conversation-note");
+        assert!(
+            note.bottom() <= card.bottom() + tol && send.bottom() <= card.bottom() + tol,
+            "conversation-note {note:?} or send {send:?} escaped 250 px card {card:?}"
+        );
+
+        visual.update(|_, cx| {
+            conv.update(cx, |c, cx| {
+                c.visible.set(false);
+                c.set_active(false, cx);
+            });
+        });
+        close_window(&mut visual, window);
+        visual.run_until_parked();
+        drop(core);
     }
 }
 

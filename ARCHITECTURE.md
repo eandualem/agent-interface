@@ -1433,15 +1433,20 @@ the menu's key bindings included (Close closes only the view while it has
 the keys, as it does Settings). While it has them the panel tracks its own
 focus handle, so only a field in it keeps them, and what had the keys when
 it took them gets them back on close (`focus_before_overlay`, shared with
-Settings). A native document page under the panel, or under Settings, is
-not hidden: the panel's rectangle (both open, the one rectangle spanning
-them, which can hide page between them while Settings is up) is cut out of it (`Surface::cut`, through the patched
-Wry's `set_hole`: a layer mask and a `hitTest:` override on macOS, an X11
-bounding and input shape on Linux), so the rest of the page stays live and
-the panel shows and takes the pointer where it lies over the page. On an X
-server without XFixes 2 or input shapes (Shape 1.1), or one that refuses the shape, `set_hole`
-fails and the page is hidden while the panel lies over it, as before pages
-were cut (`Surface::uncut`). The
+Settings). A native document page under the panel, under Settings, or under an open
+document bar menu (**Versions**, **Headings**, **More**, or **Share**) is not
+hidden: the overlying rectangle (when more than one is open, the one rectangle
+spanning them, which can hide page between them) is cut out of it
+(`Surface::cut` united with the menu's prepainted rectangle in
+`Surface::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
+a `hitTest:` override on macOS, an X11 bounding and input shape on Linux), so
+the rest of the page stays live and the panel or menu shows and takes the
+pointer where it lies over the page. Opening a bar menu releases the page's
+focus (`Surface::release_focus`) so Escape and reader keys stay with the menu,
+and a press on the visible page (`ViewEvent::Focus`) closes any open bar menu.
+On an X server without XFixes 2 or input shapes (Shape 1.1), or one that
+refuses the shape, `set_hole` fails and the page is hidden while the panel or
+menu lies over it, as before pages were cut (`Surface::uncut`). The
 panel's bounds are measured as it paints, so a move or a first open draws
 once more on the next frame to cut the page where the panel now is. A
 menu of the quick view (Access's role and superior choices, the filters of
