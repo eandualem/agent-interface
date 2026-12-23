@@ -205,7 +205,7 @@ fn words_of(removed: &str, added: &str) -> Words {
                 (&mut last.after, hunk.after),
             ];
             for (joined, next) in sides {
-                if joined.is_empty() {
+                if Range::is_empty(joined) {
                     *joined = next;
                 } else if !next.is_empty() {
                     joined.end = next.end;
