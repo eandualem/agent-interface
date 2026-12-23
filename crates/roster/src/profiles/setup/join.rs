@@ -124,9 +124,9 @@ impl Request {
             {
                 json!({"by":"headless","profile_id":profile_id,"home":home,"addresses":addresses})
             }
-            Start::Code { code } if valid_id(code) && code.len() <= 256 => {
-                json!({"by":"code","code":code})
-            }
+            // A code grows with the home's addresses: only the whole
+            // request has a limit.
+            Start::Code { code } if valid_id(code) => json!({"by":"code","code":code}),
             _ => return Err(Error::Invalid),
         };
         if let Some(root) = root {
