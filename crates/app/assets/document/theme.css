@@ -11,7 +11,8 @@ body * { -webkit-user-select: text !important; user-select: text !important; }
    document centres its text in, which the script marks, gives way to it;
    one that paints nothing of its own keeps no side padding either. */
 body {
-  box-sizing: content-box !important; max-width: var(--ai-column) !important;
+  box-sizing: border-box !important;
+  max-width: calc(var(--ai-column) + 2 * var(--ai-column-margin)) !important;
   margin-left: auto !important; margin-right: auto !important;
   padding-left: var(--ai-column-margin) !important; padding-right: var(--ai-column-margin) !important;
 }
@@ -30,9 +31,13 @@ body {
 :where(:is(code, kbd, samp):not([data-ai-own-fill])) { background-color: var(--ai-code-fill); }
 :where(:is(code, kbd, samp):not([data-ai-own])) { color: var(--ai-code); }
 :is(code, kbd, samp) { border-color: var(--ai-line) !important; border-radius: 4px; }
+:where(pre) { overflow-x: auto; }
 :where(pre:not([data-ai-own-fill])) { background-color: var(--ai-block); }
 pre { border: 1px solid var(--ai-line) !important; border-radius: 6px; }
 :where(pre) :where(code, kbd, samp) { background-color: transparent; color: inherit; }
+:where(img, video) { max-width: 100%; }
+:where(img) { object-fit: contain; }
+:where(img[width][height], video[width][height]) { height: auto; }
 table {
   border-collapse: separate !important; border-spacing: 0 !important;
   border: 1px solid var(--ai-line) !important; border-radius: 6px;
