@@ -18,6 +18,7 @@ use crate::desktop::{
 
 const SURFACE: &str = "color.surface";
 const TEXT: &str = "color.text";
+const MUTED: &str = "color.muted";
 const TERMINAL_GROUND: &str = "terminal.background";
 const TERMINAL_TEXT: &str = "terminal.text";
 /// The contrast words need on what they stand on.
@@ -128,7 +129,7 @@ const RULES: &[Rule] = &[
     step("color.line", 0.05, 0.11),
     step("color.line_strong", 0.11, 0.18),
     words(NAMES, step("color.text_2", 0.84, 0.84)),
-    words(PANE, step("color.muted", 0.66, 0.7)),
+    words(PANE, step(MUTED, 0.66, 0.7)),
     words(PANE, like("color.accent_text", "color.accent")),
     rule("color.on_accent", How::On("color.accent")),
     like("color.accent_soft", "color.accent"),
@@ -166,11 +167,23 @@ impl Rule {
             How::Window => vec!["color.ground", SURFACE, TEXT],
         };
         // A step follows the surface and the text alone: text_2 must read on
-        // the window too, but an accent of its own leaves it as it was.
+        // the window too, but an accent of its own leaves it as it was, unless
+        // it no longer reads there (see `limits`).
         if !matches!(self.how, How::Step(..)) {
             sources.extend(self.on.iter().map(|&(ground, _)| ground));
         }
         sources
+    }
+
+    /// The tokens `read` holds the colour against. Where one of them changed
+    /// and no source did, a parent's colour is read again, not made anew.
+    fn limits(&self) -> Vec<&'static str> {
+        let grounds = self.on.iter().flat_map(|&(ground, _)| match ground {
+            FOOT => vec!["color.chrome", "color.accent", "color.chrome_fade"],
+            ground => vec![ground],
+        });
+        let end = (self.on == SHAPES).then_some(MUTED);
+        grounds.chain(end).collect()
     }
 
     /// The colour as `table`'s others make it.
@@ -216,7 +229,8 @@ impl Rule {
     }
 
     /// `words` as they read on everything they stand on: the first step
-    /// that does, toward the text or lighter or darker (see `on`).
+    /// that does, toward the text or lighter or darker (see `on`). Shapes end
+    /// at the muted, also where they start beyond it.
     fn read(&self, table: &Table, words: Rgba) -> Option<Rgba> {
         // A tint is no word's colour, and `mix` would take its alpha away.
         if self.on.is_empty() {
@@ -236,7 +250,13 @@ impl Rule {
             .collect::<Option<_>>()?;
         let end = match self.how {
             // Disabled words are drawn as shapes are: never past the muted.
-            How::Step(..) if self.on == SHAPES => colour(table, "color.muted")?,
+            How::Step(..) if self.on == SHAPES => {
+                let muted = colour(table, MUTED)?;
+                if contrast(words, surface) >= contrast(muted, surface) {
+                    return Some(muted);
+                }
+                muted
+            }
             How::Step(..) => colour(table, TEXT)?,
             _ if is_light(table, SURFACE, TEXT) => gpui::rgb(0x000000),
             _ => gpui::rgb(0xffffff),
@@ -271,18 +291,25 @@ pub(super) fn open(parent: &Table, set: &HashSet<String>) -> Vec<&'static Rule> 
 }
 
 /// Make the `open` colours a theme did not set (`own` holds those it did)
-/// wherever one they are made from changed. A terminal's ground and text are a
-/// pair: where a file chose one, the other changes only if it reads with it,
-/// and a pair this theme changed reads in the end unless files chose both.
+/// wherever one they are made from changed. Where only what they are drawn on
+/// did, they move if they no longer show there. A terminal's ground and text
+/// are a pair: where a file chose one, the other changes only if it reads with
+/// it, and a pair this theme changed reads in the end unless files chose both.
 pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
     let light = is_light(table, SURFACE, TEXT);
     let mut changed: HashSet<&str> = own.iter().map(String::as_str).collect();
     let chosen = |name: &str| own.contains(name) || !open.iter().any(|rule| rule.name == name);
     for rule in open {
-        let sources = rule.sources(light);
-        if own.contains(rule.name) || !sources.iter().any(|from| changed.contains(from)) {
-            continue;
-        }
+        let any = |names: &[&str]| names.iter().any(|name| changed.contains(name));
+        let made = if own.contains(rule.name) {
+            None
+        } else if any(&rule.sources(light)) {
+            rule.make(table)
+        } else if any(&rule.limits()) {
+            colour(table, rule.name).and_then(|words| rule.read(table, words))
+        } else {
+            None
+        };
         let half = match rule.name {
             TERMINAL_GROUND => Some(TERMINAL_TEXT),
             TERMINAL_TEXT => Some(TERMINAL_GROUND),
@@ -290,7 +317,7 @@ pub(super) fn fill(table: &mut Table, open: &[&Rule], own: &HashSet<String>) {
         }
         .filter(|half| chosen(half))
         .and_then(|half| colour(table, half));
-        if let Some(made) = rule.make(table)
+        if let Some(made) = made
             && half.is_none_or(|half| contrast(made, half) >= READS)
         {
             put(table, rule.name, made);

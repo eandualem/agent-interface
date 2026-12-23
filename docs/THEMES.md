@@ -89,7 +89,8 @@ them, and `terminal.*` keys set the terminal colours. Of the syntax colours
 (`tokenColors`) it reads those of strings and numbers; where one would not
 read on the pane or on a changed line, it is made lighter or darker, its hue
 kept, until it reaches 4.5:1. The line numbers' colour becomes `faint`, moved
-toward `muted` where it would not show. What the theme leaves out is [made from its own
+toward `muted` where it would not show, and `muted` itself where it is brighter
+than that. What the theme leaves out is [made from its own
 colours](#colours-made-from-others). A theme file's `include`d parents are
 read first, and whether a theme is light comes from its own `type` or the
 nearest included parent's, then, for **Import from VS Code**, its extension's
@@ -169,7 +170,7 @@ parent's own colours is made again. A theme counts as light here when its
 | `raised_hover`, `menu_line` | `surface`, `text` | 8% and 22% toward `text` (3% and 17%) |
 | `hover`, `selected` | `surface`, `text` | 2.5% and 5.5% toward `text` (6.5% and 10%) |
 | `line`, `line_strong` | `surface`, `text` | 5% and 11% toward `text` (11% and 18%) |
-| `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `text_2` and `muted` go on until they read or are `text` itself, `text_2` on `chrome` and at the window's foot too; `faint` goes on until it has 3:1 on `surface`, 2.4:1 at the window's foot and 2.9:1 on the changed lines' washes, or is `muted` itself |
+| `text_2`, `muted`, `faint` | `surface`, `text` | 84%, 66% and 44% of the way to `text` (84%, 70% and 50%); `text_2` and `muted` go on until they read or are `text` itself, `text_2` on `chrome` and at the window's foot too; `faint` goes on until it has 3:1 on `surface`, 2.4:1 at the window's foot and 2.9:1 on the changed lines' washes, or is `muted` itself, which it never goes past. Where a theme changes only what these are drawn on, as `chrome`, its parent's are kept and go on in the same way if they no longer show there |
 | `accent_text`, `attention_text` | `accent`, `attention` | The same colour, made to read |
 | `on_accent`, `on_attention` | `accent`, `attention`, `surface`, `text` | `surface` or `text`, whichever reads better on the fill; black or white where neither reaches 4.5:1 |
 | `accent_soft`, `focus`, `focus_halo`, `attention_soft` | `accent`, `attention` | The same colour at the built-in theme's opacity |

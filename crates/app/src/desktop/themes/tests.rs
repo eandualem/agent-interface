@@ -314,6 +314,41 @@ fn quiet_shapes_show_on_the_window_but_never_outshine_muted_words() {
         r##"{ "color": { "surface": "#ffffff", "text": "#222222", "chrome": "#705697" } }"##;
     let c = resolve_text("mine", middle).unwrap().colors;
     assert_eq!(c.faint, c.muted);
+    // Beside labels dimmer than itself it is no brighter than they are,
+    // whether it is made anew or the parent's.
+    for dim in [
+        r##"{ "color": { "surface": "#101010", "muted": "#505050" } }"##,
+        r##"{ "color": { "muted": "#505050" } }"##,
+    ] {
+        let c = resolve_text("mine", dim).unwrap().colors;
+        assert_eq!(c.faint, c.muted, "{dim}");
+    }
+}
+
+#[test]
+fn colours_a_theme_inherits_show_on_the_grounds_it_changes() {
+    // It leaves surface and text alone, so neither colour is made anew.
+    let grounds = r##"{ "color": { "chrome": "#555555", "added_wash": "#00ff0033" } }"##;
+    let c = resolve_text("mine", grounds).unwrap().colors;
+    let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
+    let line = crate::desktop::components::over(c.added_wash, c.surface);
+    for (name, colour, ground, least) in [
+        ("faint at the foot", c.faint, foot, 2.4),
+        ("faint on an added line", c.faint, line, 2.9),
+        ("text_2 on chrome", c.text_2, c.chrome, 4.5),
+        ("text_2 at the foot", c.text_2, foot, 4.5),
+    ] {
+        let ratio = made::contrast(colour, ground);
+        assert!(ratio >= least, "{name}: {ratio:.2} < {least}");
+    }
+    // One that still shows stays, and so does one a file chose.
+    for kept in [
+        r##"{ "color": { "chrome": "#222327" } }"##,
+        r##"{ "color": { "chrome": "#555555", "faint": "#70747d" } }"##,
+    ] {
+        let c = resolve_text("mine", kept).unwrap().colors;
+        assert_eq!(c.faint, design::builtin(false).colors.faint, "{kept}");
+    }
 }
 
 #[test]

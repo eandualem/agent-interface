@@ -634,6 +634,12 @@ mod tests {
         let c = super::super::resolve_text("mine", &json).unwrap().colors;
         assert!(contrast(c.faint, c.surface) >= 3.0);
         assert!(contrast(c.faint, c.surface) < contrast(c.muted, c.surface));
+        // Ones brighter than the labels are drawn as the labels are.
+        let bright = r##"{ "colors": { "editorLineNumber.foreground": "#ffffff" } }"##;
+        fs::write(file.path(), bright).unwrap();
+        let (_, json) = import_file(file.path(), Some(false), None).unwrap();
+        let c = super::super::resolve_text("mine", &json).unwrap().colors;
+        assert_eq!(c.faint, c.muted);
     }
 
     #[test]
