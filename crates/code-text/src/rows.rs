@@ -374,7 +374,7 @@ impl Rows {
                 let start = open.start.max(base.start) - base.start + lines.start;
                 start..open.end - base.start + lines.start
             })
-            .chain([end..end])
+            .chain(std::iter::once(end..end))
             .filter_map(move |open| {
                 let fold = from..open.start.min(end);
                 from = from.max(open.end);
