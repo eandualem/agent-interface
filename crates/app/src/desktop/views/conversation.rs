@@ -25,7 +25,7 @@ use std::{
 use agent_interface_roster::{
     conversations::{self as stored, Kind},
     feedback::{self, Outcome},
-    profiles::{Connection, Identity},
+    profiles::{Connection, Identity, conversations::Change},
     views::{ReportContent, ReportItem},
 };
 use gpui::{
@@ -45,6 +45,7 @@ use crate::desktop::{
 mod attachments;
 mod history;
 mod images;
+mod news;
 /// Image reading shared with Notes.
 pub(in crate::desktop) use images::{
     Source as ImageSource, THUMBNAIL, load as load_image, read as read_image,
@@ -453,6 +454,8 @@ pub(super) struct Conversation {
     /// True when the current draft was edited from an uncertain prior attempt.
     prior_may_have_arrived: bool,
     _poll: Option<Task<()>>,
+    /// Core's word that a conversation changed, once this one is first read.
+    news: Option<(Entity<news::News>, Subscription)>,
     _input: Subscription,
     _paste: Subscription,
     _viewer_blur: Subscription,
@@ -856,7 +859,8 @@ const OWN_LINES: usize = 4;
 const OWN_LINE_CHARS: usize = 43;
 
 /// How often the shown conversation is read: often while open, for its
-/// replies, and slowly while closed, for its button's count.
+/// replies, and slowly while closed, for its button's count, or while Core
+/// announces its changes.
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
@@ -868,11 +872,20 @@ fn stored_spinner_id(entry_id: u64, occurrence: usize) -> SharedString {
     }
 }
 
-fn poll_interval(shown: bool, open: bool, supported: Option<bool>) -> Option<Duration> {
+fn poll_interval(
+    shown: bool,
+    open: bool,
+    supported: Option<bool>,
+    announced: bool,
+) -> Option<Duration> {
     if !shown || supported == Some(false) {
         return None;
     }
-    Some(if open { OPEN_POLL } else { CLOSED_POLL })
+    Some(if open && !announced {
+        OPEN_POLL
+    } else {
+        CLOSED_POLL
+    })
 }
 
 /// Time until the next poll tick given the cadence and how long ago the last
@@ -1084,10 +1097,11 @@ impl Conversation {
     }
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
-        if self.poll_interval().is_none() {
+        if self.poll_interval(cx).is_none() {
             self._poll = None;
             return;
         }
+        self.follow_news(cx);
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some(wait)) = this.update(cx, |conversation, cx| {
@@ -1392,6 +1406,7 @@ impl Conversation {
             dropped_images_notice: None,
             prior_may_have_arrived: false,
             _poll: None,
+            news: None,
             _input: input,
             _paste: paste,
             _viewer_blur: viewer_blur,
@@ -2307,18 +2322,57 @@ impl Conversation {
         }
     }
 
-    fn poll_interval(&self) -> Option<Duration> {
+    fn poll_interval(&self, cx: &App) -> Option<Duration> {
         let supported = self.stored.as_ref()?.supported;
-        poll_interval(self.shown(), self.open, supported)
+        // What a failed read missed is not announced again: it is soon tried
+        // again.
+        let announced = self.read_error.is_none()
+            && self
+                .news
+                .as_ref()
+                .is_some_and(|(news, _)| news.read(cx).sure());
+        poll_interval(self.shown(), self.open, supported, announced)
+    }
+
+    /// Hear of changes to this conversation as Core announces them.
+    fn follow_news(&mut self, cx: &mut Context<Self>) {
+        let (None, Some(stored)) = (&self.news, &self.stored) else {
+            return;
+        };
+        let news = news::News::shared(stored.bound.connection(), cx);
+        let heard = cx.subscribe(&news, |conversation, _, heard, cx| {
+            conversation.hear(heard, cx);
+        });
+        self.news = Some((news, heard));
+    }
+
+    /// Read what was announced, if the person can see it; a hidden one is
+    /// read as it shows ([`Self::read_now`]).
+    fn hear(&mut self, heard: &news::Heard, cx: &mut Context<Self>) {
+        let ours = match heard {
+            // Read as often as without announcements from now on.
+            news::Heard::Ended => return self.start_polling(cx),
+            news::Heard::Changed(Change::Read) => true,
+            news::Heard::Changed(Change::Conversation { kind, artifact_id }) => {
+                self.stored.as_ref().is_some_and(|stored| {
+                    let (_, own, id) = stored.bound.thread();
+                    own.name() == kind && id == *artifact_id
+                })
+            }
+        };
+        if ours && self.shown() {
+            self.refresh(cx);
+        }
     }
 
     /// Read again if shown, and say when to look next; `None` stops polling
     /// while the conversation is inactive or hidden, until it is shown again,
     /// and once Core turns out to keep no conversations.
-    /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed; opening
-    /// or revealing restarts the timer immediately.
+    /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed or while
+    /// Core announces changes; opening or revealing restarts the timer
+    /// immediately.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let due = self.poll_interval()?;
+        let due = self.poll_interval(cx)?;
         let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
         let sleep = next_poll_wait(due, elapsed);
         if elapsed.is_none_or(|elapsed| elapsed >= due) {
@@ -2484,6 +2538,11 @@ impl Conversation {
                 }
                 if follow_up {
                     conversation.refresh(cx);
+                }
+                // The timer may be set for as long as while changes are
+                // announced.
+                if before_error.is_none() && conversation.read_error.is_some() {
+                    conversation.start_polling(cx);
                 }
             });
         })

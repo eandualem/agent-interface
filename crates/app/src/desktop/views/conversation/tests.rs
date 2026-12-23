@@ -812,6 +812,104 @@ mod view_tests {
 
     // `debug_bounds` is recorded only with debug assertions.
     #[cfg(debug_assertions)]
+    const NEWS: &str = "/api/stream?kinds=conversations.changed,resync";
+
+    #[gpui::test]
+    fn a_change_core_announces_is_read_at_once(cx: &mut gpui::TestAppContext) {
+        let path = format!("/api/conversations/document/{DOC_ID}?limit=50");
+        let first = vec![entry_json(10, false, "Working on it.", None)];
+        let mut second = first.clone();
+        second.push(entry_json(11, false, "Done.", None));
+        let mut harness = ConvHarness::open(
+            "conv-news",
+            |core| {
+                core.enable_peer_stream();
+                core.route(
+                    "GET",
+                    &path,
+                    FakeReply::ok(conversation_page(first, Some(10), None)),
+                );
+            },
+            cx,
+        );
+        let interval =
+            |c: &Conversation, cx: &gpui::App| c.poll_interval(cx).expect("shown and supported");
+        let entries = |c: &Conversation| c.stored.as_ref().map_or(0, |s| s.entries().count());
+        // The stream opens and has it read once more.
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| {
+                c.news
+                    .as_ref()
+                    .is_some_and(|(news, _)| news.read(cx).opened())
+                    && !c.stored.as_ref().unwrap().reading
+            },
+        );
+        harness
+            .window
+            .read_with(&harness.visual, |c, cx| {
+                assert_eq!(interval(c, cx), OPEN_POLL, "this Core promised nothing");
+            })
+            .unwrap();
+
+        // Another conversation's change reads nothing, but shows that this
+        // Core announces them.
+        let since = harness.core.request_cursor();
+        let changed = |id: &str| json!({"kind": "document", "artifact_id": id});
+        harness.core.push_event_on(
+            NEWS,
+            "conversations.changed",
+            &changed("019a7b2c5d107c3e9a412f6b8c0d1e99"),
+        );
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| interval(c, cx) == CLOSED_POLL,
+        );
+        let reads = |core: &FakeCore| {
+            core.requests()[since..]
+                .iter()
+                .filter(|request| request.path == path)
+                .count()
+        };
+        assert_eq!(reads(&harness.core), 0);
+
+        // The clock of a test stands still, so no poll brings the reply.
+        harness.core.route(
+            "GET",
+            &path,
+            FakeReply::ok(conversation_page(second, Some(10), None)),
+        );
+        harness
+            .core
+            .push_event_on(NEWS, "conversations.changed", &changed(DOC_ID));
+        wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
+            entries(c) == 2
+        });
+        assert_eq!(reads(&harness.core), 1);
+
+        harness.core.end_streams(NEWS);
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| interval(c, cx) == OPEN_POLL,
+        );
+        harness.finish();
+    }
+
+    #[test]
+    fn a_shown_conversation_is_read_less_often_while_changes_are_announced() {
+        assert_eq!(poll_interval(true, true, None, false), Some(OPEN_POLL));
+        assert_eq!(poll_interval(true, true, None, true), Some(CLOSED_POLL));
+        assert_eq!(poll_interval(true, false, None, true), Some(CLOSED_POLL));
+        assert_eq!(poll_interval(true, true, Some(false), true), None);
+        assert_eq!(poll_interval(false, true, Some(true), true), None);
+    }
+
     #[gpui::test]
     fn a_reply_shows_the_cells_its_revision_changed(cx: &mut gpui::TestAppContext) {
         let base = format!("/api/conversations/document/{DOC_ID}");
