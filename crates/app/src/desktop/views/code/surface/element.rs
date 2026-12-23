@@ -245,16 +245,23 @@ impl Surface {
             }
         });
 
-        lines.longest = lines.longest.max(ends);
-        self.last.across = furthest(lines.longest);
         // Lines in sight count as they are drawn, which can be more than their
         // columns say, or someone who reads the end of one would be moved.
-        if std::mem::take(&mut lines.measured) && ends < lines.longest {
-            lines.longest = ends;
-            // This frame can be past the new end, and it cannot ask for
-            // another one before it is done.
+        lines.longest = if std::mem::take(&mut lines.measured) {
+            ends
+        } else {
+            lines.longest.max(ends)
+        };
+        self.last.across = furthest(lines.longest);
+        if across != self.across.min(self.last.across) {
+            // Now that the end is known, the text belongs elsewhere. A frame
+            // cannot ask for another one before it is done.
             let surface = cx.entity_id();
             cx.defer(move |cx| cx.notify(surface));
+        }
+        #[cfg(test)]
+        {
+            lines.across = across;
         }
         // Only the text goes sideways, so its thumb has no way over the
         // numbers. Down, both have the same edge.

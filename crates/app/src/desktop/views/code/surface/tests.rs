@@ -246,8 +246,38 @@ fn nobody_stays_past_the_end_of_a_line_that_was_made_shorter(cx: &mut TestAppCon
         surface.take_widest(surface.open.text().version(), columns, cx);
     });
     cx.run_until_parked();
-    // A frame can only be drawn that far to the right.
     assert_eq!(surface.read_with(cx, |surface, _| surface.last.across), 0.0);
+    assert_eq!(drawn_at(&surface, cx), 0.0);
+}
+
+/// How far sideways the last frame was drawn.
+fn drawn_at(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> f64 {
+    surface.read_with(cx, |surface, _| surface.lines.as_ref().unwrap().across)
+}
+
+#[gpui::test]
+fn a_line_that_comes_back_into_sight_is_drawn_where_it_was_left(cx: &mut TestAppContext) {
+    let text = Text::new(&("👩‍💻".repeat(300) + "\n" + &"use one;\n".repeat(100)));
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    for _ in 0..5 {
+        wheel(1e6, 0.0, cx);
+    }
+    wheel(0.0, 1000.0, cx);
+    // Measured while the longest line is out of sight, where only its columns
+    // count.
+    surface.update(cx, |surface, cx| {
+        surface.change(cx, |open, heights| {
+            let end = open.text().end();
+            open.edit(heights, &[(end..end, "use two;\n")], Selection::default());
+        });
+    });
+    cx.run_until_parked();
+    let without = drawn_at(&surface, cx);
+    wheel(0.0, -1e6, cx);
+    let now = drawn_at(&surface, cx);
+    assert!(now > without, "{now} after {without}");
+    let wanted = surface.read_with(cx, |surface, _| surface.across.min(surface.last.across));
+    assert_eq!(now, wanted);
 }
 
 #[gpui::test]
@@ -840,6 +870,18 @@ fn scrolling_away_and_back_ends_a_step(cx: &mut TestAppContext) {
     assert_eq!(events.take(), [SurfaceEvent::Moved { change: 8, of: 9 }]);
     wheel(0.0, -10.0, cx);
     wheel(0.0, 10.0, cx);
+    assert_eq!(events.take(), [SurfaceEvent::Moved { change: 7, of: 9 }]);
+}
+
+#[gpui::test]
+fn a_step_goes_on_from_the_change_that_is_waited_for(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let events = told(&surface, cx);
+    surface.update(cx, |surface, cx| {
+        surface.wanted = Some(GoTo::Last);
+        surface.previous_change(cx);
+    });
+    cx.run_until_parked();
     assert_eq!(events.take(), [SurfaceEvent::Moved { change: 7, of: 9 }]);
 }
 

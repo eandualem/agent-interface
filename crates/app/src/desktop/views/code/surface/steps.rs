@@ -19,6 +19,8 @@ impl Surface {
         if !self.can_step() {
             return;
         }
+        // A step that still waits for the next frame comes first.
+        self.go_to_wanted();
         // Not the change the reader is said to be at: that can be the first
         // one while it is still far below.
         let from = match self.stepped_to() {
@@ -41,6 +43,7 @@ impl Surface {
         if !self.can_step() {
             return;
         }
+        self.go_to_wanted();
         let (rows, heights) = (self.open.rows(), self.heights());
         let (top, _) = self.open.place().scrolled(rows, heights);
         let to = self.change_at().and_then(|at| {

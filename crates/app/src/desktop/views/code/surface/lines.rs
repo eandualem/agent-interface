@@ -91,6 +91,9 @@ pub(super) struct Lines {
     pub(super) shapes: usize,
     #[cfg(test)]
     pub(super) frames: usize,
+    /// How far sideways the last frame was drawn.
+    #[cfg(test)]
+    pub(super) across: f64,
 }
 
 impl Lines {
@@ -124,6 +127,8 @@ impl Lines {
             shapes: 0,
             #[cfg(test)]
             frames: 0,
+            #[cfg(test)]
+            across: 0.0,
         }
     }
 
