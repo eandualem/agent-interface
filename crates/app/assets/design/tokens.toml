@@ -519,6 +519,7 @@ plan_track = 200.0          # its work along the line, around Now
 # The code view.
 code_row = 20.0             # a line of code
 code_fold = 28.0            # the row that stands for hidden lines
+code_next = 34.0            # the row under the last change that leads to the next file
 code_gutter = 16.0          # between the line numbers and the text: +, − or the bar
 code_bar = 2.5              # the bar beside a changed line of a whole file, and the mark where lines were taken out
 code_past = 40.0            # how far the text scrolls past the end of its longest line

@@ -13,8 +13,8 @@ use agent_interface_code_text::{
 };
 use gpui::{
     Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
-    IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*,
-    px,
+    IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, SharedString, Window, canvas, div,
+    prelude::*, px,
 };
 
 use crate::desktop::{Copy, SelectAll, design::tokens};
@@ -25,6 +25,7 @@ mod element;
 mod fold;
 mod jobs;
 mod lines;
+mod next;
 #[cfg(all(test, target_os = "macos"))]
 mod pictures;
 mod seen;
@@ -44,7 +45,7 @@ pub(super) enum SurfaceEvent {
         /// How many there are.
         of: usize,
     },
-    /// A step went past the last change.
+    /// A step went past the last change, or the row below it was clicked.
     NextFile,
     /// A step went back past the first change.
     PreviousFile,
@@ -86,6 +87,8 @@ pub(super) struct Surface {
     /// the current text is kept by `open`.
     removed: Option<Range<usize>>,
     drag: Option<select::Drag>,
+    /// The name of the file after this one.
+    next: Option<SharedString>,
     /// Since when the next frame is waited for, to scroll on under a pointer
     /// held past an edge.
     past_edge: Option<Instant>,
@@ -115,8 +118,8 @@ struct Frame {
     numbers: Pixels,
     /// The most the text can be scrolled sideways.
     across: f64,
-    /// The first line of the fold that was under the pointer.
-    pointed: Option<usize>,
+    /// What a click at the pointer would have done.
+    pointed: Option<fold::Button>,
 }
 
 impl Surface {
@@ -131,6 +134,7 @@ impl Surface {
             last: Frame::default(),
             removed: None,
             drag: None,
+            next: None,
             past_edge: None,
             drawn: false,
             wanted: None,
@@ -199,8 +203,13 @@ impl Surface {
 
     fn heights(&self) -> Heights {
         let (size, view) = (&tokens().size, lines::width(self.last.text.size.height));
+        let below = match self.leads_on() {
+            Some(_) => f64::from(next::above() + size.code_next),
+            None => 0.0,
+        };
         let foot = match self.open.rows().mode() {
-            Mode::Changed => f64::from(size.code_foot),
+            // The row to the next file stands in that room.
+            Mode::Changed => (f64::from(size.code_foot) - below).max(0.0),
             Mode::Whole => {
                 f64::from(size.code_foot_whole).max(f64::from(size.code_foot_share) * view)
             }
@@ -209,6 +218,7 @@ impl Surface {
             row: size.code_row.into(),
             fold: size.code_fold.into(),
             head: tokens().space.s4.into(),
+            below,
             foot,
             view,
         }

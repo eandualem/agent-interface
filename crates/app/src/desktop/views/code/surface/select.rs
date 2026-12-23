@@ -19,7 +19,7 @@ use gpui::{
 use super::{
     Frame, Heights, Surface,
     element::{Placed, in_sight},
-    fold::is_drag,
+    fold::{Button, is_drag},
     lines::{Side, text, width},
 };
 
@@ -42,9 +42,9 @@ pub(super) struct Drag {
     by: By,
     /// Where the pointer is.
     at: Point<Pixels>,
-    /// The fold that was pressed, as long as this can be the click that opens
-    /// it. Nothing is selected until then.
-    pub(super) fold: Option<Range<usize>>,
+    /// What was pressed, as long as this can be a click on it. Nothing is
+    /// selected until then.
+    pub(super) button: Option<Button>,
 }
 
 /// What two parts and all between them select.
@@ -186,11 +186,16 @@ impl Surface {
             2 => By::Word,
             _ => By::Line,
         };
+        let button = self.button_at(event.position);
+        if button == Some(Button::Next) && event.click_count > 1 {
+            // The first click of these has asked for the next file, and this
+            // may be the row in that one.
+            return;
+        }
         (self.drag, self.wanted) = (None, None);
-        let fold = self.fold_at(event.position);
         if let Some(from) = self.part_at(event.position, by, window) {
             let mut pressed = from.clone();
-            if fold.is_some() {
+            if button.is_some() {
                 pressed.1.end = pressed.1.start;
             }
             self.select(between(&self.open, &pressed, &pressed), cx);
@@ -198,7 +203,7 @@ impl Surface {
                 from,
                 by,
                 at: event.position,
-                fold,
+                button,
             });
         }
     }
@@ -209,10 +214,10 @@ impl Surface {
             self.drag = None;
         }
         if let Some(drag) = &mut self.drag {
-            if drag.fold.is_some() && !is_drag(drag.at, event.position) {
+            if drag.button.is_some() && !is_drag(drag.at, event.position) {
                 return;
             }
-            drag.fold = None;
+            drag.button = None;
             drag.at = event.position;
             self.reach(window, cx);
             self.go_on_past_edge(window, cx);
@@ -225,7 +230,7 @@ impl Surface {
             from,
             by,
             at,
-            fold: None,
+            button: None,
         }) = self.drag.clone()
         else {
             return;

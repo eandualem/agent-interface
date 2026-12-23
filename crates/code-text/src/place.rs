@@ -31,7 +31,9 @@ pub struct Heights {
     pub fold: f64,
     /// Of the space above the first row.
     pub head: f64,
-    /// Of the space below the last row. A text that fits in the view does not
+    /// Of what the view shows below the last row and scrolls with the text.
+    pub below: f64,
+    /// Of the space below all that. A text that fits in the view does not
     /// scroll for its sake, and one that is a little higher only gets as much
     /// of it: so no text jumps when it grows out of the view.
     pub foot: f64,
@@ -197,7 +199,8 @@ fn split(rows: &Rows, heights: Heights, top: f64) -> (usize, f64) {
 }
 
 fn most(rows: &Rows, heights: Heights) -> f64 {
-    let over = (top_of(rows, heights, rows.count_rows()) - heights.view).max(0.0);
+    let end = top_of(rows, heights, rows.count_rows()) + heights.below;
+    let over = (end - heights.view).max(0.0);
     over + over.min(heights.foot)
 }
 
@@ -210,6 +213,7 @@ mod tests {
         row: 20.0,
         fold: 20.0,
         head: 0.0,
+        below: 0.0,
         foot: 0.0,
         view: 200.0,
     };

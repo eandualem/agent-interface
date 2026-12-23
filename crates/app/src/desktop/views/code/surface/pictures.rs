@@ -171,6 +171,31 @@ fn changes() {
     );
 }
 
+/// At the end of a file that is longer than the view, and of one that is not.
+#[test]
+#[ignore = "draws a picture to look at; checks nothing"]
+fn next_file() {
+    picture(
+        "next-file",
+        (900.0, 500.0),
+        changed(Mode::Changed),
+        |surface, cx| {
+            surface.set_next(Some("quays.rs".into()), cx);
+            surface.scroll(1e6, cx);
+        },
+    );
+    let (base, text) = ("pub mod ferry;\n", "pub mod ferry;\npub mod quays;\n");
+    let short = Open::new(
+        Some(Language::Rust),
+        Text::new(base),
+        Text::new(text),
+        Mode::Changed,
+    );
+    picture("next-file-short", (900.0, 250.0), short, |surface, cx| {
+        surface.set_next(Some("harbour/tides_and_other_times.rs".into()), cx);
+    });
+}
+
 #[test]
 #[ignore = "draws a picture to look at; checks nothing"]
 fn whole_file() {
