@@ -975,7 +975,7 @@ impl Panes {
         {
             let mut state = self.shared.lock();
             if state.closed || state.cancelled || state.finished || state.failure.is_some() {
-                return Err(io::Error::other("Terminal connection is unavailable"));
+                return Err(io::Error::other(crate::view::remote::NOT_SENT));
             }
             state.push_urgent_input(request);
         }

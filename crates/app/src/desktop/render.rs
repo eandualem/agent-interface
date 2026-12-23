@@ -406,6 +406,11 @@ impl Render for Browser {
                     window,
                     move |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
+                        // A view that took the place of the one with the keys
+                        // has them, and types once it has a screen.
+                        if terminal.read(cx).has_focus(window, cx) {
+                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
+                        }
                         // Under Settings, a quick view with the keys, or active
                         // onboarding it waits: closing them focuses it.
                         let onboarding_active = browser

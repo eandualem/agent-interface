@@ -1106,6 +1106,9 @@ impl LiveTerminal {
         })
         .detach();
         self.bind_files(&view, cx);
+        if let Some(lost) = &self.view {
+            view.update(cx, |view, cx| view.replace(lost.read(cx)));
+        }
         self.view = Some(view);
         self.sync_reconnect_task(cx);
         cx.emit(Connected);
@@ -1237,9 +1240,6 @@ impl LiveTerminal {
                                 cx,
                             )
                         });
-                        if let Some(lost) = &terminal.view {
-                            view.update(cx, |view, cx| view.keep_unsent(lost.read(cx)));
-                        }
                         if terminal.hold_size {
                             view.update(cx, |view, cx| view.hold_size(true, cx));
                         }
