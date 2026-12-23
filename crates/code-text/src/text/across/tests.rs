@@ -54,6 +54,24 @@ fn what_is_in_other_lines_goes_past() {
             "fn a() {\n}\n\nfn c() {\n}\n\nfn d() {\n}\n",
             "fn a() {\n    b();\n}\n\nfn c() {\n}\n\nfn d() {\n}\n",
         ),
+        // Between two functions that have grown, up to the lines around it.
+        (
+            "fn a() {\n    p();\n}\n\nfn b() {\n    x();\n\n    y();\n}\n\nfn c() {\n}\n",
+            21..50,
+            "",
+            "fn a() {\n    p();\n    q();\n}\n\n\n\n// c\nfn c() {\n}\n",
+            "fn a() {\n    p();\n    q();\n}\n\nfn b() {\n    x();\n\n    y();\n}\n\n// c\nfn c() {\n}\n",
+        ),
+        // The same below a new function, that ends with the same bracket. It
+        // comes back one blank line too high: the comparison takes another of
+        // the three for the one that stayed.
+        (
+            "fn a() {\n}\n\nfn b() {\n    x();\n\n    y();\n}\n\nfn c() {\n}\n",
+            12..41,
+            "",
+            "fn a() {\n}\n\nfn n() {\n    q();\n}\n\n\n\n// c\nfn c() {\n}\n",
+            "fn a() {\n}\n\nfn n() {\n    q();\n}\nfn b() {\n    x();\n\n    y();\n}\n\n\n// c\nfn c() {\n}\n",
+        ),
     ] {
         let found = undone(before, bytes, with, disk);
         assert_eq!(found.as_deref(), Some(expected), "{before:?} to {disk:?}");
@@ -131,6 +149,24 @@ fn what_the_disk_has_put_back_is_not_put_back_again() {
         (inner, 12..41, renamed.as_str()),
         // And so has the line right below it.
         (above, 11..40, both.as_str()),
+        // The blank line that stays is one above the function, and is taken for
+        // the one in it, also if that is new there.
+        (
+            "\nfn old() {\n    x();\n    y();\n}\n// old\n",
+            1..32,
+            "fn new() {\n    x();\n\n    y();\n}\n// new\n",
+        ),
+        (
+            "\nfn old() {\n    x();\n\n    y();\n}\n// old\n",
+            1..33,
+            "fn new() {\n    x();\n\n    y();\n}\n// new\n",
+        ),
+        // Or there is one more below it.
+        (
+            "fn a() {\n\n\n\n}\n\nfn b() {\n\n}\n",
+            0..13,
+            "fn a() {\n\n\n    y();\n}\n// new\nfn b() {\n\n}\n",
+        ),
         // The line beside them was changed as well, or taken out.
         ("a\nb\nc\n", 2..4, "A\nb\nc\n"),
         ("\na\n", 1..3, "a\n"),

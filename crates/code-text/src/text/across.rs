@@ -92,16 +92,10 @@ impl Edited {
         }
         let last = at.checked_sub(1).and_then(&mut touched);
         let next = touched(at);
-        // Lines that this step makes of one come back around another that reads
-        // like it, a blank one in a function, and that is taken for the one here.
-        // The lines right beside them can have been changed as well.
-        let is_among = added.as_ref().is_some_and(|added| !added.old.is_empty())
-            && last
-                .as_ref()
-                .is_some_and(|last| last.is_longer && last.lines.end == own.lines.start)
-            && next
-                .as_ref()
-                .is_some_and(|next| next.is_longer && next.lines.start == own.lines.end);
+        let is_among = match (&added, &last, &next) {
+            (Some(added), Some(last), Some(next)) => self.is_among(added, other, &own, last, next),
+            _ => false,
+        };
         let is_apart = last.is_none_or(|other| other.is_above(&own, text))
             && next.is_none_or(|other| own.is_above(&other, text));
         if is_among || !is_apart {
@@ -213,6 +207,51 @@ impl Edited {
             first: old.start - up,
             last: old.start + down,
         })
+    }
+
+    /// Whether the lines this edit adds can have come back around those that
+    /// the disk kept beside them, by two changes that both put lines in. A blank
+    /// line that has stayed is taken for the one in a function, and with it all
+    /// that stands between that and the function.
+    fn is_among(
+        &self,
+        added: &Added,
+        other: &Self,
+        own: &Touched,
+        last: &Touched,
+        next: &Touched,
+    ) -> bool {
+        if !last.is_longer || !next.is_longer {
+            return false;
+        }
+        let above = last.lines.end..own.lines.start;
+        let mut kept = above.chain(own.lines.end..next.lines.start).peekable();
+        if kept.peek().is_none() {
+            // Of a line it makes several of, nobody knows which one that is.
+            // Lines it only puts in have a place, and that says what comes
+            // first.
+            return !added.old.is_empty();
+        }
+        let new = self.after.rope.lines_at(added.new.start);
+        let new: HashSet<_> = new.take(added.new.len()).map(words).collect();
+        let text = &self.before;
+        if !kept.all(|line| !text.has_words(line) || new.contains(&words(text.rope.line(line)))) {
+            return false;
+        }
+        // In a function that is back, its own lines stand around the blank one,
+        // or at least one of them. A bracket there can be anybody's.
+        let row = |line, keeps| {
+            other
+                .after
+                .line_of(other.follow(text.start_of(line), keeps))
+        };
+        let above = row(last.lines.end, Keeps::After).checked_sub(1);
+        let below = row(next.lines.start, Keeps::Before);
+        let is_own = |row: usize| {
+            let line = words(other.after.rope.line(row));
+            line.contains(char::is_alphanumeric) && new.contains(&line)
+        };
+        above.is_some_and(is_own) || is_own(below)
     }
 
     /// Whether the lines this edit adds already stand in the text after
