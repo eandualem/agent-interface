@@ -107,7 +107,19 @@ pub enum Side {
 /// The screen line above is at its start and [`Side::Before`], the one below
 /// at its end and [`Side::After`], as long as those are in the same line.
 pub fn screen_line(text: &Text, room: Option<&Room>, byte: usize, side: Side) -> Range<usize> {
-    let lines = screen_lines(text, room, byte, side);
+    let line = text.line(text.line_of(byte));
+    screen_line_of(text, room, &line, byte, side)
+}
+
+/// The same for those who know the bytes of the line.
+pub(crate) fn screen_line_of(
+    text: &Text,
+    room: Option<&Room>,
+    line: &Range<usize>,
+    byte: usize,
+    side: Side,
+) -> Range<usize> {
+    let lines = screen_lines(text, room, line, byte, side);
     let holds = |line: &&Range<usize>| byte < line.end || byte == line.end && side == Side::Before;
     let line = lines.iter().find(holds).or(lines.last());
     line.cloned().unwrap_or_default()
@@ -118,14 +130,14 @@ pub fn screen_line(text: &Text, room: Option<&Room>, byte: usize, side: Side) ->
 pub(crate) fn screen_lines(
     text: &Text,
     room: Option<&Room>,
+    line: &Range<usize>,
     byte: usize,
     side: Side,
 ) -> Vec<Range<usize>> {
-    let line = text.line(text.line_of(byte));
     let Some(room) = room else {
-        return vec![line];
+        return vec![line.clone()];
     };
-    let stretch = stretch(text, &line, byte.min(line.end), side);
+    let stretch = stretch(text, line, byte.min(line.end), side);
     if stretch.is_empty() {
         return vec![stretch];
     }

@@ -11,10 +11,12 @@ use crate::{
     place::{Heights, most, split, top_of},
     rows::{Row, Rows},
     text::Text,
-    wraps::{Room, Side, screen_line, screen_lines},
+    wraps::{Room, Side, screen_line_of, screen_lines},
 };
 
+mod basis;
 mod end;
+pub mod sight;
 
 pub(crate) use end::End;
 
@@ -68,7 +70,7 @@ impl Walk<'_> {
             row,
             bytes: line.text.map_or(0..0, |text| {
                 let byte = byte.clamp(line.bytes.start, line.bytes.end);
-                screen_line(text, self.room, byte, side)
+                screen_line_of(text, self.room, &line.bytes, byte, side)
             }),
             height: line.height,
         }
@@ -76,6 +78,11 @@ impl Walk<'_> {
 
     /// A screen line and all those below it.
     pub fn down(&self, from: Part) -> impl Iterator<Item = Part> {
+        self.down_with_lines(from).map(|(part, _)| part)
+    }
+
+    /// The same, each with the line it is a part of.
+    pub(crate) fn down_with_lines(&self, from: Part) -> impl Iterator<Item = (Part, Line<'_>)> {
         let mut row = from.row;
         let mut line = self.line(row);
         let mut parts = self.parts(&line, from.bytes.start, Side::After);
@@ -95,11 +102,12 @@ impl Walk<'_> {
                 next = 0;
             }
             next += 1;
-            Some(Part {
+            let part = Part {
                 row,
                 bytes: parts[next - 1].clone(),
                 height: line.height,
-            })
+            };
+            Some((part, line.clone()))
         })
     }
 
@@ -147,9 +155,9 @@ impl Walk<'_> {
     /// The last place where lines are broken, as it was found before if nothing
     /// is another one since.
     fn end(&self) -> Option<Spot> {
-        match (self.end, self.room) {
-            (Some(end), Some(room)) => end.of(self, room),
-            _ => self.searched(),
+        match self.end {
+            Some(end) => end.of(self),
+            None => self.searched(),
         }
     }
 
@@ -252,7 +260,7 @@ impl Walk<'_> {
 
     fn parts(&self, line: &Line, byte: usize, side: Side) -> Vec<Range<usize>> {
         match line.text {
-            Some(text) => screen_lines(text, self.room, byte, side),
+            Some(text) => screen_lines(text, self.room, &line.bytes, byte, side),
             None => vec![Range::default()],
         }
     }
@@ -262,20 +270,23 @@ impl Walk<'_> {
         self.line(row).bytes
     }
 
-    fn line(&self, row: usize) -> Line<'_> {
-        let nothing = |height| Line {
+    pub(crate) fn line(&self, row: usize) -> Line<'_> {
+        let nothing = |on, height| Line {
+            on,
             text: None,
             bytes: 0..0,
             height,
         };
-        let (text, line) = match self.rows.row(row) {
+        let on = self.rows.row(row);
+        let (text, line) = match on {
             Some(Row::Same { current, .. } | Row::Added { current, .. }) => (self.text, current),
             Some(Row::Removed { base, .. }) => (self.base, base),
-            Some(Row::Fold(_)) => return nothing(self.heights.fold),
+            Some(Row::Fold(_)) => return nothing(on, self.heights.fold),
             // A cursor can stand below the last line feed, as on a line.
-            None => return nothing(self.heights.row),
+            None => return nothing(on, self.heights.row),
         };
         Line {
+            on,
             text: Some(text),
             bytes: text.line(line),
             height: self.heights.row,
@@ -284,11 +295,14 @@ impl Walk<'_> {
 }
 
 /// What stands on a row.
-struct Line<'a> {
+#[derive(Clone)]
+pub(crate) struct Line<'a> {
+    /// `None` where there is no row.
+    pub(crate) on: Option<Row>,
     /// `None` for a fold, and where there is no row.
     text: Option<&'a Text>,
     /// All of its line.
-    bytes: Range<usize>,
+    pub(crate) bytes: Range<usize>,
     /// Of each of its screen lines.
     height: f64,
 }

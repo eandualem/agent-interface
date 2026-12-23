@@ -106,6 +106,40 @@ fn a_step_and_the_frame_after_it_look_for_the_end_once() {
 }
 
 #[test]
+fn what_is_in_sight_is_looked_for_once_until_it_is_something_else() {
+    let mut open = open(&text(40), &(text(40) + "put in\n"), Mode::Changed);
+    let mut heights = HEIGHTS;
+    let mut last = open.sight(heights);
+    let mut is_new = |open: &Open, heights: Heights| {
+        let sight = open.sight(heights);
+        assert_ne!(sight, last);
+        assert_eq!(*sight, Sight::new(&open.walk(heights), open.place()));
+        assert!(Arc::ptr_eq(&sight, &open.sight(heights)));
+        last = sight;
+    };
+    open.set_mode(Mode::Whole);
+    is_new(&open, heights);
+    open.scroll_to(heights, 20, 0.0);
+    is_new(&open, heights);
+    open.scroll(heights, 3.0);
+    is_new(&open, heights);
+    let word = open.text().start_of(20);
+    open.edit(heights, &[(word..word, "typed ")], Selection::at(word));
+    is_new(&open, heights);
+    open.set_room(Some(room(15)));
+    is_new(&open, heights);
+    open.set_room(None);
+    is_new(&open, heights);
+    heights.view -= 8.0;
+    is_new(&open, heights);
+    open.set_mode(Mode::Changed);
+    open.scroll(heights, f64::NEG_INFINITY);
+    is_new(&open, heights);
+    open.unfold(3);
+    is_new(&open, heights);
+}
+
+#[test]
 fn what_is_read_stays_in_sight_when_wrapping_goes_and_comes() {
     // In the middle of the paragraph.
     let mut file = open("", &text(40), Mode::Whole);

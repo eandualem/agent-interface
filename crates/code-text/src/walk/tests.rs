@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
-use super::*;
+use super::{
+    sight::{Shown, Sight},
+    *,
+};
 use crate::{
-    place::top_of,
+    place::{Place, top_of},
     rows::{Hunk, Mode, Wrapped},
-    wraps::{Widths, Wraps},
+    wraps::{Widths, Wraps, screen_line},
 };
 
 const HEIGHTS: Heights = Heights {
@@ -82,21 +85,43 @@ fn all(walk: &Walk) -> (Vec<Part>, Vec<f64>) {
     (parts, tops)
 }
 
+/// The bytes of the line on a row, and the text it is of. None for a fold.
+fn stands<'a>(walk: &Walk<'a>, row: usize) -> Option<(&'a Text, Range<usize>)> {
+    match walk.rows.row(row).unwrap() {
+        Row::Fold(_) => None,
+        Row::Removed { base, .. } => Some((walk.base, walk.base.line(base))),
+        Row::Same { current, .. } | Row::Added { current, .. } => {
+            Some((walk.text, walk.text.line(current)))
+        }
+    }
+}
+
+/// Steps of all sorts, in half pixels, so that all sums are exact.
+fn steps(view: f64) -> impl Iterator<Item = f64> {
+    let mut state = 7_u32;
+    std::iter::repeat_with(move || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        match state >> 28 {
+            0 => f64::INFINITY,
+            1 => f64::NEG_INFINITY,
+            2 | 3 => view,
+            4 => -view,
+            _ => f64::from((state >> 16) % 200) / 2.0 - 40.0,
+        }
+    })
+    .take(400)
+}
+
 #[test]
 fn down_and_up_pass_every_screen_line_of_every_row() {
     each(HEIGHTS, |walk| {
         let (parts, _) = all(&walk);
         let mut wanted = Vec::new();
         for row in 0..walk.rows.count_rows() {
-            let (text, line) = match walk.rows.row(row).unwrap() {
-                Row::Fold(_) => {
-                    wanted.push((row, 0..0, 28.0));
-                    continue;
-                }
-                Row::Removed { base, .. } => (walk.base, base),
-                Row::Same { current, .. } | Row::Added { current, .. } => (walk.text, current),
+            let Some((text, line)) = stands(&walk, row) else {
+                wanted.push((row, 0..0, 28.0));
+                continue;
             };
-            let line = text.line(line);
             let mut part = screen_line(text, walk.room, line.start, Side::Before);
             while part.end < line.end {
                 wanted.push((row, part.clone(), 20.0));
@@ -139,17 +164,7 @@ fn every_step_goes_where_a_list_of_all_heights_would_put_it() {
             let over = (tops[parts.len()] + heights.below - heights.view).max(0.0);
             let most = over + over.min(heights.foot);
             let (mut top, mut spot) = (0.0_f64, walk.first().unwrap());
-            let mut state = 7_u32;
-            for step in 0..400 {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let by = match state >> 28 {
-                    0 => f64::INFINITY,
-                    1 => f64::NEG_INFINITY,
-                    2 | 3 => heights.view,
-                    4 => -heights.view,
-                    // Half pixels, so that all sums are exact.
-                    _ => f64::from((state >> 16) % 200) / 2.0 - 40.0,
-                };
+            for (step, by) in steps(heights.view).enumerate() {
                 spot = walk.scrolled(spot, by);
                 top = (top + by).clamp(0.0, most);
                 let at = tops[..parts.len()].iter().rposition(|start| *start <= top);
@@ -159,6 +174,72 @@ fn every_step_goes_where_a_list_of_all_heights_would_put_it() {
             }
         });
     }
+}
+
+#[test]
+fn in_sight_is_what_a_list_of_all_heights_has_there() {
+    // So low that it can start below the last screen line.
+    let low = Heights {
+        view: 35.0,
+        ..HEIGHTS
+    };
+    // Higher than most of these files.
+    let high = Heights {
+        view: 1300.0,
+        ..HEIGHTS
+    };
+    for heights in [HEIGHTS, low, high] {
+        each(heights, |walk| {
+            let (parts, tops) = all(&walk);
+            let end = tops[parts.len()];
+            let over = (end - heights.view).max(0.0);
+            let most = over + over.min(heights.foot);
+            let (mut top, mut place) = (0.0_f64, Place::default());
+            for (step, by) in steps(heights.view).enumerate() {
+                place.scroll(&walk, by);
+                top = (top + by).clamp(0.0, most);
+                let first = tops[..parts.len()].iter().rposition(|start| *start <= top);
+                let first = first.unwrap_or(0);
+                let shown = parts.iter().zip(&tops).skip(first);
+                let shown = shown.take_while(|(_, start)| **start < top + heights.view);
+                let wanted = Sight {
+                    lines: shown
+                        .map(|(part, start)| Shown {
+                            part: part.clone(),
+                            on: walk.rows.row(part.row).unwrap(),
+                            line: stands(&walk, part.row).map_or(0..0, |(_, line)| line),
+                            top: start - top,
+                        })
+                        .collect(),
+                    end: (end < top + heights.view).then_some(end - top),
+                };
+                let sight = Sight::new(&walk, &place);
+                assert_eq!(sight, wanted, "step {step} by {by}");
+                for (at, line) in (first..).zip(&sight.lines) {
+                    let is_other =
+                        |part: Option<&Part>| part.is_none_or(|p| p.row != line.part.row);
+                    assert_eq!(line.starts_line(), at == 0 || is_other(parts.get(at - 1)));
+                    assert_eq!(line.ends_line(), is_other(parts.get(at + 1)));
+                    assert_eq!(line.bottom(), tops[at + 1] - top);
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn a_file_without_a_row_ends_where_it_would_start() {
+    let (rows, text) = (Rows::new(Mode::Whole, Vec::new(), 0), Text::new(""));
+    let walk = Walk {
+        rows: &rows,
+        base: &text,
+        text: &text,
+        room: None,
+        heights: HEIGHTS,
+        end: None,
+    };
+    let (lines, end) = (Vec::new(), Some(4.0));
+    assert_eq!(Sight::new(&walk, &Place::default()), Sight { lines, end });
 }
 
 /// The screen lines in the view, and how far below its edge each starts.

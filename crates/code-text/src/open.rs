@@ -17,7 +17,10 @@ use crate::{
     syntax::Syntax,
     text::{Edited, Selection, Text},
     undo::{Steps, Typed, Unmade},
-    walk::{End, Part, Walk},
+    walk::{
+        End, Part, Walk,
+        sight::{Kept, Sight},
+    },
     wraps::{Room, Side, Wraps},
 };
 
@@ -41,6 +44,7 @@ pub struct Open {
     /// The text and the room that the screen lines were counted for last.
     counted: Option<(u64, Room)>,
     end: End,
+    sight: Kept,
     place: Place,
     selection: Selection,
     /// The column Up and Down keep to, until the person does something else.
@@ -138,6 +142,7 @@ impl Open {
             room: None,
             counted: None,
             end: End::default(),
+            sight: Kept::default(),
             base,
             text,
             place: Place::default(),
@@ -217,6 +222,12 @@ impl Open {
             heights,
             end: Some(&self.end),
         }
+    }
+
+    /// What is in a view of these heights. Those who ask for the same one get
+    /// what was found for the first of them.
+    pub fn sight(&self, heights: Heights) -> Arc<Sight> {
+        self.sight.of(&self.walk(heights), &self.place)
     }
 
     /// Break lines that have more columns than this, or none. What is read

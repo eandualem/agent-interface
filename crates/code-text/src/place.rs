@@ -9,7 +9,7 @@
 use crate::{
     rows::{Mode, Row, Rows},
     text::{Edited, Fate, Keeps},
-    walk::{Part, Spot, Walk},
+    walk::{self, Part, Spot, Walk},
     wraps::Side,
 };
 
@@ -63,6 +63,14 @@ pub struct Place {
 /// with a rounding error, and a row flush to the eye is not to be brought in.
 const FLUSH: f64 = 0.01;
 
+impl Heights {
+    /// Whether all of a screen line is in the view, by where that starts below
+    /// the edge and how high it is.
+    pub fn shows_all(&self, top: f64, height: f64) -> bool {
+        top >= -FLUSH && top + height <= self.view + FLUSH
+    }
+}
+
 impl Place {
     /// The row at the top, and the pixels of it above the edge. Less than 0
     /// where the space above the first row is in sight.
@@ -96,12 +104,12 @@ impl Place {
 
     /// Bring a screen line into sight as [`Place::show`] does.
     pub(crate) fn show_part(&mut self, walk: &Walk, wanted: Part) {
-        let view = walk.heights.view;
-        let is_in_sight = self.in_sight(walk).any(|(part, top)| {
-            part == wanted && top >= -FLUSH && top + part.height <= view + FLUSH
-        });
+        let heights = walk.heights;
+        let is_in_sight = self
+            .in_sight(walk)
+            .any(|(part, _, top)| part == wanted && heights.shows_all(top, part.height));
         if !is_in_sight {
-            self.put_part(walk, wanted, view / 3.0);
+            self.put_part(walk, wanted, heights.view / 3.0);
         }
     }
 
@@ -144,12 +152,12 @@ impl Place {
 
     /// Whether any of a row is in the view.
     pub fn sees(&self, walk: &Walk, row: usize) -> bool {
-        self.in_sight(walk).any(|(part, _)| part.row == row)
+        self.in_sight(walk).any(|(part, ..)| part.row == row)
     }
 
     /// Whether any of a screen line is.
     pub(crate) fn sees_part(&self, walk: &Walk, wanted: &Part) -> bool {
-        self.in_sight(walk).any(|(part, _)| part == *wanted)
+        self.in_sight(walk).any(|(part, ..)| part == *wanted)
     }
 
     /// Start the view so that a row begins `below` pixels under its edge, or
@@ -213,19 +221,23 @@ impl Place {
         *self = place.unwrap_or_default();
     }
 
-    /// The screen lines any of which is in the view, and how far below its
-    /// edge each starts. A cursor can stand below the last one, and what is
-    /// there counts as a row.
-    fn in_sight(&self, walk: &Walk) -> impl Iterator<Item = (Part, f64)> {
+    /// The screen lines any of which is in the view, the line each is a part
+    /// of, and how far below the edge it starts. A cursor can stand below the
+    /// last one, and what is there counts as a row.
+    pub(crate) fn in_sight<'a>(
+        &self,
+        walk: &'a Walk,
+    ) -> impl Iterator<Item = (Part, walk::Line<'a>, f64)> {
         let (spot, view) = (self.spot(walk), walk.heights.view);
         let mut top = spot.as_ref().map_or(walk.heights.head, |spot| -spot.above);
         let parts = spot.into_iter();
-        let parts = parts.flat_map(move |spot| walk.down(spot.part));
-        let end = walk.part(walk.rows.count_rows(), 0, Side::After);
-        parts.chain([end]).map_while(move |part| {
+        let parts = parts.flat_map(move |spot| walk.down_with_lines(spot.part));
+        let end = walk.rows.count_rows();
+        let end = (walk.part(end, 0, Side::After), walk.line(end));
+        parts.chain([end]).map_while(move |(part, line)| {
             let start = top;
             top += part.height;
-            (start < view).then_some((part, start))
+            (start < view).then_some((part, line, start))
         })
     }
 
