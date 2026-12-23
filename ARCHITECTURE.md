@@ -2685,6 +2685,11 @@ build-time advisory exception are described below.
 - **`memchr` 2.8.3:** Unlicense OR MIT. Fast byte searches in the `tmux`
   control-mode decoder, `term`'s escape-sequence scanning, `code-text`'s colouring, and `app`'s
   Document marker precheck and HTML tag-boundary scanning.
+- **`regex` 1.13.1:** MIT OR Apache-2.0, pinned exactly. Finds plain text,
+  whole words and regular expressions in `code`'s searches. It never
+  backtracks, so one find takes time in proportion to the length of its line,
+  and between two finds a search can be stopped. GPUI already brings this
+  version, so it adds no package.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
   `term`, `tmux` and `code-text`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
@@ -3194,6 +3199,30 @@ network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 `.git` is a folder of its own or that stands in another submodule. `cargo run
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
+
+`matcher::Matcher` says which lines of a text hold what a person looks for:
+plain text or a regular expression, with or without regard to capital letters,
+and only as a whole word if asked. It is made for the search in the open file
+and the one in all files, so that both find the same. It looks at one line at
+a time and without its ending, so no expression reaches over a line. An
+expression can read a long line to its end for each find, so the `Until` is
+looked at after each of them; one find alone cannot be broken off. A byte order
+mark counts as the first character of its line, so `^using` does not find the
+first line of a file that begins with one.
+
+`search::search` looks with it in many files of a worktree. The caller names
+them from the tree it already has (`FileTree::files`), so a search starts no
+Git process and looks in no ignored file; what is marked deleted is not among
+them, as it can still be on disk and ignored. At most four threads, there only
+while it runs, read the files side by side; a file's lines are handed out in
+the order the files were named, so what is on screen only grows at its end. A
+file is opened by `changes::open_inside_worktree`, never through a link, and is
+text by the same measure as in the open file (`code-text`'s `reading`); larger
+than `git::BIG` it is left out. A search gives at most 10,000 lines and says
+when there are more, shortens a long line to the part around its first mark,
+and is cancelled through its `Until`, which is looked at before each file, for
+each MB and after each find. `cargo run --release -p agent-interface-code
+--example search_bench` measures it on 50,000 files.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
