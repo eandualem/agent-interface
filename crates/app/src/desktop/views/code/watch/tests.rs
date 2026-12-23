@@ -75,7 +75,7 @@ impl Pane {
         let visible = Rc::new(Cell::new(true));
         let reads = Arc::new(AtomicUsize::new(0));
         let gates = Arc::new(Mutex::new(VecDeque::<Arc<TestGate>>::new()));
-        let (window, mut visual) = test_core::open_window(cx, |window, cx| {
+        let (window, visual) = test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), visible.clone(), window, cx);
             let (reads, gates) = (Arc::clone(&reads), Arc::clone(&gates));
             code.read_gate = Some(Arc::new(move |_| {
