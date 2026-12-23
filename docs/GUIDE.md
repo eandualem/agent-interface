@@ -321,6 +321,8 @@ the terminal text size (9 to 24 pt), whether panes show headers (**Always**, **O
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
 `~/.config/agent-interface/settings.toml` when that variable is unset.
+With the app open twice, each copy saves only what you changed in it; the other
+one shows the change when it is started again.
 Settings reopens on the page you last used while the app keeps running, and the
 main window opens at its last size, maximized if it was maximized when it closed.
 
