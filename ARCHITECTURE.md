@@ -3433,9 +3433,15 @@ page or emulation method reaches the page, so the agent's screenshots and
 commands are unchanged by it, and agent-browser's own stream keeps working
 beside it. Chrome keeps a few frames in flight and sends
 more only after they are acknowledged. Each frame is decoded into one slot that
-a newer one replaces: a JPEG on the client's thread, a PNG, which takes up to
-33 ms at 2880x1800, on a thread of its own, so that input never waits for it.
-One overtaken while it was decoded is dropped. The client acknowledges frames only
+a newer one replaces, on a thread of its own, so that input never waits for it:
+a PNG takes up to 33 ms at 2880x1800. No more are decoded at once than Chrome
+keeps in flight, but for a moment after a restart.
+One overtaken while it was decoded is dropped.
+Measured on 23 Dec 2026 on Linux against a stand-in browser that sent 2880x1800
+JPEG frames, at most 60 a second, one run each: with JPEG decoded on the client's
+thread a key left after a median of 9.9 ms (90% within 19.1) and 51 frames a
+second were taken; on a thread of its own, 2.8 ms (5.1) and 60.
+The client acknowledges frames only
 when the view takes one to paint, together with those it replaced; a frame
 that cannot be decoded is acknowledged at once. Frames
 never queue, and a view that is not painting pauses Chrome after a few frames
@@ -3498,7 +3504,7 @@ acknowledged. From the moment the page is hidden the
 header marks the view **View only** and the client drops the person's input,
 but a release, since a picture up to a second old is no safe target for a
 click; this holds across reconnections, and only the view drawing a
-screencast frame of the page ends it. A known limit: a screenshot does not
+screencast frame that came once the page showed again ends it. A known limit: a screenshot does not
 tell the page's scale, so a page of a 2x browser that is hidden when the view
 opens fills a pane both wider and taller than the page (1440x900 points)
 until its first live frame, larger than its own size and, on a 2x screen,

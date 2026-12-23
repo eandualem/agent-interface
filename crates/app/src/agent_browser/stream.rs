@@ -14,9 +14,8 @@
 //! instead of decoding a full-rate stream. A frame that cannot be decoded is
 //! acknowledged at once. Frames come at the page's own pixel
 //! size, with its size in CSS pixels, and are decoded off the UI thread into
-//! one slot that the newest frame replaces, so nothing queues: a JPEG on the
-//! client's own thread, a PNG, which takes longer, on one of its own, so that
-//! input never waits for it.
+//! one slot that the newest frame replaces, so nothing queues: each on a
+//! thread of its own, so that input never waits for it.
 //!
 //! Frames are JPEG while the page moves or takes input, and PNG once it has
 //! rested for `REST`, since JPEG dulls coloured text at any quality. After a
@@ -821,6 +820,15 @@ fn hide(latest: &mut Latest) {
     }
 }
 
+/// The page shows, as Chrome also says after each start. If it was hidden,
+/// a frame that came meanwhile and is still being decoded is not drawn: it
+/// was sent before Chrome hid the page.
+fn unhide(latest: &mut Latest) {
+    if std::mem::take(&mut latest.hidden) {
+        latest.shown = latest.arrived;
+    }
+}
+
 /// The screenshots asked for on one connection.
 #[derive(Default)]
 struct Shots {
@@ -1128,7 +1136,8 @@ fn watch(
             let mut latest = lock(shared);
             (
                 std::mem::take(&mut latest.acks),
-                latest.frame.is_some(),
+                // One still being decoded waits for the view too.
+                latest.frame.is_some() || latest.shown < latest.arrived,
                 std::mem::take(&mut latest.taken),
                 latest.input_at,
             )
@@ -1185,16 +1194,12 @@ fn watch(
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
                 endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
-                    Received::Frame(at) => {
-                        cast.came(at, Instant::now());
-                        wake();
-                    }
-                    Received::Png(frame) => {
+                    Received::Frame(frame) => {
                         cast.came(frame.at(), Instant::now());
                         let (id, shared, wake) = (frame.id, shared.clone(), wake.clone());
                         let undrawn = shared.clone();
                         let decoding = thread::Builder::new()
-                            .name("agent-browser-png".into())
+                            .name("agent-browser-frame".into())
                             .spawn(move || {
                                 if frame.show(&shared) {
                                     wake();
@@ -1207,7 +1212,7 @@ fn watch(
                     Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
                         hidden = None;
-                        lock(shared).hidden = false;
+                        unhide(&mut lock(shared));
                     }
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
@@ -1384,10 +1389,9 @@ impl Inputs {
 /// What one message from Chrome did.
 #[derive(Debug, PartialEq)]
 enum Received {
-    /// A screencast frame came, sent at this time of Chrome's clock.
-    Frame(f64),
-    /// One came as PNG, which is decoded on a thread of its own.
-    Png(Arrived),
+    /// A screencast frame came. It is decoded on a thread of its own, so input
+    /// never waits for that.
+    Frame(Arrived),
     /// The screenshot asked for came, to show while the page is hidden.
     Shot,
     /// Repeated failures mean the picture can no longer be trusted.
@@ -1491,14 +1495,7 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
         lock(shared).acks.push(id);
         return Received::Nothing;
     }
-    let at = frame.at();
-    if png {
-        Received::Png(frame)
-    } else if frame.show(shared) {
-        Received::Frame(at)
-    } else {
-        Received::Nothing
-    }
+    Received::Frame(frame)
 }
 
 /// A screencast frame as it came.
@@ -1953,7 +1950,10 @@ mod tests {
         };
         let heard = |message: &str, awaited| {
             let mut shots = Shots { awaited };
-            receive(message, &stream.shared, &mut Inputs::default(), &mut shots);
+            let heard = receive(message, &stream.shared, &mut Inputs::default(), &mut shots);
+            if let Received::Frame(frame) = heard {
+                frame.show(&stream.shared);
+            }
             let taken = stream.take_frame().unwrap();
             (taken.page(), taken.scale)
         };
@@ -1965,7 +1965,7 @@ mod tests {
         assert_eq!(heard(&shot, awaited), ((4., 2.), 1.));
         stream.limit((2, 1));
         assert_eq!(lock(&stream.shared).asked(), None);
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         assert_eq!(heard(&frame(1, &jpeg()), None), ((2., 1.), 2.));
         assert_eq!(lock(&stream.shared).asked(), Some((2, 1)));
         // Limited to half, then hidden, it stays the same page.
@@ -1975,7 +1975,7 @@ mod tests {
     }
 
     #[test]
-    fn a_png_decoded_too_late_is_never_drawn() {
+    fn a_frame_decoded_too_late_is_never_drawn() {
         let stream = Stream {
             shared: Arc::new(Shared::default()),
         };
@@ -1987,10 +1987,11 @@ mod tests {
                 &mut Shots::default(),
             )
         };
-        let png = |id| match heard(id, &picture(4, 2, image::ImageFormat::Png)) {
-            Received::Png(png) => png,
+        let came = |id, data: &str| match heard(id, data) {
+            Received::Frame(frame) => frame,
             other => panic!("{other:?}"),
         };
+        let png = |id| came(id, &picture(4, 2, image::ImageFormat::Png));
         let drawn = || stream.take_frame().and_then(|frame| frame.id);
         let acks = || std::mem::take(&mut lock(&stream.shared).acks);
         lock(&stream.shared).png = true;
@@ -1999,14 +2000,14 @@ mod tests {
         // A newer frame came while it was decoded, after input.
         let late = png(2);
         lock(&stream.shared).png = false;
-        assert_eq!(heard(3, &jpeg()), Received::Frame(0.));
+        assert!(came(3, &jpeg()).show(&stream.shared));
         late.show(&stream.shared);
         assert_eq!((drawn(), acks()), (Some(3), vec![2, 3]));
         // The page was hidden, and shows again.
         lock(&stream.shared).png = true;
         let late = png(4);
         hide(&mut lock(&stream.shared));
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         late.show(&stream.shared);
         assert!(drawn().is_none() && stream.still());
         assert_eq!(acks(), [4]);
@@ -2023,6 +2024,35 @@ mod tests {
         let png = picture(4, 2, image::ImageFormat::Png);
         assert_eq!(heard(7, &png), Received::Nothing);
         assert_eq!((drawn(), acks()), (None, vec![7]));
+    }
+
+    #[test]
+    fn a_frame_that_came_while_the_page_was_hidden_is_not_drawn_once_it_shows() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let came = |id| {
+            let message = frame(id, &jpeg());
+            let (mut inputs, mut shots) = (Inputs::default(), Shots::default());
+            match receive(&message, &stream.shared, &mut inputs, &mut shots) {
+                Received::Frame(frame) => frame,
+                other => panic!("{other:?}"),
+            }
+        };
+        let acks = || std::mem::take(&mut lock(&stream.shared).acks);
+        hide(&mut lock(&stream.shared));
+        let late = came(1);
+        unhide(&mut lock(&stream.shared));
+        late.show(&stream.shared);
+        assert!(stream.take_frame().is_none() && stream.still());
+        assert_eq!(acks(), [1]);
+        // Chrome says that the page shows after each start too, which drops
+        // no frame being decoded.
+        let live = came(2);
+        unhide(&mut lock(&stream.shared));
+        live.show(&stream.shared);
+        assert!(stream.take_frame().is_some() && !stream.still());
+        assert_eq!(acks(), [2]);
     }
 
     #[test]
@@ -2223,8 +2253,14 @@ mod tests {
         lock(&stream.shared).frame = decode(Some(6), &jpeg(), &Value::Null);
         hide(&mut lock(&stream.shared));
         assert!(stream.take_frame().is_none());
-        let late = frame(8, &jpeg());
-        receive(&late, &stream.shared, &mut inputs, &mut Shots::default());
+        let show = |id, inputs: &mut Inputs| {
+            let message = frame(id, &jpeg());
+            match receive(&message, &stream.shared, inputs, &mut Shots::default()) {
+                Received::Frame(frame) => frame.show(&stream.shared),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(!show(8, &mut inputs));
         assert!(stream.take_frame().is_none());
         stream.send(Input::Text("x".into()));
         assert!(stream.still() && lock(&stream.shared).input.is_empty());
@@ -2241,7 +2277,7 @@ mod tests {
             ),
             Received::Shown(true)
         );
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         lock(&stream.shared).frame = decode(Some(7), &jpeg(), &Value::Null);
         assert!(stream.take_frame().is_some() && !stream.still());
         stream.send(Input::Text("x".into()));
@@ -2250,12 +2286,7 @@ mod tests {
         // was hidden when it ended.
         hide(&mut lock(&stream.shared));
         restart(&stream.shared);
-        receive(
-            &frame(9, &jpeg()),
-            &stream.shared,
-            &mut inputs,
-            &mut Shots::default(),
-        );
+        assert!(show(9, &mut inputs));
         assert!(stream.take_frame().is_some() && !stream.still());
     }
 
