@@ -1060,6 +1060,20 @@ impl LiveTerminal {
         }));
     }
 
+    /// Open a lost remote session again without waiting for the next tick. Only
+    /// once the lost view says what became of its input, which the next view
+    /// goes on saying.
+    fn reopen_lost(&mut self, cx: &mut Context<Self>) {
+        if self.remote_retry
+            && self.error_is_end
+            && !self.connecting
+            && self.maintenance().reconnect
+            && self.retry.due(self.is_actively_shown())
+        {
+            self.start(cx);
+        }
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         if !self.connecting {
             self.start_window(self.selected_window.clone(), None, true, cx);
@@ -1132,6 +1146,12 @@ impl LiveTerminal {
         .detach();
         cx.subscribe(&view, |_, _, _: &crate::view::FirstScreen, cx| {
             cx.emit(Connected);
+        })
+        .detach();
+        cx.subscribe(&view, |terminal, view, _: &crate::view::Settled, cx| {
+            if terminal.view.as_ref() == Some(&view) {
+                terminal.reopen_lost(cx);
+            }
         })
         .detach();
         self.bind_files(&view, cx);

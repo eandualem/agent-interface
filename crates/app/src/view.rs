@@ -212,6 +212,7 @@ pub struct TerminalView {
     /// agent restarts into a new one.
     quiet_end: bool,
     closed_reported: bool,
+    settled_reported: bool,
     first_screen_reported: bool,
     wheel: Option<(PaneId, f32)>,
     program_press: Option<(PaneId, Button, Pointer)>,
@@ -325,6 +326,11 @@ impl gpui::EventEmitter<Focus> for TerminalView {}
 /// An embedded view's first screen has arrived, so it can take the keys.
 pub(crate) struct FirstScreen;
 impl gpui::EventEmitter<FirstScreen> for TerminalView {}
+
+/// An embedded view's session has ended, and it says what became of all that
+/// was typed into it: another view can take its place. Follows [`Disconnected`].
+pub(crate) struct Settled;
+impl gpui::EventEmitter<Settled> for TerminalView {}
 
 /// Frame-level parameters that invalidate cached per-row shaped lines and
 /// background runs when changed.
@@ -490,10 +496,12 @@ impl TerminalView {
             while let Some(error) = statuses.next().await {
                 if this
                     .update(cx, |view, cx| {
+                        view.input_queue.answered();
                         if view.input_error != error {
                             view.input_error = error;
                             cx.notify();
                         }
+                        view.report_settled(cx);
                     })
                     .is_err()
                 {
@@ -530,6 +538,7 @@ impl TerminalView {
                         }
                         if outcome.emit_disconnected {
                             cx.emit(Disconnected(panes.failure()));
+                            view.report_settled(cx);
                         }
                         if outcome.notify {
                             cx.notify();
@@ -592,6 +601,7 @@ impl TerminalView {
             transferring: false,
             quiet_end: false,
             closed_reported: false,
+            settled_reported: false,
             first_screen_reported: false,
             wheel: None,
             program_press: None,
@@ -857,7 +867,17 @@ impl TerminalView {
             if self.embedded && !self.closed_reported {
                 self.closed_reported = true;
                 cx.emit(Disconnected(self.panes().failure()));
+                self.report_settled(cx);
             }
+        }
+    }
+
+    /// Say once that its session's end has been said and no input is still on
+    /// its way.
+    fn report_settled(&mut self, cx: &mut Context<Self>) {
+        if self.closed_reported && !self.settled_reported && self.input_queue.is_idle() {
+            self.settled_reported = true;
+            cx.emit(Settled);
         }
     }
 
@@ -1729,6 +1749,8 @@ pub(crate) struct InputQueue {
     sender: Option<std::sync::mpsc::Sender<(PaneId, Input, Arc<InputReservation>)>>,
     drained: Option<std::sync::mpsc::Receiver<()>>,
     budget: Arc<InputBudget>,
+    /// How many inputs were taken whose result has not been [`Self::answered`].
+    unanswered: std::cell::Cell<usize>,
 }
 
 /// The least an ended session's text is scaled to fit a narrower view.
@@ -1819,7 +1841,21 @@ impl InputQueue {
             bytes: if oversized { 0 } else { bytes },
             oversized,
         });
-        sender.send((event.0, event.1, reservation)).map_err(|_| ())
+        sender
+            .send((event.0, event.1, reservation))
+            .map_err(|_| ())?;
+        self.unanswered.set(self.unanswered.get() + 1);
+        Ok(())
+    }
+
+    /// The result of the oldest input has been reported.
+    fn answered(&self) {
+        self.unanswered.set(self.unanswered.get() - 1);
+    }
+
+    /// Whether the result of every input it took has been [`Self::answered`].
+    fn is_idle(&self) -> bool {
+        self.unanswered.get() == 0
     }
 }
 
@@ -1846,6 +1882,7 @@ pub(crate) fn input_queue<B: Backend + ?Sized + 'static>(
         sender: Some(sender),
         drained: Some(drained),
         budget,
+        unanswered: Default::default(),
     }
 }
 
@@ -2648,6 +2685,7 @@ mod tests {
             sender: Some(sender),
             drained: None,
             budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
         };
         let pane = PaneId(1);
         for _ in 0..2 {
@@ -2685,6 +2723,7 @@ mod tests {
             sender: Some(sender),
             drained: None,
             budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
         };
         let pane = PaneId(1);
         let key = |ch: &str| {

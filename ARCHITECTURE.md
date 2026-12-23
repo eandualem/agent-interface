@@ -245,7 +245,10 @@ their backend stays open. Reconnection runs in a separate task armed only when
 an attachment fails or disconnects in a retryable state (at most one UI visit
 per tick): at once, then half as often after each failure, up to every 30
 seconds while shown and every two minutes while hidden. Showing the pane, or a
-change in its agent or restart state, resets the backoff. Retries never create
+change in its agent or restart state, resets the backoff. A remote pane whose
+stream was lost makes its first attempt without waiting for a tick, as soon as
+its view has said what became of the input still on its way (`Settled`): the
+next view takes that over, and nothing said later would be seen. Retries never create
 a session, and ended run views or remote opens refused for good do not arm the
 reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
