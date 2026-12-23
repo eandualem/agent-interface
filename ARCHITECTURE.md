@@ -1753,13 +1753,10 @@ read from; after a connection change they are refused until it is reopened.
 Only the conversation shown in a visible pane polls, every 5 seconds while
 open and every 25 while closed, and re-reads the newest page; entries that page
 no longer holds stay with the older ones, which load on request, and older
-owner messages still pending or held are re-read by ID with each poll. Until Agent Interface Core first answers, a message waits in its own local
-waiting entry rather than choosing a path—emptying the shared draft at Enter so
-newer typing stays separate and the waiting message survives closing the pane
-or app as **Not sent** until explicitly retried, edited, or discarded—and once
-a path is chosen the worker atomically moves that waiting entry into the
-discussion's single outgoing slot before posting. A retry always takes the path
-the message first took. Each message carries a
+owner messages still pending or held are re-read by ID with each poll. Until
+Agent Interface Core first answers, a message waits in its own local entry
+rather than choosing a path, and a retry always takes the path the message
+first took. Each message carries a
 client request ID in its `X-Agent-Interface-Request-ID` header, so a send whose
 outcome is unknown is retried with the same ID and stored at most once. A
 stored message whose delivery failed is redelivered without a new entry. Each
