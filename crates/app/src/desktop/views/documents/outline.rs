@@ -248,6 +248,7 @@ pub(super) fn control(pane: &ViewPane, cx: &mut Context<ViewPane>) -> Option<gpu
                 ui::text(
                     div()
                         .id(SharedString::from(format!("document-heading-{index}")))
+                        .debug_selector(move || format!("document-heading-{index}"))
                         .flex()
                         .flex_shrink_0()
                         .items_center()
@@ -296,16 +297,14 @@ fn toggle(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         return;
     }
     pane.documents.outline = true;
-    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     cx.notify();
 }
 
-/// Close the menu, showing the page under it again. Whether it was open.
+/// Close the menu. Whether it was open.
 pub(super) fn close(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
     if !std::mem::take(&mut pane.documents.outline) {
         return false;
     }
-    let _ = pane.occlude_web(pane.web_occluded.get(), cx);
     cx.notify();
     true
 }

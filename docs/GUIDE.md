@@ -1274,10 +1274,10 @@ tab. An empty pane's chooser also lists each agent's browser under that
 agent; choosing one opens the view in that pane. The view's header
 names the agent and the page, by its title or else its site. Below it, the
 page fills the pane as a live picture: all of it, as large as the pane holds
-it, from the pane's top left corner. The agent's browser takes the pane's
-size, the way a terminal does, so the agent works on the page exactly as you
-see it: a tall pane gives it a tall page, and a narrow pane gives it the
-site's narrow layout. Closing the view leaves the agent's browser at that
+it, at the pane's top and centred across it. The agent's browser takes the
+pane's size, the way a terminal does, so the agent works on the page exactly
+as you see it: a tall pane gives it a tall page, and a narrow pane gives it
+the site's narrow layout. Closing the view leaves the agent's browser at that
 size. If the agent sets its own page size, it keeps it until you resize or
 choose the pane again.
 
@@ -1329,7 +1329,9 @@ chose from a row while it is open, since every pane of one browser shows
 the same page. The view's header
 says since when the browser has been open. You can watch and use the page as
 above, but the view doesn't resize it and has no **Open in Chrome**; when the
-pane is smaller than the page, the whole page is scaled down to fit.
+pane is smaller than the page, the whole page is scaled down to fit. A larger
+pane doesn't enlarge a page that is already sharp on a Retina display; it
+leaves space beside it.
 
 A page you chose stays the page you watch: if it closes, the view says
 **This page was closed.** rather than showing another page. A page behind the
@@ -2458,7 +2460,9 @@ are disabled. Native terminal rendering is unchanged.
 
 Documents follow the app’s active light or dark theme. The reader supplies text,
 surface, link and control colours. Translucent backgrounds keep their opacity
-when the theme changes, including over photos and charts. Authored layout, images, SVG and canvas remain
+when the theme changes, including over photos and charts. Coloured text that would be hard to read on its
+background is made lighter or darker until it reads. Pictures and code blocks stay within the page's width, and
+code and table cells get some space around their text unless the document sets its own. Authored layout, images, SVG and canvas remain
 intact; graphics should provide readable contrast in both themes. Stored HTML is unchanged. For themed graphics and standalone exports,
 consume these host CSS variables with fallback colours:
 `--ai-background`, `--ai-surface`, `--ai-text`, `--ai-muted`, `--ai-accent` and

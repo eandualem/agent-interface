@@ -26,6 +26,11 @@ mod list;
 mod open;
 mod repositories;
 mod stand_in;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no pane opens a file yet, only tests do")
+)]
+mod surface;
 #[cfg(test)]
 mod test_support;
 

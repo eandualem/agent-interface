@@ -16,7 +16,8 @@ if [ "${1:-}" = --one ]; then
   part=$2 theme=$3 size=$4 out=$5/${2/:/-}-$3-$4
   mkdir -p "$out"
   view=-; [ "$part" = "${part%%:*}" ] || view=${part#*:}
-  timeout 900 xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
+  screen=1800x1200; [ "${part%%:*}" != browser ] || screen=3840x2400
+  timeout 900 xvfb-run -a -s "-screen 0 ${screen}x24" dbus-run-session \
     python3 -B "$here/${part%%:*}.py" "$root" "$out" "$view" "$theme" "${size%x*}" "${size#*x}" >"$out/run.txt" 2>&1
   code=$?
   drawn=$(find "$out" -name '*.png' ! -name current.png ! -name part.png | wc -l)
@@ -31,6 +32,7 @@ if [ $# = 0 ]; then
   set -- shell library code
   for view in activity interactions access skills policies plans usage team reviews; do set -- "$@" "views:$view"; done
   for view in documents sheets beside short; do set -- "$@" "writing:$view"; done
+  for view in 1x 2x; do set -- "$@" "browser:$view"; done
 fi
 for part in "$@"; do for size in ${SIZES:-1710x1076}; do for theme in ${THEMES:-dark light}; do
   echo "$part $theme $size"

@@ -20,7 +20,7 @@ workspace = true
 [dependencies]
 libc.workspace = true
 memchr.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["event", "process"] }
 futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -44,7 +44,7 @@ unicode-properties.workspace = true
 html5ever = "=0.39.0"
 # Watch an agent's browser through its Chrome's DevTools page endpoint screencast (MIT OR Apache-2.0).
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
-# Decode the screencast's frames: base64 text and JPEG pixels (MIT OR Apache-2.0).
+# Decode the screencast's frames: base64 text and JPEG or PNG pixels (MIT OR Apache-2.0).
 base64.workspace = true
 # Also decode a conversation's images within limits, and convert others to PNG.
 image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "tiff", "webp"] }
@@ -54,6 +54,7 @@ agent-interface-model = { path = "../core" }
 agent-interface-store = { path = "../store" }
 agent-interface-roster = { path = "../roster" }
 agent-interface-code = { path = "../code" }
+agent-interface-code-text = { path = "../code-text" }
 agent-interface-term = { path = "../term" }
 agent-interface-tmux = { path = "../tmux" }
 agent-interface-install = { path = "../install" }

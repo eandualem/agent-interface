@@ -1,0 +1,262 @@
+//! The code of one file, drawn natively and only as far as it is in sight.
+//!
+//! The text, its rows and the reader's place are kept by
+//! `agent-interface-code-text`, which knows nothing of how it looks. Here they
+//! are drawn, as one element, and the wheel moves them.
+
+use std::{ops::Range, time::Instant};
+
+use agent_interface_code_text::{
+    open::Open,
+    place::Heights,
+    rows::{Hunk, Mode},
+};
+use gpui::{
+    Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
+    IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*,
+    px,
+};
+
+use crate::desktop::{Copy, SelectAll, design::tokens};
+
+#[cfg(test)]
+mod bench;
+mod element;
+mod fold;
+mod jobs;
+mod lines;
+#[cfg(all(test, target_os = "macos"))]
+mod pictures;
+mod seen;
+mod select;
+mod steps;
+mod switch;
+#[cfg(test)]
+mod tests;
+
+/// What the view of a file tells the one that holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SurfaceEvent {
+    /// The reader is at another change, or there are more or fewer of them.
+    Moved {
+        /// Its number, from 0. Also 0 in a file without changes.
+        change: usize,
+        /// How many there are.
+        of: usize,
+    },
+    /// A step went past the last change.
+    NextFile,
+    /// A step went back past the first change.
+    PreviousFile,
+    /// The last change was in the view for a moment. Said only where the
+    /// changes are shown, once for each text from the disk.
+    Seen,
+}
+
+/// Where to begin in a file that was just opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GoTo {
+    First,
+    Last,
+}
+
+/// What waits for the first comparison and the first frame.
+#[derive(Clone, Copy, Debug)]
+enum Wanted {
+    Change(GoTo),
+    /// A line of the current text.
+    Line(usize),
+}
+
+/// One open file as it is shown.
+pub(super) struct Surface {
+    /// Only [`Surface::change`] and the wheel change it.
+    open: Open,
+    /// The columns of the longest line of both texts, once the background has
+    /// found it.
+    widest: usize,
+    jobs: jobs::Jobs,
+    /// How far the text is scrolled sideways, in pixels. Numbers and marks
+    /// stay where they are.
+    across: f64,
+    /// `None` until the first frame, which knows the font.
+    lines: Option<lines::Lines>,
+    last: Frame,
+    /// What is selected in the base text, of lines taken out. A selection in
+    /// the current text is kept by `open`.
+    removed: Option<Range<usize>>,
+    drag: Option<select::Drag>,
+    /// Since when the next frame is waited for, to scroll on under a pointer
+    /// held past an edge.
+    past_edge: Option<Instant>,
+    /// Drawn since the last step past an edge.
+    drawn: bool,
+    /// Where to go once that is possible.
+    wanted: Option<Wanted>,
+    /// The change last gone to, until the reader scrolls. They are at it even
+    /// where another starts nearer to where they read: at the end of a file a
+    /// change cannot be put there, and in the whole file several can share a
+    /// row. Not its number, which another change above it moves.
+    stepped: Option<Hunk>,
+    /// Until the reader scrolls, takes a step or opens a fold.
+    switched: Option<switch::Switched>,
+    /// The change the reader was last said to be at, and of how many.
+    told: Option<(usize, usize)>,
+    seen: seen::Seen,
+    focus: FocusHandle,
+}
+
+/// What the last frame knew, for what happens before the next one.
+#[derive(Clone, Copy, Default)]
+struct Frame {
+    /// Where the text is, without the numbers and marks beside it.
+    text: Bounds<Pixels>,
+    /// The right edge of the numbers.
+    numbers: Pixels,
+    /// The most the text can be scrolled sideways.
+    across: f64,
+    /// The first line of the fold that was under the pointer.
+    pointed: Option<usize>,
+}
+
+impl Surface {
+    /// What was not yet found out about the file is left to the background.
+    pub(super) fn new(open: Open, cx: &mut Context<Self>) -> Self {
+        let mut surface = Self {
+            open,
+            widest: 0,
+            jobs: jobs::Jobs::default(),
+            across: 0.0,
+            lines: None,
+            last: Frame::default(),
+            removed: None,
+            drag: None,
+            past_edge: None,
+            drawn: false,
+            wanted: None,
+            stepped: None,
+            switched: None,
+            told: None,
+            seen: seen::Seen::default(),
+            focus: cx.focus_handle(),
+        };
+        surface.work(cx);
+        surface.hold_first_frame(cx);
+        surface
+    }
+
+    /// Edit the file, take what the background made for it or go somewhere in
+    /// it. All but the wheel goes through here, so that no line is drawn as it
+    /// was before.
+    fn change<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Open, Heights) -> R,
+    ) -> R {
+        let (heights, version) = (self.heights(), self.open.text().version());
+        let answer = change(&mut self.open, heights);
+        self.follow_drag(version);
+        if let Some(lines) = &mut self.lines {
+            lines.forget();
+        }
+        self.work(cx);
+        cx.notify();
+        answer
+    }
+
+    /// Every step counts at once, and the next frame draws the sum of them.
+    fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let step = event.delta.pixel_delta(px(tokens().size.code_row));
+        let (across, down) = (f64::from(f32::from(step.x)), f64::from(f32::from(step.y)));
+        // A finger never goes quite straight, so a step is only of one way.
+        if across.abs() > down.abs() {
+            let (before, most) = (self.across, self.last.across);
+            self.across = (before.min(most) - across).clamp(0.0, most);
+            if before != self.across {
+                cx.notify();
+            }
+        } else {
+            self.scroll(-down, cx);
+        }
+        // Other text is under the pointer now.
+        self.reach(window, cx);
+    }
+
+    /// Scroll by some pixels, down if positive. Not before the first frame: a
+    /// trackpad can still glide from the file that was shown before.
+    fn scroll(&mut self, down: f64, cx: &mut Context<Self>) {
+        if self.heights().view <= 0.0 {
+            return;
+        }
+        let before = *self.open.place();
+        self.open.scroll(self.heights(), down);
+        // A trackpad glides on past an end, and a frame draws all around us.
+        if before != *self.open.place() {
+            (self.wanted, self.stepped, self.switched) = (None, None, None);
+            cx.notify();
+        }
+    }
+
+    fn heights(&self) -> Heights {
+        let (size, view) = (&tokens().size, lines::width(self.last.text.size.height));
+        let foot = match self.open.rows().mode() {
+            Mode::Changed => f64::from(size.code_foot),
+            Mode::Whole => {
+                f64::from(size.code_foot_whole).max(f64::from(size.code_foot_share) * view)
+            }
+        };
+        Heights {
+            row: size.code_row.into(),
+            fold: size.code_fold.into(),
+            head: tokens().space.s4.into(),
+            foot,
+            view,
+        }
+    }
+}
+
+impl EventEmitter<SurfaceEvent> for Surface {}
+
+impl Focusable for Surface {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Surface {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let surface = cx.entity();
+        div()
+            .id("code-surface")
+            .size_full()
+            .cursor_text()
+            .track_focus(&self.focus)
+            .on_scroll_wheel(cx.listener(Self::wheel))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(|surface, _: &Copy, _, cx| surface.copy(cx)))
+            .on_action(cx.listener(|surface, _: &SelectAll, _, cx| surface.select_all(cx)))
+            .child(
+                canvas(
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        let pointer = hitbox.is_hovered(window).then(|| window.mouse_position());
+                        let pointed = surface.update(cx, |surface, cx| {
+                            if surface.holds_first_frame() {
+                                return None;
+                            }
+                            surface.draw(bounds, pointer, window, cx);
+                            surface.tell_change(cx);
+                            surface.tell_seen(cx);
+                            surface.last.pointed
+                        });
+                        if pointed.is_some() {
+                            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                        }
+                        select::follow_pointer(&surface, &hitbox, window);
+                    },
+                )
+                .size_full(),
+            )
+    }
+}

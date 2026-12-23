@@ -672,6 +672,31 @@ mod tests {
     }
 
     #[test]
+    fn code_is_readable_on_the_pane_and_on_changed_lines() {
+        for light in [false, true] {
+            let c = &design::builtin(light).colors;
+            let washed = |wash: Rgba| {
+                let full = Rgba { a: 1.0, ..wash };
+                crate::desktop::components::mix(c.surface, full, wash.a)
+            };
+            for (name, colour) in [
+                ("violet", c.violet),
+                ("info", c.info),
+                ("code", c.code),
+                ("muted", c.muted),
+                ("text_2", c.text_2),
+                ("code_string", c.code_string),
+                ("code_number", c.code_number),
+            ] {
+                for ground in [c.surface, washed(c.added_wash), washed(c.removed_wash)] {
+                    let ratio = vscode::contrast(colour, ground);
+                    assert!(ratio >= 4.5, "light {light}, {name}: {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_theme_without_chrome_takes_its_window_from_its_own_colours() {
         let dark = resolve_text(
             "mine",

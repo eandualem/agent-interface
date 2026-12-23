@@ -35,6 +35,12 @@ struct Measured {
     /// The menu open from the bar, by its ID, and where its button ends in
     /// the window.
     button: Cell<Option<(&'static str, f32)>>,
+    /// The outer rectangle of the bar menu prepainted this frame, taken when
+    /// the document page paints to cut it out of the page.
+    menu: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// The outer rectangle of an open covering conversation prepainted this
+    /// frame, united with `menu` when the document page paints to cut it out.
+    chat: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
 }
 
 impl Room {
@@ -61,6 +67,26 @@ impl Room {
     pub(super) fn across(&self) -> Option<f32> {
         let (left, right) = self.0.across.get();
         (right > left).then_some(right - left)
+    }
+
+    /// Slot holding the open bar menu's outer rectangle for the current frame.
+    pub(super) fn menu(&self) -> Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> {
+        self.0.menu.clone()
+    }
+
+    /// Slot holding an open covering conversation's outer rectangle for the
+    /// current frame.
+    pub(super) fn chat(&self) -> Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> {
+        self.0.chat.clone()
+    }
+
+    /// Records the outer bounds of a non-scrolling, borderless bar popover
+    /// during prepaint so the page under it cuts that rectangle out.
+    pub(super) fn measure_menu(&self) -> impl IntoElement + use<> {
+        let menu = self.0.menu.clone();
+        canvas(move |bounds, _, _| menu.set(Some(bounds)), |_, (), _, _| {})
+            .absolute()
+            .inset_0()
     }
 
     /// A point at the top right of the menu `id`, `shift` right of its
@@ -468,7 +494,9 @@ pub(super) fn bar_menu(
                 .child(room.watch(id, shift - t.size.hairline - inset)),
         )
         .id(id)
+        .debug_selector(move || id.into())
         .scrolls_y()
+        .measure(room.menu())
         .occlude()
 }
 

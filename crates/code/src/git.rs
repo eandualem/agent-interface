@@ -90,7 +90,7 @@ pub enum ReadError {
     TimedOut,
     /// Git output or file size exceeded [`OUTPUT_LIMIT`].
     OutputLimit,
-    /// Diff exceeded [`CHANGE_LIMIT`] changed entries before rename pairing.
+    /// Diff exceeded `CHANGE_LIMIT` changed entries before rename pairing.
     ChangeLimit,
     /// Diff would read a changed blob larger than [`BIG`].
     BigBlob,

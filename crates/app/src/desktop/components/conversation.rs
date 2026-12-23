@@ -2,11 +2,14 @@
 //! message bubbles, composer and sending spinner.
 
 use gpui::{
-    AnyElement, BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative,
+    AnyElement, BoxShadow, Div, Pixels, Rgba, SharedString, Stateful, div, point, prelude::*, px,
+    relative,
 };
 
 use super::super::design::{colors, tokens};
-use super::{AgentState, agent_symbol, icon, link, rule, rule_strong, spinner, text, wash};
+use super::{
+    AgentState, Scrolling as _, agent_symbol, icon, link, rule, rule_strong, spinner, text, wash,
+};
 
 // One conversation beside every authored thing a person can talk about. The
 // pieces stay the same whatever the conversation is about; only the reference
@@ -102,8 +105,11 @@ pub fn conversation_toggle(
 /// (0 before it is measured): the width it was dragged to, else
 /// `conversation_wide`, or `conversation_slim` in a pane narrower than
 /// `conversation_slim_pane`; never narrower than `conversation_width`, or
-/// than the pane where that is narrower still. It holds a [`conversation_card`], inset from the reader's edges.
-pub fn conversation_panel(pane: f32) -> Div {
+/// than the pane where that is narrower still. When `page_min` is given and
+/// `pane` is known, the drawn width leaves at least `page_min` for the page
+/// beside it (at most `min(0.75 * pane, pane - page_min)`), without changing
+/// the stored width. It holds a [`conversation_card`], inset from the reader's edges.
+pub fn conversation_panel(pane: f32, page_min: Option<f32>) -> Div {
     let t = tokens();
     let width = match super::super::settings::conversation_width() {
         Some(width) => width as f32,
@@ -114,12 +120,17 @@ pub fn conversation_panel(pane: f32) -> Div {
         true => t.size.conversation_width.min(pane),
         false => t.size.conversation_width,
     };
-    div()
+    let panel = div()
+        .debug_selector(|| "conversation-panel".into())
         .relative()
         .flex_shrink_0()
         .w(px(width))
-        .min_w(px(least))
-        .max_w(gpui::relative(0.75))
+        .min_w(px(least));
+    let panel = match page_min.filter(|_| pane > 0.0) {
+        Some(min) => panel.max_w(px((pane * 0.75).min((pane - min).max(0.0)))),
+        None => panel.max_w(gpui::relative(0.75)),
+    };
+    panel
         .h_full()
         .min_h_0()
         .flex()
@@ -154,6 +165,7 @@ pub fn conversation_header(agent: Option<impl IntoElement>, minimize: Stateful<D
     let (t, c) = (tokens(), colors());
     text(
         div()
+            .debug_selector(|| "conversation-header".into())
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -617,19 +629,24 @@ pub fn composer_choice(
     .child(label.into())
 }
 
+/// Give up grown field height before the thread shrinks below `thread_least`.
+const COMPOSER_SHRINK: f32 = 10_000.0;
+
 /// The message box at the bottom of a conversation: who to ask and what the
 /// message refers to, then the field between the button that adds images
 /// and the send button, on one line. Once the message takes more than a line
 /// (`tall`) the field spans the box with the buttons under it. A note goes
 /// last. `focused` rings it in the accent; `held` dims it while nothing can be sent.
-/// Short of room, the field gives up height
-/// down to a line, and the rest of the box none.
+/// Short of room, the field gives up height down to a line first, then what
+/// sits above it and any note below scroll to their minimums; the buttons do
+/// not shrink.
 #[allow(
     clippy::too_many_arguments,
     reason = "each part of the box is the caller's"
 )]
 pub fn composer(
-    above: Option<Div>,
+    above: Option<impl IntoElement>,
+    above_min: Pixels,
     field: impl IntoElement,
     note: Option<AnyElement>,
     attach: Option<Stateful<Div>>,
@@ -637,25 +654,45 @@ pub fn composer(
     tall: bool,
     focused: bool,
     held: bool,
+    field_min: Pixels,
 ) -> Div {
     let (t, c) = (tokens(), colors());
+    let note_line = t.text.label.size() * 1.5;
+    let mut least = px(t.space.s10 + 2.0 * t.space.s8 + 2.0 * t.size.hairline + t.size.send_button);
+    if tall {
+        least += px(t.space.s6 + t.space.s4) + field_min;
+    }
+    if above.is_some() {
+        least += px(t.space.s6) + above_min;
+    }
+    if note.is_some() {
+        least += px(t.space.s6) + note_line;
+    }
     let field = div()
         .min_w_0()
-        .min_h_0()
         .flex()
         .flex_col()
-        .map(|el| {
+        .map(|mut el| {
             if tall {
-                el.px(px(t.space.s6)).pt(px(t.space.s4))
+                el.style().flex_shrink = Some(COMPOSER_SHRINK);
+                el.overflow_hidden()
+                    .min_h(field_min + px(t.space.s4))
+                    .px(px(t.space.s6))
+                    .pt(px(t.space.s4))
             } else {
-                el.flex_1().px(px(t.space.s4))
+                el.min_h_0().flex_1().px(px(t.space.s4))
             }
         })
         .child(field);
-    let row = div().flex().items_center().gap(px(t.space.s4));
-    div()
+    let row = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s4));
+    let mut outer = div()
+        .debug_selector(|| "conversation-composer".into())
         .w_full()
-        .min_h_0()
+        .min_h(least)
         .flex()
         .flex_col()
         .px(px(t.space.s10))
@@ -695,13 +732,22 @@ pub fn composer(
                 })
                 .children(note.map(|note| {
                     text(
-                        div().min_w_0().px(px(t.space.s4)).text_color(c.muted),
+                        div()
+                            .id("conversation-note")
+                            .debug_selector(|| "conversation-note".into())
+                            .min_w_0()
+                            .min_h(note_line)
+                            .px(px(t.space.s4))
+                            .text_color(c.muted),
                         &t.text.label,
                     )
                     .font_weight(t.text.meta.weight())
                     .child(note)
+                    .scrolls_y()
                 })),
-        )
+        );
+    outer.style().flex_shrink = Some(COMPOSER_SHRINK);
+    outer
 }
 
 /// The message box's button that adds pictures, round like the send button.
