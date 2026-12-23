@@ -33,18 +33,29 @@ const MAX_VISIBLE_WORKTREES: usize = 5;
 
 /// Compute `[start..end)` row indices to draw inside a `FILE_ROW_HEIGHT`-tall
 /// scrolling column from its current scroll offset and last measured viewport
-/// height.
+/// height. Clamps the scroll offset to what fits so shrinking lists never draw
+/// blank rows beyond the end before the next scroll update.
 pub(super) fn visible_window(total: usize, scroll_y: f32, viewport_h: f32) -> Range<usize> {
     if total == 0 {
         return 0..0;
     }
     let h = if viewport_h > 0.0 { viewport_h } else { 600.0 };
-    let top = (-scroll_y).max(0.0);
+    let max_top = (total as f32 * FILE_ROW_HEIGHT - h).max(0.0);
+    let top = (-scroll_y).clamp(0.0, max_top);
     let first = (top / FILE_ROW_HEIGHT).floor() as usize;
     let visible_count = (h / FILE_ROW_HEIGHT).ceil() as usize + 1;
     let start = first.saturating_sub(OVERSCAN_ROWS).min(total);
     let end = (first + visible_count + OVERSCAN_ROWS).min(total);
     start..end
+}
+
+/// Target non-negative scroll-top (px) that brings `row_idx` into sight inside
+/// a `viewport_h`-tall list of `total` rows of height [`FILE_ROW_HEIGHT`].
+pub(super) fn scroll_offset_for_row(row_idx: usize, total: usize, viewport_h: f32) -> f32 {
+    let row_top = row_idx as f32 * FILE_ROW_HEIGHT;
+    let max_top = (total as f32 * FILE_ROW_HEIGHT - viewport_h).max(0.0);
+    let centered = row_top - ((viewport_h - FILE_ROW_HEIGHT) * 0.5).max(0.0);
+    centered.clamp(0.0, max_top)
 }
 
 impl Code {
@@ -65,25 +76,24 @@ impl Code {
     }
 
     /// Right-hand file area placeholder for Commit 2 (replaced by `stand_in.rs`
-    /// in Commit 3). Shows explicit muted messages when no file is chosen, when
-    /// the open file vanished after a reread, or when reading the worktree
-    /// failed.
+    /// in Commit 3). Shows explicit muted messages when the worktree vanished,
+    /// when reading the worktree or tree failed, when the open file vanished
+    /// after a reread, or when no file is chosen.
     fn file_placeholder(&self, cx: &Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let message = self.open.as_ref().and_then(|open| {
-            if let Some(err) = open.error.as_deref() {
+            if open.worktree_gone {
+                Some("This worktree is no longer there".to_owned())
+            } else if let Some(err) = open.store_error.as_deref() {
+                Some(err.to_owned())
+            } else if let Some(err) = open.error.as_deref() {
                 Some(err.to_owned())
             } else if open.file_gone {
                 Some("This file is no longer there".to_owned())
             } else if open.file.is_none() && open.tree.is_some() {
                 Some("Choose a file".to_owned())
             } else {
-                // Also surface any store error for this worktree when nothing
-                // else is shown.
-                let repos = self.repos.read(cx);
-                repos
-                    .worktree_error(&open.common, &open.top)
-                    .map(str::to_owned)
+                None
             }
         });
         div()
@@ -192,8 +202,8 @@ impl Code {
     /// Count of changed files for the open worktree: `None` while unknown (no
     /// zeros drawn before counts arrive).
     pub(super) fn open_changed_count(&self, open: &Opened, cx: &App) -> Option<usize> {
-        if let Some(ch) = &open.applied_changes {
-            return Some(ch.files.len());
+        if let Some(read) = &open.read {
+            return Some(read.changes.files.len());
         }
         let repos = self.repos.read(cx);
         let wt = repos
@@ -217,18 +227,22 @@ impl Code {
         let scroll_y = f32::from(open.files_scroll.offset().y);
         let viewport_h = open.files_height.get();
         let (total, range, rows): (usize, Range<usize>, Vec<AnyElement>) = match open.mode {
-            FilesMode::Changed => {
-                let total = open.changed_rows.len();
-                let range = visible_window(total, scroll_y, viewport_h);
-                let items = range
-                    .clone()
-                    .map(|idx| self.changed_file_row(open, idx, &open.changed_rows[idx], cx))
-                    .collect();
-                (total, range, items)
-            }
+            FilesMode::Changed => match &open.read {
+                None => (0, 0..0, Vec::new()),
+                Some(read) => {
+                    let total = read.rows.len();
+                    let range = visible_window(total, scroll_y, viewport_h);
+                    let items = range
+                        .clone()
+                        .map(|idx| self.changed_file_row(open, idx, &read.rows[idx], cx))
+                        .collect();
+                    (total, range, items)
+                }
+            },
             FilesMode::AllFiles => match &open.tree {
                 None => (0, 0..0, Vec::new()),
-                Some(tree) => {
+                Some(standing) => {
+                    let tree = &standing.tree;
                     let total = tree.visible_len();
                     let range = visible_window(total, scroll_y, viewport_h);
                     let items = range
@@ -246,12 +260,31 @@ impl Code {
         let bottom_spacer = total.saturating_sub(range.end) as f32 * FILE_ROW_HEIGHT;
 
         let height_cell = open.files_height.clone();
+        let pending_scroll = (open.mode == FilesMode::AllFiles && open.tree.is_some()).then(|| {
+            (
+                open.scroll_file_row.clone(),
+                open.files_scroll.clone(),
+                total,
+            )
+        });
         let owner = cx.entity().downgrade();
         let measurer = canvas(
             move |bounds, window, _| {
                 let h = f32::from(bounds.size.height);
+                let mut redraw = false;
                 if (height_cell.get() - h).abs() >= 1.0 {
                     height_cell.set(h);
+                    redraw = true;
+                }
+                if h > 0.0
+                    && let Some((row_cell, scroll, total_rows)) = &pending_scroll
+                    && let Some(row_idx) = row_cell.take()
+                {
+                    let y = scroll_offset_for_row(row_idx, *total_rows, h);
+                    scroll.set_offset(point(px(0.0), px(-y)));
+                    redraw = true;
+                }
+                if redraw {
                     let owner = owner.clone();
                     window.on_next_frame(move |_, cx| {
                         let _ = owner.update(cx, |_, cx| cx.notify());
@@ -457,6 +490,16 @@ impl Code {
             ui::icon("file-text", t.size.icon - 1.0, c.muted).flex_shrink_0()
         };
 
+        // Register the name's `row_text` before the trailing badge's `row_text`
+        // so dragging across a row copies "name M" in reading order.
+        let name_el = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_color(name_color)
+            .child(super::super::selection::row_text(self, row.name, cx));
+
         let trailing: Option<AnyElement> = if row.is_dir && row.has_changes {
             Some(ui::dot(c.accent).flex_shrink_0().into_any_element())
         } else if let Some(ch) = row.change {
@@ -530,15 +573,7 @@ impl Code {
         )
         .children(guides)
         .child(leading)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_color(name_color)
-                .child(super::super::selection::row_text(self, row.name, cx)),
-        )
+        .child(name_el)
         .children(trailing)
         .into_any_element()
     }

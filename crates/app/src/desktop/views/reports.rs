@@ -210,16 +210,7 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
             tab("reports-Code", "Code", pane.shown == Shown::Code)
                 .debug_selector(|| "reports-Code".into())
                 .on_click(cx.listener(|pane, _, window, cx| {
-                    if pane.shown == Shown::Code {
-                        if let Some(code) = pane.code.clone()
-                            && code.read(cx).is_open()
-                        {
-                            code.update(cx, |c, cx| {
-                                c.focus(window, cx);
-                                c.back(cx);
-                            });
-                        }
-                    } else {
+                    if pane.shown != Shown::Code {
                         pane.show_code(window, cx);
                     }
                 })),

@@ -355,6 +355,18 @@ impl FileTree {
         self.set_expanded_row(vis_idx, true)
     }
 
+    /// Collapse the directory at `rel_path` if it exists and is currently
+    /// visible. Returns `true` if its state changed.
+    pub fn collapse_dir(&mut self, rel_path: &str) -> bool {
+        let Some(id) = self.find_dir(rel_path) else {
+            return false;
+        };
+        let Some(vis_idx) = self.visible_index_of(id) else {
+            return false;
+        };
+        self.set_expanded_row(vis_idx, false)
+    }
+
     fn find_node(&self, rel_path: &str, want_dir: Option<bool>) -> Option<NodeId> {
         if rel_path.is_empty() {
             return None;
@@ -1024,6 +1036,14 @@ mod tests {
             tree.visible_index_of(tree.find_file("d/e/f.rs").unwrap())
                 .is_none()
         );
+        assert_eq!(tree.visible, dfs_expected_visible(&tree));
+
+        assert!(tree.collapse_dir("a/b"));
+        assert!(
+            tree.visible_index_of(tree.find_file("a/b/c.rs").unwrap())
+                .is_none()
+        );
+        assert!(!tree.collapse_dir("d/e"));
         assert_eq!(tree.visible, dfs_expected_visible(&tree));
     }
 }

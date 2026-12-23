@@ -229,15 +229,77 @@ enum LoadingState {
     Ready,
 }
 
+/// Precomputed worktree read snapshot shared between the store and open panes.
+/// Built off the UI thread so the UI thread builds no rows, counts and rows
+/// always agree, and renamed-file lookups stay O(1) per frame.
+#[derive(Clone, Debug)]
+struct WorktreeRead {
+    changes: WorktreeChanges,
+    rows: Vec<ChangedRow>,
+    renamed: HashMap<String, String>,
+}
+
+impl WorktreeRead {
+    fn from_changes(changes: WorktreeChanges) -> Self {
+        let rows = build_changed_rows(&changes.files);
+        let renamed = changes
+            .files
+            .iter()
+            .filter_map(|f| Some((f.path.clone(), f.from.clone()?)))
+            .collect();
+        Self {
+            changes,
+            rows,
+            renamed,
+        }
+    }
+
+    fn same_changes(a: &Arc<Self>, b: &Arc<Self>) -> bool {
+        Arc::ptr_eq(a, b) || a.changes == b.changes
+    }
+}
+
+/// Whether `answer` was read against the same diff-base inputs for `top` as
+/// `store`, so a commit in another worktree does not discard this worktree's
+/// counts while a commit on `top` or the default branch rejects stale diffs.
+fn worktree_base_matches(store: &Arc<Repository>, answer: &Arc<Repository>, top: &Path) -> bool {
+    if Arc::ptr_eq(store, answer) {
+        return true;
+    }
+    if store.default_branch != answer.default_branch
+        || store.default_local_oid != answer.default_local_oid
+        || store.default_remote_oid != answer.default_remote_oid
+    {
+        return false;
+    }
+    let Some(store_wt) = store
+        .worktrees
+        .iter()
+        .find(|wt| wt.top == top && !wt.missing)
+    else {
+        return false;
+    };
+    let Some(answer_wt) = answer
+        .worktrees
+        .iter()
+        .find(|wt| wt.top == top && !wt.missing)
+    else {
+        return false;
+    };
+    store_wt.head == answer_wt.head && store_wt.is_default == answer_wt.is_default
+}
+
 #[derive(Clone, Debug)]
 struct RepoState {
     known: KnownRepository,
     repo: Option<Arc<Repository>>,
     stamp: Option<RepoStamp>,
+    /// Last repository read/error sequence number applied for this repository.
+    repo_applied_seq: u64,
     /// Top folder discovered via `place::find` when the repository could not be
     /// read yet (`known.worktrees` is empty), used only for agent mapping.
     discovered_top: Option<PathBuf>,
-    changes: HashMap<PathBuf, Arc<WorktreeChanges>>,
+    changes: HashMap<PathBuf, Arc<WorktreeRead>>,
     worktree_read_at: HashMap<PathBuf, Instant>,
     /// Last worktree read sequence number applied per worktree top. Kept apart
     /// from `worktree_read_at`, which `apply_repository` clears for freshness only.
@@ -252,6 +314,7 @@ impl RepoState {
             known,
             repo: None,
             stamp: None,
+            repo_applied_seq: 0,
             discovered_top: None,
             changes: HashMap::new(),
             worktree_read_at: HashMap::new(),
@@ -301,7 +364,8 @@ impl RepoState {
                 continue;
             }
             let (last_work, changed_files, total_added, total_removed, counts_known) =
-                if let Some(ch) = self.changes.get(&wt.top) {
+                if let Some(read) = self.changes.get(&wt.top) {
+                    let ch = &read.changes;
                     (
                         ch.last_work.max(wt.committer_time),
                         u32::try_from(ch.files.len()).unwrap_or(u32::MAX),
@@ -355,7 +419,8 @@ impl RepoState {
         self.repo_error = None;
     }
 
-    fn apply_worktree_changes(&mut self, top: PathBuf, ch: Arc<WorktreeChanges>, read_at: Instant) {
+    fn apply_worktree_read(&mut self, top: PathBuf, read: Arc<WorktreeRead>, read_at: Instant) {
+        let ch = &read.changes;
         let changed_files = u32::try_from(ch.files.len()).unwrap_or(u32::MAX);
         if let Some(wt) = self.known.worktrees.iter_mut().find(|wt| wt.top == top) {
             wt.last_work = ch.last_work.max(wt.committer_time);
@@ -372,7 +437,7 @@ impl RepoState {
             .max()
             .unwrap_or(self.known.last_work);
         self.worktree_errors.remove(&top);
-        self.changes.insert(top.clone(), ch);
+        self.changes.insert(top.clone(), read);
         self.worktree_read_at.insert(top, read_at);
     }
 }
@@ -395,11 +460,13 @@ enum Answer {
     },
     RepositoryRead {
         scan_id: Option<u64>,
+        read_seq: u64,
         repo: Arc<Repository>,
         stamp: RepoStamp,
     },
     RepositoryError {
-        scan_id: u64,
+        scan_id: Option<u64>,
+        read_seq: u64,
         common: PathBuf,
         top: PathBuf,
         name: String,
@@ -410,7 +477,8 @@ enum Answer {
         read_seq: u64,
         common: PathBuf,
         top: PathBuf,
-        changes: Arc<WorktreeChanges>,
+        repo: Arc<Repository>,
+        read: Arc<WorktreeRead>,
         read_at: Instant,
     },
     WorktreeError {
@@ -418,6 +486,7 @@ enum Answer {
         read_seq: u64,
         common: PathBuf,
         top: PathBuf,
+        repo: Option<Arc<Repository>>,
         error: String,
     },
     ScanFinished {
@@ -460,7 +529,7 @@ struct ScanShared {
     cancel: Arc<AtomicBool>,
     cached: HashMap<PathBuf, CachedRepo>,
     merge_base_cache: Arc<MergeBaseCache>,
-    worktree_read_seq: Arc<AtomicU64>,
+    read_seq: Arc<AtomicU64>,
     sink: AnswerSink,
     #[cfg(test)]
     worktree_gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
@@ -470,7 +539,7 @@ struct ScanShared {
 
 impl ScanShared {
     fn worker_loop(&self) {
-        // Phase 1: repositories first (stamp before read, deadline at job start).
+        // Phase 1: repositories first (sequence & stamp before read, deadline at job start).
         loop {
             if self.cancel.load(Ordering::Acquire) {
                 break;
@@ -482,6 +551,7 @@ impl ScanShared {
                     None => break,
                 }
             };
+            let repo_seq = self.read_seq.fetch_add(1, Ordering::SeqCst);
             let stamp = repository::stamp(&place);
             let unchanged = self.cached.get(&place.common).and_then(|cached| {
                 (cached.stamp == stamp && cached.repo.worktree_dirs_match())
@@ -500,6 +570,7 @@ impl ScanShared {
                         let repo = Arc::new(repo);
                         self.sink.send(Answer::RepositoryRead {
                             scan_id: Some(self.scan_id),
+                            read_seq: repo_seq,
                             repo: Arc::clone(&repo),
                             stamp,
                         });
@@ -512,7 +583,8 @@ impl ScanShared {
                         }
                         let name = repo_name_fallback(&place);
                         self.sink.send(Answer::RepositoryError {
-                            scan_id: self.scan_id,
+                            scan_id: Some(self.scan_id),
+                            read_seq: repo_seq,
                             common: place.common.clone(),
                             top: place.top.clone(),
                             name,
@@ -580,7 +652,7 @@ impl ScanShared {
                     None => break,
                 }
             };
-            let read_seq = self.worktree_read_seq.fetch_add(1, Ordering::SeqCst);
+            let read_seq = self.read_seq.fetch_add(1, Ordering::SeqCst);
             let read_at = Instant::now();
             #[cfg(test)]
             if let Some(gate) = &self.worktree_gate {
@@ -589,12 +661,14 @@ impl ScanShared {
             let until = Until::with_cancel(read_at + changes::TIMEOUT, Arc::clone(&self.cancel));
             match changes::read(&repo, &wt, Some(&self.merge_base_cache), &until) {
                 Ok(ch) => {
+                    let read = Arc::new(WorktreeRead::from_changes(ch));
                     self.sink.send(Answer::WorktreeChanges {
                         scan_id: Some(self.scan_id),
                         read_seq,
                         common: repo.common.clone(),
                         top: wt.top.clone(),
-                        changes: Arc::new(ch),
+                        repo: Arc::clone(&repo),
+                        read,
                         read_at,
                     });
                 }
@@ -608,6 +682,7 @@ impl ScanShared {
                         read_seq,
                         common: repo.common.clone(),
                         top: wt.top.clone(),
+                        repo: Some(Arc::clone(&repo)),
                         error: err.to_string(),
                     });
                 }
@@ -622,7 +697,7 @@ fn spawn_scan(
     folders: Vec<PathBuf>,
     cached: HashMap<PathBuf, CachedRepo>,
     merge_base_cache: Arc<MergeBaseCache>,
-    worktree_read_seq: Arc<AtomicU64>,
+    read_seq: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     sink: AnswerSink,
     #[cfg(test)] worktree_gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
@@ -673,7 +748,7 @@ fn spawn_scan(
                 cancel: Arc::clone(&cancel),
                 cached,
                 merge_base_cache,
-                worktree_read_seq,
+                read_seq,
                 sink: sink.clone(),
                 #[cfg(test)]
                 worktree_gate,
@@ -770,8 +845,8 @@ pub(super) struct Repositories {
     row_commons: Vec<PathBuf>,
     /// Up to two being-changed worktree tags per repository, parallel to `entries`.
     row_tags: Vec<Vec<WorktreeTag>>,
-    /// Shared monotonic counter for worktree change reads (scan and open).
-    worktree_read_seq: Arc<AtomicU64>,
+    /// Shared monotonic counter for repository and worktree reads (scan and open).
+    read_seq: Arc<AtomicU64>,
     #[cfg(test)]
     scan_worktree_gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
     /// Sorted union of folders for the active or last completed scan.
@@ -887,7 +962,7 @@ impl Repositories {
             entries: Vec::new(),
             row_commons: Vec::new(),
             row_tags: Vec::new(),
-            worktree_read_seq: Arc::new(AtomicU64::new(1)),
+            read_seq: Arc::new(AtomicU64::new(1)),
             #[cfg(test)]
             scan_worktree_gate: None,
             scanned_union: Vec::new(),
@@ -960,12 +1035,9 @@ impl Repositories {
             .is_some_and(|agents| agents.iter().any(|agent| agent.working))
     }
 
-    /// Current changes snapshot and applied sequence number for `(common, top)`.
-    fn worktree_changes(&self, common: &Path, top: &Path) -> Option<(Arc<WorktreeChanges>, u64)> {
-        let state = self.repos.get(common)?;
-        let ch = state.changes.get(top)?;
-        let seq = state.worktree_applied_seq.get(top).copied().unwrap_or(0);
-        Some((Arc::clone(ch), seq))
+    /// Current precomputed worktree read snapshot for `(common, top)`.
+    fn worktree_read(&self, common: &Path, top: &Path) -> Option<Arc<WorktreeRead>> {
+        self.repos.get(common)?.changes.get(top).cloned()
     }
 
     /// Whether `(common, top)` has a full `Repository` and a worktree change
@@ -988,16 +1060,32 @@ impl Repositories {
             .map(String::as_str)
     }
 
-    fn open_worker_context(&self, common: &Path) -> OpenWorkerContext {
-        OpenWorkerContext {
-            repo: self.repos.get(common).and_then(|s| s.repo.clone()),
+    /// Error for an open worktree: its own worktree error, or the repository's
+    /// error when this worktree has no fresh read.
+    fn open_worktree_error(&self, common: &Path, top: &Path) -> Option<&str> {
+        let state = self.repos.get(common)?;
+        if let Some(err) = state.worktree_errors.get(top) {
+            return Some(err.as_str());
+        }
+        if !self.worktree_is_fresh(common, top) {
+            return state.repo_error.as_deref();
+        }
+        None
+    }
+
+    fn open_read_context(&self, common: &Path) -> OpenReadContext {
+        let state = self.repos.get(common);
+        OpenReadContext {
+            repo: state.and_then(|s| s.repo.clone()),
+            stamp: state.and_then(|s| s.stamp.clone()),
             merge_base_cache: Arc::clone(&self.merge_base_cache),
-            sink: self.sink.clone(),
+            read_seq: Arc::clone(&self.read_seq),
         }
     }
 
-    fn next_worktree_read_seq(&self) -> u64 {
-        self.worktree_read_seq.fetch_add(1, Ordering::SeqCst)
+    #[cfg(test)]
+    fn next_read_seq(&self) -> u64 {
+        self.read_seq.fetch_add(1, Ordering::SeqCst)
     }
 
     /// Snapshot the ordered non-missing worktrees of `common`: one being
@@ -1211,7 +1299,7 @@ impl Repositories {
             union,
             cached,
             Arc::clone(&self.merge_base_cache),
-            Arc::clone(&self.worktree_read_seq),
+            Arc::clone(&self.read_seq),
             cancel,
             self.sink.clone(),
             #[cfg(test)]
@@ -1252,88 +1340,51 @@ impl Repositories {
             }
             Answer::RepositoryRead {
                 scan_id,
+                read_seq,
                 repo,
                 stamp,
-            } => {
-                if scan_id.is_some_and(|id| id != self.active_gen) {
-                    return (false, false, false);
-                }
-                let common = repo.common.clone();
-                let state = self.repos.entry(common.clone()).or_insert_with(|| {
-                    RepoState::from_known(KnownRepository {
-                        common,
-                        name: repo.name.clone(),
-                        default_branch: repo.default_branch.clone(),
-                        last_work: 0,
-                        subject: String::new(),
-                        worktrees: Vec::new(),
-                    })
-                });
-                // An open worker reading a repository that only existed in
-                // `code.json` fills in `state.repo` without wiping freshness if
-                // a scan already populated it.
-                if scan_id.is_none() && state.repo.is_some() {
-                    return (false, false, false);
-                }
-                state.apply_repository(repo, stamp);
-                self.index_stale = true;
-                (true, false, false)
-            }
+            } => (
+                self.apply_repo_read(scan_id, read_seq, repo, stamp),
+                false,
+                false,
+            ),
             Answer::RepositoryError {
                 scan_id,
+                read_seq,
                 common,
                 top,
                 name,
                 error,
-            } => {
-                if scan_id != self.active_gen {
-                    return (false, false, false);
-                }
-                let state = self.repos.entry(common.clone()).or_insert_with(|| {
-                    RepoState::from_known(KnownRepository {
-                        common,
-                        name,
-                        default_branch: None,
-                        last_work: 0,
-                        subject: String::new(),
-                        worktrees: Vec::new(),
-                    })
-                });
-                if state.known.worktrees.is_empty() && state.discovered_top.as_ref() != Some(&top) {
-                    state.discovered_top = Some(top);
-                    self.index_stale = true;
-                }
-                state.repo_error = Some(error);
-                (true, false, false)
-            }
+            } => (
+                self.apply_repo_error(scan_id, read_seq, common, top, name, error),
+                false,
+                false,
+            ),
             Answer::WorktreeChanges {
                 scan_id,
                 read_seq,
                 common,
                 top,
-                changes,
+                repo,
+                read,
                 read_at,
-            } => {
-                if let Some(state) = self.accept_worktree_answer(scan_id, read_seq, &common, &top) {
-                    state.apply_worktree_changes(top, changes, read_at);
-                    return (true, false, false);
-                }
-                (false, false, false)
-            }
+            } => (
+                self.apply_worktree_changes(scan_id, read_seq, &common, top, repo, read, read_at),
+                false,
+                false,
+            ),
             Answer::WorktreeError {
                 scan_id,
                 read_seq,
                 common,
                 top,
+                repo,
                 error,
-            } => {
-                if let Some(state) = self.accept_worktree_answer(scan_id, read_seq, &common, &top) {
-                    state.worktree_read_at.remove(&top);
-                    state.worktree_errors.insert(top, error);
-                    return (true, false, false);
-                }
-                (false, false, false)
-            }
+            } => (
+                self.apply_worktree_error(scan_id, read_seq, &common, top, repo.as_ref(), error),
+                false,
+                false,
+            ),
             Answer::ScanFinished { scan_id } => {
                 if scan_id != self.active_gen {
                     return (false, false, false);
@@ -1352,17 +1403,98 @@ impl Repositories {
         }
     }
 
+    fn apply_repo_read(
+        &mut self,
+        scan_id: Option<u64>,
+        read_seq: u64,
+        repo: Arc<Repository>,
+        stamp: RepoStamp,
+    ) -> bool {
+        if scan_id.is_some_and(|id| id != self.active_gen) {
+            return false;
+        }
+        let common = repo.common.clone();
+        let state = if scan_id.is_some() {
+            self.repos.entry(common.clone()).or_insert_with(|| {
+                RepoState::from_known(KnownRepository {
+                    common,
+                    name: repo.name.clone(),
+                    default_branch: repo.default_branch.clone(),
+                    last_work: 0,
+                    subject: String::new(),
+                    worktrees: Vec::new(),
+                })
+            })
+        } else {
+            // An answer without a scan_id never resurrects a pruned repository.
+            let Some(state) = self.repos.get_mut(&common) else {
+                return false;
+            };
+            state
+        };
+        if read_seq < state.repo_applied_seq {
+            return false;
+        }
+        state.repo_applied_seq = read_seq;
+        state.apply_repository(repo, stamp);
+        self.index_stale = true;
+        true
+    }
+
+    fn apply_repo_error(
+        &mut self,
+        scan_id: Option<u64>,
+        read_seq: u64,
+        common: PathBuf,
+        top: PathBuf,
+        name: String,
+        error: String,
+    ) -> bool {
+        if scan_id.is_some_and(|id| id != self.active_gen) {
+            return false;
+        }
+        let state = if scan_id.is_some() {
+            self.repos.entry(common.clone()).or_insert_with(|| {
+                RepoState::from_known(KnownRepository {
+                    common,
+                    name,
+                    default_branch: None,
+                    last_work: 0,
+                    subject: String::new(),
+                    worktrees: Vec::new(),
+                })
+            })
+        } else {
+            let Some(state) = self.repos.get_mut(&common) else {
+                return false;
+            };
+            state
+        };
+        if read_seq < state.repo_applied_seq {
+            return false;
+        }
+        state.repo_applied_seq = read_seq;
+        if state.known.worktrees.is_empty() && state.discovered_top.as_ref() != Some(&top) {
+            state.discovered_top = Some(top);
+            self.index_stale = true;
+        }
+        state.repo_error = Some(error);
+        true
+    }
+
     /// Common gate for worktree change and error answers: checks scan
-    /// generation, verifies the repository and worktree are still listed, and
-    /// drops any answer whose sequence number is lower than the last applied
-    /// one for `top`. Records `read_seq` and returns the mutable `RepoState`
-    /// when accepted.
+    /// generation, verifies the repository and worktree are still listed,
+    /// verifies the answer's repository base inputs still match the store's
+    /// repository (or neither has a repository yet for a gone-folder error),
+    /// and drops any answer whose sequence number is lower than the last
+    /// applied one for `top`.
     fn accept_worktree_answer(
         &mut self,
         scan_id: Option<u64>,
         read_seq: u64,
         common: &Path,
         top: &Path,
+        answer_repo: Option<&Arc<Repository>>,
     ) -> Option<&mut RepoState> {
         if scan_id.is_some_and(|id| id != self.active_gen) {
             return None;
@@ -1370,6 +1502,15 @@ impl Repositories {
         let state = self.repos.get_mut(common)?;
         if !state.known.worktrees.iter().any(|wt| wt.top == top) {
             return None;
+        }
+        match (&state.repo, answer_repo) {
+            (Some(store_repo), Some(ans_repo)) => {
+                if !worktree_base_matches(store_repo, ans_repo, top) {
+                    return None;
+                }
+            }
+            (Some(_), None) => return None,
+            (None, _) => {}
         }
         if state
             .worktree_applied_seq
@@ -1382,6 +1523,43 @@ impl Repositories {
             .worktree_applied_seq
             .insert(top.to_path_buf(), read_seq);
         Some(state)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_worktree_changes(
+        &mut self,
+        scan_id: Option<u64>,
+        read_seq: u64,
+        common: &Path,
+        top: PathBuf,
+        repo: Arc<Repository>,
+        read: Arc<WorktreeRead>,
+        read_at: Instant,
+    ) -> bool {
+        if let Some(state) =
+            self.accept_worktree_answer(scan_id, read_seq, common, &top, Some(&repo))
+        {
+            state.apply_worktree_read(top, read, read_at);
+            return true;
+        }
+        false
+    }
+
+    fn apply_worktree_error(
+        &mut self,
+        scan_id: Option<u64>,
+        read_seq: u64,
+        common: &Path,
+        top: PathBuf,
+        repo: Option<&Arc<Repository>>,
+        error: String,
+    ) -> bool {
+        if let Some(state) = self.accept_worktree_answer(scan_id, read_seq, common, &top, repo) {
+            state.worktree_read_at.remove(&top);
+            state.worktree_errors.insert(top, error);
+            return true;
+        }
+        false
     }
 
     fn save_known(&self) {
@@ -1616,10 +1794,11 @@ impl Drop for CancelOnDrop {
     }
 }
 
-struct OpenWorkerContext {
+struct OpenReadContext {
     repo: Option<Arc<Repository>>,
+    stamp: Option<RepoStamp>,
     merge_base_cache: Arc<MergeBaseCache>,
-    sink: AnswerSink,
+    read_seq: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -1628,47 +1807,71 @@ enum OpenIntent {
         mode: FilesMode,
         file: Option<String>,
         first_line: usize,
-        is_reread: bool,
     },
     FirstVisit {
         carry: Option<(String, usize)>,
     },
 }
 
-enum OpenJob {
-    Full {
-        common: PathBuf,
-        top: PathBuf,
+enum ReadOutcome {
+    FolderGone {
         read_seq: u64,
-        ctx: OpenWorkerContext,
-        open_dirs: BTreeSet<String>,
-        intent: OpenIntent,
+        repo: Option<Arc<Repository>>,
     },
-    TreeOnly {
-        top: PathBuf,
+    RepoError {
+        repo_seq: u64,
+        name: String,
+        error: String,
+    },
+    WorktreeMissing {
+        repo_update: (u64, Arc<Repository>, RepoStamp),
+    },
+    Changes {
+        repo_update: Option<(u64, Arc<Repository>, RepoStamp)>,
         read_seq: u64,
-        changes: Arc<WorktreeChanges>,
-        open_dirs: BTreeSet<String>,
-        intent: OpenIntent,
+        repo: Arc<Repository>,
+        read: Arc<WorktreeRead>,
+        read_at: Instant,
+    },
+    WorktreeError {
+        repo_update: Option<(u64, Arc<Repository>, RepoStamp)>,
+        read_seq: u64,
+        repo: Arc<Repository>,
+        error: String,
     },
 }
 
-enum OpenAnswer {
-    Ready {
-        token: u64,
-        read_seq: u64,
-        changes: Arc<WorktreeChanges>,
-        tree: FileTree,
-        changed_rows: Vec<ChangedRow>,
-        mode: FilesMode,
-        file: Option<String>,
-        first_line: usize,
-        file_gone: bool,
-    },
-    Error {
-        token: u64,
-        message: String,
-    },
+struct ReadAnswer {
+    token: u64,
+    outcome: ReadOutcome,
+}
+
+enum TreeAnswer {
+    Ready { token: u64, tree: FileTree },
+    Error { token: u64, message: String },
+}
+
+enum OpenEvent {
+    Read(ReadAnswer),
+    Tree(TreeAnswer),
+}
+
+struct ReadJob {
+    token: u64,
+    _cancel: CancelOnDrop,
+}
+
+struct TreeJob {
+    token: u64,
+    of: Arc<WorktreeRead>,
+    dirs_rev: u64,
+    snapshot_dirs: BTreeSet<String>,
+    _cancel: CancelOnDrop,
+}
+
+struct TreeStanding {
+    of: Arc<WorktreeRead>,
+    tree: FileTree,
 }
 
 struct Opened {
@@ -1678,38 +1881,63 @@ struct Opened {
     file: Option<String>,
     first_line: usize,
     file_gone: bool,
-    /// True once the user explicitly picked a mode or file while a worker read
-    /// was in flight, so the arriving answer respects the user's choice.
+    /// Set when a refused read finds that the store no longer lists this worktree.
+    worktree_gone: bool,
+    /// Kept until the first tree is applied (through errors and replaced jobs),
+    /// then resolved and cleared.
+    pending_intent: Option<OpenIntent>,
+    /// True once the user explicitly picked a mode or file.
     user_picked_mode: bool,
     user_picked_file: bool,
-    tree: Option<FileTree>,
-    applied_changes: Option<Arc<WorktreeChanges>>,
-    applied_read_seq: u64,
-    in_flight_read_seq: Option<u64>,
-    changed_rows: Vec<ChangedRow>,
+    /// True once the user explicitly changed mode, file, or open folders so
+    /// leaving before the first tree still preserves their choice.
+    user_touched: bool,
+    /// Current changes/rows/renamed snapshot taken from the store.
+    read: Option<Arc<WorktreeRead>>,
+    /// Standing file tree and the `WorktreeRead` it was built for.
+    tree: Option<TreeStanding>,
+    /// Changes snapshot for which the last tree job failed (prevents retrying
+    /// on store notifies until `wake`).
+    failed_tree_of: Option<Arc<WorktreeRead>>,
+    /// Active read job (repository if needed + worktree changes).
+    read_job: Option<ReadJob>,
+    /// Active tree job (`ls-files` + tree build).
+    tree_job: Option<TreeJob>,
+    /// Tree's own error; cleared when a tree arrives.
+    error: Option<String>,
+    /// Store error currently shown for this worktree (worktree error, or
+    /// repository error while this worktree has no fresh read).
+    store_error: Option<String>,
     open_dirs: BTreeSet<String>,
-    /// Incremented whenever the user toggles a directory so a late-arriving
-    /// tree replays the newest `open_dirs`.
+    /// Incremented whenever `open_dirs` changes so a late-arriving tree closes
+    /// folders removed while the job ran and expands folders added since.
     dirs_rev: u64,
-    in_flight_dirs_rev: u64,
     files_scroll: ScrollHandle,
     files_height: Rc<Cell<f32>>,
+    /// One-shot target row index in All files to scroll into sight once the
+    /// viewport height is measured (never set on rereads).
+    scroll_file_row: Rc<Cell<Option<usize>>>,
     worktrees_scroll: ScrollHandle,
     scroll_open_worktree: Rc<Cell<bool>>,
     worktree_order: WorktreeOrder,
-    token: u64,
-    reading: bool,
-    error: Option<String>,
-    /// Held for its `Drop` impl, which cancels the dedicated open worker.
-    _cancel: CancelOnDrop,
 }
 
 impl Opened {
     fn renamed_from(&self, path: &str) -> Option<&str> {
-        self.changed_rows
-            .iter()
-            .find(|row| row.path == path)
-            .and_then(|row| row.from.as_deref())
+        self.read.as_ref()?.renamed.get(path).map(String::as_str)
+    }
+
+    #[cfg(test)]
+    fn is_idle(&self) -> bool {
+        self.read_job.is_none() && self.tree_job.is_none()
+    }
+}
+
+fn record_ancestor_dirs(path: &str, open_dirs: &mut BTreeSet<String>) {
+    let mut prefix = path;
+    while let Some((dir, _)) = prefix.rsplit_once('/') {
+        open_dirs.insert(dir.to_owned());
+        prefix = dir;
     }
 }
 
@@ -1756,7 +1984,6 @@ fn resolve_open_selection(
             mode,
             mut file,
             first_line,
-            is_reread,
         } => {
             let mode = if has_changes {
                 mode
@@ -1766,7 +1993,7 @@ fn resolve_open_selection(
             let file_gone = file
                 .as_deref()
                 .is_some_and(|path| tree.find_file(path).is_none());
-            if !is_reread && file.is_none() && mode == FilesMode::Changed && has_changes {
+            if file.is_none() && mode == FilesMode::Changed && has_changes {
                 file = changes.files.first().map(|f| f.path.clone());
             }
             (mode, file, first_line, file_gone)
@@ -1795,253 +2022,208 @@ fn resolve_open_selection(
     }
 }
 
-struct PreparedOpen {
-    tree: FileTree,
-    changed_rows: Vec<ChangedRow>,
-    mode: FilesMode,
-    file: Option<String>,
-    first_line: usize,
-    file_gone: bool,
-}
+#[cfg(test)]
+type ReadGate = Arc<dyn Fn(&Path) + Send + Sync>;
+#[cfg(test)]
+type TreeHook = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
-fn finish_open_tree(
-    top: &Path,
-    changes: Arc<WorktreeChanges>,
-    open_dirs: &BTreeSet<String>,
-    intent: OpenIntent,
-    cancel: &Arc<AtomicBool>,
-) -> Result<PreparedOpen, Option<String>> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(None);
-    }
-    let deleted_paths: Vec<String> = changes
-        .files
-        .iter()
-        .filter(|f| f.status == ChangeStatus::Deleted)
-        .map(|f| f.path.clone())
-        .collect();
-    let until = Until::with_cancel(Instant::now() + tree::TIMEOUT, Arc::clone(cancel));
-    let mut tree = match tree::read_with_extra(top, &deleted_paths, tree::TIMEOUT, &until) {
-        Ok(tree) => tree,
-        Err(_) if cancel.load(Ordering::Acquire) => return Err(None),
-        Err(err) => return Err(Some(repo_error_message(err))),
-    };
-    if cancel.load(Ordering::Acquire) {
-        return Err(None);
-    }
-    tree.apply_changes(&changes.files);
-    for dir in open_dirs {
-        tree.expand_dir(dir);
-    }
-    let (mode, file, first_line, file_gone) = resolve_open_selection(intent, &changes, &tree);
-    if let Some(path) = file.as_deref() {
-        tree.reveal(path);
-    }
-    let changed_rows = build_changed_rows(&changes.files);
-    Ok(PreparedOpen {
-        tree,
-        changed_rows,
-        mode,
-        file,
-        first_line,
-        file_gone,
-    })
-}
-
-fn spawn_open_worker(
+fn spawn_read_worker(
     token: u64,
-    job: OpenJob,
+    common: PathBuf,
+    top: PathBuf,
+    ctx: OpenReadContext,
     cancel: Arc<AtomicBool>,
-    tx: mpsc::UnboundedSender<OpenAnswer>,
-    #[cfg(test)] gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
+    tx: mpsc::UnboundedSender<OpenEvent>,
+    #[cfg(test)] gate: Option<ReadGate>,
 ) {
     let _ = std::thread::Builder::new()
-        .name(format!("code-open-{token}"))
+        .name(format!("code-read-{token}"))
         .spawn(move || {
             if cancel.load(Ordering::Acquire) {
                 return;
             }
-            match job {
-                OpenJob::Full {
-                    common,
-                    top,
-                    read_seq,
-                    ctx,
-                    open_dirs,
-                    intent,
-                } => {
-                    #[cfg(test)]
-                    if let Some(gate) = &gate {
-                        gate(&top);
-                    }
-                    if cancel.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let repo = match ctx.repo {
-                        Some(repo) => repo,
-                        None => {
-                            let Some(place) = place::find(&top) else {
-                                let msg = "This worktree is no longer there".to_owned();
-                                ctx.sink.send(Answer::WorktreeError {
-                                    scan_id: None,
-                                    read_seq,
-                                    common,
-                                    top,
-                                    error: msg.clone(),
-                                });
-                                let _ = tx.unbounded_send(OpenAnswer::Error {
-                                    token,
-                                    message: msg,
-                                });
-                                return;
-                            };
-                            let stamp = repository::stamp(&place);
-                            let until = Until::with_cancel(
-                                Instant::now() + repository::TIMEOUT,
-                                Arc::clone(&cancel),
-                            );
-                            match repository::read(&place, &until) {
-                                Ok(repo) => {
-                                    let repo = Arc::new(repo);
-                                    ctx.sink.send(Answer::RepositoryRead {
-                                        scan_id: None,
-                                        repo: Arc::clone(&repo),
-                                        stamp,
-                                    });
-                                    repo
-                                }
-                                Err(_) if cancel.load(Ordering::Acquire) => return,
-                                Err(err) => {
-                                    let msg = repo_error_message(err);
-                                    ctx.sink.send(Answer::WorktreeError {
-                                        scan_id: None,
-                                        read_seq,
-                                        common,
-                                        top,
-                                        error: msg.clone(),
-                                    });
-                                    let _ = tx.unbounded_send(OpenAnswer::Error {
-                                        token,
-                                        message: msg,
-                                    });
-                                    return;
-                                }
-                            }
+            let repo_seq = ctx.read_seq.fetch_add(1, Ordering::SeqCst);
+            let Some(place) = place::find(&top).filter(|p| p.common == common && p.top == top)
+            else {
+                let wt_seq = ctx.read_seq.fetch_add(1, Ordering::SeqCst);
+                let _ = tx.unbounded_send(OpenEvent::Read(ReadAnswer {
+                    token,
+                    outcome: ReadOutcome::FolderGone {
+                        read_seq: wt_seq,
+                        repo: ctx.repo,
+                    },
+                }));
+                return;
+            };
+            let current_stamp = repository::stamp(&place);
+            let unchanged = match (&ctx.repo, &ctx.stamp) {
+                (Some(cached_repo), Some(cached_stamp))
+                    if *cached_stamp == current_stamp && cached_repo.worktree_dirs_match() =>
+                {
+                    Some(Arc::clone(cached_repo))
+                }
+                _ => None,
+            };
+            let (repo, repo_update) = match unchanged {
+                Some(repo) => (repo, None),
+                None => {
+                    let until = Until::with_cancel(
+                        Instant::now() + repository::TIMEOUT,
+                        Arc::clone(&cancel),
+                    );
+                    match repository::read(&place, &until) {
+                        Ok(repo) => {
+                            let repo = Arc::new(repo);
+                            let update = (repo_seq, Arc::clone(&repo), current_stamp);
+                            (repo, Some(update))
                         }
-                    };
-                    if cancel.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let Some(wt) = repo
-                        .worktrees
-                        .iter()
-                        .find(|wt| wt.top == top && !wt.missing)
-                    else {
-                        let msg = "This worktree is no longer there".to_owned();
-                        ctx.sink.send(Answer::WorktreeError {
-                            scan_id: None,
-                            read_seq,
-                            common,
-                            top,
-                            error: msg.clone(),
-                        });
-                        let _ = tx.unbounded_send(OpenAnswer::Error {
-                            token,
-                            message: msg,
-                        });
-                        return;
-                    };
-                    let read_at = Instant::now();
-                    let until = Until::with_cancel(read_at + changes::TIMEOUT, Arc::clone(&cancel));
-                    let ch = match changes::read(&repo, wt, Some(&ctx.merge_base_cache), &until) {
-                        Ok(ch) => Arc::new(ch),
-                        Err(ChangesError::Cancelled) => return,
+                        Err(_) if cancel.load(Ordering::Acquire) => return,
                         Err(err) => {
-                            if cancel.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let msg = if err == ChangesError::MissingWorktree {
-                                "This worktree is no longer there".to_owned()
-                            } else {
-                                err.to_string()
-                            };
-                            ctx.sink.send(Answer::WorktreeError {
-                                scan_id: None,
-                                read_seq,
-                                common,
-                                top,
-                                error: msg.clone(),
-                            });
-                            let _ = tx.unbounded_send(OpenAnswer::Error {
+                            let _ = tx.unbounded_send(OpenEvent::Read(ReadAnswer {
                                 token,
-                                message: msg,
-                            });
+                                outcome: ReadOutcome::RepoError {
+                                    repo_seq,
+                                    name: repo_name_fallback(&place),
+                                    error: repo_error_message(err),
+                                },
+                            }));
                             return;
                         }
-                    };
-                    // Sync changes to the shared store so list and files column
-                    // never disagree, ordered by the shared read sequence.
-                    ctx.sink.send(Answer::WorktreeChanges {
-                        scan_id: None,
-                        read_seq,
-                        common,
-                        top: top.clone(),
-                        changes: Arc::clone(&ch),
-                        read_at,
-                    });
-                    match finish_open_tree(&top, Arc::clone(&ch), &open_dirs, intent, &cancel) {
-                        Ok(prepared) => {
-                            let _ = tx.unbounded_send(OpenAnswer::Ready {
-                                token,
-                                read_seq,
-                                changes: ch,
-                                tree: prepared.tree,
-                                changed_rows: prepared.changed_rows,
-                                mode: prepared.mode,
-                                file: prepared.file,
-                                first_line: prepared.first_line,
-                                file_gone: prepared.file_gone,
-                            });
-                        }
-                        Err(Some(message)) => {
-                            let _ = tx.unbounded_send(OpenAnswer::Error { token, message });
-                        }
-                        Err(None) => {}
                     }
                 }
-                OpenJob::TreeOnly {
-                    top,
-                    read_seq,
-                    changes,
-                    open_dirs,
-                    intent,
-                } => {
-                    #[cfg(test)]
-                    if let Some(gate) = &gate {
-                        gate(&top);
-                    }
-                    match finish_open_tree(&top, Arc::clone(&changes), &open_dirs, intent, &cancel)
-                    {
-                        Ok(prepared) => {
-                            let _ = tx.unbounded_send(OpenAnswer::Ready {
-                                token,
-                                read_seq,
-                                changes,
-                                tree: prepared.tree,
-                                changed_rows: prepared.changed_rows,
-                                mode: prepared.mode,
-                                file: prepared.file,
-                                first_line: prepared.first_line,
-                                file_gone: prepared.file_gone,
-                            });
+            };
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let Some(wt) = repo
+                .worktrees
+                .iter()
+                .find(|wt| wt.top == top && !wt.missing)
+            else {
+                let outcome = match repo_update {
+                    Some(repo_update) => ReadOutcome::WorktreeMissing { repo_update },
+                    None => {
+                        let wt_seq = ctx.read_seq.fetch_add(1, Ordering::SeqCst);
+                        ReadOutcome::FolderGone {
+                            read_seq: wt_seq,
+                            repo: Some(repo),
                         }
-                        Err(Some(message)) => {
-                            let _ = tx.unbounded_send(OpenAnswer::Error { token, message });
-                        }
-                        Err(None) => {}
                     }
+                };
+                let _ = tx.unbounded_send(OpenEvent::Read(ReadAnswer { token, outcome }));
+                return;
+            };
+
+            let read_seq = ctx.read_seq.fetch_add(1, Ordering::SeqCst);
+            let read_at = Instant::now();
+            #[cfg(test)]
+            if let Some(gate) = &gate {
+                gate(&top);
+            }
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let until = Until::with_cancel(read_at + changes::TIMEOUT, Arc::clone(&cancel));
+            match changes::read(&repo, wt, Some(&ctx.merge_base_cache), &until) {
+                Ok(ch) => {
+                    if cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let read = Arc::new(WorktreeRead::from_changes(ch));
+                    let _ = tx.unbounded_send(OpenEvent::Read(ReadAnswer {
+                        token,
+                        outcome: ReadOutcome::Changes {
+                            repo_update,
+                            read_seq,
+                            repo,
+                            read,
+                            read_at,
+                        },
+                    }));
+                }
+                Err(ChangesError::Cancelled) => {}
+                Err(err) => {
+                    if cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let error = if err == ChangesError::MissingWorktree {
+                        "This worktree is no longer there".to_owned()
+                    } else {
+                        err.to_string()
+                    };
+                    let _ = tx.unbounded_send(OpenEvent::Read(ReadAnswer {
+                        token,
+                        outcome: ReadOutcome::WorktreeError {
+                            repo_update,
+                            read_seq,
+                            repo,
+                            error,
+                        },
+                    }));
                 }
             }
+        });
+}
+
+fn spawn_tree_worker(
+    token: u64,
+    top: PathBuf,
+    of: Arc<WorktreeRead>,
+    open_dirs: BTreeSet<String>,
+    cancel: Arc<AtomicBool>,
+    tx: mpsc::UnboundedSender<OpenEvent>,
+    #[cfg(test)] hook: Option<TreeHook>,
+) {
+    let _ = std::thread::Builder::new()
+        .name(format!("code-tree-{token}"))
+        .spawn(move || {
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            #[cfg(test)]
+            if let Some(hook) = &hook
+                && let Some(message) = hook(&top)
+            {
+                if !cancel.load(Ordering::Acquire) {
+                    let _ =
+                        tx.unbounded_send(OpenEvent::Tree(TreeAnswer::Error { token, message }));
+                }
+                return;
+            }
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let deleted_paths: Vec<String> = of
+                .changes
+                .files
+                .iter()
+                .filter(|f| f.status == ChangeStatus::Deleted)
+                .map(|f| f.path.clone())
+                .collect();
+            let until = Until::with_cancel(Instant::now() + tree::TIMEOUT, Arc::clone(&cancel));
+            let mut tree = match tree::read_with_extra(&top, &deleted_paths, tree::TIMEOUT, &until)
+            {
+                Ok(tree) => tree,
+                Err(_) if cancel.load(Ordering::Acquire) => return,
+                Err(err) => {
+                    let _ = tx.unbounded_send(OpenEvent::Tree(TreeAnswer::Error {
+                        token,
+                        message: repo_error_message(err),
+                    }));
+                    return;
+                }
+            };
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            tree.apply_changes(&of.changes.files);
+            for dir in &open_dirs {
+                tree.expand_dir(dir);
+            }
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = tx.unbounded_send(OpenEvent::Tree(TreeAnswer::Ready { token, tree }));
         });
 }
 
@@ -2066,10 +2248,12 @@ pub(super) struct Code {
     last_worktree: HashMap<PathBuf, PathBuf>,
     /// Remembered per-worktree state ((common, top) -> mode, file, line, open dirs).
     worktree_memory: HashMap<(PathBuf, PathBuf), WorktreeMemory>,
-    open_token: u64,
-    open_tx: mpsc::UnboundedSender<OpenAnswer>,
+    next_job_token: u64,
+    open_tx: mpsc::UnboundedSender<OpenEvent>,
     #[cfg(test)]
-    open_gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
+    read_gate: Option<ReadGate>,
+    #[cfg(test)]
+    tree_hook: Option<TreeHook>,
     _open_pump: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -2106,13 +2290,14 @@ impl Code {
                 cx.notify();
             }
         });
-        let (open_tx, mut open_rx) = mpsc::unbounded::<OpenAnswer>();
+        let (open_tx, mut open_rx) = mpsc::unbounded::<OpenEvent>();
         let open_pump = cx.spawn(async move |this, cx| {
-            while let Some(answer) = open_rx.next().await {
-                if this
-                    .update(cx, |code, cx| code.apply_open_answer(answer, cx))
-                    .is_err()
-                {
+            while let Some(event) = open_rx.next().await {
+                let res = this.update(cx, |code, cx| match event {
+                    OpenEvent::Read(answer) => code.apply_read_answer(answer, cx),
+                    OpenEvent::Tree(answer) => code.apply_tree_answer(answer, cx),
+                });
+                if res.is_err() {
                     break;
                 }
             }
@@ -2131,13 +2316,20 @@ impl Code {
             open: None,
             last_worktree: HashMap::new(),
             worktree_memory: HashMap::new(),
-            open_token: 0,
+            next_job_token: 0,
             open_tx,
             #[cfg(test)]
-            open_gate: None,
+            read_gate: None,
+            #[cfg(test)]
+            tree_hook: None,
             _open_pump: open_pump,
             _subscriptions: vec![searched, observed],
         }
+    }
+
+    fn alloc_token(&mut self) -> u64 {
+        self.next_job_token = self.next_job_token.wrapping_add(1).max(1);
+        self.next_job_token
     }
 
     /// Whether a repository is currently open in this pane.
@@ -2196,10 +2388,15 @@ impl Code {
         false
     }
 
-    /// Pane was shown or woken: reread the open worktree if its last read is
-    /// older than [`WORKTREE_FRESH`], keeping file, scrolls, and open folders.
+    /// Pane was shown or woken: retry a failed tree job, reread the open
+    /// worktree if its last read is older than [`WORKTREE_FRESH`], and sync
+    /// with the store while keeping file, scrolls, and open folders.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
-        self.refresh_open_if_stale(cx);
+        if let Some(open) = self.open.as_mut() {
+            open.failed_tree_of = None;
+        }
+        self.start_read_if_stale(cx);
+        self.sync_from_repos(cx);
         cx.notify();
     }
 
@@ -2216,7 +2413,8 @@ impl Code {
                 cx.notify();
             }
         } else if !was_shown {
-            self.refresh_open_if_stale(cx);
+            self.start_read_if_stale(cx);
+            self.sync_from_repos(cx);
             cx.notify();
         }
     }
@@ -2247,7 +2445,7 @@ impl Code {
             && open.common == common
             && open.top == top
         {
-            self.refresh_open_if_stale(cx);
+            self.wake(cx);
             return;
         }
 
@@ -2257,7 +2455,19 @@ impl Code {
         let carry = prev
             .as_ref()
             .filter(|p| p.common == common && p.top != top)
-            .and_then(|p| p.file.clone().map(|f| (f, p.first_line)));
+            .and_then(|p| {
+                if p.pending_intent.is_none() || p.user_picked_file {
+                    p.file.clone().map(|f| (f, p.first_line))
+                } else {
+                    match &p.pending_intent {
+                        Some(OpenIntent::FirstVisit { carry }) => carry.clone(),
+                        Some(OpenIntent::Keep {
+                            file, first_line, ..
+                        }) => file.clone().map(|f| (f, *first_line)),
+                        None => p.file.clone().map(|f| (f, p.first_line)),
+                    }
+                }
+            });
 
         let worktree_order = match prev.as_ref().filter(|_| same_repo) {
             Some(prev) => {
@@ -2282,24 +2492,28 @@ impl Code {
             .worktree_memory
             .get(&(common.clone(), top.clone()))
             .cloned();
-        let (store_changes, store_fresh, ctx) = {
+        let (store_read, store_fresh, store_error, known_clean) = {
             let repos = self.repos.read(cx);
+            let known_clean = repos
+                .repo_state(&common)
+                .and_then(|s| s.known.worktrees.iter().find(|wt| wt.top == top))
+                .is_some_and(|wt| wt.counts_known && wt.changed_files == 0);
             (
-                repos.worktree_changes(&common, &top),
+                repos.worktree_read(&common, &top),
                 repos.worktree_is_fresh(&common, &top),
-                repos.open_worker_context(&common),
+                repos.open_worktree_error(&common, &top).map(str::to_owned),
+                known_clean,
             )
         };
 
         // Initial immediate display from what the store already has; the tree
-        // stays `None` until the worker delivers it.
+        // stays `None` until `sync_from_repos` delivers it.
         let (mut mode, mut file, first_line, open_dirs, intent) = match memory {
             Some(mem) => {
                 let intent = OpenIntent::Keep {
                     mode: mem.mode,
                     file: mem.file.clone(),
                     first_line: mem.first_line,
-                    is_reread: false,
                 };
                 (mem.mode, mem.file, mem.first_line, mem.open_dirs, intent)
             }
@@ -2311,76 +2525,24 @@ impl Code {
             }
         };
 
-        let mut changed_rows = Vec::new();
-        let mut applied_changes = None;
-        let mut applied_read_seq = 0u64;
-        if let Some((ch, seq)) = &store_changes {
-            changed_rows = build_changed_rows(&ch.files);
-            applied_changes = Some(Arc::clone(ch));
-            applied_read_seq = *seq;
-            if ch.files.is_empty() {
+        if let Some(read) = &store_read {
+            if read.changes.files.is_empty() {
                 mode = FilesMode::AllFiles;
             } else if file.is_none() {
-                // Provisional selection for immediate draw; worker confirms
-                // `has_live_file` once the tree arrives.
                 file = carry
                     .as_ref()
                     .and_then(|(p, _)| {
-                        ch.files
+                        read.changes
+                            .files
                             .iter()
                             .any(|f| &f.path == p && f.status != ChangeStatus::Deleted)
                             .then(|| p.clone())
                     })
-                    .or_else(|| ch.files.first().map(|f| f.path.clone()));
+                    .or_else(|| read.changes.files.first().map(|f| f.path.clone()));
             }
-        } else if let Some(wt) = self
-            .repos
-            .read(cx)
-            .repo_state(&common)
-            .and_then(|s| s.known.worktrees.iter().find(|wt| wt.top == top))
-            && wt.counts_known
-            && wt.changed_files == 0
-        {
+        } else if known_clean {
             mode = FilesMode::AllFiles;
         }
-
-        self.open_token = self.open_token.wrapping_add(1).max(1);
-        let token = self.open_token;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let (job, in_flight_read_seq) = if store_fresh && let Some((ch, seq)) = store_changes {
-            (
-                OpenJob::TreeOnly {
-                    top: top.clone(),
-                    read_seq: seq,
-                    changes: ch,
-                    open_dirs: open_dirs.clone(),
-                    intent,
-                },
-                None,
-            )
-        } else {
-            let read_seq = self.repos.read(cx).next_worktree_read_seq();
-            (
-                OpenJob::Full {
-                    common: common.clone(),
-                    top: top.clone(),
-                    read_seq,
-                    ctx,
-                    open_dirs: open_dirs.clone(),
-                    intent,
-                },
-                Some(read_seq),
-            )
-        };
-
-        spawn_open_worker(
-            token,
-            job,
-            Arc::clone(&cancel_flag),
-            self.open_tx.clone(),
-            #[cfg(test)]
-            self.open_gate.clone(),
-        );
 
         self.last_worktree.insert(common.clone(), top.clone());
         self.open = Some(Opened {
@@ -2390,26 +2552,31 @@ impl Code {
             file,
             first_line,
             file_gone: false,
+            worktree_gone: false,
+            pending_intent: Some(intent),
             user_picked_mode: false,
             user_picked_file: false,
+            user_touched: false,
+            read: store_read,
             tree: None,
-            applied_changes,
-            applied_read_seq,
-            in_flight_read_seq,
-            changed_rows,
+            failed_tree_of: None,
+            read_job: None,
+            tree_job: None,
+            error: None,
+            store_error,
             open_dirs,
             dirs_rev: 0,
-            in_flight_dirs_rev: 0,
             files_scroll: ScrollHandle::new(),
             files_height: Rc::new(Cell::new(0.0)),
+            scroll_file_row: Rc::new(Cell::new(None)),
             worktrees_scroll,
             scroll_open_worktree: Rc::new(Cell::new(true)),
             worktree_order,
-            token,
-            reading: true,
-            error: None,
-            _cancel: CancelOnDrop(cancel_flag),
         });
+        if !store_fresh {
+            self.start_read_job(cx);
+        }
+        self.sync_from_repos(cx);
         self.text_selection.borrow_mut().forget();
         cx.notify();
     }
@@ -2435,6 +2602,9 @@ impl Code {
         };
         self.last_worktree
             .insert(open.common.clone(), open.top.clone());
+        if open.pending_intent.is_some() && !open.user_touched {
+            return;
+        }
         self.worktree_memory.insert(
             (open.common.clone(), open.top.clone()),
             WorktreeMemory {
@@ -2446,7 +2616,8 @@ impl Code {
         );
     }
 
-    /// Select a file in the open worktree without cancelling any worktree read.
+    /// Select a file in the open worktree without cancelling any worktree read
+    /// or tree job.
     fn select_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -2455,6 +2626,7 @@ impl Code {
         open.first_line = 0;
         open.file_gone = false;
         open.user_picked_file = true;
+        open.user_touched = true;
         self.save_open_memory();
         cx.notify();
     }
@@ -2472,7 +2644,28 @@ impl Code {
         if let Some(open) = self.open.as_mut() {
             open.mode = mode;
             open.user_picked_mode = true;
-            open.files_scroll.set_offset(point(px(0.0), px(0.0)));
+            open.user_touched = true;
+            if mode == FilesMode::AllFiles
+                && let Some(path) = open.file.clone()
+                && let Some(standing) = open.tree.as_mut()
+                && let Some(row_idx) = standing.tree.reveal(&path)
+            {
+                record_ancestor_dirs(&path, &mut open.open_dirs);
+                open.dirs_rev = open.dirs_rev.wrapping_add(1);
+                let total = standing.tree.visible_len();
+                let viewport_h = open.files_height.get();
+                if viewport_h > 0.0 {
+                    let y = files::scroll_offset_for_row(row_idx, total, viewport_h);
+                    open.files_scroll.set_offset(point(px(0.0), px(-y)));
+                    open.scroll_file_row.set(None);
+                } else {
+                    open.files_scroll.set_offset(point(px(0.0), px(0.0)));
+                    open.scroll_file_row.set(Some(row_idx));
+                }
+            } else {
+                open.files_scroll.set_offset(point(px(0.0), px(0.0)));
+                open.scroll_file_row.set(None);
+            }
         }
         self.save_open_memory();
         cx.notify();
@@ -2482,101 +2675,200 @@ impl Code {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        let Some(tree) = open.tree.as_mut() else {
+        let Some(standing) = open.tree.as_mut() else {
             return;
         };
-        if !tree.toggle_row(vis_idx) {
+        if !standing.tree.toggle_row(vis_idx) {
             return;
         }
-        if tree.visible_row(vis_idx).is_some_and(|row| row.expanded) {
+        if standing
+            .tree
+            .visible_row(vis_idx)
+            .is_some_and(|row| row.expanded)
+        {
             open.open_dirs.insert(dir_path);
         } else {
             open.open_dirs.remove(&dir_path);
         }
         open.dirs_rev = open.dirs_rev.wrapping_add(1);
+        open.user_touched = true;
         self.save_open_memory();
         cx.notify();
     }
 
-    /// If a repository is open and its last worktree read is older than
-    /// [`WORKTREE_FRESH`] (and no read is already running), launch a full
-    /// reread that preserves the file, scroll positions, and open folders.
-    fn refresh_open_if_stale(&mut self, cx: &mut Context<Self>) {
-        let Some((common, top, open_dirs, mode, file, first_line, dirs_rev)) =
-            self.open.as_ref().and_then(|open| {
-                (!open.reading).then(|| {
-                    (
-                        open.common.clone(),
-                        open.top.clone(),
-                        open.open_dirs.clone(),
-                        open.mode,
-                        open.file.clone(),
-                        open.first_line,
-                        open.dirs_rev,
-                    )
-                })
-            })
-        else {
-            return;
-        };
-        let (fresh, ctx, read_seq) = {
-            let repos = self.repos.read(cx);
-            if repos.worktree_is_fresh(&common, &top) {
-                (true, None, 0)
-            } else {
-                (
-                    false,
-                    Some(repos.open_worker_context(&common)),
-                    repos.next_worktree_read_seq(),
-                )
-            }
-        };
-        if fresh {
+    /// Start a dedicated Read job (repository if needed + worktree changes) for
+    /// the currently open worktree when the pane is shown/visible, the store's
+    /// read is not fresh, and no read job is already running.
+    fn start_read_if_stale(&mut self, cx: &mut Context<Self>) {
+        if !self.shown || !self.visible.get() {
             return;
         }
-        let Some(ctx) = ctx else {
+        let Some((common, top)) = self.open.as_ref().and_then(|open| {
+            open.read_job
+                .is_none()
+                .then(|| (open.common.clone(), open.top.clone()))
+        }) else {
             return;
         };
-        self.open_token = self.open_token.wrapping_add(1).max(1);
-        let token = self.open_token;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let intent = OpenIntent::Keep {
-            mode,
-            file,
-            first_line,
-            is_reread: true,
-        };
-        spawn_open_worker(
-            token,
-            OpenJob::Full {
-                common,
-                top,
-                read_seq,
-                ctx,
-                open_dirs,
-                intent,
-            },
-            Arc::clone(&cancel_flag),
-            self.open_tx.clone(),
-            #[cfg(test)]
-            self.open_gate.clone(),
-        );
-        if let Some(open) = self.open.as_mut() {
-            open.token = token;
-            open.reading = true;
-            open.in_flight_read_seq = Some(read_seq);
-            open.in_flight_dirs_rev = dirs_rev;
-            open.user_picked_mode = false;
-            open.user_picked_file = false;
-            open._cancel = CancelOnDrop(cancel_flag);
+        let fresh = self.repos.read(cx).worktree_is_fresh(&common, &top);
+        if !fresh {
+            self.start_read_job(cx);
         }
     }
 
-    /// React to shared [`Repositories`] updates while a repository is open:
-    /// refresh `worktree_order` ONLY if a worktree came or went, and when a
-    /// scan delivers newer changes for the open worktree, take them and launch
-    /// a tree-only read (2 processes).
+    fn start_read_job(&mut self, cx: &mut Context<Self>) {
+        let Some((common, top)) = self
+            .open
+            .as_ref()
+            .map(|open| (open.common.clone(), open.top.clone()))
+        else {
+            return;
+        };
+        let ctx = self.repos.read(cx).open_read_context(&common);
+        let token = self.alloc_token();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        spawn_read_worker(
+            token,
+            common,
+            top,
+            ctx,
+            Arc::clone(&cancel_flag),
+            self.open_tx.clone(),
+            #[cfg(test)]
+            self.read_gate.clone(),
+        );
+        if let Some(open) = self.open.as_mut() {
+            open.read_job = Some(ReadJob {
+                token,
+                _cancel: CancelOnDrop(cancel_flag),
+            });
+        }
+    }
+
+    /// Put an open Read job's answer directly into the shared store (rebuilding
+    /// entries and notifying other panes) and call [`Self::sync_from_repos`].
+    fn apply_read_answer(&mut self, answer: ReadAnswer, cx: &mut Context<Self>) {
+        let Some((common, top)) = self.open.as_ref().and_then(|open| {
+            open.read_job
+                .as_ref()
+                .filter(|job| job.token == answer.token)
+                .map(|_| (open.common.clone(), open.top.clone()))
+        }) else {
+            return;
+        };
+        if let Some(open) = self.open.as_mut() {
+            open.read_job = None;
+        }
+
+        let (accepted, listed, fresh, has_error) = self.repos.update(cx, |repos, cx| {
+            let (changed, accepted) = match answer.outcome {
+                ReadOutcome::FolderGone { read_seq, repo } => {
+                    let ok = repos.apply_worktree_error(
+                        None,
+                        read_seq,
+                        &common,
+                        top.clone(),
+                        repo.as_ref(),
+                        "This worktree is no longer there".to_owned(),
+                    );
+                    (ok, ok)
+                }
+                ReadOutcome::RepoError {
+                    repo_seq,
+                    name,
+                    error,
+                } => {
+                    let ok = repos.apply_repo_error(
+                        None,
+                        repo_seq,
+                        common.clone(),
+                        top.clone(),
+                        name,
+                        error,
+                    );
+                    (ok, ok)
+                }
+                ReadOutcome::WorktreeMissing {
+                    repo_update: (repo_seq, repo, stamp),
+                } => {
+                    let repo_changed = repos.apply_repo_read(None, repo_seq, repo, stamp);
+                    (repo_changed, false)
+                }
+                ReadOutcome::Changes {
+                    repo_update,
+                    read_seq,
+                    repo,
+                    read,
+                    read_at,
+                } => {
+                    let mut changed = false;
+                    if let Some((repo_seq, r, stamp)) = repo_update {
+                        changed |= repos.apply_repo_read(None, repo_seq, r, stamp);
+                    }
+                    let ok = repos.apply_worktree_changes(
+                        None,
+                        read_seq,
+                        &common,
+                        top.clone(),
+                        repo,
+                        read,
+                        read_at,
+                    );
+                    changed |= ok;
+                    (changed, ok)
+                }
+                ReadOutcome::WorktreeError {
+                    repo_update,
+                    read_seq,
+                    repo,
+                    error,
+                } => {
+                    let mut changed = false;
+                    if let Some((repo_seq, r, stamp)) = repo_update {
+                        changed |= repos.apply_repo_read(None, repo_seq, r, stamp);
+                    }
+                    let ok = repos.apply_worktree_error(
+                        None,
+                        read_seq,
+                        &common,
+                        top.clone(),
+                        Some(&repo),
+                        error,
+                    );
+                    changed |= ok;
+                    (changed, ok)
+                }
+            };
+            if changed {
+                repos.rebuild_entries();
+                cx.notify();
+            }
+            let listed = repos.has_worktree(&common, &top);
+            let fresh = repos.worktree_is_fresh(&common, &top);
+            let has_error = repos.open_worktree_error(&common, &top).is_some();
+            (accepted, listed, fresh, has_error)
+        });
+
+        if !accepted {
+            if !listed {
+                if let Some(open) = self.open.as_mut() {
+                    open.worktree_gone = true;
+                    open.tree_job = None;
+                }
+            } else if !fresh && !has_error && self.shown && self.visible.get() {
+                self.start_read_job(cx);
+            }
+        }
+        self.sync_from_repos(cx);
+        cx.notify();
+    }
+
+    /// Reconcile the open pane with the shared [`Repositories`] store. This is
+    /// the ONLY place that starts a Tree job.
     fn sync_from_repos(&mut self, cx: &mut Context<Self>) {
+        if !self.shown || !self.visible.get() {
+            return;
+        }
         let Some((common, top)) = self
             .open
             .as_ref()
@@ -2593,116 +2885,189 @@ impl Code {
             open.worktree_order = order;
         }
 
-        let store_ch = self.repos.read(cx).worktree_changes(&common, &top);
-        let Some((new_ch, store_seq)) = store_ch else {
-            return;
+        let (store_read, store_error, store_fresh, listed) = {
+            let repos = self.repos.read(cx);
+            (
+                repos.worktree_read(&common, &top),
+                repos.open_worktree_error(&common, &top).map(str::to_owned),
+                repos.worktree_is_fresh(&common, &top),
+                repos.has_worktree(&common, &top),
+            )
         };
-        let needs_tree_reread = self.open.as_ref().is_some_and(|open| {
-            store_seq > open.applied_read_seq
-                && Some(store_seq) != open.in_flight_read_seq
-                && open
-                    .applied_changes
+
+        let start_for = {
+            let Some(open) = self.open.as_mut() else {
+                return;
+            };
+            open.read = store_read.clone();
+            open.store_error = store_error.clone();
+            open.worktree_gone = !listed;
+            if open.worktree_gone {
+                open.tree = None;
+                open.tree_job = None;
+                return;
+            }
+            if store_error.is_some() {
+                return;
+            }
+            if !store_fresh && open.read_job.is_some() {
+                return;
+            }
+            let Some(target_read) = store_read else {
+                return;
+            };
+            if let Some(job) = open.tree_job.as_ref() {
+                if WorktreeRead::same_changes(&job.of, &target_read) {
+                    return;
+                }
+                open.tree_job = None;
+            }
+            if open
+                .tree
+                .as_ref()
+                .is_some_and(|standing| WorktreeRead::same_changes(&standing.of, &target_read))
+            {
+                return;
+            }
+            if open
+                .failed_tree_of
+                .as_ref()
+                .is_some_and(|failed| WorktreeRead::same_changes(failed, &target_read))
+            {
+                return;
+            }
+            (target_read, open.open_dirs.clone(), open.dirs_rev)
+        };
+
+        let (target_read, snapshot_dirs, dirs_rev) = start_for;
+        let token = self.alloc_token();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        spawn_tree_worker(
+            token,
+            top,
+            Arc::clone(&target_read),
+            snapshot_dirs.clone(),
+            Arc::clone(&cancel_flag),
+            self.open_tx.clone(),
+            #[cfg(test)]
+            self.tree_hook.clone(),
+        );
+        if let Some(open) = self.open.as_mut() {
+            open.tree_job = Some(TreeJob {
+                token,
+                of: target_read,
+                dirs_rev,
+                snapshot_dirs,
+                _cancel: CancelOnDrop(cancel_flag),
+            });
+        }
+    }
+
+    fn apply_tree_answer(&mut self, answer: TreeAnswer, cx: &mut Context<Self>) {
+        let token = match &answer {
+            TreeAnswer::Ready { token, .. } | TreeAnswer::Error { token, .. } => *token,
+        };
+        let job = {
+            let Some(open) = self.open.as_mut() else {
+                return;
+            };
+            if !open.tree_job.as_ref().is_some_and(|j| j.token == token) {
+                return;
+            }
+            let Some(job) = open.tree_job.take() else {
+                return;
+            };
+            job
+        };
+
+        let still_current = {
+            let Some(open) = self.open.as_ref() else {
+                return;
+            };
+            let repos = self.repos.read(cx);
+            repos.open_worktree_error(&open.common, &open.top).is_none()
+                && repos
+                    .worktree_read(&open.common, &open.top)
                     .as_ref()
-                    .is_none_or(|old| !Arc::ptr_eq(old, &new_ch))
-        });
-        if !needs_tree_reread {
+                    .is_some_and(|cur| WorktreeRead::same_changes(cur, &job.of))
+        };
+        if !still_current {
+            self.sync_from_repos(cx);
+            cx.notify();
             return;
         }
 
-        self.open_token = self.open_token.wrapping_add(1).max(1);
-        let token = self.open_token;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let Some(open) = self.open.as_mut() else {
-            return;
-        };
-        open.applied_changes = Some(Arc::clone(&new_ch));
-        open.applied_read_seq = store_seq;
-        open.in_flight_read_seq = None;
-        open.token = token;
-        open.reading = true;
-        open.in_flight_dirs_rev = open.dirs_rev;
-        open.user_picked_mode = false;
-        open.user_picked_file = false;
-        open._cancel = CancelOnDrop(Arc::clone(&cancel_flag));
-
-        let intent = OpenIntent::Keep {
-            mode: open.mode,
-            file: open.file.clone(),
-            first_line: open.first_line,
-            is_reread: true,
-        };
-        spawn_open_worker(
-            token,
-            OpenJob::TreeOnly {
-                top,
-                read_seq: store_seq,
-                changes: new_ch,
-                open_dirs: open.open_dirs.clone(),
-                intent,
-            },
-            cancel_flag,
-            self.open_tx.clone(),
-            #[cfg(test)]
-            self.open_gate.clone(),
-        );
-    }
-
-    fn apply_open_answer(&mut self, answer: OpenAnswer, cx: &mut Context<Self>) {
         match answer {
-            OpenAnswer::Ready {
-                token,
-                read_seq,
-                changes,
-                mut tree,
-                changed_rows,
-                mode,
-                file,
-                first_line,
-                file_gone,
-            } => {
+            TreeAnswer::Ready { mut tree, .. } => {
                 let Some(open) = self.open.as_mut() else {
                     return;
                 };
-                if open.token != token {
-                    return;
-                }
-                if open.dirs_rev != open.in_flight_dirs_rev {
+                if open.dirs_rev != job.dirs_rev {
+                    for dir in job
+                        .snapshot_dirs
+                        .iter()
+                        .rev()
+                        .filter(|dir| !open.open_dirs.contains(*dir))
+                    {
+                        tree.collapse_dir(dir);
+                    }
                     for dir in &open.open_dirs {
                         tree.expand_dir(dir);
                     }
                 }
-                if !open.user_picked_mode || changes.files.is_empty() {
-                    open.mode = mode;
-                }
-                if open.user_picked_file {
-                    if let Some(path) = open.file.as_deref() {
-                        open.file_gone = tree.find_file(path).is_none();
-                        tree.reveal(path);
+                if let Some(intent) = open.pending_intent.take() {
+                    let (mode, file, first_line, file_gone) =
+                        resolve_open_selection(intent, &job.of.changes, &tree);
+                    if !open.user_picked_mode || job.of.changes.files.is_empty() {
+                        open.mode = mode;
+                    }
+                    if open.user_picked_file {
+                        open.file_gone = open
+                            .file
+                            .as_deref()
+                            .is_some_and(|path| tree.find_file(path).is_none());
+                    } else {
+                        open.file = file;
+                        open.first_line = first_line;
+                        open.file_gone = file_gone;
+                    }
+                    if let Some(path) = open.file.clone()
+                        && let Some(row_idx) = tree.reveal(&path)
+                    {
+                        record_ancestor_dirs(&path, &mut open.open_dirs);
+                        if open.mode == FilesMode::AllFiles {
+                            let total = tree.visible_len();
+                            let viewport_h = open.files_height.get();
+                            if viewport_h > 0.0 {
+                                let y = files::scroll_offset_for_row(row_idx, total, viewport_h);
+                                open.files_scroll.set_offset(point(px(0.0), px(-y)));
+                                open.scroll_file_row.set(None);
+                            } else {
+                                open.scroll_file_row.set(Some(row_idx));
+                            }
+                        }
                     }
                 } else {
-                    open.file = file;
-                    open.first_line = first_line;
-                    open.file_gone = file_gone;
+                    if job.of.changes.files.is_empty() {
+                        open.mode = FilesMode::AllFiles;
+                    }
+                    open.file_gone = open
+                        .file
+                        .as_deref()
+                        .is_some_and(|path| tree.find_file(path).is_none());
                 }
-                open.tree = Some(tree);
-                open.changed_rows = changed_rows;
-                open.applied_changes = Some(changes);
-                open.applied_read_seq = open.applied_read_seq.max(read_seq);
-                open.in_flight_read_seq = None;
-                open.reading = false;
+                open.read = Some(Arc::clone(&job.of));
+                open.tree = Some(TreeStanding { of: job.of, tree });
+                open.failed_tree_of = None;
                 open.error = None;
                 self.save_open_memory();
                 cx.notify();
             }
-            OpenAnswer::Error { token, message } => {
+            TreeAnswer::Error { message, .. } => {
                 let Some(open) = self.open.as_mut() else {
                     return;
                 };
-                if open.token != token {
-                    return;
-                }
-                open.in_flight_read_seq = None;
-                open.reading = false;
+                open.failed_tree_of = Some(job.of);
                 open.error = Some(message);
                 cx.notify();
             }
@@ -3066,7 +3431,8 @@ mod tests {
                 worktrees: Vec::new(),
             });
             let (changed, finished, _) = r.apply_answer(Answer::RepositoryRead {
-                scan_id: 1,
+                scan_id: Some(1),
+                read_seq: 1,
                 repo: stale_repo,
                 stamp: RepoStamp::default(),
             });
@@ -3164,8 +3530,10 @@ mod tests {
         repos.update(cx, |r, _| {
             r.active_gen = 1;
             let (changed, _, _) = r.apply_answer(Answer::RepositoryError {
-                scan_id: 1,
+                scan_id: Some(1),
+                read_seq: 1,
                 common: common.clone(),
+                top: top.clone(),
                 name: "broken-demo".into(),
                 error: "Could not read repository".into(),
             });
@@ -3219,8 +3587,10 @@ mod tests {
         // WorktreeChanges arrived: display counts stay, read timestamps clear.
         repos.update(cx, |r, _| {
             let gen_id = r.active_gen;
+            let seq = r.next_read_seq();
             let (changed, _, _) = r.apply_answer(Answer::RepositoryRead {
-                scan_id: gen_id,
+                scan_id: Some(gen_id),
+                read_seq: seq,
                 repo: Arc::new(new_repo),
                 stamp: new_stamp,
             });
@@ -3650,16 +4020,50 @@ mod tests {
         let (repos, _) = new_test_repos("p-seq", initial, cx);
         wait_for(cx, &repos, |r| r.known_loaded);
 
-        let make_changes = |added: u64| {
-            Arc::new(WorktreeChanges {
+        let make_read = |added: u64| {
+            Arc::new(WorktreeRead::from_changes(WorktreeChanges {
                 base: None,
                 no_common_ancestor: false,
                 files: Vec::new(),
                 total_added: added,
                 total_removed: 0,
                 last_work: now,
-            })
+            }))
         };
+        let repo_snapshot = Arc::new(Repository {
+            common: common.clone(),
+            name: "seq-repo".into(),
+            default_branch: Some("main".into()),
+            default_local_oid: None,
+            default_remote_oid: None,
+            branches: Vec::new(),
+            worktrees: vec![
+                Worktree {
+                    top: top.clone(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    head: Some("1".repeat(40)),
+                    sha256: false,
+                    committer_time: now,
+                    subject: "initial".into(),
+                    is_main: true,
+                    is_default: true,
+                    missing: false,
+                },
+                Worktree {
+                    top: linked_top.clone(),
+                    name: "feat/linked".into(),
+                    branch: Some("feat/linked".into()),
+                    head: Some("2".repeat(40)),
+                    sha256: false,
+                    committer_time: now,
+                    subject: "linked".into(),
+                    is_main: false,
+                    is_default: false,
+                    missing: false,
+                },
+            ],
+        });
 
         repos.update(cx, |r, _| {
             r.active_gen = 1;
@@ -3671,12 +4075,13 @@ mod tests {
                 read_seq: 2,
                 common: common.clone(),
                 top: top.clone(),
-                changes: make_changes(200),
+                repo: Arc::clone(&repo_snapshot),
+                read: make_read(200),
                 read_at: t0,
             });
             assert!(changed);
             assert_eq!(r.repos[&common].known.worktrees[0].total_added, 200);
-            assert_eq!(r.repos[&common].changes[&top].total_added, 200);
+            assert_eq!(r.repos[&common].changes[&top].changes.total_added, 200);
 
             // Also record a sequence number on `linked_top` before the refresh drops it.
             let (changed_linked, _, _) = r.apply_answer(Answer::WorktreeChanges {
@@ -3684,7 +4089,8 @@ mod tests {
                 read_seq: 2,
                 common: common.clone(),
                 top: linked_top.clone(),
-                changes: make_changes(50),
+                repo: Arc::clone(&repo_snapshot),
+                read: make_read(50),
                 read_at: t0,
             });
             assert!(changed_linked);
@@ -3699,7 +4105,8 @@ mod tests {
                 read_seq: 1,
                 common: common.clone(),
                 top: top.clone(),
-                changes: make_changes(100),
+                repo: Arc::clone(&repo_snapshot),
+                read: make_read(100),
                 read_at: t0,
             });
             assert!(!changed_old_ok);
@@ -3710,6 +4117,7 @@ mod tests {
                 read_seq: 1,
                 common: common.clone(),
                 top: top.clone(),
+                repo: Some(Arc::clone(&repo_snapshot)),
                 error: "stale failure".into(),
             });
             assert!(!changed_old_err);
@@ -3721,6 +4129,7 @@ mod tests {
                 read_seq: 3,
                 common: common.clone(),
                 top: top.clone(),
+                repo: Some(Arc::clone(&repo_snapshot)),
                 error: "newer failure".into(),
             });
             assert!(changed_err);
@@ -3754,8 +4163,9 @@ mod tests {
                 }],
             });
             let (changed_repo, _, _) = r.apply_answer(Answer::RepositoryRead {
-                scan_id: 1,
-                repo: refreshed,
+                scan_id: Some(1),
+                read_seq: 1,
+                repo: Arc::clone(&refreshed),
                 stamp: RepoStamp::default(),
             });
             assert!(changed_repo);
@@ -3767,7 +4177,8 @@ mod tests {
                 read_seq: 2,
                 common: common.clone(),
                 top: top.clone(),
-                changes: make_changes(250),
+                repo: Arc::clone(&refreshed),
+                read: make_read(250),
                 read_at: t0,
             });
             assert!(!changed_stale);
@@ -3785,13 +4196,14 @@ mod tests {
                 read_seq: 4,
                 common: common.clone(),
                 top: top.clone(),
-                changes: make_changes(400),
+                repo: Arc::clone(&refreshed),
+                read: make_read(400),
                 read_at: t0,
             });
             assert!(changed_new);
             assert!(r.repos[&common].worktree_errors.is_empty());
             assert_eq!(r.repos[&common].known.worktrees[0].total_added, 400);
-            assert_eq!(r.repos[&common].changes[&top].total_added, 400);
+            assert_eq!(r.repos[&common].changes[&top].changes.total_added, 400);
 
             // The refresh above dropped `linked_top`; a later error and a later
             // success for it (even with scan_id None and higher read_seq) change nothing.
@@ -3805,6 +4217,7 @@ mod tests {
                 read_seq: 5,
                 common: common.clone(),
                 top: linked_top.clone(),
+                repo: Some(Arc::clone(&repo_snapshot)),
                 error: "removed worktree failed".into(),
             });
             assert!(!changed_gone_err);
@@ -3816,7 +4229,8 @@ mod tests {
                 read_seq: 6,
                 common: common.clone(),
                 top: linked_top.clone(),
-                changes: make_changes(600),
+                repo: Arc::clone(&repo_snapshot),
+                read: make_read(600),
                 read_at: t0,
             });
             assert!(!changed_gone_ok);
@@ -4153,7 +4567,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .read_with(&visual, |code, _| {
@@ -4187,7 +4601,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .read_with(&visual, |code, _| {
@@ -4256,7 +4670,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .update(&mut visual, |code, _, cx| {
@@ -4271,7 +4685,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .read_with(&visual, |code, _| {
@@ -4292,7 +4706,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .read_with(&visual, |code, _| {
@@ -4312,7 +4726,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .read_with(&visual, |code, _| {
@@ -4349,7 +4763,7 @@ mod tests {
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
             code.set_shown(true, cx);
-            code.open_gate = Some(Arc::new(move |top: &Path| {
+            code.read_gate = Some(Arc::new(move |top: &Path| {
                 if top == target_a {
                     let (lock, cvar) = &*gate_entered;
                     *lock.lock().unwrap() = true;
@@ -4364,7 +4778,12 @@ mod tests {
             code
         });
 
-        // Start opening A (blocks on gate).
+        // Expire freshness so opening A runs the Read worker (pausing on gate).
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
         window
             .update(&mut visual, |code, _, cx| {
                 code.open_worktree(common.clone(), wt_a.clone(), cx);
@@ -4387,7 +4806,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| o.top == wt_b && !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.top == wt_b && o.is_idle() && o.tree.is_some())
         });
 
         // Release A's worker and pump the executor: B must stay completely intact.
@@ -4405,6 +4824,7 @@ mod tests {
                     open.tree
                         .as_ref()
                         .unwrap()
+                        .tree
                         .find_file("src/beta_only.rs")
                         .is_some()
                 );
@@ -4440,7 +4860,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         super::super::test_core::draw_window(&mut visual);
         super::super::test_core::draw_window(&mut visual);
@@ -4513,7 +4933,23 @@ mod tests {
         wait_for(cx, &repos, |r| r.known_loaded);
 
         let paths: Vec<String> = (0..5_000).map(|i| format!("file-{i:04}.rs")).collect();
-        let tree = FileTree::from_paths(paths);
+        let mut tree = FileTree::from_paths(paths);
+        let read = Arc::new(WorktreeRead::from_changes(WorktreeChanges {
+            base: None,
+            no_common_ancestor: false,
+            files: vec![ChangedFile {
+                path: "file-0001.rs".into(),
+                from: None,
+                status: ChangeStatus::Modified,
+                added: Some(3),
+                removed: Some(1),
+                binary: false,
+            }],
+            total_added: 3,
+            total_removed: 1,
+            last_work: now,
+        }));
+        tree.apply_changes(&read.changes.files);
 
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
@@ -4525,32 +4961,29 @@ mod tests {
                 file: None,
                 first_line: 0,
                 file_gone: false,
+                worktree_gone: false,
+                pending_intent: None,
                 user_picked_mode: false,
                 user_picked_file: false,
-                tree: Some(tree),
-                applied_changes: Some(Arc::new(WorktreeChanges {
-                    base: None,
-                    no_common_ancestor: false,
-                    files: Vec::new(),
-                    total_added: 0,
-                    total_removed: 0,
-                    last_work: now,
-                })),
-                applied_read_seq: 1,
-                in_flight_read_seq: None,
-                changed_rows: Vec::new(),
+                user_touched: false,
+                read: Some(Arc::clone(&read)),
+                tree: Some(TreeStanding {
+                    of: Arc::clone(&read),
+                    tree,
+                }),
+                failed_tree_of: None,
+                read_job: None,
+                tree_job: None,
+                error: None,
+                store_error: None,
                 open_dirs: BTreeSet::new(),
                 dirs_rev: 0,
-                in_flight_dirs_rev: 0,
                 files_scroll: ScrollHandle::new(),
                 files_height: Rc::new(Cell::new(240.0)),
+                scroll_file_row: Rc::new(Cell::new(None)),
                 worktrees_scroll: ScrollHandle::new(),
                 scroll_open_worktree: Rc::new(Cell::new(false)),
                 worktree_order: WorktreeOrder::default(),
-                token: 1,
-                reading: false,
-                error: None,
-                _cancel: CancelOnDrop(Arc::new(AtomicBool::new(false))),
             });
             code
         });
@@ -4560,15 +4993,27 @@ mod tests {
         super::super::test_core::draw_window(&mut visual);
 
         // Registered selection texts scale with the ~15 visible rows, NOT 5,000 files.
-        let (registered_count, target_bounds) = window
+        let (registered_count, name_bounds, badge_bounds) = window
             .read_with(&visual, |code, _| {
                 let sel = code.text_selection.borrow();
                 let texts = sel.texts();
-                let idx = texts
+                let name_idx = texts
                     .iter()
                     .position(|t| t == "file-0001.rs")
                     .expect("file-0001.rs visible");
-                (texts.len(), sel.painted_at(idx).expect("painted bounds"))
+                let badge_idx = texts
+                    .iter()
+                    .position(|t| t == "M")
+                    .expect("M badge visible");
+                assert!(
+                    name_idx < badge_idx,
+                    "row_text must register file name before its change badge"
+                );
+                (
+                    texts.len(),
+                    sel.painted_at(name_idx).expect("name bounds"),
+                    sel.painted_at(badge_idx).expect("badge bounds"),
+                )
             })
             .unwrap();
         assert!(
@@ -4576,11 +5021,11 @@ mod tests {
             "registered selection texts must scale with viewport, got {registered_count} for 5,000 files"
         );
 
-        // Drag across "file-0001.rs", trigger a redraw, then Cmd-C copies it
-        // and opens no file.
-        let y = target_bounds.center().y;
-        let start = point(target_bounds.left() + px(1.0), y);
-        let end = point(target_bounds.right() - px(1.0), y);
+        // Drag across the whole changed row ("file-0001.rs" through "M"),
+        // trigger a redraw, then Cmd-C copies name BEFORE letter and opens no file.
+        let y = name_bounds.center().y;
+        let start = point(name_bounds.left() + px(1.0), y);
+        let end = point(badge_bounds.right() - px(1.0), y);
         visual.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
         visual.simulate_mouse_move(
             end,
@@ -4609,9 +5054,15 @@ mod tests {
             .read_from_clipboard()
             .and_then(|item| item.text())
             .unwrap_or_default();
+        let name_pos = copied
+            .find("file-0001")
+            .unwrap_or_else(|| panic!("expected file-0001 in {copied:?}"));
+        let letter_pos = copied
+            .rfind('M')
+            .unwrap_or_else(|| panic!("expected M badge in {copied:?}"));
         assert!(
-            copied.contains("file-0001"),
-            "expected copied text to contain file-0001, got {copied:?}"
+            name_pos < letter_pos,
+            "expected file name before change letter, got {copied:?}"
         );
 
         super::super::test_core::close_window(&mut visual, window);
@@ -4670,7 +5121,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .read_with(&visual, |code, _| {
@@ -4688,7 +5139,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .read_with(&visual, |code, _| {
@@ -4761,14 +5212,23 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         wait_for(cx, &repos, |r| {
-            r.worktree_changes(&common, &wt_a)
-                .is_some_and(|(ch, _)| ch.files.iter().any(|f| f.path == "src/after_open.rs"))
+            r.worktree_read(&common, &wt_a).is_some_and(|rd| {
+                rd.changes
+                    .files
+                    .iter()
+                    .any(|f| f.path == "src/after_open.rs")
+            })
         });
-        let seq_after_open =
-            repos.read_with(cx, |r, _| r.worktree_changes(&common, &wt_a).unwrap().1);
+        let (seq_after_open, repo_arc) = repos.read_with(cx, |r, _| {
+            let state = &r.repos[&common];
+            (
+                state.worktree_applied_seq[&wt_a],
+                state.repo.clone().unwrap(),
+            )
+        });
 
         // Now release the older scan AND also simulate an older WorktreeError:
         // neither may overwrite the newer open read.
@@ -4784,15 +5244,21 @@ mod tests {
                 read_seq: seq_after_open.saturating_sub(1),
                 common: common.clone(),
                 top: wt_a.clone(),
+                repo: Some(repo_arc),
                 error: "stale failure".into(),
             });
         });
 
         repos.read_with(cx, |r, _| {
             assert_eq!(r.worktree_error(&common, &wt_a), None);
-            let (ch, seq) = r.worktree_changes(&common, &wt_a).unwrap();
-            assert_eq!(seq, seq_after_open);
-            assert!(ch.files.iter().any(|f| f.path == "src/after_open.rs"));
+            let rd = r.worktree_read(&common, &wt_a).unwrap();
+            assert_eq!(r.repos[&common].worktree_applied_seq[&wt_a], seq_after_open);
+            assert!(
+                rd.changes
+                    .files
+                    .iter()
+                    .any(|f| f.path == "src/after_open.rs")
+            );
         });
 
         super::super::test_core::close_window(&mut visual, window);
@@ -4824,7 +5290,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
 
         // Switch to All files, open "docs", select "src/only_a.rs".
@@ -4832,7 +5298,7 @@ mod tests {
             .update(&mut visual, |code, _, cx| {
                 code.set_files_mode(FilesMode::AllFiles, cx);
                 let docs_idx = {
-                    let tree = code.open.as_ref().unwrap().tree.as_ref().unwrap();
+                    let tree = &code.open.as_ref().unwrap().tree.as_ref().unwrap().tree;
                     tree.visible_index_of(tree.find_dir("docs").unwrap())
                         .unwrap()
                 };
@@ -4850,15 +5316,19 @@ mod tests {
             r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
         });
         wait_for(cx, &repos, |r| {
-            r.worktree_changes(&common, &wt_a)
-                .is_some_and(|(ch, _)| ch.files.iter().any(|f| f.path == "docs/brand_new.txt"))
+            r.worktree_read(&common, &wt_a).is_some_and(|rd| {
+                rd.changes
+                    .files
+                    .iter()
+                    .any(|f| f.path == "docs/brand_new.txt")
+            })
         });
         wait_code(cx, &window, |c| {
             c.open.as_ref().is_some_and(|o| {
-                !o.reading
+                o.is_idle()
                     && o.tree
                         .as_ref()
-                        .is_some_and(|t| t.find_file("docs/brand_new.txt").is_some())
+                        .is_some_and(|t| t.tree.find_file("docs/brand_new.txt").is_some())
             })
         });
 
@@ -4867,7 +5337,7 @@ mod tests {
                 let open = code.open.as_ref().unwrap();
                 assert_eq!(open.file.as_deref(), Some("src/only_a.rs"));
                 assert!(open.open_dirs.contains("docs"));
-                let tree = open.tree.as_ref().unwrap();
+                let tree = &open.tree.as_ref().unwrap().tree;
                 assert!(
                     tree.visible_index_of(tree.find_file("docs/brand_new.txt").unwrap())
                         .is_some(),
@@ -4897,10 +5367,16 @@ mod tests {
         let ge = Arc::clone(&entered);
         let gr = Arc::clone(&release);
 
+        // Expire freshness so opening wt_a launches a Read job paused on gate.
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
         let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
             let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
             code.set_shown(true, cx);
-            code.open_gate = Some(Arc::new(move |_| {
+            code.read_gate = Some(Arc::new(move |_| {
                 let (lock, cvar) = &*ge;
                 *lock.lock().unwrap() = true;
                 cvar.notify_all();
@@ -4931,6 +5407,9 @@ mod tests {
                         .open
                         .as_ref()
                         .unwrap()
+                        .read_job
+                        .as_ref()
+                        .unwrap()
                         ._cancel
                         .0
                         .load(Ordering::Acquire),
@@ -4947,7 +5426,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         window
             .read_with(&visual, |code, _| {
@@ -4982,7 +5461,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
 
         let order_before = window
@@ -5088,7 +5567,7 @@ mod tests {
         wait_code(cx, &window, |c| {
             c.open
                 .as_ref()
-                .is_some_and(|o| !o.reading && o.tree.is_some())
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
         });
         wait_for(cx, &repos, |r| !r.worktree_tags(0).is_empty());
 
@@ -5119,7 +5598,8 @@ mod tests {
                 working: false,
             }];
             r.apply_answer(Answer::RepositoryError {
-                scan_id: 1,
+                scan_id: Some(1),
+                read_seq: 1,
                 common: common.clone(),
                 top: top.clone(),
                 name: "meadow-bridge".into(),
@@ -5139,5 +5619,1577 @@ mod tests {
                 "unreadable repo still has no openable worktree"
             );
         });
+    }
+
+    #[test]
+    fn visible_window_clamps_offset_beyond_shorter_list() {
+        assert_eq!(files::visible_window(0, -500.0, 240.0), 0..0);
+        // 20 rows (480 px) inside 240 px viewport with stale offset -10,000 px:
+        // clamps to max_top = 240 px (first = 10) instead of returning empty 20..20.
+        let r = files::visible_window(20, -10_000.0, 240.0);
+        assert!(
+            r.start <= 10 && r.end == 20,
+            "expected rows near end, got {r:?}"
+        );
+        // List shorter than viewport (5 rows = 120 px < 240 px) with huge offset:
+        assert_eq!(files::visible_window(5, -10_000.0, 240.0), 0..5);
+    }
+
+    #[gpui::test]
+    fn opened_from_known_with_read_held_takes_scan_changes_and_preserves_carry_on_fast_switch(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, wt_b) = init_repo_with_worktrees(dir.path());
+        let wt_c = dir.path().join("wt-c");
+        fixtures::git(
+            &main_top,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat/gamma",
+                wt_c.to_str().unwrap(),
+            ],
+        );
+        fs::write(
+            wt_c.join("src/shared.rs"),
+            "pub fn shared() { let c = 3; }\n",
+        )
+        .unwrap();
+        fixtures::git(&wt_c, &["add", "-A"]);
+        fixtures::git(&wt_c, &["commit", "-qm", "gamma work"]);
+        let wt_c = wt_c.canonicalize().unwrap();
+
+        let now = now_unix_secs();
+        let make_known = |top: &Path, name: &str, is_main: bool| KnownWorktree {
+            top: top.to_path_buf(),
+            name: name.into(),
+            branch: Some(name.into()),
+            head: None,
+            committer_time: now,
+            subject: "known".into(),
+            is_main,
+            is_default: is_main,
+            last_work: now,
+            changed_files: 0,
+            total_added: 0,
+            total_removed: 0,
+            counts_known: false,
+        };
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-known-held".to_owned(),
+            vec![KnownRepository {
+                common: common.clone(),
+                name: "sample-repo".into(),
+                default_branch: Some("main".into()),
+                last_work: now,
+                subject: "known".into(),
+                worktrees: vec![
+                    make_known(&main_top, "main", true),
+                    make_known(&wt_a, "feat/alpha", false),
+                    make_known(&wt_b, "feat/beta", false),
+                    make_known(&wt_c, "feat/gamma", false),
+                ],
+            }],
+        );
+        let (repos, _) = new_test_repos("p-known-held", initial, cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let ge = Arc::clone(&entered);
+        let gr = Arc::clone(&release);
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.read_gate = Some(Arc::new(move |_| {
+                let (lock, cvar) = &*ge;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+                let (rlock, rcvar) = &*gr;
+                let mut go = rlock.lock().unwrap();
+                while !*go {
+                    go = rcvar.wait(go).unwrap();
+                }
+            }));
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        {
+            let (lock, cvar) = &*entered;
+            let mut flag = lock.lock().unwrap();
+            while !*flag {
+                flag = cvar.wait(flag).unwrap();
+            }
+        }
+
+        // While open's read is held, a scan delivers changes: the first changed
+        // file of wt_a is chosen from the opening intent.
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.tree.is_some() && o.tree_job.is_none())
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(open.mode, FilesMode::Changed);
+                assert!(
+                    open.file.is_some(),
+                    "first changed file must be chosen when scan arrives during held read"
+                );
+            })
+            .unwrap();
+
+        // Release gate, pick src/shared.rs at line 42 on wt_a, then clear
+        // store freshness/changes for wt_b and hold wt_b's read while switching
+        // A -> B (fast) -> C, verifying B was not saved as visited and carry
+        // reaches C; then test A -> B with scan arriving while B's read is held.
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(Opened::is_idle)
+        });
+
+        let b_entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let b_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let be = Arc::clone(&b_entered);
+        let br = Arc::clone(&b_release);
+        let target_b = wt_b.clone();
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.changes.remove(&wt_b);
+                state.worktree_read_at.remove(&wt_b);
+            }
+        });
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.select_file("src/shared.rs".into(), cx);
+                code.open.as_mut().unwrap().first_line = 42;
+                code.save_open_memory();
+                code.read_gate = Some(Arc::new(move |top: &Path| {
+                    if top == target_b {
+                        let (lock, cvar) = &*be;
+                        *lock.lock().unwrap() = true;
+                        cvar.notify_all();
+                        let (rlock, rcvar) = &*br;
+                        let mut go = rlock.lock().unwrap();
+                        while !*go {
+                            go = rcvar.wait(go).unwrap();
+                        }
+                    }
+                }));
+                // Switch A -> B (B has no store changes, read held) -> C immediately.
+                code.open_worktree(common.clone(), wt_b.clone(), cx);
+            })
+            .unwrap();
+        {
+            let (lock, cvar) = &*b_entered;
+            let mut flag = lock.lock().unwrap();
+            while !*flag {
+                flag = cvar.wait(flag).unwrap();
+            }
+        }
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.open_worktree(common.clone(), wt_c.clone(), cx);
+            })
+            .unwrap();
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.top == wt_c && o.is_idle() && o.tree.is_some())
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(open.file.as_deref(), Some("src/shared.rs"));
+                assert_eq!(open.first_line, 42);
+                assert!(
+                    !code
+                        .worktree_memory
+                        .contains_key(&(common.clone(), wt_b.clone())),
+                    "leaving B before its first tree must not save B as visited"
+                );
+            })
+            .unwrap();
+        {
+            let (lock, cvar) = &*b_release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+
+        // Now open B from C (carrying src/shared.rs @ 42) with B's read held
+        // and let a scan deliver B's changes: carried file and line must win.
+        let b2_entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let b2_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let be2 = Arc::clone(&b2_entered);
+        let br2 = Arc::clone(&b2_release);
+        let target_b2 = wt_b.clone();
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.read_gate = Some(Arc::new(move |top: &Path| {
+                    if top == target_b2 {
+                        let (lock, cvar) = &*be2;
+                        *lock.lock().unwrap() = true;
+                        cvar.notify_all();
+                        let (rlock, rcvar) = &*br2;
+                        let mut go = rlock.lock().unwrap();
+                        while !*go {
+                            go = rcvar.wait(go).unwrap();
+                        }
+                    }
+                }));
+                code.open_worktree(common.clone(), wt_b.clone(), cx);
+            })
+            .unwrap();
+        {
+            let (lock, cvar) = &*b2_entered;
+            let mut flag = lock.lock().unwrap();
+            while !*flag {
+                flag = cvar.wait(flag).unwrap();
+            }
+        }
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.top == wt_b && o.tree.is_some() && o.tree_job.is_none())
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(open.file.as_deref(), Some("src/shared.rs"));
+                assert_eq!(open.first_line, 42);
+            })
+            .unwrap();
+        {
+            let (lock, cvar) = &*b2_release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(Opened::is_idle)
+        });
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn scan_read_begun_then_open_read_begun_keeps_newer_open_file_in_changed_and_all_files(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
+
+        let (repos, _) = new_test_repos("p-scan-then-open", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let scan_entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let scan_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let se = Arc::clone(&scan_entered);
+        let sr = Arc::clone(&scan_release);
+        let target = wt_a.clone();
+        repos.update(cx, |r, cx| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+            r.scan_worktree_gate = Some(Arc::new(move |top: &Path| {
+                if top == target {
+                    let (lock, cvar) = &*se;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                    let (rlock, rcvar) = &*sr;
+                    let mut go = rlock.lock().unwrap();
+                    while !*go {
+                        go = rcvar.wait(go).unwrap();
+                    }
+                }
+            }));
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        {
+            let (lock, cvar) = &*scan_entered;
+            let mut entered = lock.lock().unwrap();
+            while !*entered {
+                entered = cvar.wait(entered).unwrap();
+            }
+        }
+
+        // Open read starts AFTER scan took its seq, and pauses at its gate.
+        let open_entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let open_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let oe = Arc::clone(&open_entered);
+        let or = Arc::clone(&open_release);
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.read_gate = Some(Arc::new(move |_| {
+                let (lock, cvar) = &*oe;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+                let (rlock, rcvar) = &*or;
+                let mut go = rlock.lock().unwrap();
+                while !*go {
+                    go = rcvar.wait(go).unwrap();
+                }
+            }));
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        {
+            let (lock, cvar) = &*open_entered;
+            let mut entered = lock.lock().unwrap();
+            while !*entered {
+                entered = cvar.wait(entered).unwrap();
+            }
+        }
+
+        // Release scan first (without the new file), then write the new file
+        // and release open: scan must not cancel open, and open's file lands in
+        // both Changed and All files.
+        {
+            let (lock, cvar) = &*scan_release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_for(cx, &repos, |r| !r.scanning);
+        fs::write(wt_a.join("src/written_for_open.rs"), "pub fn newly() {}\n").unwrap();
+        {
+            let (lock, cvar) = &*open_release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(|o| {
+                o.is_idle()
+                    && o.tree
+                        .as_ref()
+                        .is_some_and(|t| t.tree.find_file("src/written_for_open.rs").is_some())
+            })
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert!(
+                    open.read
+                        .as_ref()
+                        .unwrap()
+                        .rows
+                        .iter()
+                        .any(|r| r.path == "src/written_for_open.rs")
+                );
+                assert!(
+                    open.tree
+                        .as_ref()
+                        .unwrap()
+                        .tree
+                        .find_file("src/written_for_open.rs")
+                        .is_some()
+                );
+            })
+            .unwrap();
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn open_read_held_then_newer_scan_failure_shows_error_and_matching_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
+
+        let (repos, _) = new_test_repos("p-held-then-fail", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let expected_rows = repos.read_with(cx, |r, _| {
+            r.worktree_read(&common, &wt_a).unwrap().rows.clone()
+        });
+        let repo_arc = repos.read_with(cx, |r, _| r.repos[&common].repo.clone().unwrap());
+
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let ge = Arc::clone(&entered);
+        let gr = Arc::clone(&release);
+        let read_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rc = Arc::clone(&read_calls);
+
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.read_gate = Some(Arc::new(move |_| {
+                rc.fetch_add(1, Ordering::SeqCst);
+                let (lock, cvar) = &*ge;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+                let (rlock, rcvar) = &*gr;
+                let mut go = rlock.lock().unwrap();
+                while !*go {
+                    go = rcvar.wait(go).unwrap();
+                }
+            }));
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        {
+            let (lock, cvar) = &*entered;
+            let mut flag = lock.lock().unwrap();
+            while !*flag {
+                flag = cvar.wait(flag).unwrap();
+            }
+        }
+
+        // Write a new file so the held open read WOULD produce different rows
+        // if accepted, then apply a newer scan failure (higher seq) to store.
+        fs::write(wt_a.join("src/ignored_after_fail.rs"), "pub fn x() {}\n").unwrap();
+        repos.update(cx, |r, cx| {
+            let fail_seq = r.next_read_seq();
+            assert!(r.apply_worktree_error(
+                None,
+                fail_seq,
+                &common,
+                wt_a.clone(),
+                Some(&repo_arc),
+                "Git failed to read changes".into(),
+            ));
+            r.rebuild_entries();
+            cx.notify();
+        });
+
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(Opened::is_idle)
+        });
+        window
+            .read_with(&visual, |code, cx| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(
+                    open.store_error.as_deref(),
+                    Some("Git failed to read changes")
+                );
+                assert_eq!(open.read.as_ref().unwrap().rows, expected_rows);
+                assert_eq!(code.open_changed_count(open, cx), Some(expected_rows.len()));
+                assert_eq!(read_calls.load(Ordering::SeqCst), 1);
+            })
+            .unwrap();
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn commit_on_main_before_click_and_during_waiting_scan_both_show_no_changed_files(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, _, _) = init_repo_with_worktrees(dir.path());
+        fs::write(main_top.join("README.md"), "# Dirty before commit\n").unwrap();
+
+        let (repos, _) = new_test_repos("p-commit-main", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+        repos.read_with(cx, |r, _| {
+            assert_eq!(
+                r.worktree_read(&common, &main_top)
+                    .unwrap()
+                    .changes
+                    .files
+                    .len(),
+                1
+            );
+        });
+
+        // Part 1: commit on main, expire freshness, click open -> 0 changed files.
+        fixtures::git(&main_top, &["add", "-A"]);
+        fixtures::git(&main_top, &["commit", "-qm", "commit dirty readme"]);
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common.clone(), main_top.clone(), cx);
+            code
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert!(open.read.as_ref().unwrap().changes.files.is_empty());
+                assert_eq!(open.mode, FilesMode::AllFiles);
+            })
+            .unwrap();
+        window
+            .update(&mut visual, |code, _, cx| code.back(cx))
+            .unwrap();
+
+        // Part 2: dirty main again, scan reads repo R0 and waits before worktree,
+        // commit on main, open and finish (reads R1 -> 0 changes), release scan ->
+        // scan's stale R0 answer is dropped, still 0 changed files in pane and list.
+        fs::write(main_top.join("README.md"), "# Second dirty edit\n").unwrap();
+        let scan_entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let scan_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let se = Arc::clone(&scan_entered);
+        let sr = Arc::clone(&scan_release);
+        let target_main = main_top.clone();
+        repos.update(cx, |r, cx| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+            r.scan_worktree_gate = Some(Arc::new(move |top: &Path| {
+                if top == target_main {
+                    let (lock, cvar) = &*se;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                    let (rlock, rcvar) = &*sr;
+                    let mut go = rlock.lock().unwrap();
+                    while !*go {
+                        go = rcvar.wait(go).unwrap();
+                    }
+                }
+            }));
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        {
+            let (lock, cvar) = &*scan_entered;
+            let mut entered = lock.lock().unwrap();
+            while !*entered {
+                entered = cvar.wait(entered).unwrap();
+            }
+        }
+
+        fixtures::git(&main_top, &["add", "-A"]);
+        fixtures::git(&main_top, &["commit", "-qm", "commit while scan waits"]);
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.open_worktree(common.clone(), main_top.clone(), cx);
+            })
+            .unwrap();
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+
+        // Release waiting scan (which holds R0 and sees the committed edit as changed).
+        {
+            let (lock, cvar) = &*scan_release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_for(cx, &repos, |r| !r.scanning);
+        cx.run_until_parked();
+
+        repos.read_with(cx, |r, _| {
+            let main_wt = r.repos[&common]
+                .known
+                .worktrees
+                .iter()
+                .find(|wt| wt.top == main_top)
+                .unwrap();
+            assert_eq!(main_wt.changed_files, 0);
+            assert!(
+                r.worktree_read(&common, &main_top)
+                    .unwrap()
+                    .changes
+                    .files
+                    .is_empty()
+            );
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert!(open.read.as_ref().unwrap().changes.files.is_empty());
+            })
+            .unwrap();
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn tree_job_failure_keeps_rows_ignores_store_notify_and_retries_on_wake(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
+
+        let (repos, _) = new_test_repos("p-tree-fail", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let fail_flag = Arc::new(AtomicBool::new(true));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ff = Arc::clone(&fail_flag);
+        let cc = Arc::clone(&calls);
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.tree_hook = Some(Arc::new(move |_| {
+                cc.fetch_add(1, Ordering::SeqCst);
+                ff.load(Ordering::Acquire)
+                    .then(|| "Could not read tree".to_owned())
+            }));
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.error.is_some())
+        });
+
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(open.error.as_deref(), Some("Could not read tree"));
+                assert!(!open.read.as_ref().unwrap().rows.is_empty());
+                assert!(open.pending_intent.is_some());
+            })
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // A further store notify must NOT retry the failed tree job.
+        repos.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Wake clears the failure gate, retries even while fresh, and chooses the first file.
+        fail_flag.store(false, Ordering::Release);
+        window
+            .update(&mut visual, |code, _, cx| code.wake(cx))
+            .unwrap();
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(open.error, None);
+                assert!(open.file.is_some());
+                assert!(open.pending_intent.is_none());
+            })
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn equal_changes_and_hidden_pane_start_no_tree_job_and_stale_hidden_tree_is_dropped(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, wt_b) = init_repo_with_worktrees(dir.path());
+
+        let (repos, _) = new_test_repos("p-equal-hidden", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let tree_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tc = Arc::clone(&tree_calls);
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.tree_hook = Some(Arc::new(move |_| {
+                tc.fetch_add(1, Ordering::SeqCst);
+                None
+            }));
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+        assert_eq!(tree_calls.load(Ordering::SeqCst), 1);
+
+        // Equal changes from a scan start NO tree job.
+        repos.update(cx, |r, cx| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning);
+        cx.run_until_parked();
+        assert_eq!(
+            tree_calls.load(Ordering::SeqCst),
+            1,
+            "equal changes from scan must not start a tree job"
+        );
+
+        // Hidden pane starts NO tree job when new changes arrive.
+        window
+            .update(&mut visual, |code, _, cx| code.set_shown(false, cx))
+            .unwrap();
+        fs::write(wt_a.join("src/hidden_edit.rs"), "pub fn h() {}\n").unwrap();
+        repos.update(cx, |r, cx| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| {
+            r.worktree_read(&common, &wt_a).is_some_and(|rd| {
+                rd.changes
+                    .files
+                    .iter()
+                    .any(|f| f.path == "src/hidden_edit.rs")
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(tree_calls.load(Ordering::SeqCst), 1);
+
+        // First opening of wt_b with tree job held, pane hidden, new changes in
+        // store with a new first file (000_newest.rs), job released, pane shown:
+        // stale tree is dropped with intent kept, then new tree chooses 000_newest.rs.
+        let gate_entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate_armed = Arc::new(AtomicBool::new(true));
+        let ge = Arc::clone(&gate_entered);
+        let gr = Arc::clone(&gate_release);
+        let ga = Arc::clone(&gate_armed);
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.set_shown(true, cx);
+                code.tree_hook = Some(Arc::new(move |_| {
+                    if ga.swap(false, Ordering::AcqRel) {
+                        let (lock, cvar) = &*ge;
+                        *lock.lock().unwrap() = true;
+                        cvar.notify_all();
+                        let (rlock, rcvar) = &*gr;
+                        let mut go = rlock.lock().unwrap();
+                        while !*go {
+                            go = rcvar.wait(go).unwrap();
+                        }
+                    }
+                    None
+                }));
+                code.open_worktree(common.clone(), wt_b.clone(), cx);
+            })
+            .unwrap();
+        {
+            let (lock, cvar) = &*gate_entered;
+            let mut flag = lock.lock().unwrap();
+            while !*flag {
+                flag = cvar.wait(flag).unwrap();
+            }
+        }
+        window
+            .update(&mut visual, |code, _, cx| code.set_shown(false, cx))
+            .unwrap();
+        // Replace wt_b's changes in the store with a single new first file.
+        let repo_arc = repos.read_with(cx, |r, _| r.repos[&common].repo.clone().unwrap());
+        fs::write(wt_b.join("000_first_new.rs"), "pub fn first() {}\n").unwrap();
+        let new_read = Arc::new(WorktreeRead::from_changes(WorktreeChanges {
+            base: None,
+            no_common_ancestor: false,
+            files: vec![ChangedFile {
+                path: "000_first_new.rs".into(),
+                from: None,
+                status: ChangeStatus::Untracked,
+                added: Some(1),
+                removed: Some(0),
+                binary: false,
+            }],
+            total_added: 1,
+            total_removed: 0,
+            last_work: now_unix_secs(),
+        }));
+        repos.update(cx, |r, cx| {
+            let seq = r.next_read_seq();
+            assert!(r.apply_worktree_changes(
+                None,
+                seq,
+                &common,
+                wt_b.clone(),
+                repo_arc,
+                new_read,
+                Instant::now(),
+            ));
+            r.rebuild_entries();
+            cx.notify();
+        });
+        {
+            let (lock, cvar) = &*gate_release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(Opened::is_idle)
+        });
+        // Stale tree was dropped and intent kept while hidden.
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert!(open.tree.is_none());
+                assert!(open.pending_intent.is_some());
+            })
+            .unwrap();
+        // Showing pane starts the tree job for the new changes and chooses 000_first_new.rs.
+        window
+            .update(&mut visual, |code, _, cx| code.set_shown(true, cx))
+            .unwrap();
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+        window
+            .read_with(&visual, |code, _| {
+                assert_eq!(
+                    code.open.as_ref().unwrap().file.as_deref(),
+                    Some("000_first_new.rs")
+                );
+            })
+            .unwrap();
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn tree_a_stays_when_job_b_is_superseded_by_return_to_a(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
+
+        let (repos, _) = new_test_repos("p-tree-a-stays", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let read_a = repos.read_with(cx, |r, _| r.worktree_read(&common, &wt_a).unwrap());
+        let repo_arc = repos.read_with(cx, |r, _| r.repos[&common].repo.clone().unwrap());
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let ge = Arc::clone(&entered);
+        let gr = Arc::clone(&release);
+        window
+            .update(&mut visual, |code, _, _| {
+                code.tree_hook = Some(Arc::new(move |_| {
+                    let (lock, cvar) = &*ge;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                    let (rlock, rcvar) = &*gr;
+                    let mut go = rlock.lock().unwrap();
+                    while !*go {
+                        go = rcvar.wait(go).unwrap();
+                    }
+                    None
+                }));
+            })
+            .unwrap();
+
+        // Deliver changes B (starts tree job B, held on gate).
+        fs::write(wt_a.join("src/temp_b.rs"), "pub fn b() {}\n").unwrap();
+        let mut ch_b = read_a.changes.clone();
+        ch_b.files.push(ChangedFile {
+            path: "src/temp_b.rs".into(),
+            from: None,
+            status: ChangeStatus::Untracked,
+            added: Some(1),
+            removed: Some(0),
+            binary: false,
+        });
+        let read_b = Arc::new(WorktreeRead::from_changes(ch_b));
+        repos.update(cx, |r, cx| {
+            let seq = r.next_read_seq();
+            assert!(r.apply_worktree_changes(
+                None,
+                seq,
+                &common,
+                wt_a.clone(),
+                Arc::clone(&repo_arc),
+                read_b,
+                Instant::now(),
+            ));
+            r.rebuild_entries();
+            cx.notify();
+        });
+        {
+            let (lock, cvar) = &*entered;
+            let mut flag = lock.lock().unwrap();
+            while !*flag {
+                flag = cvar.wait(flag).unwrap();
+            }
+        }
+
+        // Store reverts to changes equal to A: cancels job B, leaves standing tree A.
+        let read_a2 = Arc::new(WorktreeRead::from_changes(read_a.changes.clone()));
+        repos.update(cx, |r, cx| {
+            let seq = r.next_read_seq();
+            assert!(r.apply_worktree_changes(
+                None,
+                seq,
+                &common,
+                wt_a.clone(),
+                repo_arc,
+                read_a2,
+                Instant::now(),
+            ));
+            r.rebuild_entries();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        window
+            .read_with(&visual, |code, _| {
+                assert!(code.open.as_ref().unwrap().tree_job.is_none());
+            })
+            .unwrap();
+
+        // Release job B: its cancelled/stale answer is dropped, standing tree A stays.
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        cx.run_until_parked();
+        window
+            .read_with(&visual, |code, _| {
+                let standing = code.open.as_ref().unwrap().tree.as_ref().unwrap();
+                assert!(standing.tree.find_file("src/temp_b.rs").is_none());
+            })
+            .unwrap();
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn known_only_gone_folder_and_unreadable_repo_report_error_without_looping_until_wake(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common_a, main_a, wt_a, _) = init_repo_with_worktrees(dir.path());
+        let missing_wt = dir.path().join("no-such-worktree-folder");
+        let broken_dir = dir.path().join("broken-repo");
+        init_repo(&broken_dir, "broken");
+        let broken_place = place::find(&broken_dir).unwrap();
+        fs::write(broken_place.common.join("config"), "[broken\n").unwrap();
+
+        let now = now_unix_secs();
+        let mut initial = BTreeMap::new();
+        initial.insert(
+            "p-known-errors".to_owned(),
+            vec![
+                KnownRepository {
+                    common: common_a.clone(),
+                    name: "sample-repo".into(),
+                    default_branch: Some("main".into()),
+                    last_work: now,
+                    subject: "init".into(),
+                    worktrees: vec![
+                        KnownWorktree {
+                            top: missing_wt.clone(),
+                            name: "gone-wt".into(),
+                            branch: Some("gone-wt".into()),
+                            head: None,
+                            committer_time: now,
+                            subject: "gone".into(),
+                            is_main: false,
+                            is_default: false,
+                            last_work: now,
+                            changed_files: 0,
+                            total_added: 0,
+                            total_removed: 0,
+                            counts_known: false,
+                        },
+                        KnownWorktree {
+                            top: main_a.clone(),
+                            name: "main".into(),
+                            branch: Some("main".into()),
+                            head: None,
+                            committer_time: now,
+                            subject: "main".into(),
+                            is_main: true,
+                            is_default: true,
+                            last_work: now,
+                            changed_files: 0,
+                            total_added: 0,
+                            total_removed: 0,
+                            counts_known: false,
+                        },
+                        KnownWorktree {
+                            top: wt_a,
+                            name: "feat/alpha".into(),
+                            branch: Some("feat/alpha".into()),
+                            head: None,
+                            committer_time: now,
+                            subject: "alpha".into(),
+                            is_main: false,
+                            is_default: false,
+                            last_work: now,
+                            changed_files: 0,
+                            total_added: 0,
+                            total_removed: 0,
+                            counts_known: false,
+                        },
+                    ],
+                },
+                KnownRepository {
+                    common: broken_place.common.clone(),
+                    name: "broken-repo".into(),
+                    default_branch: Some("main".into()),
+                    last_work: now,
+                    subject: "broken".into(),
+                    worktrees: vec![KnownWorktree {
+                        top: broken_place.top.clone(),
+                        name: "main".into(),
+                        branch: Some("main".into()),
+                        head: None,
+                        committer_time: now,
+                        subject: "broken".into(),
+                        is_main: true,
+                        is_default: true,
+                        last_work: now,
+                        changed_files: 0,
+                        total_added: 0,
+                        total_removed: 0,
+                        counts_known: false,
+                    }],
+                },
+            ],
+        );
+        let (repos, _) = new_test_repos("p-known-errors", initial, cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common_a.clone(), missing_wt.clone(), cx);
+            code
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.store_error.is_some())
+        });
+        let token_after_gone = window
+            .read_with(&visual, |code, _| {
+                assert_eq!(
+                    code.open.as_ref().unwrap().store_error.as_deref(),
+                    Some("This worktree is no longer there")
+                );
+                code.next_job_token
+            })
+            .unwrap();
+        // Gone folder marks ONLY that worktree, NOT the whole repository.
+        repos.read_with(cx, |r, _| {
+            assert_eq!(r.repos[&common_a].repo_error, None);
+            assert_eq!(r.worktree_error(&common_a, &main_a), None);
+        });
+        repos.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(
+            window.read_with(&visual, |c, _| c.next_job_token).unwrap(),
+            token_after_gone,
+            "must not loop reading gone folder on store notify"
+        );
+
+        // Unreadable repository: records numbered RepositoryError, shows it,
+        // does not retry until wake.
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.open_worktree(broken_place.common.clone(), broken_place.top.clone(), cx);
+            })
+            .unwrap();
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.store_error.is_some())
+        });
+        let token_after_broken = window
+            .read_with(&visual, |code, _| {
+                assert!(code.open.as_ref().unwrap().store_error.is_some());
+                code.next_job_token
+            })
+            .unwrap();
+        repos.read_with(cx, |r, _| {
+            assert!(r.repos[&broken_place.common].repo_error.is_some());
+        });
+        repos.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(
+            window.read_with(&visual, |c, _| c.next_job_token).unwrap(),
+            token_after_broken,
+            "must not retry unreadable repository on store notify"
+        );
+        // Wake tries again.
+        window
+            .update(&mut visual, |code, _, cx| code.wake(cx))
+            .unwrap();
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(Opened::is_idle)
+        });
+        assert!(
+            window.read_with(&visual, |c, _| c.next_job_token).unwrap() > token_after_broken,
+            "wake must retry unreadable repository"
+        );
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn open_read_held_while_worktree_leaves_store_stops_without_retrying(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
+
+        let (repos, _) = new_test_repos("p-wt-leaves", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let read_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ge = Arc::clone(&entered);
+        let gr = Arc::clone(&release);
+        let rc = Arc::clone(&read_calls);
+
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.read_gate = Some(Arc::new(move |_| {
+                rc.fetch_add(1, Ordering::SeqCst);
+                let (lock, cvar) = &*ge;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+                let (rlock, rcvar) = &*gr;
+                let mut go = rlock.lock().unwrap();
+                while !*go {
+                    go = rcvar.wait(go).unwrap();
+                }
+            }));
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        {
+            let (lock, cvar) = &*entered;
+            let mut flag = lock.lock().unwrap();
+            while !*flag {
+                flag = cvar.wait(flag).unwrap();
+            }
+        }
+
+        // Remove wt_a from the store while the open read is held.
+        repos.update(cx, |r, cx| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.known.worktrees.retain(|wt| wt.top != wt_a);
+                state.changes.remove(&wt_a);
+            }
+            r.index_stale = true;
+            r.rebuild_entries();
+            cx.notify();
+        });
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(Opened::is_idle)
+        });
+        super::super::test_core::draw_window(&mut visual);
+        super::super::test_core::draw_window(&mut visual);
+
+        assert_eq!(
+            read_calls.load(Ordering::SeqCst),
+            1,
+            "refused read for removed worktree must not retry"
+        );
+        window
+            .read_with(&visual, |code, _| {
+                assert!(code.open.as_ref().unwrap().worktree_gone);
+                assert!(
+                    code.text_selection
+                        .borrow()
+                        .texts()
+                        .iter()
+                        .any(|t| t == "This worktree is no longer there")
+                );
+            })
+            .unwrap();
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn closed_folders_stay_closed_across_rereads_and_in_flight_jobs_and_all_files_scrolls_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
+        // Add many top-level files before `src/` so `src/only_a.rs` is far down
+        // in All files and requires scrolling into sight.
+        for i in 0..40 {
+            fs::write(wt_a.join(format!("a_{i:02}.txt")), "x\n").unwrap();
+        }
+        fs::create_dir_all(wt_a.join("docs")).unwrap();
+        fs::write(wt_a.join("docs/guide.md"), "# Guide\n").unwrap();
+        fixtures::git(&wt_a, &["add", "-A"]);
+        fixtures::git(&wt_a, &["commit", "-qm", "many files"]);
+        fs::write(
+            wt_a.join("src/only_a.rs"),
+            "pub fn only_a() { let x = 9; }\n",
+        )
+        .unwrap();
+
+        let (repos, _) = new_test_repos("p-closed-dirs", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        visual.simulate_resize(gpui::size(px(1000.0), px(320.0)));
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+        super::super::test_core::draw_window(&mut visual);
+        super::super::test_core::draw_window(&mut visual);
+
+        // Select src/only_a.rs, switch to All files: src is revealed (and in
+        // open_dirs) and scrolled into view.
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.select_file("src/only_a.rs".into(), cx);
+                code.set_files_mode(FilesMode::AllFiles, cx);
+            })
+            .unwrap();
+        super::super::test_core::draw_window(&mut visual);
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert!(open.open_dirs.contains("src"));
+                let tree = &open.tree.as_ref().unwrap().tree;
+                assert!(
+                    tree.visible_index_of(tree.find_file("src/only_a.rs").unwrap())
+                        .is_some()
+                );
+                let scroll_y = f32::from(open.files_scroll.offset().y);
+                assert!(
+                    scroll_y < 0.0,
+                    "switching to All files must scroll deep chosen file into view, got y={scroll_y}"
+                );
+            })
+            .unwrap();
+
+        // Close `src` (which holds the chosen file), trigger a reread -> `src`
+        // MUST stay closed after the reread.
+        window
+            .update(&mut visual, |code, _, cx| {
+                let src_idx = {
+                    let tree = &code.open.as_ref().unwrap().tree.as_ref().unwrap().tree;
+                    tree.visible_index_of(tree.find_dir("src").unwrap())
+                        .unwrap()
+                };
+                code.toggle_dir(src_idx, "src".into(), cx);
+            })
+            .unwrap();
+        fs::write(wt_a.join("docs/added1.md"), "one\n").unwrap();
+        repos.update(cx, |r, cx| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(|o| {
+                o.is_idle()
+                    && o.tree
+                        .as_ref()
+                        .is_some_and(|t| t.tree.find_file("docs/added1.md").is_some())
+            })
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert!(!open.open_dirs.contains("src"));
+                let tree = &open.tree.as_ref().unwrap().tree;
+                assert!(
+                    tree.visible_index_of(tree.find_file("src/only_a.rs").unwrap())
+                        .is_none(),
+                    "reread must not reopen a folder the user closed"
+                );
+            })
+            .unwrap();
+
+        // Open `docs`, start a reread held at gate, close `docs` WHILE the tree
+        // job runs, release gate -> `docs` MUST stay closed after the job finishes.
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let ge = Arc::clone(&entered);
+        let gr = Arc::clone(&release);
+        window
+            .update(&mut visual, |code, _, cx| {
+                let docs_idx = {
+                    let tree = &code.open.as_ref().unwrap().tree.as_ref().unwrap().tree;
+                    tree.visible_index_of(tree.find_dir("docs").unwrap())
+                        .unwrap()
+                };
+                code.toggle_dir(docs_idx, "docs".into(), cx);
+                code.tree_hook = Some(Arc::new(move |_| {
+                    let (lock, cvar) = &*ge;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                    let (rlock, rcvar) = &*gr;
+                    let mut go = rlock.lock().unwrap();
+                    while !*go {
+                        go = rcvar.wait(go).unwrap();
+                    }
+                    None
+                }));
+            })
+            .unwrap();
+
+        fs::write(wt_a.join("docs/added2.md"), "two\n").unwrap();
+        repos.update(cx, |r, cx| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        {
+            let (lock, cvar) = &*entered;
+            let mut flag = lock.lock().unwrap();
+            while !*flag {
+                flag = cvar.wait(flag).unwrap();
+            }
+        }
+        window
+            .update(&mut visual, |code, _, cx| {
+                let docs_idx = {
+                    let tree = &code.open.as_ref().unwrap().tree.as_ref().unwrap().tree;
+                    tree.visible_index_of(tree.find_dir("docs").unwrap())
+                        .unwrap()
+                };
+                code.toggle_dir(docs_idx, "docs".into(), cx);
+            })
+            .unwrap();
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        wait_code(cx, &window, |c| {
+            c.open.as_ref().is_some_and(|o| {
+                o.is_idle()
+                    && o.tree
+                        .as_ref()
+                        .is_some_and(|t| t.tree.find_file("docs/added2.md").is_some())
+            })
+        });
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert!(!open.open_dirs.contains("docs"));
+                let tree = &open.tree.as_ref().unwrap().tree;
+                assert!(
+                    tree.visible_index_of(tree.find_file("docs/added2.md").unwrap())
+                        .is_none(),
+                    "folder closed while tree job ran must stay closed"
+                );
+            })
+            .unwrap();
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn different_repo_at_removed_worktree_path_reports_gone_once_without_looping(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
+
+        let (repos, _) = new_test_repos("p-replaced-repo", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        // Replace wt_a on disk with an unrelated freshly initialized repository
+        // while the store still remembers the old worktree at that path.
+        fs::remove_dir_all(&wt_a).unwrap();
+        init_repo(&wt_a, "unrelated repo");
+        repos.update(cx, |r, _| {
+            if let Some(state) = r.repos.get_mut(&common) {
+                state.worktree_read_at.clear();
+            }
+        });
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.store_error.is_some())
+        });
+        let tokens_after = window
+            .read_with(&visual, |code, _| {
+                assert_eq!(
+                    code.open.as_ref().unwrap().store_error.as_deref(),
+                    Some("This worktree is no longer there")
+                );
+                code.next_job_token
+            })
+            .unwrap();
+        assert_eq!(
+            tokens_after, 1,
+            "replaced worktree path must be read once and stop"
+        );
+        super::super::test_core::close_window(&mut visual, window);
+    }
+
+    #[gpui::test]
+    fn scan_removing_open_worktree_drops_tree_and_shows_gone_while_keeping_memory(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
+
+        let (repos, _) = new_test_repos("p-scan-removes-open", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
+
+        let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common.clone(), wt_a.clone(), cx);
+            code
+        });
+        wait_code(cx, &window, |c| {
+            c.open
+                .as_ref()
+                .is_some_and(|o| o.is_idle() && o.tree.is_some())
+        });
+        window
+            .update(&mut visual, |code, _, cx| {
+                code.select_file("src/only_a.rs".into(), cx);
+                code.set_files_mode(FilesMode::AllFiles, cx);
+            })
+            .unwrap();
+
+        // Remove wt_a via git and trigger a scan while All files stands.
+        fixtures::git(
+            &main_top,
+            &["worktree", "remove", "--force", wt_a.to_str().unwrap()],
+        );
+        repos.update(cx, |r, cx| {
+            r.pane_shown(1, vec![main_top.clone()], Some(Vec::new()), cx);
+        });
+        wait_for(cx, &repos, |r| {
+            !r.scanning && !r.has_worktree(&common, &wt_a)
+        });
+        cx.run_until_parked();
+        super::super::test_core::draw_window(&mut visual);
+        super::super::test_core::draw_window(&mut visual);
+
+        window
+            .read_with(&visual, |code, _| {
+                let open = code.open.as_ref().unwrap();
+                assert!(open.worktree_gone);
+                assert!(open.tree.is_none());
+                assert!(open.tree_job.is_none());
+                assert_eq!(open.file.as_deref(), Some("src/only_a.rs"));
+                assert!(open.open_dirs.contains("src"));
+                assert!(
+                    code.text_selection
+                        .borrow()
+                        .texts()
+                        .iter()
+                        .any(|t| t == "This worktree is no longer there")
+                );
+            })
+            .unwrap();
+        super::super::test_core::close_window(&mut visual, window);
     }
 }

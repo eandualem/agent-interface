@@ -3659,7 +3659,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn escape_reader_back_and_code_tab_return_to_list_while_sheets_and_documents_keep_theirs(
+    fn escape_and_reader_back_return_to_code_list_while_documents_keeps_theirs(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.executor().allow_parking();
@@ -3721,8 +3721,7 @@ mod tests {
         assert!(handled);
         assert!(!harness.read(|pane, cx| pane.code.as_ref().unwrap().read(cx).is_open()));
 
-        // 3. Open again, switch to Documents and back to Code -> stays open;
-        //    clicking the Code tab while open (exposed via quick column bar) returns to list.
+        // 3. Open again, switch to Documents and back to Code -> stays open.
         harness.update(|pane, _, cx| {
             pane.code
                 .clone()
@@ -3739,23 +3738,6 @@ mod tests {
             harness.read(|pane, cx| pane.code.as_ref().unwrap().read(cx).is_open()),
             "switching to another section and back must keep Code open"
         );
-        // Quick frame renders reports::bar with the Code tab while Code is open.
-        harness.update(|pane, _, cx| {
-            pane.quick = false;
-            cx.notify();
-        });
-        // Clicking the Code tab handler when already on Shown::Code closes the open repo.
-        harness.update(|pane, window, cx| {
-            if let Some(code) = pane.code.clone()
-                && code.read(cx).is_open()
-            {
-                code.update(cx, |c, cx| {
-                    c.focus(window, cx);
-                    c.back(cx);
-                });
-            }
-        });
-        assert!(!harness.read(|pane, cx| pane.code.as_ref().unwrap().read(cx).is_open()));
 
         // 4. Documents' reader-back still closes the open document.
         harness.update(|pane, _, cx| {

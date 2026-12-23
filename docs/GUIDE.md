@@ -2803,7 +2803,7 @@ Click a repository row (or press **Enter** on the selected row) to open its
 last opened worktree in this pane, or the worktree with the newest work; click
 a worktree tag to open that worktree directly. Repositories with no readable
 worktrees stay plain. Inside an open repository, the top bar shows **Code** to
-return to the list (along with **Escape** or clicking the **Code** tab), the
+return to the list (along with **Escape**), the
 repository name, and the active worktree. The files column switches between
 **Changed** (flat list of modified, added, deleted and renamed files with `+`
 and `−` counts; dimmed when a worktree has no changes) and **All files** (folder
