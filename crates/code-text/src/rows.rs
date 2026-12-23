@@ -106,6 +106,11 @@ impl Rows {
         rows
     }
 
+    /// What is shown of the file.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     /// Show the file the other way. Opened folds stay open.
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;

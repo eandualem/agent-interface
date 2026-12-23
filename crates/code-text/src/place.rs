@@ -1,15 +1,23 @@
 //! Where the reader is in a file.
 //!
 //! The place is a line and how far into its row the view starts, not a
-//! distance from the top. So lines put in above do not move the reader, and
-//! no precision is lost far down in a long file.
+//! distance from the top. So lines put in above do not move the reader, if
+//! every edit is given to [`Place::follow`], and no precision is lost far down
+//! in a long file.
 
-use crate::rows::{Row, Rows};
+use crate::{
+    rows::{Mode, Row, Rows},
+    text::{Edited, Taken},
+};
 
 /// A line of one of the two texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Line {
-    Current(usize),
+    Current {
+        line: usize,
+        /// The same line in the base text, if it is there too.
+        base: Option<usize>,
+    },
     /// Of the base text, for one that was taken out.
     Base(usize),
 }
@@ -78,7 +86,7 @@ impl Place {
     fn top(&self, rows: &Rows, heights: Heights) -> f64 {
         let row = match self.line {
             None => 0,
-            Some(Line::Current(line)) => rows.row_of(line),
+            Some(Line::Current { line, .. }) => rows.row_of(line),
             Some(Line::Base(line)) => rows.row_of_base(line),
         };
         (row as f64 * heights.row + self.above).min(most(rows, heights))
@@ -89,12 +97,43 @@ impl Place {
         let top = top.clamp(0.0, most(rows, heights));
         let (row, above) = split(top, heights);
         self.above = above;
-        self.line = rows.row(row).map(|row| match row {
-            Row::Same { current, .. } | Row::Added { current, .. } => Line::Current(current),
-            Row::Fold(lines) => Line::Current(lines.start),
-            Row::Removed { base, .. } => Line::Base(base),
+        self.line = line_on(rows, row);
+    }
+
+    /// Stay at the same line after an edit. `rows` are those before it. Where
+    /// the first row was never left, the line on it counts from now on, so
+    /// what an agent puts in above it does not push it away.
+    pub fn follow(&mut self, rows: &Rows, edited: &Edited) {
+        let Some(Line::Current { line, base }) = self.line.or_else(|| line_on(rows, 0)) else {
+            return;
+        };
+        self.line = Some(match (edited.taken(line), base) {
+            // It is still there to be read, as a line taken out.
+            (Taken::All, Some(base)) if rows.mode() == Mode::Changed => Line::Base(base),
+            (taken, base) => Line::Current {
+                line: edited.line(line),
+                base: base.filter(|_| taken == Taken::Nothing),
+            },
         });
     }
+}
+
+fn line_on(rows: &Rows, row: usize) -> Option<Line> {
+    Some(match rows.row(row)? {
+        Row::Same { base, current } => Line::Current {
+            line: current,
+            base: Some(base),
+        },
+        Row::Added { current, .. } => Line::Current {
+            line: current,
+            base: None,
+        },
+        Row::Fold(lines) => Line::Current {
+            line: lines.start,
+            base: None,
+        },
+        Row::Removed { base, .. } => Line::Base(base),
+    })
 }
 
 /// The row a distance from the top falls on, and how far into it.
@@ -110,7 +149,7 @@ fn most(rows: &Rows, heights: Heights) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rows::{Hunk, Mode};
+    use crate::{rows::Hunk, text::Text};
 
     const HEIGHTS: Heights = Heights {
         row: 20.0,
@@ -225,41 +264,128 @@ mod tests {
         assert_ne!(place, before);
     }
 
+    /// Ten numbered lines, of which line 4 was changed.
+    fn ten(mode: Mode) -> (Text, Rows) {
+        let text: String = (0..10).map(|n| format!("line {n}\n")).collect();
+        let (base, current) = (4..5, 4..5);
+        let rows = Rows::new(mode, vec![Hunk { base, current }], 10);
+        (Text::new(&text), rows)
+    }
+
+    /// A view of two rows, so that any row of the ten can be at the top.
+    const SMALL: Heights = Heights {
+        row: 20.0,
+        view: 40.0,
+    };
+
     #[test]
-    fn a_change_above_leaves_the_reader_at_the_same_line() {
-        let changes = vec![Hunk {
-            base: 50..53,
-            current: 50..51,
-        }];
-        let mut rows = Rows::new(Mode::Changed, changes, 100);
+    fn the_line_at_the_top_stays_when_lines_are_put_in_above_it() {
+        for mode in [Mode::Changed, Mode::Whole] {
+            for never_scrolled in [true, false] {
+                let (mut text, mut rows) = ten(mode);
+                let mut place = Place::default();
+                if !never_scrolled {
+                    let top = rows.row_of(6) as f64 * 20.0 + 7.5;
+                    place.set(&rows, SMALL, top);
+                }
+                let (row, above) = place.at(&rows, SMALL);
+                let Some(Row::Same { current: line, .. }) = rows.row(row) else {
+                    panic!("a line both have");
+                };
+
+                let edited = text.edit(&[(0..0, "x\ny\nz\n")]);
+                place.follow(&rows, &edited);
+                let put_in = Hunk {
+                    base: 0..0,
+                    current: 0..3,
+                };
+                rows.replace(0..0, vec![put_in], 3);
+                let (row, still) = place.at(&rows, SMALL);
+                assert_eq!(still, above);
+                let now = Some(Row::Same {
+                    base: line,
+                    current: line + 3,
+                });
+                assert_eq!(rows.row(row), now, "{mode:?}, {never_scrolled}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_was_taken_out_stays_at_the_top_under_an_edit() {
+        let (mut text, mut rows) = ten(Mode::Changed);
         let mut place = Place::default();
-        // A line that was taken out, half above the edge.
-        let removed = rows.row_of_base(51);
-        let heights = Heights {
-            view: 40.0,
-            ..HEIGHTS
-        };
-        place.set(&rows, heights, removed as f64 * 20.0 + 10.0);
-        assert_eq!(place.at(&rows, heights), (removed, 10.0));
-
+        let removed = rows.row_of_removed(4).unwrap();
+        place.set(&rows, SMALL, removed as f64 * 20.0 + 10.0);
+        // Also when the line put in for it is typed in.
+        let at = text.start_of(4);
+        let edited = text.edit(&[(0..0, "x\n"), (at..at + 1, "L")]);
+        place.follow(&rows, &edited);
         let put_in = Hunk {
-            base: 10..10,
-            current: 10..15,
+            base: 0..0,
+            current: 0..1,
         };
-        rows.replace(0..0, vec![put_in], 5);
-        let (now, above) = place.at(&rows, heights);
-        assert_ne!(now, removed);
+        rows.replace(0..0, vec![put_in], 1);
+        let (row, above) = place.at(&rows, SMALL);
         assert_eq!(above, 10.0);
-        assert_eq!(
-            rows.row(now),
-            Some(Row::Removed {
-                change: 1,
-                base: 51
-            })
-        );
-
+        assert_eq!(rows.row(row), Some(Row::Removed { change: 1, base: 4 }));
         // Without the lines taken out, it stands where they were.
         rows.set_mode(Mode::Whole);
-        assert_eq!(place.at(&rows, heights).0, 55);
+        assert_eq!(place.at(&rows, SMALL).0, 5);
+    }
+
+    #[test]
+    fn a_line_taken_from_under_the_reader() {
+        // Lines 6 to 8 go, with line 7 at the top.
+        let gone = Hunk {
+            base: 6..9,
+            current: 6..6,
+        };
+        for (mode, wanted) in [
+            // It stays as a line taken out.
+            (Mode::Changed, Row::Removed { change: 1, base: 7 }),
+            // The line that follows takes its place.
+            (
+                Mode::Whole,
+                Row::Same {
+                    base: 9,
+                    current: 6,
+                },
+            ),
+        ] {
+            let (mut text, mut rows) = ten(mode);
+            let heights = Heights {
+                view: 20.0,
+                ..SMALL
+            };
+            let mut place = Place::default();
+            place.set(&rows, heights, rows.row_of(7) as f64 * 20.0);
+            let edited = text.edit(&[(text.start_of(6)..text.start_of(9), "")]);
+            place.follow(&rows, &edited);
+            rows.replace(1..1, vec![gone.clone()], -3);
+            assert_eq!(rows.row(place.at(&rows, heights).0), Some(wanted));
+        }
+    }
+
+    #[test]
+    fn typing_in_the_line_at_the_top_leaves_it_there() {
+        let (mut text, mut rows) = ten(Mode::Changed);
+        let mut place = Place::default();
+        place.set(&rows, SMALL, rows.row_of(7) as f64 * 20.0);
+        let edited = text.edit(&[(text.line(7).end..text.line(7).end, "!")]);
+        place.follow(&rows, &edited);
+        let typed = Hunk {
+            base: 7..8,
+            current: 7..8,
+        };
+        rows.replace(1..1, vec![typed], 0);
+        let top = rows.row(place.at(&rows, SMALL).0);
+        assert_eq!(
+            top,
+            Some(Row::Added {
+                change: 1,
+                current: 7
+            })
+        );
     }
 }
