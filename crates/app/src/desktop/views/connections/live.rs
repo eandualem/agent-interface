@@ -1458,7 +1458,13 @@ impl Pane {
             return Some((blocked, false));
         }
         let error = pending.error.clone()?;
-        Some((error, self.live.stream_ok && !self.live.sending))
+        Some((error, self.can_send_again()))
+    }
+
+    /// Whether a change whose reply was lost can go again now. It holds back
+    /// every other change, but not itself.
+    pub(super) fn can_send_again(&self) -> bool {
+        self.live.stream_ok && !self.live.sending
     }
 
     pub(super) fn send_live(&mut self, cx: &mut Context<Self>) {
@@ -2524,6 +2530,26 @@ mod tests {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 !c.live.sending && c.live.retry.as_ref().is_some_and(|r| r.error.is_some())
             });
+            // Its Try again can be used, so it is drawn at full strength.
+            harness.draw();
+            let at = harness.visual.debug_bounds("connect-retry").unwrap();
+            let fills = harness.update(|_, window, _| {
+                let at = at.center().scale(window.scale_factor());
+                let accent = gpui::Hsla::from(colors().accent);
+                let quads = window.painted_quads();
+                let under = quads.iter().filter(|quad| quad.bounds.contains(&at));
+                under
+                    .filter_map(|quad| quad.background.as_solid())
+                    .filter(|fill| {
+                        gpui::Hsla {
+                            a: accent.a,
+                            ..*fill
+                        } == accent
+                    })
+                    .map(|fill| fill.a)
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(fills, [1.0], "Try again is dimmed");
             // Another menu closes the popover; the lost request must not
             // then hold every action back unseen.
             let shown = harness.update(|pane, window, cx| {

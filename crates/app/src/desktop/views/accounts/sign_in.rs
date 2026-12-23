@@ -2531,6 +2531,7 @@ impl Dialog {
             for agent in &self.agents {
                 let ticked = users.chosen.contains(&agent.registration_id);
                 let id = agent.registration_id.clone();
+                let name = id.clone();
                 agents = agents.child(
                     div()
                         .id(SharedString::from(format!("sign-in-user-{id}")))
@@ -2539,16 +2540,19 @@ impl Dialog {
                         .gap(px(t.space.s8))
                         .py(px(t.space.s2))
                         .cursor_pointer()
-                        .on_click(
-                            cx.listener(move |dialog, _, _, cx| dialog.tick_agent(id.clone(), cx)),
-                        )
+                        .on_click(cx.listener(move |dialog, event, _, cx| {
+                            if !dialog.selection.borrow().dragged(event) {
+                                dialog.tick_agent(id.clone(), cx);
+                            }
+                        }))
                         .child(if ticked {
                             ui::tick(t.size.icon)
                         } else {
                             ui::icon("square", t.size.icon, c.muted)
                         })
                         .child(
-                            ui::mono_with(selection::text(self, &agent.name, cx))
+                            ui::mono_with(selection::row_text(self, &agent.name, cx))
+                                .debug_selector(move || format!("sign-in-user-name-{name}"))
                                 .text_color(c.text),
                         ),
                 );

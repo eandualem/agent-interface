@@ -314,6 +314,9 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
             # Board 01: the Release tab, then the panel with the stopped tab's mark.
             if ui.click("Release", max_x=PANEL, last=True):
                 ui.shot("01-window")
+                # A bordered button on a pane, as 01-window has it at rest.
+                if ui.hover("Detach", min_x=PANEL, max_x=W // 2, min_y=H // 2):
+                    ui.shot("01-button-hover", rest=False)
                 # The moving agent's account: its card on hover, its menu on a click.
                 account = ui.poll(lambda: ui.find("Personal", min_x=PANEL, last=True), 10)
                 if account:
