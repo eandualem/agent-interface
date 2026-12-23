@@ -5,7 +5,11 @@
 //! and nothing here has to ask a font. How wide other fonts draw their
 //! characters comes in as numbers, with the [`Room`].
 
-use std::ops::Range;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -21,12 +25,59 @@ const SEARCH: usize = 256;
 
 /// What a screen line has room for. One column is the width of a character of
 /// the code font.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Room {
     /// The columns of a screen line. A space behind them is not broken off.
     pub columns: usize,
-    /// The columns a wide character is drawn in, as Chinese ones are.
+    /// The columns a Chinese, Japanese or Korean character is drawn in: fonts
+    /// give all of them the same width.
     pub wide: f64,
+    /// Those of all other characters that are not ASCII.
+    pub widths: Widths,
+}
+
+/// How wide characters are drawn that are neither ASCII nor as wide as Chinese
+/// ones, in columns. Most come from other fonts. In some scripts, as in Tamil,
+/// they are far wider than the columns Unicode suggests, and emoji a little.
+/// One without a width here takes those columns.
+///
+/// A copy costs nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Widths(Arc<HashMap<Box<str>, f64>>);
+
+impl Widths {
+    /// These and some more.
+    pub fn with(&self, measured: impl IntoIterator<Item = (Box<str>, f64)>) -> Self {
+        let mut widths = HashMap::clone(&self.0);
+        widths.extend(measured);
+        Self(Arc::new(widths))
+    }
+
+    /// The characters of a text whose width is still to be measured. This
+    /// looks at all of the text, so it belongs in the background.
+    pub fn missing(&self, text: &Text) -> HashSet<Box<str>> {
+        let mut missing = HashSet::new();
+        for line in 0..text.lines() {
+            let line = text.slice(text.line(line));
+            if line.is_ascii() {
+                continue;
+            }
+            let others = line
+                .graphemes(true)
+                .filter(|character| !character.is_ascii() && !is_full(character));
+            for character in others {
+                if !self.0.contains_key(character) && !missing.contains(character) {
+                    missing.insert(character.into());
+                }
+            }
+        }
+        missing
+    }
+
+    fn of(&self, character: &str) -> f64 {
+        let measured = self.0.get(character).copied();
+        measured.unwrap_or_else(|| character.width() as f64)
+    }
 }
 
 /// Which screen line a byte at a break belongs to: it ends one and starts the
@@ -44,7 +95,7 @@ pub enum Side {
 ///
 /// The screen line above is at its start and [`Side::Before`], the one below
 /// at its end and [`Side::After`], as long as those are in the same line.
-pub fn screen_line(text: &Text, room: Option<Room>, byte: usize, side: Side) -> Range<usize> {
+pub fn screen_line(text: &Text, room: Option<&Room>, byte: usize, side: Side) -> Range<usize> {
     let line = text.line(text.line_of(byte));
     let Some(room) = room else {
         return line;
@@ -68,7 +119,7 @@ pub struct Wraps {
 impl Wraps {
     /// Count the screen lines. This looks at all of the text, so it belongs in
     /// the background.
-    pub fn new(text: &Text, room: Room) -> Self {
+    pub fn new(text: &Text, room: &Room) -> Self {
         let mut above = Vec::with_capacity(text.lines() + 1);
         let mut sum = 0;
         above.push(sum);
@@ -87,7 +138,7 @@ impl Wraps {
     }
 }
 
-fn count(text: &Text, line: &Range<usize>, room: Room) -> usize {
+fn count(text: &Text, line: &Range<usize>, room: &Room) -> usize {
     let (mut count, mut stretch, mut start) = (0, 0, line.start);
     while start < line.end {
         stretch += 1;
@@ -131,8 +182,21 @@ fn seam(text: &Text, line: &Range<usize>, stretch: usize) -> usize {
     if end == line.end { line.end } else { last }
 }
 
+/// Whether a character is wide by itself, so that a line can be broken beside
+/// it. Some letters of two columns are not: a word of them stays whole.
+fn is_wide(character: &str) -> bool {
+    character.chars().next().and_then(char::width) == Some(2)
+}
+
+/// Whether a character is as wide as Chinese ones: one of those, or a Japanese
+/// or Korean one. Wide ones elsewhere in Unicode are emoji for the most part.
+fn is_full(character: &str) -> bool {
+    let is_there = |c: char| matches!(c, '\u{2e80}'..='\u{ffe6}' | '\u{20000}'..);
+    is_wide(character) && character.starts_with(is_there)
+}
+
 /// The screen lines of a stretch. An empty one has none.
-fn broken(words: &str, room: Room) -> impl Iterator<Item = Range<usize>> {
+fn broken(words: &str, room: &Room) -> impl Iterator<Item = Range<usize>> {
     let mut end = 0;
     std::iter::from_fn(move || {
         let start = end;
@@ -143,7 +207,7 @@ fn broken(words: &str, room: Room) -> impl Iterator<Item = Range<usize>> {
 
 /// How many bytes of `words` go on one screen line: at least one character, if
 /// there is any.
-fn fitting(words: &str, room: Room) -> usize {
+fn fitting(words: &str, room: &Room) -> usize {
     let bytes = words.as_bytes();
     let (mut byte, mut column) = (0, 0.0);
     // Where it can be broken: behind a blank and beside a wide character, but
@@ -157,13 +221,11 @@ fn fitting(words: &str, room: Room) -> usize {
                 (1, 1.0, false)
             } else {
                 let character = words[byte..].graphemes(true).next().unwrap_or_default();
-                // Some letters of two columns are not wide: a word stays whole.
-                let is_wide = character.chars().next().and_then(char::width) == Some(2);
-                let width = match is_wide {
+                let width = match is_full(character) {
                     true => room.wide,
-                    false => character.width() as f64,
+                    false => room.widths.of(character),
                 };
-                (character.len(), width, is_wide)
+                (character.len(), width, is_wide(character))
             };
         let is_blank = matches!(bytes[byte], b' ' | b'\t');
         if in_words && !is_blank && (is_wide || beside_wide) {
