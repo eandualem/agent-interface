@@ -946,6 +946,7 @@ impl Panes {
         input: Input,
         reservation: Option<Arc<crate::view::InputReservation>>,
     ) -> io::Result<()> {
+        let typed = matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_));
         let (op, paste_text) = match input {
             Input::Paste(text) => (
                 InputOp::PreparePaste {
@@ -975,7 +976,12 @@ impl Panes {
         {
             let mut state = self.shared.lock();
             if state.closed || state.cancelled || state.finished || state.failure.is_some() {
-                return Err(io::Error::other(crate::view::remote::NOT_SENT));
+                // A scroll or a click over the last screen loses nothing.
+                return if typed {
+                    Err(io::Error::other(crate::view::remote::NOT_SENT))
+                } else {
+                    Ok(())
+                };
             }
             state.push_urgent_input(request);
         }

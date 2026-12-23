@@ -669,9 +669,7 @@ impl TerminalView {
                 .flatten()
                 .any(|shown| shown.starts_with(*said))
         };
-        [remote::SENT_IN_PART, remote::NOT_SENT]
-            .into_iter()
-            .find(shown)
+        UNSENT.into_iter().find(shown)
     }
 
     /// Use another font or colours. A new font size changes the cell size, so
@@ -1692,6 +1690,9 @@ impl Render for TerminalView {
     }
 }
 
+/// What is said of typed input that was not sent, or only in part.
+const UNSENT: [&str; 2] = [remote::SENT_IN_PART, remote::NOT_SENT];
+
 /// A message that stays until the terminal is clicked.
 fn until_clicked(said: &str) -> String {
     format!("{said} Click the terminal to dismiss.")
@@ -1702,8 +1703,8 @@ fn until_clicked(said: &str) -> String {
 /// client has exited, and `failure` why; each is read only when needed,
 /// so a live terminal's frame reads the session's state once. While
 /// `quiet`, as when its agent restarts, an ended session's failure is no
-/// error, nor is input that failed because of it; a rejection of input is
-/// still shown.
+/// error, nor is input that failed because of it. That typed input was not
+/// sent, or only in part, is still said, and so is a rejection of input.
 fn painted(
     rejection: Option<&str>,
     input_error: Option<&str>,
@@ -1716,7 +1717,8 @@ fn painted(
         return Some(rejection.into());
     }
     if let Some(error) = input_error
-        && !(quiet && (finished() || closed() || failure().is_some()))
+        && (UNSENT.iter().any(|said| error.starts_with(said))
+            || !(quiet && (finished() || closed() || failure().is_some())))
     {
         return Some(error.into());
     }
