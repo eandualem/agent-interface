@@ -559,25 +559,31 @@ impl Section {
                             .flex_wrap()
                             .gap(px(t.space.s8))
                             .child(
-                                ui::button("leave-confirm", "Leave profile", ui::Button::Secondary)
-                                    .when(self.leave.busy, |el| el.opacity(0.5))
-                                    .when(!self.leave.busy, |el| {
-                                        el.on_click(cx.listener(|section, _, _, cx| {
-                                            section.confirm_leave(cx)
-                                        }))
-                                    }),
+                                ui::button_if(
+                                    !self.leave.busy,
+                                    "leave-confirm",
+                                    "Leave profile",
+                                    ui::Button::Secondary,
+                                )
+                                .when(self.leave.busy, |el| el.opacity(0.5))
+                                .when(!self.leave.busy, |el| {
+                                    el.on_click(
+                                        cx.listener(|section, _, _, cx| section.confirm_leave(cx)),
+                                    )
+                                }),
                             )
                             .child(
-                                ui::button("leave-cancel", "Cancel", ui::Button::Quiet).when(
+                                ui::button_if(
                                     !self.leave.busy,
-                                    |el| {
-                                        el.on_click(
-                                            cx.listener(|section, _, _, cx| {
-                                                section.cancel_leave(cx)
-                                            }),
-                                        )
-                                    },
-                                ),
+                                    "leave-cancel",
+                                    "Cancel",
+                                    ui::Button::Quiet,
+                                )
+                                .when(!self.leave.busy, |el| {
+                                    el.on_click(
+                                        cx.listener(|section, _, _, cx| section.cancel_leave(cx)),
+                                    )
+                                }),
                             ),
                     )
                     .into_any_element(),
@@ -617,13 +623,18 @@ impl Section {
                 );
             }
             card = card.child(
-                ui::button("leave-check-status", "Check status", ui::Button::Secondary)
-                    .when(self.leave.checking_status || self.leave.busy, |el| {
-                        el.opacity(0.5)
-                    })
-                    .when(!self.leave.checking_status && !self.leave.busy, |el| {
-                        el.on_click(cx.listener(|section, _, _, cx| section.check_leave_status(cx)))
-                    }),
+                ui::button_if(
+                    !self.leave.checking_status && !self.leave.busy,
+                    "leave-check-status",
+                    "Check status",
+                    ui::Button::Secondary,
+                )
+                .when(self.leave.checking_status || self.leave.busy, |el| {
+                    el.opacity(0.5)
+                })
+                .when(!self.leave.checking_status && !self.leave.busy, |el| {
+                    el.on_click(cx.listener(|section, _, _, cx| section.check_leave_status(cx)))
+                }),
             );
             return Some(card.into_any_element());
         }

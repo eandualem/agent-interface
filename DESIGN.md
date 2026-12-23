@@ -292,7 +292,12 @@ A colour that belongs to another (a menu's ground to the surface, a wash to
 its state colour) has a rule in `themes/made.rs`, so a theme that leaves it
 out never shows the built-in theme's. A new colour token gets a rule there
 unless every theme must choose it; a test holds each rule close to what Dark
-and Light themselves use.
+and Light themselves use. Settings and quick views have a page of their own in
+a dark theme (`design/pages.rs`), and a theme's words are made to read there in
+the same way; Dark's own stay as they are. A dark theme's menu lies 14 % from
+its pane toward its text, and nearer, down to 5 %, where its words would not
+read on it. With soft words it is then darker than the window and Settings'
+page, and its edge and shadow set it off.
 
 The code view colours what a word is, with these tokens and no others:
 
@@ -314,9 +319,9 @@ Every shipped theme is held to these contrasts by one test
 | What | Where | At least |
 | --- | --- | --- |
 | Words and names (`text`, `text_2`) | Everything they stand on, a row under the pointer or chosen too | 4.5:1 |
-| Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors in a page's wells too | 4.5:1 |
-| The same | The window and its wells; a card or a list's row under the pointer; labels also in a page's wells and on cards and rows | 3.5:1 |
-| The same | A menu's row while it is washed; a count in the status row while its word is under the pointer | 3:1 |
+| Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too, `info` on its panel | 4.5:1 |
+| The same | The window and its wells; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
+| The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
 | Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
@@ -326,15 +331,22 @@ Every shipped theme is held to these contrasts by one test
 A menu's row is washed only while it is pointed at or chosen, and its words
 keep 4.5:1 at rest; so do the coloured words of a card and a list's row, lit
 no longer than that. A count in the status row keeps 3.5:1 at rest. Words put
-in or taken out are short marks in a line that itself keeps 4.5:1. The sign
-beside a line needs less because the line's ground says the same; where `ok`
-and `attention_text` are words they keep 4.5:1. The test also tells the states
-of a row from each other, and the colours of the code and of an agent's state.
+in or taken out are short marks in a line that itself keeps 4.5:1; their ground
+is made weaker where code would not read on it, but never so weak that it no
+longer stands out from the line. The sign beside a line needs less because the
+line's ground says the same; where `ok` and `attention_text` are words they keep
+4.5:1. In the pane with the focus the terminal's text has 4.5:1 on its ground,
+and selected text on the selection; the other panes and a stopped agent's last
+output are dimmed on purpose and have no floor. The test also tells the states
+of a row from each other, the pinned tabs' block and the status row from the
+window, changed words from their line, and the colours of the code and of an
+agent's state.
 
 A pair under its floor stands in the test by name with the contrast it has.
-Three are Dark's and four are Light's, on purpose; the others are faults of the
-bundled themes that are not mended yet. A new pair of colour and ground gets a
-row in the test.
+Three are Dark's and six are Light's, on purpose, and so is Nord's `attention`
+as a shape: it stays the red of Nord's palette and shows by its hue, with words
+beside it. The others are faults of the bundled themes that are not mended yet.
+A new pair of colour and ground gets a row in the test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
@@ -356,12 +368,12 @@ views also compose these pieces locally. Both use the design tokens.
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `icon`, `tick`, `icon_button` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text) |
+| `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text). One that is not `ready` has no hover and no hand |
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
 | `scrolls_y`, `scrolls_x`, `scrolls_when`, `list_thumb`, `edge_thumb` | Every area that scrolls, used in place of the framework's own `overflow_*_scroll`: while more is there than fits, a rounded thumb `scroll_thumb` thick stands at its edge, the text colour at `thumb`, as long as the share that shows. It is there at rest, not only while scrolling, so an area says it scrolls before anyone tries. `list_thumb` is a virtual list's, `edge_thumb` one for an area wider than the pane it is in. The switcher's and status row's icons, which scroll sideways, have none. An opened document gets the same thumb from the theme's styles |
-| `menu`, `menu_item`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips sit on `menu` with a `menu_line` edge and the popover shadow, inset `menu_padding`. Items are `menu_row` tall, with a `menu_icon` icon centred in an `icon_large` slot and the `wash_strong` wash on hover. A menu's rows take that wash chosen or under the pointer, its chips when chosen (under the pointer their words brighten), never `selected` or `hover`: those are a pane's fills, and a theme's menu may have the same colour. In Jump the keys move the chosen row, so it also has a chevron in `accent_text` in its icon slot, which tells it from the row under the pointer. A subject header pairs the name with its state or ID. A section heading sits at its foot, `menu_heading_foot` over what it heads; a rule is in `menu_line`. Only section labels use uppercase. Items align the mark, label and key; a check goes before the key. The presence picker, workspace menu, a tab's and an agent's menu are at least `presence_menu`, `workspace_menu`, `tab_menu` and `agent_menu` wide and grow to their longest row, so no word or key is cut; a workspace's name in them is cut at `popover_min_width` instead of widening the menu; the New workspace popover `profile_popover`, opening upward from the switcher strip's New workspace button. Its profiles are menu rows too: never filled, the keys' row ticked, and a ready profile its name alone. |
+| `menu`, `menu_item`, `menu_item_if`, `menu_subject`, `menu_heading`, `menu_rule` | Menus and tooltips sit on `menu` with a `menu_line` edge and the popover shadow, inset `menu_padding`. Items are `menu_row` tall, with a `menu_icon` icon centred in an `icon_large` slot and the `wash_strong` wash on hover; one that is not `ready` has no hover and no hand. A menu's rows take that wash chosen or under the pointer, its chips when chosen (under the pointer their words brighten), never `selected` or `hover`: those are a pane's fills, and a theme's menu may have the same colour. In Jump the keys move the chosen row, so it also has a chevron in `accent_text` in its icon slot, which tells it from the row under the pointer. A subject header pairs the name with its state or ID. A section heading sits at its foot, `menu_heading_foot` over what it heads; a rule is in `menu_line`. Only section labels use uppercase. Items align the mark, label and key; a check goes before the key. The presence picker, workspace menu, a tab's and an agent's menu are at least `presence_menu`, `workspace_menu`, `tab_menu` and `agent_menu` wide and grow to their longest row, so no word or key is cut; a workspace's name in them is cut at `popover_min_width` instead of widening the menu; the New workspace popover `profile_popover`, opening upward from the switcher strip's New workspace button. Its profiles are menu rows too: never filled, the keys' row ticked, and a ready profile its name alone. |
 | `agent_symbol`, `agent_symbol_in` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Offline: `faint` horizontal dash. Unknown or stale: dashed `muted` ring with "?". `agent_symbol_in` draws it smaller beside a line smaller than a row |
 | `script_symbol`, `review_symbol` | Under an agent: a running script's prompt (`run_mark`) with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |

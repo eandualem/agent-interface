@@ -63,14 +63,15 @@ impl Pane {
                 RequestState::SigningIn => line.child(meta("You are signing in".into())),
                 _ => {
                     let (sign, decline) = (request.id.clone(), request.id.clone());
-                    let button = small(ui::button(
+                    let button = small(ui::button_if(
+                        self.browsing.new.is_none() && self.sending.is_none(),
                         SharedString::from(format!("access-request-sign-in-{sign}")),
                         "Sign in",
                         Button::Primary,
                     ));
                     // Not while a new browser's sheet hides the cards.
                     line.child(if self.browsing.new.is_some() {
-                        button.opacity(c.pane_dim).cursor_default()
+                        button.opacity(c.pane_dim)
                     } else {
                         self.busy(button).on_click(
                             cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
@@ -249,7 +250,8 @@ impl Pane {
                 .child(div().flex_1())
                 .child(
                     self.busy(
-                        small(ui::button(
+                        small(ui::button_if(
+                            self.sending.is_none(),
                             format!("access-browser-cancel-sign-in-{}", sign_in.id),
                             "Cancel",
                             Button::Secondary,
@@ -262,7 +264,8 @@ impl Pane {
                 .when(!unknown, |el| {
                     el.child(
                         self.busy(
-                            small(ui::button(
+                            small(ui::button_if(
+                                self.sending.is_none(),
                                 format!("access-browser-done-{}", sign_in.id),
                                 "Done",
                                 Button::Primary,
@@ -458,7 +461,8 @@ impl Pane {
                     )
                     .child(
                         self.busy(
-                            small(ui::button(
+                            small(ui::button_if(
+                                self.sending.is_none(),
                                 "access-browser-add-site-go",
                                 "Sign in",
                                 Button::Primary,

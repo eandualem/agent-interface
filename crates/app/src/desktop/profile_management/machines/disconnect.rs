@@ -208,7 +208,8 @@ impl Section {
                     .flex_wrap()
                     .gap(px(t.space.s8))
                     .child(
-                        ui::button(
+                        ui::button_if(
+                            !self.disconnect.busy,
                             "disconnect-confirm",
                             pending.confirmation_title.clone(),
                             ui::Button::Secondary,
@@ -221,14 +222,17 @@ impl Section {
                         }),
                     )
                     .child(
-                        ui::button("disconnect-cancel", "Cancel", ui::Button::Quiet).when(
+                        ui::button_if(
                             !self.disconnect.busy,
-                            |el| {
-                                el.on_click(
-                                    cx.listener(|section, _, _, cx| section.cancel_disconnect(cx)),
-                                )
-                            },
-                        ),
+                            "disconnect-cancel",
+                            "Cancel",
+                            ui::Button::Quiet,
+                        )
+                        .when(!self.disconnect.busy, |el| {
+                            el.on_click(
+                                cx.listener(|section, _, _, cx| section.cancel_disconnect(cx)),
+                            )
+                        }),
                     ),
             );
             return Some(card.into_any_element());

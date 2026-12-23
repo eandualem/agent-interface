@@ -347,7 +347,8 @@ impl Pane {
                     let (id, since) = (id.clone(), holder.since.clone());
                     head = head.child(
                         self.busy(
-                            small(ui::button(
+                            small(ui::button_if(
+                                self.sending.is_none(),
                                 SharedString::from(format!("access-browser-take-back-{id}")),
                                 "Take it back",
                                 Button::Secondary,
@@ -376,7 +377,8 @@ impl Pane {
                 if browser.state != State::SigningIn {
                     head = head.child(
                         self.busy(
-                            small(ui::button(
+                            small(ui::button_if(
+                                self.sending.is_none(),
                                 SharedString::from(format!("access-browser-window-{id}")),
                                 "Open it yourself",
                                 Button::Secondary,
@@ -477,9 +479,15 @@ impl Pane {
                         )
                         .child(
                             self.busy(
-                                ui::button("access-browser-delete-it", "Remove", Button::Danger)
-                                    .h(px(t.size.chip + t.space.s4))
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                ui::button_if(
+                                    self.sending.is_none(),
+                                    "access-browser-delete-it",
+                                    "Remove",
+                                    Button::Danger,
+                                )
+                                .h(px(t.size.chip + t.space.s4))
+                                .on_click(cx.listener(
+                                    move |pane, _, _, cx| {
                                         if pane.sending.is_some() {
                                             return;
                                         }
@@ -497,7 +505,8 @@ impl Pane {
                                             )),
                                             cx,
                                         );
-                                    })),
+                                    },
+                                )),
                             ),
                         ),
                 )
@@ -750,16 +759,17 @@ impl Pane {
                     .map(|agent| {
                         let name = agent.name.clone();
                         if let Some(why) = held(Some(agent)) {
-                            return ui::menu_item(
-                                SharedString::from(format!("access-browser-may-give-{name}")),
+                            let id = format!("access-browser-may-give-{name}");
+                            return ui::menu_item_if(
+                                false,
+                                id.clone(),
                                 None,
                                 name,
                                 Some(why.to_owned()),
                             )
+                            .debug_selector(move || id)
                             .font_family(t.font.mono.clone())
-                            .opacity(colors().pane_dim)
-                            .cursor_default()
-                            .hover(|el| el);
+                            .opacity(colors().pane_dim);
                         }
                         let browser_id = browser_id.clone();
                         ui::menu_item(
@@ -1110,7 +1120,8 @@ impl Pane {
                 .child("Its Chrome opens in its own window")
                 .child(
                     self.busy(
-                        small(ui::button(
+                        small(ui::button_if(
+                            self.sending.is_none(),
                             "access-browser-show",
                             "Show the window",
                             Button::Secondary,

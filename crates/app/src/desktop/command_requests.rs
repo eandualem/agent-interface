@@ -582,6 +582,7 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
             group = group.child(line(choice.detail));
         }
         let button = ui::button_frame(
+            enabled,
             SharedString::from(format!("command-{}-{index}", request.id)),
             ui::Button::Secondary,
         )
@@ -602,7 +603,7 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
                 });
             })
         } else {
-            button.opacity(colors().pane_dim).cursor_default()
+            button.opacity(colors().pane_dim)
         };
         card = card.child(group.child(button));
     }

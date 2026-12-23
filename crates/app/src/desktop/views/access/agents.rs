@@ -1088,15 +1088,20 @@ impl Pane {
                 let (name, role) = (placing.agent.clone(), placing.role);
                 confirm = Some(
                     self.busy(
-                        ui::button("access-role-confirm", label, Button::Primary)
-                            .h(px(t.size.icon_button))
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(
-                                    "access-role".into(),
-                                    Change::Place(name.clone(), role, superior.clone()),
-                                    cx,
-                                );
-                            })),
+                        ui::button_if(
+                            self.sending.is_none(),
+                            "access-role-confirm",
+                            label,
+                            Button::Primary,
+                        )
+                        .h(px(t.size.icon_button))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.send(
+                                "access-role".into(),
+                                Change::Place(name.clone(), role, superior.clone()),
+                                cx,
+                            );
+                        })),
                     ),
                 );
             }
@@ -1281,7 +1286,8 @@ impl Pane {
                 let (name, mode) = (switching.agent.clone(), switching.mode);
                 confirm = Some(
                     self.busy(
-                        ui::button(
+                        ui::button_if(
+                            self.sending.is_none(),
                             "access-mode-confirm",
                             format!("Switch to {label}"),
                             Button::Primary,
@@ -1501,11 +1507,16 @@ impl Pane {
             )
             .child(
                 self.busy(
-                    ui::button("access-revoke-confirm", "Revoke", Button::Danger)
-                        .h(px(t.size.chip + t.space.s4))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
-                        })),
+                    ui::button_if(
+                        self.sending.is_none(),
+                        "access-revoke-confirm",
+                        "Revoke",
+                        Button::Danger,
+                    )
+                    .h(px(t.size.chip + t.space.s4))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
+                    })),
                 ),
             ),
         )
@@ -1576,7 +1587,8 @@ impl Pane {
                 })
                 .child(
                     self.busy(
-                        ui::button(
+                        ui::button_if(
+                            self.sending.is_none(),
                             SharedString::from(format!("{id}-submit")),
                             "Add",
                             Button::Secondary,

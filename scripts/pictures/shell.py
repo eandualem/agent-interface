@@ -6,9 +6,10 @@ Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
          python3 shell.py ROOT OUT - [THEME] [WIDTH HEIGHT]
 Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
-its last output stays under the card. Last, one agent moves to another machine
+its last output stays under the card. Then one agent moves to another machine
 and back, with keys typed at its pane in between, and the panel lists agents on
-other machines, at three widths.
+other machines, at three widths. Last, Settings, an owner's plan in it, its
+Import menu and its theme editor.
 """
 import json, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -123,6 +124,11 @@ def tab(name, tree, focus=None, pinned=False):
 with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
+    # The stand-in service also tells the plan, for Settings › Pro.
+    service = root / ".local/bin/agent-interface"
+    owner = json.dumps(dict(plan="owner", state="active", limits=dict(profiles=None, machines=None, connections=True)))
+    service.write_text(service.read_text().removesuffix("exit 2\n")
+                       + f'if [ "$*" = "pro status --json" ]; then printf %s \'{owner}\'; exit 0; fi\nexit 2\n')
     profile_sock = str(root / "tmux/profile.sock")
     requests, slow = [], {"resume": 8.0}
     # The state and machine of an agent that moves, in place of its own.
@@ -257,7 +263,12 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
 
     try:
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
-            # The stopped agents' sessions end once their panes have drawn them.
+            PANEL = 270
+            upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
+            # The stopped agents' sessions end once the two panes on screen have
+            # drawn them, to the last word.
+            ui.wait("builds", tries=60, **upper)
+            ui.wait("running", tries=60, **lower)
             for name in STOPPED:
                 tmux("kill-session", "-t", name, check=False)
             time.sleep(4)
@@ -285,8 +296,6 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                     close_popover()
                 return None
 
-            PANEL = 270
-            upper, lower = dict(min_x=PANEL, max_y=H // 2), dict(min_x=PANEL, min_y=H // 2)
             ui.shot("17-stopped")
             # Start new opens the CLI menu of the focused (lower) stopped pane.
             if ui.click("Start", **lower):
@@ -405,6 +414,22 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                     time.sleep(0.5)
                 ui.command("xdotool", "mouseup", "1")
                 ui.shot(f"machines-{width}")
+            # Settings as it opens, on Appearance, and the plan. Then its editor with a
+            # copy of the theme, every colour the same, scrolled to where the numbers are.
+            ui.key("ctrl+comma", settle=3)
+            ui.shot("settings")
+            pages = dict(min_x=PANEL, max_x=W // 2)
+            if ui.click("Pro", **pages):
+                ui.wait("licence", min_x=PANEL)
+                ui.shot("settings-plan")
+                ui.click("Appearance", **pages)
+            header = dict(min_x=W // 2, max_y=H // 2)
+            if ui.click("Import", **header):
+                ui.shot("settings-import")
+                close_popover()  # Escape closes the menu before Settings
+            if ui.click("Customize", **header) and ui.wait("Revert", **header):
+                ui.key(*["Down"] * 57, settle=3)
+                ui.shot("settings-theme")
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
