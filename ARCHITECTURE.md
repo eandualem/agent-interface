@@ -762,7 +762,15 @@ HTTP POST if persistence fails. Send outcomes settle directly against the
 shared store on the worker independent of weak UI entity updates so closed
 panes still clear confirmed sends while preserving newer `edit_gen` drafts and
 uncertain sends. Live `RetainedConversations` caches remain revision-specific so
-recovery displays the original revision without silent retargeting. Replay of
+recovery displays the original revision without silent retargeting, while
+`desktop::drafts` remains the single owner of the shared draft: UI-thread
+mutations and post-settlement updates raise a `drafts::Changed` GPUI global so
+shown conversations (and retained ones on activation or reveal) reconcile their
+composer text, original revision, and notices against `(edit_gen, draft_present)`
+without moving focus, opening a closed chat, dropping local attachments, or
+interrupting IME composition (deferring reconciliation until composition ends).
+Text edits and new sends compare against `(edit_gen, draft_present)` so a stale
+pane cannot overwrite a newer edit or resend a cleared draft. Replay of
 uncertain sends requires matching installation and lifecycle origin,
 generation, request ID, target, and body within the UUIDv7 seven-day window,
 and expired or mismatched entries disable blind retry and direct the person to
@@ -3440,10 +3448,22 @@ never queue, and a view that is not painting pauses Chrome after a few frames
 instead of decoding a full-rate stream. Chrome
 sends each frame at the page's own pixel size, 2x on a Retina display or
 with `--force-device-scale-factor=2`, together with the page's size in CSS
-pixels. The view draws the whole frame from its full-resolution image, at
-the largest size that fits the pane below its header, pinned to the pane's
-top left corner: a band left by a different shape falls to the right or
-below, and a 1x frame is scaled up to fill a larger pane. agent-browser's own stream is not
+pixels. The view draws the whole frame at the largest size that fits the
+pane below its header, at the pane's top and centred across it (`placed`, to
+the whole pixel): a band left by a different shape falls to both sides or
+below, in the pane's own surface.
+`browser_view::room` limits that size. A page whose browser draws above 1x is
+never enlarged beyond its own pixels, nor drawn above one point per CSS
+pixel, as a browser at 100%, so a wider pane leaves a band on both sides.
+With the interface size above 100% it stops at its own pixels too. A 1x
+page still fills a larger pane. The stream takes the browser's scale from its
+first live frame, the pixels it holds for each CSS pixel, and limits only the
+frames after it (below); a screenshot, which does not say the page's
+size, is sized by it too, so a page keeps its size on screen when it goes
+hidden. Until a live frame came, a screenshot counts as 1x. `fit` gives a
+frame that fills the room but for a pixel exactly its own pixels on the
+screen, from a corner on a whole pixel: the renderer filters any other size,
+which softens text even when it is one pixel out. agent-browser's own stream is not
 used: it caps frames at its recorded viewport and reports that, rather than
 the page's real size. Every two seconds the client reads the tab's address
 and title from Chrome's target list (`GET /json/list`). The header names the
@@ -3479,17 +3499,31 @@ but a release, since a picture up to a second old is no safe target for a
 click; this holds across reconnections, and only the view drawing a
 screencast frame of the page ends it.
 
-Core runs the browsers it watches through its endpoint at a desktop size (a 1440x900 page), so a
-pane drawing a page smaller than its pixel size asks for smaller frames: 300
-ms after the pane settles, the view asks for `maxWidth`/`maxHeight` of the
-size it draws in device pixels, and the stream restarts the screencast with
-them, so Chrome scales frames down before it encodes them. A pane at least
-the page's size asks for no limit. The screencast restarts only when the
-drawn scale moves by more than a tenth, so dragging a split does not restart
-it on every frame. The view still draws the whole page scaled into the pane,
-keeping the desktop layout rather than a narrow one.
+Core runs the browsers it watches through its endpoint at a desktop size (a
+1440x900 page), which the view never changes: it draws the whole page scaled
+into the pane, keeping the desktop layout rather than a narrow one. 300 ms
+after the pane settles, or the page has another size, the view asks for
+`maxWidth`/`maxHeight` of the size it draws in the screen's pixels, and the
+stream restarts the screencast with them when they differ from the last.
+Chrome fits the page in them before it encodes a frame, and never enlarges
+it, so the request is the same at any browser scale: a 2880x1800 page in a
+2026 pixel wide pane comes 2026 pixels wide. The side that decides the size
+is asked exactly, and the other rounded up from the page's proportions, so
+its rounding costs no pixel of the first, and a pane that changes only the
+room the page leaves free restarts nothing. While the screencast restarts, the view keeps the last frame
+and the page keeps taking input. If Chrome refuses the restart, the picture
+stays, but input is dropped until the first frame of the new connection.
 
-Frame quality stays at JPEG 80. Measured on 14 Dec 2026 against headless
+Frames and screenshots are JPEG 90. At one frame pixel per device pixel, 80
+leaves marks around letters and smooths fine grain in photos. On 2880x1800
+frames (23 Dec 2026, Chrome 159 on a Mac, one run each), 95 looks the same as
+90 on text and code but sends 27 to 28% more bytes there and 82% more for a
+photo (a generated landscape).
+A page redrawing a generated picture on a canvas every frame came at 60 frames
+per second with 90 and at 43 with 95; scrolling text, code and a photo came at
+41 to 51 with 80, 90 and 95 alike. PNG gave 9 to 10 on that canvas and the
+photo. No video was played.
+An earlier comparison, on 14 Dec 2026, ran against headless
 Chrome on an Apple silicon Mac at Core's size (`--window-size=1440,987`,
 page 1440x900 CSS px, scale 1), on a page of four columns of 13 px text
 with a text field. For each setting: one still frame's size; the time from
@@ -3509,13 +3543,11 @@ of 40) on an AMD EPYC 9355P Linux host.
 | 80 | 720x450 | 91 KB | 8 / 27 ms | 57, 98 KB | 32% | 1.3 ms |
 | 90 | 960x600 | 196 KB | 19 / 27 ms | 57, 209 KB | 53% | 2.5 ms |
 
-Text in a quality 80 frame looks the same as at 90 when shown at one frame
-pixel per device pixel, while 90 costs about a quarter more bytes and Chrome
-CPU, and key-to-frame times stay within one frame interval at every
-quality. Limiting the frame to what the pane draws is the larger saving: a
-pane drawing 960x600 device pixels gets about half the bytes, half the
-decode time and nearly half of Chrome's CPU, at no visible cost, since the
-view would scale the full frame down to that size anyway.
+90 costs about a quarter more bytes than 80 and up to a sixth more Chrome
+CPU, and at 1440x900 was no slower from key to frame. Limiting the
+frame to what the pane draws is the larger saving: a pane drawing 960x600
+device pixels gets about half the bytes, half the decode time and nearly
+half of Chrome's CPU.
 
 The agent's browser takes the pane's size, as a terminal does, so the agent
 works on the same page the person watches, at one CSS pixel per point. When
@@ -3637,7 +3669,8 @@ keypress and input; text the input method composed, from a dead key, a CJK
 input method or the emoji picker, goes as `Input.insertText`. The view keeps
 the composing text only to tell the platform that a composition is under
 way; the page shows nothing until it is committed, and the input method's
-own window shows it meanwhile. The page's pointer shape is reported only
+own window shows it meanwhile, by the page point last pressed, wherever the
+page is drawn by then. The page's pointer shape is reported only
 through methods outside the seven, so the frame shows a plain pointer. A held
 key repeats in the page, as in a browser, rather than opening macOS's accent
 menu, which needs text the view does not have; accents come from dead keys
