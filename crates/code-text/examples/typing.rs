@@ -13,6 +13,9 @@ use agent_interface_code_text::{
 
 const HEIGHTS: Heights = Heights {
     row: 20.0,
+    fold: 28.0,
+    head: 4.0,
+    foot: 60.0,
     view: 1000.0,
 };
 
@@ -101,7 +104,7 @@ fn main() {
                 arrived = Some(Arrived::new(&base, open.left(), &next))
             }),
         );
-        let taken = time(|| assert!(open.arrived(arrived.take().unwrap())));
+        let taken = time(|| assert!(open.arrived(HEIGHTS, arrived.take().unwrap())));
         println!("  and shown: {taken:.1}");
     }
     let new = text(200_000, 0);

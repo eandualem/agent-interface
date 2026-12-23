@@ -142,7 +142,7 @@ impl Open {
         selection: Selection,
     ) -> Edited {
         self.place.settle(&self.rows, heights);
-        self.place.hold(&self.rows);
+        self.place.hold(&self.rows, heights);
         let edited = self.text.edit(edits);
         self.place.follow(self.rows.mode(), &edited);
         self.selection = selection;
@@ -167,13 +167,13 @@ impl Open {
     /// Show a new text from the disk, in the place of one that holds nothing
     /// unsaved. The person stays where they are. Returns `false` if they have
     /// moved to another text since [`Open::left`] was asked.
-    pub fn arrived(&mut self, arrived: Arrived) -> bool {
+    pub fn arrived(&mut self, heights: Heights, arrived: Arrived) -> bool {
         let Arrived { edited, changes } = arrived;
         if edited.before().version() != self.left().version() {
             return false;
         }
         let left = self.left.take().unwrap_or_else(|| {
-            self.place.hold(&self.rows);
+            self.place.hold(&self.rows, heights);
             Left {
                 text: self.text.clone(),
                 place: self.place,
@@ -275,6 +275,9 @@ mod tests {
 
     const HEIGHTS: Heights = Heights {
         row: 20.0,
+        fold: 20.0,
+        head: 0.0,
+        foot: 0.0,
         view: 200.0,
     };
 
@@ -293,7 +296,7 @@ mod tests {
 
     fn arrive(open: &mut Open, text: &str) {
         let arrived = Arrived::new(open.base(), open.left(), &Text::new(text));
-        assert!(open.arrived(arrived));
+        assert!(open.arrived(HEIGHTS, arrived));
     }
 
     /// The text of the line at the top, and the pixels of it above the edge.
@@ -446,7 +449,7 @@ mod tests {
         let late = Arrived::new(open.base(), open.left(), &Text::new("late\n"));
         let end = open.text().end();
         open.edit(HEIGHTS, &[(end..end, "typed")], open.selection());
-        assert!(!open.arrived(late));
+        assert!(!open.arrived(HEIGHTS, late));
         assert!(!open.compared(version, Vec::new()));
         assert!(open.text().chunks().collect::<String>().ends_with("typed"));
         assert_eq!(open.rows().count_rows(), 201);

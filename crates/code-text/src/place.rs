@@ -25,8 +25,16 @@ enum Line {
 /// The heights a view works with, in pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct Heights {
-    /// Of one row.
+    /// Of a row with a line on it.
     pub row: f64,
+    /// Of the row of a fold.
+    pub fold: f64,
+    /// Of the space above the first row.
+    pub head: f64,
+    /// Of the space below the last row. A text that fits in the view does not
+    /// scroll for its sake, and one that is a little higher only gets as much
+    /// of it: so no text jumps when it grows out of the view.
+    pub foot: f64,
     /// Of the view.
     pub view: f64,
 }
@@ -39,7 +47,8 @@ pub struct Place {
     /// The line on the row at the top, the first one hidden there for a fold.
     /// `None` until the first scroll: the first row, whatever stands on it.
     line: Option<Line>,
-    /// The pixels of that row above the edge.
+    /// The pixels of that row above the edge. Less than 0 where some of the
+    /// space above the first row is in sight.
     above: f64,
 }
 
@@ -48,9 +57,10 @@ pub struct Place {
 const FLUSH: f64 = 0.01;
 
 impl Place {
-    /// The row at the top, and the pixels of it above the edge.
+    /// The row at the top, and the pixels of it above the edge. Less than 0
+    /// where the space above the first row is in sight.
     pub fn at(&self, rows: &Rows, heights: Heights) -> (usize, f64) {
-        split(self.top(rows, heights), heights)
+        split(rows, heights, self.top(rows, heights))
     }
 
     /// Scroll by `pixels`, down if positive, but not past an end. Every step
@@ -70,10 +80,11 @@ impl Place {
 
     /// Bring a row into sight, a third down the view, unless all of it is.
     pub fn show(&mut self, rows: &Rows, heights: Heights, row: usize) {
-        let (row, top) = (row as f64 * heights.row, self.top(rows, heights));
-        let hidden = (top - row).max(row + heights.row - top - heights.view);
+        let (start, end) = (top_of(rows, heights, row), top_of(rows, heights, row + 1));
+        let top = self.top(rows, heights);
+        let hidden = (top - start).max(end - top - heights.view);
         if hidden > FLUSH {
-            self.set(rows, heights, row - heights.view / 3.0);
+            self.set(rows, heights, start - heights.view / 3.0);
         }
     }
 
@@ -90,25 +101,27 @@ impl Place {
     /// `f64` holds every row of any file to far less than a pixel.
     fn raw(&self, rows: &Rows, heights: Heights) -> f64 {
         let row = match self.line {
-            None => 0,
+            None => return 0.0,
             Some(Line::Current { line, .. }) => rows.row_of(line),
             Some(Line::Base(line)) => rows.row_of_base(line),
         };
-        row as f64 * heights.row + self.above
+        top_of(rows, heights, row) + self.above
     }
 
     /// Start the view `top` pixels down, or as near to it as there is text.
     pub fn set(&mut self, rows: &Rows, heights: Heights, top: f64) {
         let top = top.clamp(0.0, most(rows, heights));
-        let (row, above) = split(top, heights);
+        let (row, above) = split(rows, heights, top);
         self.above = above;
         self.line = line_on(rows, row);
     }
 
     /// Take the line now at the top as the place, also where the first row was
     /// never left. What an agent then puts in above does not push it away.
-    pub fn hold(&mut self, rows: &Rows) {
-        self.line = self.line.or_else(|| line_on(rows, 0));
+    pub fn hold(&mut self, rows: &Rows, heights: Heights) {
+        if self.line.is_none() {
+            self.set(rows, heights, 0.0);
+        }
     }
 
     /// Take what is in sight as the place. In a text that got shorter that is
@@ -162,14 +175,29 @@ fn line_on(rows: &Rows, row: usize) -> Option<Line> {
     })
 }
 
+/// The pixels above a row, or above the foot for the row after the last.
+pub fn top_of(rows: &Rows, heights: Heights, row: usize) -> f64 {
+    let folds = rows.folds_above(row) as f64;
+    heights.head + row as f64 * heights.row + folds * (heights.fold - heights.row)
+}
+
 /// The row a distance from the top falls on, and how far into it.
-fn split(top: f64, heights: Heights) -> (usize, f64) {
-    let row = (top / heights.row) as usize;
-    (row, top - row as f64 * heights.row)
+fn split(rows: &Rows, heights: Heights, top: f64) -> (usize, f64) {
+    let (mut row, mut below) = (0, rows.count_rows().max(1));
+    while below - row > 1 {
+        let middle = row.midpoint(below);
+        if top_of(rows, heights, middle) <= top {
+            row = middle;
+        } else {
+            below = middle;
+        }
+    }
+    (row, top - top_of(rows, heights, row))
 }
 
 fn most(rows: &Rows, heights: Heights) -> f64 {
-    (rows.count_rows() as f64 * heights.row - heights.view).max(0.0)
+    let over = (top_of(rows, heights, rows.count_rows()) - heights.view).max(0.0);
+    over + over.min(heights.foot)
 }
 
 #[cfg(test)]
@@ -179,6 +207,9 @@ mod tests {
 
     const HEIGHTS: Heights = Heights {
         row: 20.0,
+        fold: 20.0,
+        head: 0.0,
+        foot: 0.0,
         view: 200.0,
     };
 
@@ -300,9 +331,79 @@ mod tests {
 
     /// A view of two rows, so that any row of the ten can be at the top.
     const SMALL: Heights = Heights {
-        row: 20.0,
         view: 40.0,
+        ..HEIGHTS
     };
+
+    /// Folds higher than lines, and space above and below.
+    const SPACED: Heights = Heights {
+        fold: 28.0,
+        head: 4.0,
+        foot: 60.0,
+        ..HEIGHTS
+    };
+
+    #[test]
+    fn folds_and_the_space_around_count_as_a_list_of_heights_would() {
+        let change = |line: usize| Hunk {
+            base: line..line + 1,
+            current: line..line + 1,
+        };
+        let changes: Vec<Hunk> = [20, 40, 60].into_iter().map(change).collect();
+        // Closed, and one opened at the start, in the middle or at the end.
+        for opened in [None, Some(0), Some(30), Some(99)] {
+            for mode in [Mode::Changed, Mode::Whole] {
+                let mut rows = Rows::new(mode, changes.clone(), 100);
+                opened.map(|line| rows.open(line));
+                let mut tops = vec![4.0];
+                for row in 0..rows.count_rows() {
+                    let fold = matches!(rows.row(row), Some(Row::Fold(_)));
+                    tops.push(tops[row] + if fold { 28.0 } else { 20.0 });
+                }
+                let end = tops.pop().unwrap();
+                let (_, most) = Place::default().scrolled(&rows, SPACED);
+                assert_eq!(most, end - 200.0 + 60.0);
+                let mut top = 0.0;
+                while top <= most {
+                    let mut place = Place::default();
+                    place.set(&rows, SPACED, top);
+                    let row = tops.iter().rposition(|start| *start <= top).unwrap_or(0);
+                    assert_eq!(place.at(&rows, SPACED), (row, top - tops[row]));
+                    assert_eq!(place.scrolled(&rows, SPACED).0, top);
+                    top += 6.5;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_that_grows_out_of_the_view_does_not_jump() {
+        let most = |lines| Place::default().scrolled(&whole(lines), SPACED).1;
+        assert_eq!(most(9), 0.0, "184 of 200");
+        for lines in 9..30 {
+            let more = most(lines + 1) - most(lines);
+            assert!((0.0..=40.0).contains(&more), "{more} at {lines}");
+        }
+        assert_eq!(most(100), 4.0 + 2000.0 + 60.0 - 200.0);
+    }
+
+    #[test]
+    fn a_fold_that_opens_above_moves_nothing_in_sight() {
+        let change = Hunk {
+            base: 50..51,
+            current: 50..51,
+        };
+        let mut rows = Rows::new(Mode::Changed, vec![change], 200);
+        rows.open(100);
+        let mut place = Place::default();
+        place.set(&rows, SPACED, 400.0);
+        let (row, above) = place.at(&rows, SPACED);
+        let line = rows.row(row);
+        assert!(rows.open(10));
+        let (now, still) = place.at(&rows, SPACED);
+        assert_eq!((rows.row(now), still), (line, above));
+        assert!(now > row);
+    }
 
     #[test]
     fn the_line_at_the_top_stays_when_lines_are_put_in_above_it() {
@@ -320,7 +421,7 @@ mod tests {
                 };
 
                 let edited = text.edit(&[(0..0, "x\ny\nz\n")]);
-                place.hold(&rows);
+                place.hold(&rows, SMALL);
                 place.follow(mode, &edited);
                 let put_in = Hunk {
                     base: 0..0,

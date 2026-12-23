@@ -1,7 +1,8 @@
 //! Which line stands on which row, with and without what did not change.
 //!
 //! There is no list of rows. A file is its changes and the unchanged lines
-//! between them, the gaps, and each gap knows the row it starts at. A row or
+//! between them, the gaps, and each gap knows the row it starts at and the
+//! folds above it, which are higher than other rows. A row or
 //! a line is found among them by a binary search, so nothing here grows with
 //! the length of the file, and an edit only moves the changes below it.
 //!
@@ -72,13 +73,21 @@ pub struct Rows {
     mode: Mode,
     /// In order, with at least one unchanged line between two.
     changes: Vec<Hunk>,
-    /// The row each gap starts at in [`Mode::Changed`]: the gaps before each
-    /// change, and the one after the last.
-    gaps: Vec<usize>,
+    /// What stands above each gap in [`Mode::Changed`]: the gaps before each
+    /// change, and the one after the last. Then all there is.
+    gaps: Vec<Above>,
     /// Lines of the base text that were opened, in order and apart.
     opened: Vec<Range<usize>>,
     /// The lines of the current text.
     lines: usize,
+}
+
+/// How much there is above something.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Above {
+    rows: usize,
+    /// How many of these are folds.
+    folds: usize,
 }
 
 /// Where a step to another change starts from.
@@ -97,7 +106,7 @@ impl Rows {
     pub fn new(mode: Mode, changes: Vec<Hunk>, lines: usize) -> Self {
         let mut rows = Self {
             mode,
-            gaps: vec![0; changes.len() + 1],
+            gaps: vec![Above::default(); changes.len() + 2],
             opened: Vec::new(),
             changes,
             lines,
@@ -125,11 +134,29 @@ impl Rows {
     pub fn count_rows(&self) -> usize {
         match self.mode {
             Mode::Whole => self.lines,
-            Mode::Changed => {
-                let last = self.changes.len();
-                self.gaps[last] + self.gap_rows(last)
-            }
+            Mode::Changed => self.gaps[self.changes.len() + 1].rows,
         }
+    }
+
+    /// How many of the rows above `row` are folds. Past the last row, all.
+    pub fn folds_above(&self, row: usize) -> usize {
+        if self.mode == Mode::Whole {
+            return 0;
+        }
+        let gap = self.gaps.partition_point(|above| above.rows <= row) - 1;
+        let above = self.gaps[gap];
+        if gap > self.changes.len() {
+            return above.folds;
+        }
+        // The line that would stand on the row if no fold above hid any.
+        let line = self.gap(gap).start + row - above.rows;
+        let mut hidden = 0;
+        let higher = self.folds(gap).take_while(|fold| {
+            let is_above = fold.start < line + hidden;
+            hidden += fold.len() - 1;
+            is_above
+        });
+        above.folds + higher.count()
     }
 
     /// What stands on `row`, or `None` past the last one.
@@ -147,8 +174,8 @@ impl Rows {
                 _ => self.same(next, row - self.gap(next).start),
             });
         }
-        let gap = self.gaps.partition_point(|start| *start <= row) - 1;
-        let within = row - self.gaps[gap];
+        let gap = self.gaps.partition_point(|above| above.rows <= row) - 1;
+        let within = row - self.gaps[gap].rows;
         let Some(below) = within.checked_sub(self.gap_rows(gap)) else {
             // Lines hidden above this row, beyond the row of their fold.
             let (start, mut hidden) = (self.gap(gap).start, 0);
@@ -180,7 +207,7 @@ impl Rows {
             return line;
         }
         let next = self.next_at(line);
-        let start = self.gaps[next];
+        let start = self.gaps[next].rows;
         if let Some(change) = self.changes.get(next)
             && change.current.contains(&line)
         {
@@ -200,7 +227,7 @@ impl Rows {
         let change = self.changes.partition_point(|c| c.base.end <= line);
         let removed = &self.changes.get(change)?.base;
         (self.mode == Mode::Changed && removed.contains(&line))
-            .then(|| self.gaps[change] + self.gap_rows(change) + line - removed.start)
+            .then(|| self.gaps[change].rows + self.gap_rows(change) + line - removed.start)
     }
 
     /// The row a line of the base text stands on, taken out or not. Where the
@@ -231,7 +258,7 @@ impl Rows {
     /// one, or `None` where the current text is empty.
     pub fn row_of_change(&self, change: usize) -> Option<usize> {
         match self.mode {
-            Mode::Changed => Some(self.gaps[change] + self.gap_rows(change)),
+            Mode::Changed => Some(self.gaps[change].rows + self.gap_rows(change)),
             Mode::Whole => {
                 let last = self.lines.checked_sub(1)?;
                 Some(self.changes[change].current.start.min(last))
@@ -290,19 +317,21 @@ impl Rows {
         }
         self.lines = self.lines.strict_add_signed(longer);
         self.changes.splice(old, new);
-        self.gaps.resize(self.changes.len() + 1, 0);
+        self.gaps.resize(self.changes.len() + 2, Above::default());
         self.count(first);
     }
 
-    /// Count the rows again from a gap on.
+    /// Count the rows again from a gap on. What stands above it has not
+    /// changed.
     fn count(&mut self, from: usize) {
-        let mut row = match from.checked_sub(1) {
-            None => 0,
-            Some(above) => self.gaps[above] + self.gap_rows(above) + self.changes[above].rows(),
-        };
-        for gap in from..self.gaps.len() {
-            self.gaps[gap] = row;
-            row += self.gap_rows(gap) + self.changes.get(gap).map_or(0, Hunk::rows);
+        for gap in from..=self.changes.len() {
+            let mut above = self.gaps[gap];
+            above.rows += self.gap(gap).len() + self.changes.get(gap).map_or(0, Hunk::rows);
+            for fold in self.folds(gap) {
+                above.rows -= fold.len() - 1;
+                above.folds += 1;
+            }
+            self.gaps[gap + 1] = above;
         }
     }
 
@@ -354,8 +383,8 @@ impl Rows {
     }
 
     fn gap_rows(&self, gap: usize) -> usize {
-        let hidden: usize = self.folds(gap).map(|fold| fold.len() - 1).sum();
-        self.gap(gap).len() - hidden
+        let change = self.changes.get(gap).map_or(0, Hunk::rows);
+        self.gaps[gap + 1].rows - self.gaps[gap].rows - change
     }
 
     fn same(&self, gap: usize, within: usize) -> Row {
@@ -550,8 +579,9 @@ mod tests {
 
     /// Every line stands on one row, in order, and is found there again.
     fn check(rows: &Rows) {
-        let mut line = 0;
+        let (mut line, mut folds) = (0, 0);
         for at in 0..rows.count_rows() {
+            assert_eq!(rows.folds_above(at), folds);
             match rows.row(at).unwrap() {
                 Row::Same { current, base } => {
                     assert_eq!(current, line);
@@ -578,9 +608,11 @@ mod tests {
                     assert_eq!(lines.start, line);
                     assert!(lines.clone().all(|line| rows.row_of(line) == at));
                     line = lines.end;
+                    folds += 1;
                 }
             }
         }
+        assert_eq!(rows.folds_above(rows.count_rows()), folds);
         assert_eq!(line, rows.lines);
     }
 
