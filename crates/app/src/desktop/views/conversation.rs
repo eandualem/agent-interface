@@ -25,7 +25,7 @@ use std::{
 use agent_interface_roster::{
     conversations::{self as stored, Kind},
     feedback::{self, Outcome},
-    profiles::{Connection, Identity},
+    profiles::{Connection, Identity, conversations::Change},
     views::{ReportContent, ReportItem},
 };
 use gpui::{
@@ -45,6 +45,7 @@ use crate::desktop::{
 mod attachments;
 mod history;
 mod images;
+mod news;
 /// Image reading shared with Notes.
 pub(in crate::desktop) use images::{
     Source as ImageSource, THUMBNAIL, load as load_image, read as read_image,
@@ -453,6 +454,10 @@ pub(super) struct Conversation {
     /// True when the current draft was edited from an uncertain prior attempt.
     prior_may_have_arrived: bool,
     _poll: Option<Task<()>>,
+    /// The interval that timer last went by ([`Self::keep_pace`]).
+    pace: Option<Duration>,
+    /// Core's word that a conversation changed, once this one is first read.
+    news: Option<(Entity<news::News>, Subscription)>,
     _input: Subscription,
     _paste: Subscription,
     _viewer_blur: Subscription,
@@ -856,7 +861,8 @@ const OWN_LINES: usize = 4;
 const OWN_LINE_CHARS: usize = 43;
 
 /// How often the shown conversation is read: often while open, for its
-/// replies, and slowly while closed, for its button's count.
+/// replies, and slowly while closed, for its button's count, or while Core
+/// announces its changes.
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
@@ -868,11 +874,20 @@ fn stored_spinner_id(entry_id: u64, occurrence: usize) -> SharedString {
     }
 }
 
-fn poll_interval(shown: bool, open: bool, supported: Option<bool>) -> Option<Duration> {
+fn poll_interval(
+    shown: bool,
+    open: bool,
+    supported: Option<bool>,
+    announced: bool,
+) -> Option<Duration> {
     if !shown || supported == Some(false) {
         return None;
     }
-    Some(if open { OPEN_POLL } else { CLOSED_POLL })
+    Some(if open && !announced {
+        OPEN_POLL
+    } else {
+        CLOSED_POLL
+    })
 }
 
 /// Time until the next poll tick given the cadence and how long ago the last
@@ -1084,10 +1099,12 @@ impl Conversation {
     }
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
-        if self.poll_interval().is_none() {
+        self.pace = self.poll_interval(cx);
+        if self.pace.is_none() {
             self._poll = None;
             return;
         }
+        self.follow_news(cx);
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some(wait)) = this.update(cx, |conversation, cx| {
@@ -1392,6 +1409,8 @@ impl Conversation {
             dropped_images_notice: None,
             prior_may_have_arrived: false,
             _poll: None,
+            pace: None,
+            news: None,
             _input: input,
             _paste: paste,
             _viewer_blur: viewer_blur,
@@ -2307,27 +2326,94 @@ impl Conversation {
         }
     }
 
-    fn poll_interval(&self) -> Option<Duration> {
-        let supported = self.stored.as_ref()?.supported;
-        poll_interval(self.shown(), self.open, supported)
+    fn poll_interval(&self, cx: &App) -> Option<Duration> {
+        let stored = self.stored.as_ref()?;
+        // What a failed read missed is not announced again, nor what became
+        // of a message as it left the newest page, nor that a read marker is
+        // still to be moved: each is soon looked at again.
+        let announced = self.read_error.is_none()
+            && stored.older_unsettled().next().is_none()
+            && !self.marker_owed()
+            && self
+                .news
+                .as_ref()
+                .is_some_and(|(news, _)| news.read(cx).sure());
+        poll_interval(self.shown(), self.open, stored.supported, announced)
+    }
+
+    /// Look sooner if the timer was set for longer than it now should be.
+    fn keep_pace(&mut self, cx: &mut Context<Self>) {
+        if self
+            .poll_interval(cx)
+            .is_some_and(|due| self.pace.is_some_and(|pace| due < pace))
+        {
+            self.start_polling(cx);
+        }
+    }
+
+    /// Whether Core has yet to be told of an entry the person saw.
+    fn marker_owed(&self) -> bool {
+        let Some(stored) = self.stored.as_ref().filter(|_| self.open) else {
+            return false;
+        };
+        let last = stored.last().min(self.painted);
+        last.is_some()
+            && stored
+                .page
+                .as_ref()
+                .is_some_and(|page| page.read_through < last && stored.marking < last)
+    }
+
+    /// Hear of changes to this conversation as Core announces them.
+    fn follow_news(&mut self, cx: &mut Context<Self>) {
+        let (None, Some(stored)) = (&self.news, &self.stored) else {
+            return;
+        };
+        let news = news::News::shared(stored.bound.connection(), cx);
+        let heard = cx.subscribe(&news, |conversation, _, heard, cx| {
+            conversation.hear(heard, cx);
+        });
+        self.news = Some((news, heard));
+    }
+
+    /// Read what was announced, if the person can see it; a hidden one is
+    /// read as it shows ([`Self::read_now`]).
+    fn hear(&mut self, heard: &news::Heard, cx: &mut Context<Self>) {
+        let ours = match heard {
+            // Read as often as without announcements from now on.
+            news::Heard::Ended => return self.keep_pace(cx),
+            news::Heard::Changed(Change::Read) => true,
+            news::Heard::Changed(Change::Conversation { kind, artifact_id }) => {
+                self.stored.as_ref().is_some_and(|stored| {
+                    let (_, own, id) = stored.bound.thread();
+                    own.name() == kind && id == *artifact_id
+                })
+            }
+        };
+        if ours && self.shown() {
+            self.refresh(cx);
+        }
     }
 
     /// Read again if shown, and say when to look next; `None` stops polling
     /// while the conversation is inactive or hidden, until it is shown again,
     /// and once Core turns out to keep no conversations.
-    /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed; opening
-    /// or revealing restarts the timer immediately.
+    /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed or while
+    /// Core announces changes; opening or revealing restarts the timer
+    /// immediately.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let due = self.poll_interval()?;
-        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
-        let sleep = next_poll_wait(due, elapsed);
-        if elapsed.is_none_or(|elapsed| elapsed >= due) {
-            self.refresh(cx);
-        }
+        // The interval is settled here: until then nothing restarts this timer.
+        self.pace = None;
         if let Some(painted) = self.painted {
             self.mark_read(painted, cx);
         }
-        Some(sleep)
+        self.pace = self.poll_interval(cx);
+        let due = self.pace?;
+        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
+        if elapsed.is_none_or(|elapsed| elapsed >= due) {
+            self.refresh(cx);
+        }
+        Some(next_poll_wait(due, elapsed))
     }
 
     /// The person can see this conversation's button or panel.
@@ -2485,6 +2571,7 @@ impl Conversation {
                 if follow_up {
                     conversation.refresh(cx);
                 }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -2651,6 +2738,7 @@ impl Conversation {
                 if follow_up {
                     conversation.refresh(cx);
                 }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -2673,7 +2761,7 @@ impl Conversation {
             return;
         };
         if !read_marker_due(stored.mark_at, std::time::Instant::now()) {
-            return;
+            return self.keep_pace(cx);
         }
         let (Some(last), Some(page)) = (stored.last(), stored.page.as_ref()) else {
             return;
@@ -2720,6 +2808,7 @@ impl Conversation {
                 {
                     cx.notify();
                 }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -3061,7 +3150,7 @@ impl Conversation {
                                 }
                             }
                         }
-                        conversation.add_entry(*entry);
+                        conversation.add_entry(*entry, cx);
                         // A closed or hidden thread keeps none; it reads them when shown.
                         if !conversation.open || !conversation.shown() {
                             conversation.release_hidden(cx);
@@ -3133,11 +3222,12 @@ impl Conversation {
             close_redelivery(&key, &sent, previously_unconfirmed, &state);
             let _ = this.update(cx, |conversation, cx| {
                 if let Some(accepted) = accepted {
-                    conversation.add_entry(*accepted);
+                    conversation.add_entry(*accepted, cx);
                 }
                 if let Some(stored) = conversation.stored.as_mut() {
                     stored.redelivery.insert(entry, state);
                 }
+                conversation.keep_pace(cx);
                 conversation.redraw(cx);
             });
         })
@@ -3145,8 +3235,10 @@ impl Conversation {
         cx.notify();
     }
 
-    /// Put an entry Core returned in its place, replacing the shown copy.
-    fn add_entry(&mut self, entry: stored::Entry) {
+    /// Put an entry Core returned in its place, replacing the shown copy, and
+    /// read it again: its delivery may have been announced and read before
+    /// this older answer came.
+    fn add_entry(&mut self, entry: stored::Entry, cx: &mut Context<Self>) {
         let id = entry.id;
         let Some(stored) = self.stored.as_mut() else {
             return;
@@ -3158,6 +3250,9 @@ impl Conversation {
             page.entries.sort_by_key(|entry| entry.id);
         }
         self.parsed_bodies.borrow_mut().remove(&BodyKey::Stored(id));
+        if self.shown() {
+            self.refresh(cx);
+        }
     }
 
     /// Whether the expanded discussion currently occupies its panel width.

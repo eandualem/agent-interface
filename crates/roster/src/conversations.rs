@@ -408,6 +408,11 @@ impl Client {
         })
     }
 
+    /// The connection its requests go through.
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
     /// Full identity for labelling pending operations and validating callbacks.
     fn identity(&self) -> &Identity {
         self.connection.identity()

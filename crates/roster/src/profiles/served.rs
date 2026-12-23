@@ -233,6 +233,8 @@ pub(super) struct LocalMachine {
     pub document_streams_listed: bool,
     /// Whether it listed `review_runs_v1` there.
     pub reviews_listed: bool,
+    /// Whether it listed `conversations_changed_v1` there.
+    pub conversations_changed_listed: bool,
     /// Whether it listed `runtime_extras_v1` there.
     pub runtime_extras_listed: bool,
     /// Whether it listed `development_access_v1` there.
@@ -280,6 +282,7 @@ pub(super) fn verify(
         name,
         document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
+        conversations_changed_listed: listed("conversations_changed_v1"),
         runtime_extras_listed: listed("runtime_extras_v1"),
         development_access_listed: listed("development_access_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
@@ -632,6 +635,10 @@ mod tests {
         reply["capabilities"] = json!(["setup_agent_mode_v1"]);
         let local = verify(&serde_json::to_vec(&reply).unwrap(), &expected, None).unwrap();
         assert!(local.setup_agent_mode_listed && !local.document_streams_listed);
+        assert!(!local.conversations_changed_listed);
+        reply["capabilities"] = json!(["conversations_changed_v1"]);
+        let local = verify(&serde_json::to_vec(&reply).unwrap(), &expected, None).unwrap();
+        assert!(local.conversations_changed_listed && !local.setup_agent_mode_listed);
     }
 
     #[test]

@@ -1737,8 +1737,17 @@ Otherwise `roster::conversations` reads and writes the record's conversation (`/
 conversation: a document by its stable document ID, an answer by the root of
 its correction chain. Requests go only to the provider the record was
 read from; after a connection change they are refused until it is reopened.
-Only the conversation shown in a visible pane polls, every 5 seconds while
-open and every 25 while closed, and re-reads the newest page; entries that page
+Only the conversation shown in a visible pane is read. Agent Interface Core
+announces changes to conversations on its push stream
+(`conversations.changed`, listed as `conversations_changed_v1`), which one
+follower for each connection keeps open while any window holds a conversation of
+it: one announced for the conversation shown is read at once, as is any shown
+when the stream opens or lost events. The app also polls, every 5 seconds while
+open and every 25 while closed, and every 25 in both while changes are sure to
+be announced: the stream is open, the last read succeeded, no older message is
+still pending or held, no read marker is still to be moved, and Core listed the
+capability or, on a joined machine, which lists none, has announced a change
+since the stream opened. Each read takes the newest page; entries that page
 no longer holds stay with the older ones, which load on request, and older
 owner messages still pending or held are re-read by ID with each poll. Until
 Agent Interface Core first answers, a message waits rather than choosing a path, and a
