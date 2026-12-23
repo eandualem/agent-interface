@@ -183,16 +183,21 @@ impl Surface {
         let (across, down) = (f64::from(f32::from(step.x)), f64::from(f32::from(step.y)));
         // A finger never goes quite straight, so a step is only of one way.
         if across.abs() > down.abs() {
-            let (before, most) = (self.across, self.last.across);
-            self.across = (before.min(most) - across).clamp(0.0, most);
-            if before != self.across {
-                cx.notify();
-            }
+            self.scroll_across(-across, cx);
         } else {
             self.scroll(-down, cx);
         }
         // Other text is under the pointer now.
         self.reach(window, cx);
+    }
+
+    /// Scroll sideways by some pixels, to the right if positive.
+    fn scroll_across(&mut self, right: f64, cx: &mut Context<Self>) {
+        let (before, most) = (self.across, self.last.across);
+        self.across = (before.min(most) + right).clamp(0.0, most);
+        if before != self.across {
+            cx.notify();
+        }
     }
 
     /// Scroll by some pixels, down if positive. Not before the first frame: a
