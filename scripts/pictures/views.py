@@ -113,7 +113,7 @@ SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
     dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/home/me/ws/handbook", access="read", external_read_only=False),
     dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/srv/reference", access="read", external_read_only=True),
     dict(kind="repository", repo="example/handbook", access="read_issues"), dict(kind="calendar", calendar="team")])}
-OUTSIDE = "path '/srv/notes' is outside the profile's Dedicated Workspace Root '/home/me/ws'; set external_read_only=true for an owner read-only grant"
+OUTSIDE = "path '%s' is outside the profile's Dedicated Workspace Root '/home/me/work'; set external_read_only=true for an owner read-only grant"
 
 
 def access(name, role, superior, repo, detail=False):
@@ -595,8 +595,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
 
         def do_POST(self):  # never change state: every write is refused and logged
             requests.append(f"{self.command} {self.path}")
-            if self.path.endswith("/swarm-access"):
-                return send_json(self, 403, dict(detail=dict(code="outside_workspace_root", message=OUTSIDE)))
+            if self.path.endswith("/swarm-access"):  # for the folder just typed, else for a saved one
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                folder = "/srv/notes" if b"/srv/notes" in sent else "/home/me/ws/handbook"
+                return send_json(self, 403, dict(detail=dict(code="outside_workspace_root", message=OUTSIDE % folder)))
             send_json(self, 404, {})
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -692,17 +694,24 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     shot(v, "swarms-closed")
                     if click("swarms", tries=5):  # the row's own label: its heading is in capitals
                         scroll(20)
-                        shot(v, "swarms-open")
+                        shot(v, "swarms-open-end")
+                        ui.scroll(int(ui.size[0] * 0.7), ui.size[1] // 2, up=True, times=3)
+                        shot(v, "swarms-open-top")
                         ui.resize(900, 800)
                         scroll(20)
-                        shot(v, "swarms-narrow")
+                        shot(v, "swarms-narrow-end")
+                        ui.scroll(int(ui.size[0] * 0.7), ui.size[1] // 2, up=True, times=3)
+                        shot(v, "swarms-narrow-top")
                         ui.resize(W, H)
                         scroll(20)
+                        if click("Read", tries=5):  # the repository's level, which is Read + issues
+                            scroll(20)
+                            shot(v, "swarms-control-refused")
                         if click("Add", tries=5):
                             ui.command("xdotool", "type", "--delay", "40", "/srv/notes")
                             ui.key("Return")
                             scroll(20)
-                            shot(v, "swarms-refused")
+                            shot(v, "swarms-form-refused")
                             ui.key("Escape")
                     if click("atlas", tries=5):
                         scroll(20)
