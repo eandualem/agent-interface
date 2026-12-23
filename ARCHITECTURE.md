@@ -3525,7 +3525,12 @@ longer to encode, send and decode. One screencast serves both: the client
 stops it and starts it in the other format, with the same limit, so the
 picture keeps its size and place, and the view keeps the last frame until the
 next comes. A page rests once it has had neither input nor a new frame for
-400 ms, the view has taken the last frame, and the page is not hidden. The
+400 ms, the view has taken the last frame, and the page is not hidden. After
+a key or text it rests one second later at the soonest: with 400 ms alone,
+slow typing would switch the format, and with it the tone of coloured text on
+the whole page, twice with every key. That second counts from the key, not
+from the last frame, so the blinks of a caret do not put the rest off for
+good. The
 rest ends with any input but a mouse move with no button held, or with two
 frames less than 250 ms apart by Chrome's own times. The first frame after a
 start does not count for that: it is sent for the start. So a caret blinking

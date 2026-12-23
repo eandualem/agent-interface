@@ -19,7 +19,9 @@
 //! input never waits for it.
 //!
 //! Frames are JPEG while the page moves or takes input, and PNG once it has
-//! rested for `REST`, since JPEG dulls coloured text at any quality. The same
+//! rested for `REST`, since JPEG dulls coloured text at any quality. After a
+//! key it rests only `TYPING` later, or slow typing would change the tone of
+//! the page twice with every key. The same
 //! screencast restarts in the other format ([`Cast`]): as PNG when the rest
 //! begins, and as JPEG right ahead of the input that ends it, or once frames
 //! come fast.
@@ -97,6 +99,10 @@ const IDLE: Duration = Duration::from_millis(100);
 const FOCUSED: Duration = Duration::from_millis(20);
 /// How long a page has neither input nor a new frame before it rests.
 const REST: Duration = Duration::from_millis(400);
+/// How long after the last key or text a page rests at the soonest. Counted
+/// from the key alone: a caret's blinks go on after it, and would put off a
+/// longer `REST` for good.
+const TYPING: Duration = Duration::from_secs(1);
 /// Two frames closer than this, in seconds of Chrome's clock, are motion. A
 /// caret blinks every half second, so it leaves the page at rest.
 const MOTION: f64 = 0.25;
@@ -890,6 +896,8 @@ struct Cast {
     rests: bool,
     /// When the last input was sent or the last frame came.
     moved: Instant,
+    /// When the last key or text was sent.
+    typed: Option<Instant>,
     /// Chrome's time of the last frame, but for the first after a start: that
     /// one is sent for the start, not because the page changed.
     drawn: Option<f64>,
@@ -912,6 +920,7 @@ impl Cast {
             png: false,
             rests: false,
             moved: now,
+            typed: None,
             drawn: None,
             waiting: true,
             restarted: false,
@@ -920,9 +929,15 @@ impl Cast {
         }
     }
 
-    /// Let the page rest once nothing has happened for `REST`.
+    /// When the page rests if nothing more happens.
+    fn rest_at(&self) -> Instant {
+        let rest = self.moved + REST;
+        self.typed.map_or(rest, |typed| rest.max(typed + TYPING))
+    }
+
+    /// Let the page rest once it is time.
     fn settle(&mut self, now: Instant) {
-        self.rests |= !self.waiting && now.duration_since(self.moved) >= REST;
+        self.rests |= !self.waiting && now >= self.rest_at();
     }
 
     /// `input` is about to be sent. A move with no button held is no reason
@@ -931,6 +946,9 @@ impl Cast {
         if !matches!(input, Input::Moved(pointer) if pointer.buttons == 0) {
             self.rests = false;
             self.moved = now;
+        }
+        if matches!(input, Input::Key(_) | Input::Text(_)) {
+            self.typed = Some(now);
         }
     }
 
@@ -990,6 +1008,7 @@ impl Cast {
             png: self.rests,
             rests: self.rests,
             restarted: true,
+            typed: self.typed,
             refused: self.refused,
             ..Self::new(id, limit, self.moved)
         };
@@ -1734,6 +1753,19 @@ mod tests {
         }
     }
 
+    fn key(kind: KeyKind) -> Input {
+        Input::Key(Key {
+            kind,
+            key: "a".into(),
+            code: "KeyA",
+            virtual_key: 65,
+            text: (kind == KeyKind::Down).then(|| "a".into()),
+            modifiers: 0,
+            repeat: false,
+            commands: &[],
+        })
+    }
+
     #[test]
     fn only_the_named_chrome_is_watched_on_its_port() {
         let version: Value = serde_json::from_str(
@@ -2037,6 +2069,56 @@ mod tests {
     }
 
     #[test]
+    fn a_page_rests_a_second_after_the_last_key_though_its_caret_blinks() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let shared = Shared::default();
+        let mut cast = Cast::new(1, None, start);
+        let frame = |cast: &mut Cast, ms: u64| cast.came(ms as f64 / 1000., at(ms));
+        let restart = |cast: &mut Cast| assert!(cast.restart(None, &shared, |_| Some(1)));
+        frame(&mut cast, 0);
+        cast.settle(at(400));
+        restart(&mut cast);
+        frame(&mut cast, 450);
+        assert!(cast.png);
+        // The first key ends the rest, and none begins between slow keys.
+        for ms in [1000, 1500, 2000] {
+            cast.settle(at(ms));
+            assert_eq!(cast.rests, ms == 1000, "{ms}");
+            cast.touched(&key(KeyKind::Down), at(ms));
+            if cast.outdated() {
+                restart(&mut cast);
+            }
+            frame(&mut cast, ms + 20);
+        }
+        // Nor for a second after the last, whose caret goes on blinking.
+        frame(&mut cast, 2520);
+        cast.settle(at(2999));
+        assert!(!cast.png && !cast.outdated());
+        cast.settle(at(3000));
+        assert!(cast.outdated());
+        restart(&mut cast);
+        for ms in [3050, 3520, 4020] {
+            frame(&mut cast, ms);
+            cast.settle(at(ms));
+            assert!(cast.png && !cast.outdated(), "{ms}");
+        }
+        // A wheel turn puts the rest off by 400 ms only.
+        cast.touched(&wheel(5., 40.), at(5000));
+        cast.settle(at(5399));
+        assert!(!cast.rests);
+        cast.settle(at(5400));
+        assert!(cast.rests);
+        // A click does not shorten the second after a text.
+        cast.touched(&Input::Text("x".into()), at(6000));
+        cast.touched(&Input::Pressed(pointer(5.)), at(6200));
+        cast.settle(at(6999));
+        assert!(!cast.rests);
+        cast.settle(at(7000));
+        assert!(cast.rests);
+    }
+
+    #[test]
     fn a_refused_png_is_followed_by_jpeg_and_the_first_input_after_a_rest_too() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2281,23 +2363,13 @@ mod tests {
             .expect("the client acknowledged a frame");
         // The person's input, the first refused: the rest still arrives on
         // the same connection.
-        let key = |kind| Key {
-            kind,
-            key: "a".into(),
-            code: "KeyA",
-            virtual_key: 65,
-            text: (kind == KeyKind::Down).then(|| "a".into()),
-            modifiers: 0,
-            repeat: false,
-            commands: &[],
-        };
         for input in [
             Input::Moved(pointer(5.)),
             Input::Pressed(pointer(5.)),
             Input::Released(pointer(5.)),
             wheel(5., 40.),
-            Input::Key(key(KeyKind::Down)),
-            Input::Key(key(KeyKind::Up)),
+            key(KeyKind::Down),
+            key(KeyKind::Up),
             Input::Text("é".into()),
         ] {
             stream.send(input);
