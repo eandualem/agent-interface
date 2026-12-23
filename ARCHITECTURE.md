@@ -3473,9 +3473,16 @@ stops and starts the screencast once, 1.5 seconds later, which sends the
 page as it is. No frame cancels it, since a frame may still be the old
 page's. A page that keeps its address is never restarted, and neither is a
 reload or a quick return to the same address within one two-second listing.
-If Chrome refuses the restart, as during a change of renderer, the client
-connects again at once and the view keeps its picture; only if that
-connection fails does the view say the page can't be reached.
+Chrome refuses a restart for a moment while the next page takes over from the
+last. The client then stays connected, and stops and starts the screencast
+again, as JPEG, every 50 ms; the view keeps its picture and the client keeps
+sending input, though a key sent just before the next page takes over can be
+lost. After a second of refusals the client connects again at once, and only
+if that connection fails does the view say the page can't be reached. This
+holds for every restart the client makes itself, also for another size or
+format (below). In 170 navigations with restarts, most timed to meet that
+moment (Chrome 159 on a Mac, 23 Dec 2026), 31 were refused, and all were
+accepted again within 51 ms.
 
 Chrome sends no screencast frames of a page in the background, behind the
 page its agent uses (it attaches and takes input, but is not visible), and
@@ -3505,8 +3512,7 @@ it, so the request is the same at any browser scale: a 2880x1800 page in a
 is asked exactly, and the other rounded up from the page's proportions, so
 its rounding costs no pixel of the first, and a pane that changes only the
 room the page leaves free restarts nothing. While the screencast restarts, the view keeps the last frame
-and the page keeps taking input. If Chrome refuses the restart, the picture
-stays, but input is dropped until the first frame of the new connection.
+and the page keeps taking input.
 
 A page at rest is shown as PNG, a moving one as JPEG. Chrome's JPEG frames
 halve the colour resolution (4:2:0) at every quality, so coloured text is
