@@ -1,9 +1,8 @@
 //! Saving, with real files and with others at work between its steps.
 
 use std::{
-    ffi::OsString,
     fs::OpenOptions,
-    io::{self, Write as _},
+    io::{self, Seek as _, Write as _},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
@@ -33,7 +32,7 @@ impl Folder {
         fs::read_to_string(self.file()).unwrap()
     }
 
-    fn run(&self, save: Save, stop: Stop) -> Vec<OsString> {
+    fn run(&self, save: Save, stop: Stop) -> Ran {
         save.run_with(self.0.path(), Path::new("file"), stop)
     }
 }
@@ -154,7 +153,8 @@ fn all_that_follows_from_a_save_is_settled_when_it_ends() {
     assert_eq!(file.stand(), "unsaved");
     let root = folder.0.path().to_owned();
     let run = thread::spawn(move || save.run(&root, Path::new("file")));
-    assert!(run.join().unwrap().is_empty());
+    let ran = run.join().unwrap();
+    assert!(ran.left.is_empty() && ran.is_synced);
     assert_eq!((&*folder.text(), &*file.stand()), ("a\nb", "even"));
     assert!(file.save().is_none());
     // The read after it finds our own text.
@@ -191,13 +191,15 @@ fn a_text_to_be_saved_during_a_save_is_written_right_after_it() {
                 file.type_in(letter);
                 assert!(file.save().is_none());
             }
+            // Nobody has asked for this one to be saved.
+            file.type_in("e");
         } else {
             assert!(!file.disk.wants_read());
             assert!(!file.reads(&folder));
         }
     });
     assert_eq!(writes, 2);
-    assert_eq!((&*folder.text(), &*file.stand()), ("a\nbcd", "even"));
+    assert_eq!((&*folder.text(), &*file.stand()), ("a\nbcd", "unsaved"));
 }
 
 #[test]
@@ -440,13 +442,35 @@ fn a_name_that_could_not_be_removed_is_handed_back() {
     let (folder, mut file) = opened("a\n");
     file.type_in("b");
     let save = file.save().unwrap();
-    let left = folder.run(save, &mut |step| match step {
+    let ran = folder.run(save, &mut |step| match step {
         Step::Remove => Err(io::Error::other("stopped")),
         _ => Ok(()),
     });
-    assert_eq!(left.len(), 1);
-    let old = fs::read_to_string(folder.0.path().join(&left[0])).unwrap();
+    assert_eq!(ran.left.len(), 1);
+    let old = fs::read_to_string(folder.0.path().join(&ran.left[0])).unwrap();
     assert_eq!((&*old, &*file.stand()), ("a\n", "even"));
+}
+
+/// It counts as saved all the same.
+#[test]
+fn a_save_that_a_power_failure_can_take_back_is_told_also_if_another_follows() {
+    let (folder, mut file) = opened("a\n");
+    file.type_in("b");
+    let save = file.save().unwrap();
+    let mut syncs = 0;
+    let ran = folder.run(save, &mut |step| {
+        if step == Step::Sync {
+            syncs += 1;
+            if syncs == 1 {
+                file.type_in("c");
+                assert!(file.save().is_none());
+                return Err(io::Error::other("stopped"));
+            }
+        }
+        Ok(())
+    });
+    assert_eq!((syncs, ran.is_synced), (2, false));
+    assert_eq!((&*folder.text(), &*file.stand()), ("a\nbc", "even"));
 }
 
 /// The agent has the file open since before the save.
@@ -491,6 +515,34 @@ fn what_is_written_after_a_look_is_found_though_the_part_before_it_was_stored() 
     assert!(file.look().is_empty());
 }
 
+/// The agent has the file open since the first save, so it writes into the one
+/// that gives way to the second.
+#[test]
+fn the_last_file_that_gave_way_is_kept_though_something_was_found_in_it() {
+    let (folder, mut file) = opened("a\n");
+    file.type_in("b");
+    let save = file.save().unwrap();
+    End::Saved.of(save, &folder, &mut || {});
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.type_in("c");
+    let save = file.save().unwrap();
+    End::Saved.of(save, &folder, &mut || {});
+    agent.write_all(b"x").unwrap();
+    let found = file.look().remove(0);
+    assert_eq!(found.bytes(), b"x\nb");
+    // It is taken back before it was stored.
+    agent.rewind().unwrap();
+    agent.write_all(b"a").unwrap();
+    found.stored();
+    for _ in 0..2 {
+        assert!(file.look().is_empty());
+    }
+    agent.write_all(b"late").unwrap();
+    let found = file.look();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bytes(), b"alate");
+}
+
 /// Each one holds all of an old text on the disk.
 #[test]
 fn only_the_last_file_that_gave_way_is_kept() {
@@ -511,7 +563,11 @@ fn only_the_last_file_that_gave_way_is_kept() {
     }
     // One that nobody has looked through yet stays for another look.
     save(&mut file);
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
     save(&mut file);
     let kept = [(); 3].map(|()| kept_after_a_look(&file));
     assert_eq!(kept, [2, 1, 1]);
+    // It is the one that the agent still has open.
+    agent.write_all(b"x").unwrap();
+    assert_eq!(file.look().len(), 1);
 }

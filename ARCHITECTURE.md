@@ -3475,16 +3475,23 @@ While a save runs no news counts, and after each one, however it ended, the file
 is to be read once more (`Disk::wants_read`). Nor does a read count that began
 before that end. A save that is taken back has our file at the path for a moment:
 a read of just then would find the person's own text, nothing would seem unsaved,
-and the other program's text would be shown in its place.
+and the other program's text would be shown in its place. What only the log is to
+have, `Save::run` hands back: names that could not be removed, and whether the
+folder was synced after each text that was saved. Without that a power failure can
+bring back the text of before.
 
 A program that had the file open before a save writes into the one that gave way.
 What it wrote stands nowhere else, and it is never taken for what is at the path.
 `Disk::look` finds it, and is to be asked for with the read after each save, with
-all news and when the file is closed. It hands out bytes, which need not be text.
-Once they are stored in a file of their own, the old file is read once more and
-goes only if it still holds just those: the program may have been in the middle
-of writing. The last one is kept as long as the file is open. One before it goes
-once two looks have found nothing in it.
+all news and when the file is closed. It has nothing to look at while another
+look, or what that one found, has the files: so whoever closes waits for it,
+stores what it found and then looks for the last time. It hands out bytes, which
+need not be text. Once they are stored in a file of their own, the old file is
+read once more and goes only if it still holds just those: the program may have
+been in the middle of writing. The last one is kept as long as the file is open.
+One before it goes once two looks have found nothing in it. Which one is the last
+is told by the number that the end of its save took, as looks can come back in any
+order.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save

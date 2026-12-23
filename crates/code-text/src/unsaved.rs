@@ -26,7 +26,7 @@ use crate::{
 };
 pub use late::{Found, Look};
 use save::Running;
-pub use save::Save;
+pub use save::{Ran, Save};
 
 /// A text as the disk has it.
 #[derive(Clone, Debug)]
@@ -158,9 +158,19 @@ struct State {
     save: Option<Running>,
     /// See [`Disk::take_failures`].
     failures: Vec<Unwritten>,
-    /// The files that gave way to a saved one, the last one at the end, each
-    /// with whether a look has found nothing in it.
-    lates: Vec<(Late, bool)>,
+    /// In any order. A look takes them out, and what it keeps comes back later.
+    lates: Vec<GaveWay>,
+}
+
+/// A file that gave way to a saved one.
+#[derive(Debug)]
+struct GaveWay {
+    late: Late,
+    /// The number that the end of that save took. The last one has the greatest,
+    /// and nothing else tells which one it is.
+    ended: Reading,
+    /// A look has found nothing in it, and none has found anything since.
+    is_looked_through: bool,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {

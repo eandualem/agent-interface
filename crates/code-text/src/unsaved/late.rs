@@ -7,8 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Disk, State, lock};
-use crate::write::Late;
+use super::{Disk, GaveWay, State, lock};
 
 /// A look through the files that gave way, see [`Disk::look`].
 #[derive(Debug)]
@@ -21,14 +20,18 @@ pub struct Look {
 #[derive(Debug)]
 pub struct Found {
     state: Arc<Mutex<State>>,
-    late: Option<Late>,
+    old: Option<GaveWay>,
     bytes: Vec<u8>,
 }
 
 impl Disk {
     /// Look for what another program wrote into a file after it gave way. To be
     /// asked for with the read after each save, then with all news, and when the
-    /// file is closed. `None` if there is no such file.
+    /// file is closed.
+    ///
+    /// `None` if there is no such file, and also while another look or a
+    /// [`Found`] has them. So whoever closes the file waits for that one, stores
+    /// what it found, and then looks for the last time.
     pub fn look(&self) -> Option<Look> {
         let is_none = lock(&self.state).lates.is_empty();
         (!is_none).then(|| Look {
@@ -45,23 +48,26 @@ impl Look {
         // Nobody else looks at them meanwhile, as two would share the place in
         // the file.
         let lates = mem::take(&mut lock(&self.state).lates);
-        let last = lates.len().saturating_sub(1);
+        let last = lates.iter().map(|old| old.ended).max();
         let (mut kept, mut found) = (Vec::new(), Vec::new());
-        for (n, (mut late, is_looked_through)) in lates.into_iter().enumerate() {
-            match late.look() {
-                Ok(Some(bytes)) => found.push(Found {
-                    state: self.state.clone(),
-                    late: Some(late),
-                    bytes,
-                }),
-                Ok(None) if is_looked_through && n < last => {}
-                look => kept.push((late, is_looked_through || look.is_ok())),
+        for mut old in lates {
+            match old.late.look() {
+                Ok(Some(bytes)) => {
+                    old.is_looked_through = false;
+                    found.push(Found {
+                        state: self.state.clone(),
+                        old: Some(old),
+                        bytes,
+                    });
+                }
+                Ok(None) if old.is_looked_through && Some(old.ended) < last => {}
+                look => {
+                    old.is_looked_through |= look.is_ok();
+                    kept.push(old);
+                }
             }
         }
-        let mut state = lock(&self.state);
-        // One of a save that has ended meanwhile is the last.
-        kept.append(&mut state.lates);
-        state.lates = kept;
+        lock(&self.state).lates.extend(kept);
         found
     }
 }
@@ -77,19 +83,19 @@ impl Found {
     /// in the background: a program that was still writing then may have written
     /// more, and the next look finds all of it.
     pub fn stored(mut self) {
-        if let Some(late) = &mut self.late
-            && let Ok(Some(bytes)) = late.look()
+        if let Some(old) = &mut self.old
+            && let Ok(Some(bytes)) = old.late.look()
             && bytes == self.bytes
         {
-            self.late = None;
+            self.old = None;
         }
     }
 }
 
 impl Drop for Found {
     fn drop(&mut self) {
-        if let Some(late) = self.late.take() {
-            lock(&self.state).lates.insert(0, (late, false));
+        if let Some(old) = self.old.take() {
+            lock(&self.state).lates.push(old);
         }
     }
 }

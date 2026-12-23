@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Disk, News, OnDisk, Stand, State, lock};
+use super::{Disk, GaveWay, News, OnDisk, Stand, State, lock};
 use crate::{
     text::Text,
     write::{Late, Saved, Stop, Unwritten, write_with},
@@ -32,6 +32,16 @@ pub struct Save {
     /// What the person had when they asked for this. They type on meanwhile.
     text: Text,
     has_ended: bool,
+}
+
+/// What a save that has run leaves for the log. The person is told none of it.
+#[derive(Debug)]
+pub struct Ran {
+    /// Names in the folder of the file that could not be removed.
+    pub left: Vec<OsString>,
+    /// `false` if a text was saved and the folder could not be synced after it,
+    /// so that a power failure could bring back the one before.
+    pub is_synced: bool,
 }
 
 impl Disk {
@@ -68,24 +78,27 @@ impl Save {
     /// the one that the text was opened from. This waits for the disk, so it
     /// belongs in the background, and nobody has to do anything after it:
     /// [`Disk`] knows by then what came of it.
-    ///
-    /// Returns names in the folder of the file that could not be removed, for
-    /// the log.
-    pub fn run(self, worktree: &Path, path: &Path) -> Vec<OsString> {
+    pub fn run(self, worktree: &Path, path: &Path) -> Ran {
         self.run_with(worktree, path, &mut |_| Ok(()))
     }
 
-    pub(super) fn run_with(mut self, worktree: &Path, path: &Path, stop: Stop) -> Vec<OsString> {
-        let mut left = Vec::new();
+    pub(super) fn run_with(mut self, worktree: &Path, path: &Path, stop: Stop) -> Ran {
+        let mut ran = Ran {
+            left: Vec::new(),
+            is_synced: true,
+        };
         loop {
             let written = write_with(worktree, path, &self.shown, &self.text, stop);
-            left.extend(written.left);
+            ran.left.extend(written.left);
+            if let Ok(saved) = &written.result {
+                ran.is_synced &= saved.is_synced;
+            }
             let Some(next) = self.end(written.result, written.late) else {
                 break;
             };
             self.shown = mem::replace(&mut self.text, next);
         }
-        left
+        ran
     }
 
     /// Take in what came of writing the text. Returns the one to be written
@@ -105,7 +118,11 @@ impl Save {
         let mut state = lock(&self.state);
         // A number of its own, so that no read counts that began before this.
         let reading = state.begin_reading();
-        state.lates.extend(late.map(|late| (late, false)));
+        state.lates.extend(late.map(|late| GaveWay {
+            late,
+            ended: reading,
+            is_looked_through: false,
+        }));
         match said {
             Ok(None) => {
                 let shown = OnDisk {
