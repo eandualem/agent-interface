@@ -447,7 +447,7 @@ impl Pane {
             );
             self.in_view(send, None, &scroll, window, cx)
         } else {
-            ui::button_if(false, "live-submit", "Send request", ui::Button::Primary).opacity(0.35)
+            ui::button_if(false, "live-submit", "Send request", ui::Button::Primary)
         };
         let copied = self.copied.as_deref() == Some("copy-local-id-popover");
         let mine = local.to_owned();

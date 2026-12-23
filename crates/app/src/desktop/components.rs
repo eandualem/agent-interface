@@ -209,15 +209,18 @@ pub fn button(
 }
 
 /// A [`button`] that can be pressed only while it is `ready`. While it is
-/// not, it does not answer the pointer; the caller dims it and leaves out
-/// what a press does.
+/// not, it looks off ([`button_off`]) and does not answer the pointer; the
+/// caller leaves out what a press does. One whose words say that work goes
+/// on is not off: it takes [`button_frame`].
 pub fn button_if(
     ready: bool,
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     kind: Button,
 ) -> Stateful<Div> {
-    button_frame(ready, id, kind).child(label.into())
+    button_frame(ready, id, kind)
+        .when(!ready, |el| button_off(el, kind))
+        .child(label.into())
 }
 
 /// A text button led by an icon: muted on a Secondary button, in the
@@ -241,17 +244,39 @@ pub fn icon_label_button_if(
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let tint = match kind {
+        _ if !ready => c.faint,
         Button::Primary => c.on_accent,
         Button::Secondary | Button::Quiet => c.muted,
         Button::Danger => c.attention_text,
     };
     button_frame(ready, id, kind)
+        .when(!ready, |el| button_off(el, kind))
         .child(icon(name, t.size.icon, tint))
         .child(label.into())
 }
 
-/// A button's frame, for what the caller puts in it; `ready` as in
-/// [`button_if`].
+/// The look of a button that is off: a hairline around `faint` words, no
+/// fill. A Danger button has no edge and gets none.
+pub(super) fn button_off(button: Stateful<Div>, kind: Button) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let line = t.size.hairline;
+    // The line is taken from the padding, so the button keeps its size.
+    let edged = |button: Stateful<Div>, padding: f32| {
+        button
+            .px(px(padding - line))
+            .border(px(line))
+            .border_color(c.line_strong)
+    };
+    let button = button.bg(gpui::transparent_black()).text_color(c.faint);
+    match kind {
+        Button::Primary => edged(button, t.space.s14),
+        Button::Quiet => edged(button, t.space.s10),
+        Button::Secondary | Button::Danger => button,
+    }
+}
+
+/// A button's frame, for what the caller puts in it. While it is not
+/// `ready` it does not answer the pointer; it looks the same.
 pub(super) fn button_frame(
     ready: bool,
     id: impl Into<SharedString>,

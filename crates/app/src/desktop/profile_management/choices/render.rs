@@ -227,8 +227,7 @@ impl Render for Form {
                     .gap(px(t.space.s12))
                     .pt(px(t.space.s6))
                     .child(
-                        ui::button("setup-choice-submit", start, ui::Button::Primary)
-                            .when(!ready, |el| el.opacity(0.5).cursor_default())
+                        ui::button_if(ready, "setup-choice-submit", start, ui::Button::Primary)
                             .on_click(cx.listener(move |form, _, _, cx| form.submit(&ticket, cx))),
                     )
                     .child(

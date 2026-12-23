@@ -346,16 +346,14 @@ impl Pane {
                 } else if holder.agent.is_some() {
                     let (id, since) = (id.clone(), holder.since.clone());
                     head = head.child(
-                        self.busy(
-                            small(ui::button_if(
-                                self.sending.is_none(),
-                                SharedString::from(format!("access-browser-take-back-{id}")),
-                                "Take it back",
-                                Button::Secondary,
-                            ))
-                            .on_click(
-                                cx.listener(move |pane, _, _, cx| pane.take_back(&id, &since, cx)),
-                            ),
+                        small(ui::button_if(
+                            self.sending.is_none(),
+                            SharedString::from(format!("access-browser-take-back-{id}")),
+                            "Take it back",
+                            Button::Secondary,
+                        ))
+                        .on_click(
+                            cx.listener(move |pane, _, _, cx| pane.take_back(&id, &since, cx)),
                         ),
                     );
                 }
@@ -376,18 +374,16 @@ impl Pane {
                 }
                 if browser.state != State::SigningIn {
                     head = head.child(
-                        self.busy(
-                            small(ui::button_if(
-                                self.sending.is_none(),
-                                SharedString::from(format!("access-browser-window-{id}")),
-                                "Open it yourself",
-                                Button::Secondary,
-                            ))
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |pane, _, _, cx| pane.open_yourself(&id, cx)
-                            })),
-                        ),
+                        small(ui::button_if(
+                            self.sending.is_none(),
+                            SharedString::from(format!("access-browser-window-{id}")),
+                            "Open it yourself",
+                            Button::Secondary,
+                        ))
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |pane, _, _, cx| pane.open_yourself(&id, cx)
+                        })),
                     );
                 }
             }
@@ -478,36 +474,29 @@ impl Pane {
                                 })),
                         )
                         .child(
-                            self.busy(
-                                ui::button_if(
-                                    self.sending.is_none(),
-                                    "access-browser-delete-it",
-                                    "Remove",
-                                    Button::Danger,
-                                )
-                                .h(px(t.size.chip + t.space.s4))
-                                .on_click(cx.listener(
-                                    move |pane, _, _, cx| {
-                                        if pane.sending.is_some() {
-                                            return;
-                                        }
-                                        if let Some(err) =
-                                            pane.browsing.deleting.get_mut(&delete_id)
-                                        {
-                                            *err = None;
-                                        }
-                                        pane.browsing.pending_browser_delete =
-                                            Some(delete_id.clone());
-                                        pane.send(
-                                            "access-browser-delete".into(),
-                                            Change::Browser(BrowserChange::Delete(
-                                                delete_id.clone(),
-                                            )),
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            ),
+                            ui::button_if(
+                                self.sending.is_none(),
+                                "access-browser-delete-it",
+                                "Remove",
+                                Button::Danger,
+                            )
+                            .h(px(t.size.chip + t.space.s4))
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    if pane.sending.is_some() {
+                                        return;
+                                    }
+                                    if let Some(err) = pane.browsing.deleting.get_mut(&delete_id) {
+                                        *err = None;
+                                    }
+                                    pane.browsing.pending_browser_delete = Some(delete_id.clone());
+                                    pane.send(
+                                        "access-browser-delete".into(),
+                                        Change::Browser(BrowserChange::Delete(delete_id.clone())),
+                                        cx,
+                                    );
+                                },
+                            )),
                         ),
                 )
                 .children(error.map(super::super::inline_error)),
@@ -1113,30 +1102,28 @@ impl Pane {
                 .child(div().size(px(t.size.dot)).rounded_full().bg(c.ok))
                 .child("Its Chrome opens in its own window")
                 .child(
-                    self.busy(
-                        small(ui::button_if(
-                            self.sending.is_none(),
-                            "access-browser-show",
-                            "Show the window",
-                            Button::Secondary,
-                        ))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            if pane.sending.is_some() {
-                                return;
-                            }
-                            let mut draft_id = None;
-                            if let Some(new) = &mut pane.browsing.new {
-                                new.error = None;
-                                draft_id = Some(new.draft_id);
-                            }
-                            pane.browsing.pending_browser_draft = draft_id;
-                            pane.send(
-                                "access-browser-window".into(),
-                                Change::Browser(BrowserChange::Show(browser_id.clone())),
-                                cx,
-                            );
-                        })),
-                    ),
+                    small(ui::button_if(
+                        self.sending.is_none(),
+                        "access-browser-show",
+                        "Show the window",
+                        Button::Secondary,
+                    ))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        if pane.sending.is_some() {
+                            return;
+                        }
+                        let mut draft_id = None;
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.error = None;
+                            draft_id = Some(new.draft_id);
+                        }
+                        pane.browsing.pending_browser_draft = draft_id;
+                        pane.send(
+                            "access-browser-window".into(),
+                            Change::Browser(BrowserChange::Show(browser_id.clone())),
+                            cx,
+                        );
+                    })),
                 );
         }
         let intro = if made {

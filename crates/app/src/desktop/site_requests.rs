@@ -589,7 +589,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
         .children(requests.notes.get(&request.id).map(|note| {
             ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
         }))
-        .children(answers.map(|el| el.when(sending, |el| el.opacity(0.5))))
+        .children(answers)
 }
 
 #[cfg(test)]

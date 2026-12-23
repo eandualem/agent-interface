@@ -1273,7 +1273,6 @@ impl SettingsWindow {
                     .child(
                         ui::button_if(unsaved, "theme-revert", "Revert", ui::Button::Quiet)
                             .debug_selector(|| "theme-revert".into())
-                            .when(!unsaved, |el| el.opacity(0.5))
                             .when(unsaved, |el| {
                                 el.on_click(cx.listener(|view, _, _, cx| {
                                     if let Some(editing) = &view.editing {

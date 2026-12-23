@@ -397,7 +397,6 @@ fn agent_row(
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
         ui::button_if(!busy, format!("{id}-resume"), "Resume", ui::Button::Quiet)
-            .when(busy, |el| el.opacity(0.4))
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
     let has_card = row_event(&name, registration.as_deref(), true).is_some();

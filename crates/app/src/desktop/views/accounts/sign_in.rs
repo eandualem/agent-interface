@@ -2414,7 +2414,6 @@ impl Dialog {
                         Button::Primary,
                     )
                     .debug_selector(|| "sign-in-continue".into())
-                    .when(!can, |el| el.opacity(c.pane_dim))
                     .when(can, |el| {
                         el.on_click(cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)))
                     })
@@ -2846,7 +2845,6 @@ impl Dialog {
                                         "Send code",
                                         Button::Primary,
                                     )
-                                    .when(self.busy, |el| el.opacity(c.pane_dim))
                                     .when(!self.busy, |el| {
                                         el.on_click(cx.listener(move |dialog, _, _, cx| {
                                             dialog.send_code(send.clone(), cx)
@@ -2879,7 +2877,6 @@ impl Dialog {
                                 "Send code",
                                 Button::Primary,
                             )
-                            .when(self.busy, |el| el.opacity(c.pane_dim))
                             .when(!self.busy, |el| {
                                 el.on_click(cx.listener(move |dialog, _, _, cx| {
                                     let code = field.read(cx).value().trim().to_owned();

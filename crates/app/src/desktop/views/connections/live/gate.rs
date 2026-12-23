@@ -300,7 +300,7 @@ impl Pane {
                 .focusable()
                 .tab_stop(true)
                 .on_click(cx.listener(move |pane, _, _, cx| pane.claim(id.clone(), cx))),
-            None => button.opacity(0.35),
+            None => button,
         };
         let claim = start(ui::button_if(
             id.is_some(),
@@ -312,7 +312,8 @@ impl Pane {
             id.is_some(),
             "connect-sign-in",
             "Sign in",
-        ));
+        ))
+        .when(id.is_none(), |el| el.opacity(0.35));
         let not_now = ui::text_action("connect-not-now", "Not now").on_click(cx.listener(
             |pane, _, window, cx| {
                 pane.close_connect(cx);

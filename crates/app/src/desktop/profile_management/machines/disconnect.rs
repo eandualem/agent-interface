@@ -214,7 +214,6 @@ impl Section {
                             pending.confirmation_title.clone(),
                             ui::Button::Secondary,
                         )
-                        .when(self.disconnect.busy, |el| el.opacity(0.5))
                         .when(!self.disconnect.busy, |el| {
                             el.on_click(
                                 cx.listener(|section, _, _, cx| section.confirm_disconnect(cx)),

@@ -4,7 +4,7 @@ use super::{Grant, GrantStatus, Pane, agents, fold_card, github, model};
 use crate::desktop::{
     command_requests::{CommandRequests, arguments, core_text, line, run_status, token},
     components as ui,
-    design::{colors, tokens},
+    design::tokens,
 };
 use agent_interface_roster::profiles::{
     Connection,
@@ -350,7 +350,7 @@ fn run_row(entity: &Entity<History>, history: &History, run: &Run) -> Div {
         row = row.child(if ready {
             button.on_click(move |_, _, cx| entity.update(cx, |h, cx| h.stop(&id, cx)))
         } else {
-            button.opacity(colors().pane_dim)
+            button
         });
     }
     row
