@@ -215,8 +215,18 @@ impl Opened {
         self.read.as_ref()?.renamed.get(path).map(String::as_str)
     }
 
+    /// The row of a file among all files and how many there are, with the
+    /// folders it is in opened.
+    pub(super) fn reveal(&mut self, path: &str) -> Option<(usize, usize)> {
+        let tree = &mut self.tree.as_mut()?.tree;
+        let row = tree.reveal(path)?;
+        record_ancestor_dirs(path, &mut self.open_dirs);
+        self.dirs_rev = self.dirs_rev.wrapping_add(1);
+        Some((row, tree.visible_len()))
+    }
+
     #[cfg(test)]
-    fn is_idle(&self) -> bool {
+    pub(super) fn is_idle(&self) -> bool {
         self.read_job.is_none() && self.tree_job.is_none()
     }
 }
@@ -779,6 +789,7 @@ impl Code {
                 FilesMode::Changed => Mode::Changed,
                 FilesMode::AllFiles => Mode::Whole,
             };
+            let next = open.next_file();
             self.file.update(cx, |file, cx| {
                 if file.is_showing(&open.top, path) {
                     file.set_mode(mode, cx);
@@ -792,6 +803,7 @@ impl Code {
                     };
                     file.open(target, base, mode, Begin::Line(open.first_line), cx);
                 }
+                file.set_next(next, cx);
             });
             return;
         }
@@ -839,12 +851,8 @@ impl Code {
             open.user_touched = true;
             if mode == FilesMode::AllFiles
                 && let Some(path) = open.file.clone()
-                && let Some(standing) = open.tree.as_mut()
-                && let Some(row_idx) = standing.tree.reveal(&path)
+                && let Some((row_idx, total)) = open.reveal(&path)
             {
-                record_ancestor_dirs(&path, &mut open.open_dirs);
-                open.dirs_rev = open.dirs_rev.wrapping_add(1);
-                let total = standing.tree.visible_len();
                 let viewport_h = open.files_height.get();
                 if viewport_h > 0.0 {
                     let y = files::scroll_offset_for_row(row_idx, total, viewport_h);

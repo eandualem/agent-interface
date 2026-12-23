@@ -25,6 +25,7 @@ use crate::desktop::{
 mod file;
 mod files;
 mod list;
+mod next_file;
 mod open;
 mod reading;
 mod repositories;
@@ -32,7 +33,7 @@ mod surface;
 #[cfg(test)]
 mod test_support;
 
-use file::File;
+use file::{File, Step};
 use list::format_count;
 use open::*;
 use repositories::*;
@@ -108,6 +109,11 @@ impl Code {
                 cx.notify();
             }
         });
+        let stepped = cx.subscribe_in(
+            &file,
+            window,
+            |code: &mut Self, _, step: &Step, window, cx| code.step(*step, window, cx),
+        );
         let (open_tx, mut open_rx) = mpsc::unbounded::<OpenEvent>();
         let open_pump = cx.spawn(async move |this, cx| {
             while let Some(event) = open_rx.next().await {
@@ -142,7 +148,7 @@ impl Code {
             #[cfg(test)]
             tree_hook: None,
             _open_pump: open_pump,
-            _subscriptions: vec![searched, observed, observed_file],
+            _subscriptions: vec![searched, observed, observed_file, stepped],
         }
     }
 

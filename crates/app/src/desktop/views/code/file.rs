@@ -21,7 +21,7 @@ use gpui::{
 use super::{
     open::CancelOnDrop,
     reading::{self, Answer, Base, Held},
-    surface::{GoTo, Surface, SurfaceEvent},
+    surface::{GoTo, Next, Surface, SurfaceEvent},
 };
 
 /// How long the file before stays while this one is read.
@@ -43,7 +43,6 @@ pub(super) enum Begin {
     /// With this line at the top.
     Line(usize),
     /// At this change, once the changes are known.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no step leads here yet"))]
     Change(GoTo),
 }
 
@@ -77,6 +76,8 @@ pub(super) struct File {
     base: Base,
     /// How a file that has changed is shown.
     mode: Mode,
+    /// The changed file after this one.
+    next: Option<Next>,
     /// Where to begin once the file is on screen, and where the reader was
     /// when words took its place.
     begin: Begin,
@@ -106,6 +107,7 @@ impl File {
             target: None,
             base: Base::Pending,
             mode: Mode::Whole,
+            next: None,
             begin: Begin::Line(0),
             text: None,
             shown: None,
@@ -131,7 +133,7 @@ impl File {
     ) {
         self.stop();
         self.target = Some(target);
-        (self.base, self.mode, self.begin) = (base, mode, begin);
+        (self.base, self.mode, self.begin, self.next) = (base, mode, begin, None);
         // The reader can come back to a file that has not left the screen yet.
         self.text = self.current().map(|view| view.text.clone());
         self.is_slow = false;
@@ -190,6 +192,17 @@ impl File {
         }
     }
 
+    /// Name the changed file after this one, or say that there is none.
+    pub(super) fn set_next(&mut self, next: Option<Next>, cx: &mut Context<Self>) {
+        self.next = next;
+        for view in [&self.shown, &self.coming].into_iter().flatten() {
+            if self.is_open(view) {
+                view.surface
+                    .update(cx, |surface, cx| surface.set_next(self.next.clone(), cx));
+            }
+        }
+    }
+
     /// A file without changes would be one single fold.
     fn mode_of(&self, text: &Text, base: Option<&Text>) -> Mode {
         match base {
@@ -205,6 +218,11 @@ impl File {
             view.surface
                 .update(cx, |surface, cx| surface.go_to_line(line, cx));
         }
+    }
+
+    /// Begin at a change in the file that was just opened.
+    pub(super) fn begin_at(&mut self, change: GoTo) {
+        self.begin = Begin::Change(change);
     }
 
     /// The line at the top, or the one that is to come there.
@@ -392,7 +410,11 @@ impl File {
         let language = Language::of(Path::new(&target.path), line.as_bytes());
         let before = base.as_ref().map_or(&text, |(_, base)| base).clone();
         let open = Open::new(language, before, text.clone(), mode);
-        let surface = cx.new(|cx| Surface::new(open, cx).focused_as(&self.focus));
+        let surface = cx.new(|cx| {
+            let mut surface = Surface::new(open, cx).focused_as(&self.focus);
+            surface.set_next(self.next.clone(), cx);
+            surface
+        });
         let subscriptions = [
             cx.subscribe(&surface, |file, surface, event: &SurfaceEvent, cx| {
                 file.hear(&surface, *event, cx);

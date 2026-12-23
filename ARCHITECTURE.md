@@ -3135,11 +3135,12 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `files`, `file`, `reading`, and `surface`) is state of the
-pane, with a memory per repository (the worktree last open) and per worktree
-(mode, file, line, open folders). The pane shows what `Repositories` holds:
-only the store decides which answer is newer, by one number shared by all reads
-and by the repository the changes were read against (`accept_worktree_answer`).
+`list`, `open`, `files`, `file`, `next_file`, `reading`, and `surface`) is state
+of the pane, with a memory per repository (the worktree last open) and per
+worktree (mode, file, line, open folders). The pane shows what `Repositories`
+holds: only the store decides which answer is newer, by one number shared by all
+reads and by the repository the changes were read against
+(`accept_worktree_answer`).
 Scan and pane both deliver an `Arc<WorktreeRead>`, the changes with the rows of
 Changed already built on the worker. The pane has two worktree jobs, both
 cancelled when it switches, goes back or closes. The read job renews a stale
@@ -3176,6 +3177,14 @@ goes into the same view (`Surface::arrived`), a newer base or the first one
 makes a new view at the same line, and all views of a pane share one focus
 handle, so the keyboard stays in the code. Words stand in place of what cannot
 be shown, and the line is kept until there is a text again.
+
+A step past the last change of a file, or back past its first one, goes to the
+file beside it in the rows of Changed, also under All files and where words stand
+in place of a text (`desktop::views::code::next_file`). It chooses that file as a
+click does, gives it the keyboard and begins at its first change, or at the last
+one after a step back. The files column scrolls to its row only if that is out of
+sight. `Code::sync_file` names the file after the open one, so the name follows
+the `WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
 reader's place `code-text` keeps. A frame is one element:

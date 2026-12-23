@@ -1,0 +1,193 @@
+use std::{collections::BTreeMap, fs, path::Path};
+
+use agent_interface_code::place;
+use gpui::{TestAppContext, VisualTestContext, WindowHandle, size};
+
+use super::*;
+use crate::desktop::views::{
+    code::{test_support::*, *},
+    test_core,
+};
+
+/// A hundred lines, some of them changed.
+fn lines(changed: &[usize]) -> String {
+    let line = |n| match changed.contains(&n) {
+        true => format!("changed {n}\n"),
+        false => format!("line {n}\n"),
+    };
+    (0..100).map(line).collect()
+}
+
+/// A repository with files that have not changed yet.
+fn repository(top: &Path, names: &[&str]) {
+    init_repo(top, "initial");
+    for name in names {
+        fs::write(top.join(name), lines(&[])).unwrap();
+    }
+    fixtures::git(top, &["add", "-A"]);
+    fixtures::git(top, &["commit", "-qm", "files"]);
+}
+
+/// A pane that has the repository open, and the keyboard.
+fn pane(top: &Path, cx: &mut TestAppContext) -> (WindowHandle<Code>, VisualTestContext) {
+    let top = top.canonicalize().unwrap();
+    let common = place::find(&top).unwrap().common;
+    let (repos, _) = new_test_repos("p-next-file", BTreeMap::new(), cx);
+    wait_for(cx, &repos, |repos| repos.known_loaded);
+    repos.update(cx, |repos, cx| {
+        repos.pane_shown(1, vec![top.clone()], Some(Vec::new()), cx);
+    });
+    wait_for(cx, &repos, |repos| !repos.scanning && repos.scanned_once);
+    let (window, mut visual) = test_core::open_window(cx, |window, cx| {
+        let mut code = Code::new(repos, Rc::new(Cell::new(true)), window, cx);
+        code.set_shown(true, cx);
+        code.open_worktree(common, top, cx);
+        code.focus(window, cx);
+        code
+    });
+    visual.simulate_resize(size(px(1000.0), px(320.0)));
+    settle(&window, &mut visual, cx);
+    (window, visual)
+}
+
+/// Wait until everything asked for is read and drawn.
+fn settle(window: &WindowHandle<Code>, visual: &mut VisualTestContext, cx: &mut TestAppContext) {
+    wait_code_cx(cx, window, |code, cx| {
+        let open = code.open.as_ref().unwrap();
+        open.is_idle() && open.tree.is_some() && code.file.read(cx).is_idle()
+    });
+    test_core::draw_window(visual);
+}
+
+#[gpui::test]
+fn steps_lead_through_the_changed_files_and_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("steps-repo");
+    repository(&top, &["a", "b", "c", "d"]);
+    fs::write(top.join("a"), lines(&[0])).unwrap();
+    fs::remove_file(top.join("b")).unwrap();
+    fs::write(top.join("c"), lines(&[0, 99])).unwrap();
+    fs::write(top.join("d"), lines(&[0])).unwrap();
+
+    let (window, mut visual) = pane(&top, cx);
+    let steps = [
+        ("shift-f7", "a", "nothing is before it"),
+        ("f7", "b", "it is deleted, and says so"),
+        ("f7", "c", "at its first change"),
+        ("f7", "c", "at its last change"),
+        ("f7", "d", ""),
+        ("f7", "d", "nothing is after it"),
+        ("shift-f7 shift-f7", "c", "the second is still made in d"),
+        ("f7", "d", "c was at its last change"),
+        ("shift-f7", "c", "at its last change"),
+        ("shift-f7", "c", "at its first change"),
+        ("shift-f7", "b", ""),
+        ("shift-f7", "a", ""),
+    ];
+    for (number, (keys, file, why)) in steps.into_iter().enumerate() {
+        visual.simulate_keystrokes(keys);
+        settle(&window, &mut visual, cx);
+        window
+            .update(&mut visual, |code, window, cx| {
+                let open = code.open.as_ref().unwrap().file.as_deref();
+                assert_eq!(open, Some(file), "step {number}: {why}");
+                assert_eq!(code.is_in_file(window, cx), number > 0, "step {number}");
+            })
+            .unwrap();
+    }
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn the_next_file_is_named_and_follows_what_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("next-repo");
+    repository(&top, &["a", "b", "c"]);
+    fs::write(top.join("a"), lines(&[0])).unwrap();
+    fs::write(top.join("c"), lines(&[0, 1])).unwrap();
+
+    let (window, mut visual) = pane(&top, cx);
+    let next = |cx: &mut TestAppContext| {
+        let next = window.read_with(cx, |code, cx| {
+            let surface = code.file.read(cx).surface().unwrap();
+            surface.read(cx).leads_on().cloned()
+        });
+        next.unwrap()
+            .map(|next| (next.name.to_string(), next.added, next.removed))
+    };
+    assert_eq!(next(cx), Some(("c".to_owned(), Some(2), Some(2))));
+
+    fs::write(top.join("b"), b"\0").unwrap();
+    window
+        .update(&mut visual, |code, _, cx| {
+            let common = code.open.as_ref().unwrap().common.clone();
+            code.repos.update(cx, |repos, _| {
+                let state = repos.repos.get_mut(&common).unwrap();
+                state.worktree_read_at.clear();
+            });
+            code.wake(cx);
+        })
+        .unwrap();
+    settle(&window, &mut visual, cx);
+    assert_eq!(next(cx), Some(("b".to_owned(), None, None)));
+
+    window
+        .update(&mut visual, |code, _, cx| code.select_file("c".into(), cx))
+        .unwrap();
+    settle(&window, &mut visual, cx);
+    assert_eq!(next(cx), None);
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn the_files_column_scrolls_to_the_file_only_if_it_is_out_of_sight(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("column-repo");
+    init_repo(&top, "initial");
+    fs::create_dir(top.join("src")).unwrap();
+    for number in 0..60 {
+        fs::write(top.join(format!("src/{number:02}")), "new\n").unwrap();
+    }
+
+    let (window, mut visual) = pane(&top, cx);
+    for mode in [FilesMode::Changed, FilesMode::AllFiles] {
+        window
+            .update(&mut visual, |code, window, cx| {
+                // How far down the column is after a step.
+                let mut step = |code: &mut Code, cx: &mut Context<Code>| {
+                    code.step(Step::Next, window, cx);
+                    -f32::from(code.open.as_ref().unwrap().files_scroll.offset().y)
+                };
+                code.select_file("src/00".into(), cx);
+                code.set_files_mode(mode, cx);
+                assert_eq!(step(code, cx), 0.0, "{mode:?}");
+
+                code.select_file("src/40".into(), cx);
+                if mode == FilesMode::AllFiles {
+                    let tree = &code.open.as_ref().unwrap().tree.as_ref().unwrap().tree;
+                    let folder = tree.visible_index_of(tree.find_dir("src").unwrap());
+                    code.toggle_dir(folder.unwrap(), "src".into(), cx);
+                }
+                let down = step(code, cx);
+                let open = code.open.as_ref().unwrap();
+                assert_eq!(open.file.as_deref(), Some("src/41"));
+                let row = match mode {
+                    FilesMode::Changed => 41,
+                    FilesMode::AllFiles => {
+                        let tree = &open.tree.as_ref().unwrap().tree;
+                        let row = tree.visible_index_of(tree.find_file("src/41").unwrap());
+                        row.expect("its folder is open again")
+                    }
+                };
+                let (above, height) = (row as f32 * FILE_ROW_HEIGHT, open.files_height.get());
+                assert!(height > 0.0);
+                assert!(
+                    above >= down && above + FILE_ROW_HEIGHT <= down + height,
+                    "{mode:?}: row {row}, {down} down in {height}"
+                );
+                assert_eq!(step(code, cx), down, "{mode:?}: the next one is in sight");
+            })
+            .unwrap();
+    }
+    test_core::close_window(&mut visual, window);
+}

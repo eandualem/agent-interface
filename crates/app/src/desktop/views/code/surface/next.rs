@@ -16,10 +16,10 @@ pub(super) fn above() -> f32 {
 /// The file after this one, with the lines added and removed in it. A count that
 /// is not known, or 0, is not drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Next {
-    pub(super) name: SharedString,
-    pub(super) added: Option<u64>,
-    pub(super) removed: Option<u64>,
+pub(in super::super) struct Next {
+    pub(in super::super) name: SharedString,
+    pub(in super::super) added: Option<u64>,
+    pub(in super::super) removed: Option<u64>,
 }
 
 impl Next {
@@ -36,7 +36,7 @@ impl Surface {
     /// Name the file after this one, or say that there is none. Among the
     /// changes a row below the last one shows it, and a click on it asks for
     /// that file as a step past the last change does.
-    pub(super) fn set_next(&mut self, next: Option<Next>, cx: &mut Context<Self>) {
+    pub(in super::super) fn set_next(&mut self, next: Option<Next>, cx: &mut Context<Self>) {
         if self.next != next {
             self.next = next;
             cx.notify();
@@ -45,7 +45,7 @@ impl Surface {
 
     /// The next file where the changes are shown. Before the first comparison
     /// every line is, and nobody knows what is the last change.
-    pub(super) fn leads_on(&self) -> Option<&Next> {
+    pub(in super::super) fn leads_on(&self) -> Option<&Next> {
         let next = self.next.as_ref();
         next.filter(|_| self.open.rows().mode() == Mode::Changed)
     }
