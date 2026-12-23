@@ -176,6 +176,17 @@ fn only_a_sign_that_came_by_itself_is_typed_over() {
 }
 
 #[test]
+fn a_letter_in_the_place_of_a_sign_is_no_pair_with_the_other_one() {
+    let mut typist = Typist::at("|", RUST);
+    typist.keys("(");
+    typist
+        .open
+        .select(HEIGHTS, Selection { anchor: 0, head: 1 });
+    assert_eq!(typist.keys("x"), "x|)");
+    assert_eq!(typist.keys("<"), "|)");
+}
+
+#[test]
 fn a_save_in_the_middle_of_a_pair_does_not_break_it() {
     let mut typist = Typist::at("|", RUST);
     typist.keys("f(");

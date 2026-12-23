@@ -89,13 +89,26 @@ impl Pairs {
         }
     }
 
-    /// Stay with the pairs after an edit. One whose closing sign is gone is
-    /// forgotten, and so is one the cursor has left.
+    /// Stay with the pairs after an edit. One is forgotten if either of its
+    /// signs is gone, or another character stands in its place, and so is one
+    /// the cursor has left.
     pub(crate) fn follow(&mut self, edited: &Edited, cursor: usize) {
+        // Where a sign is now. Each is one byte long.
+        let now = |sign: usize| {
+            let (start, end) = (
+                edited.follow(sign, Keeps::After),
+                edited.follow(sign + 1, Keeps::Before),
+            );
+            let is_there = end == start + 1
+                && edited.before().slice(sign..sign + 1) == edited.after().slice(start..end);
+            is_there.then_some(start)
+        };
         self.put.retain_mut(|pair| {
-            let after = edited.follow(pair.end + 1, Keeps::Before);
-            *pair = edited.follow(pair.start, Keeps::After)..edited.follow(pair.end, Keeps::After);
-            after == pair.end + 1
+            let (Some(start), Some(end)) = (now(pair.start), now(pair.end)) else {
+                return false;
+            };
+            *pair = start..end;
+            true
         });
         self.keep_around(cursor);
     }
