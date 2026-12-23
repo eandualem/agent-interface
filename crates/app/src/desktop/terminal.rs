@@ -445,7 +445,7 @@ fn maintenance_tasks(
 ) -> MaintenanceTasks {
     let windows = shown && !remote;
     let reconnect = error.is_some()
-        && error != Some(RUN_VIEW_ENDED)
+        && !matches!(error, Some(RUN_VIEW_ENDED | SIGN_IN_ENDED))
         && has_attachment
         && (!remote || reopens_remote(remote_retry, remote_restarting, restarts));
     MaintenanceTasks { windows, reconnect }
@@ -587,6 +587,7 @@ impl LiveTerminal {
         let status = agents.get(&name);
         self.set_stopped_detail(status.since, status.runtime.clone(), cx);
         self.roster = Some(agents.clone());
+        self.follow_machine(&name, cx);
         let Some(seen) = seen else {
             return;
         };
@@ -1170,6 +1171,10 @@ impl LiveTerminal {
                 let Some(roster) = &terminal.roster else {
                     return Route::Unavailable;
                 };
+                // A copy goes by the name, which is another agent's now.
+                if terminal.another_agent().is_some() {
+                    return Route::Unavailable;
+                }
                 if !remote && roster.absent(&name) {
                     return Route::Local;
                 }
@@ -1242,7 +1247,7 @@ impl LiveTerminal {
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
-                    Ok(_) if terminal.another_agent().is_some() => terminal.refuse_another(cx),
+                    Ok(_) if terminal.may_be_another() => terminal.refuse_another(cx),
                     Ok((remote, size, access, at_home, updates)) => {
                         terminal.error = None;
                         terminal.error_is_end = false;
@@ -1406,7 +1411,7 @@ impl LiveTerminal {
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
-                    Ok(_) if !switching && terminal.another_agent().is_some() => {
+                    Ok(_) if !switching && terminal.may_be_another() => {
                         terminal.refuse_another(cx);
                     }
                     Ok(mut ready) => {
@@ -1781,7 +1786,7 @@ impl Render for LiveTerminal {
                         .pb(gpui::px(t.space.s8))
                         // The roster may lag; the remote open says what is wrong.
                         .when(
-                            (self.target.remote_bound() || renamed) && !view_ended,
+                            (self.target.remote_bound() || self.may_be_another()) && !view_ended,
                             |el| {
                                 el.child(
                                     ui::button(

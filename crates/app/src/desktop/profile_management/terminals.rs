@@ -230,7 +230,8 @@ impl Section {
     }
 
     /// Show `roots`. The open field of a machine that has left the profile
-    /// closes: there is no row for it.
+    /// closes: there is no row for it. So does the question about Flexible once
+    /// Core would refuse it.
     fn hold(&mut self, roots: Roots) {
         let left = |rooting: &Rooting| roots.on(&rooting.machine_id).is_none();
         if self.rooting.as_ref().is_some_and(left) {
@@ -238,6 +239,7 @@ impl Section {
             self.note =
                 Some("The machine you were setting a folder for has left the profile.".into());
         }
+        self.loosening &= may_loosen(&roots);
         self.read = Read::Shown(roots);
     }
 
@@ -498,6 +500,11 @@ impl Section {
     }
 }
 
+/// Whether the profile can go back to Flexible: no machine must have a root.
+fn may_loosen(roots: &Roots) -> bool {
+    roots.workspace_mode == Mode::Dedicated && roots.roots.iter().all(|root| !root.root_required)
+}
+
 /// Why the folder may not have changed: Core's words when it gave them.
 fn unsaved(failure: Failure) -> String {
     match failure {
@@ -620,11 +627,7 @@ impl Render for Section {
             Mode::Unknown => ("Unknown", "Not known to this app"),
         };
         let idle = !self.busy && self.rooting.is_none() && !self.loosening;
-        // Flexible is open only while no machine must have a root.
-        let loose = idle
-            && mode == Mode::Dedicated
-            && self.connection.is_some()
-            && root.roots.iter().all(|root| !root.root_required);
+        let loose = idle && self.connection.is_some() && may_loosen(root);
         card = card.child(
             row()
                 .justify_between()

@@ -64,6 +64,8 @@ pub(super) struct Card {
     /// once read; read once while the card offers its buttons.
     clis: Option<Vec<(String, String)>>,
     reading: Option<Task<()>>,
+    /// The machine they are of.
+    machine: Option<String>,
     menu: Option<Menu>,
     /// When a press outside closed the menu, so that press, reaching
     /// Start new, does not open it again.
@@ -131,6 +133,35 @@ impl LiveTerminal {
         self.card.runtime = runtime;
         self.forget_ended_launch();
         self.redraw(cx);
+    }
+
+    /// Forget the CLIs of the machine the agent `name` was on, and the menu that
+    /// offers them, once the roster places it on another.
+    pub(super) fn follow_machine(&mut self, name: &str, cx: &mut Context<Self>) {
+        let machine = self.hosting(name);
+        if machine.is_none() || machine == self.card.machine {
+            return;
+        }
+        let card = &mut self.card;
+        card.machine = machine;
+        let clis = card.clis.take().is_some();
+        let reading = card.reading.take().is_some();
+        if card.menu.take().is_some() || clis || reading {
+            self.redraw(cx);
+        }
+    }
+
+    /// The machine the roster places the agent `name` on.
+    fn hosting(&self, name: &str) -> Option<String> {
+        let roster = self.roster.as_ref()?;
+        // The roster names no machine for an agent of the connected one.
+        match roster.machine(name) {
+            Some(machine) => Some(machine.id),
+            None => roster
+                .runs_here(name)
+                .then(|| roster.local_machine_id())
+                .flatten(),
+        }
     }
 
     /// Forget a launch Core started once the roster lists the agent stopped
@@ -238,15 +269,7 @@ impl LiveTerminal {
     /// read, or when they cannot be, Start new starts its own CLI.
     fn read_clis(&self, agent: &str, cx: &mut Context<Self>) -> Option<Task<()>> {
         let connection = self.target.connection.clone()?;
-        let roster = self.roster.as_ref()?;
-        // The roster names no machine for an agent of the connected one.
-        let machine = match roster.machine(agent) {
-            Some(machine) => machine.id,
-            None => roster
-                .runs_here(agent)
-                .then(|| roster.local_machine_id())
-                .flatten()?,
-        };
+        let machine = self.hosting(agent)?;
         let work = cx
             .background_executor()
             .spawn(async move { connection.machine_tools(&machine) });
