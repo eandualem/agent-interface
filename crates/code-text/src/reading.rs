@@ -43,7 +43,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    fn of(file: &File) -> io::Result<Self> {
+    pub(crate) fn of(file: &File) -> io::Result<Self> {
         let data = file.metadata()?;
         Ok(Self {
             device: data.dev(),
@@ -94,7 +94,8 @@ const BINARY: usize = 8000;
 /// The stamp is taken before the text, so a write in between shows as a newer
 /// stamp later and is never missed.
 pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working, Unread> {
-    let mut file = below(worktree, path)?;
+    let (folder, name) = folder(worktree, path)?;
+    let mut file = file(&folder, name)?;
     let stamp = Stamp::of(&file)?;
     let mut bytes = Vec::new();
     // One byte more, so the end is found without growing.
@@ -128,8 +129,9 @@ pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working
     })
 }
 
-/// Open the regular file at `path` below `worktree`.
-fn below(worktree: &Path, path: &Path) -> Result<File, Unread> {
+/// Open the folder below `worktree` that `path` leads into, and give the name
+/// of the file in it.
+pub(crate) fn folder<'a>(worktree: &Path, path: &'a Path) -> Result<(OwnedFd, &'a OsStr), Unread> {
     let mut names = Vec::new();
     for component in path.components() {
         let Component::Normal(name) = component else {
@@ -153,11 +155,16 @@ fn below(worktree: &Path, path: &Path) -> Result<File, Unread> {
         parent = openat(&parent, name, folder | OFlags::NOFOLLOW, Mode::empty())
             .map_err(|error| refused(&parent, name, error))?;
     }
+    Ok((parent, name))
+}
+
+/// Open the regular file of that name in a folder.
+pub(crate) fn file(folder: &OwnedFd, name: &OsStr) -> Result<File, Unread> {
     // A pipe without a writer would otherwise hold the open for good.
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let file = openat(&parent, name, flags, Mode::empty())
-        .map_err(|error| refused(&parent, name, error))?;
+    let file =
+        openat(folder, name, flags, Mode::empty()).map_err(|error| refused(folder, name, error))?;
     let file = File::from(file);
     if !file.metadata()?.is_file() {
         return Err(Unread::NotAFile);
