@@ -22,6 +22,8 @@ pub mod origin;
 pub mod pro;
 pub mod profiles;
 pub mod sheets;
+mod swarm_agents;
+pub use swarm_agents::is_swarm_agent;
 pub mod swarm_integration;
 mod transport;
 pub use transport::local::Cancel as StreamCancel;
