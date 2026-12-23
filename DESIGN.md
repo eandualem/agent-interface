@@ -440,7 +440,7 @@ is chosen (`desktop/draft.rs`): its pane, like a saved empty pane, has the
 `surface` ground, a dashed `line_strong` edge and the header **New tab** or
 **New pane** with no folder, and the panel's tab list
 ends with a dashed **New tab** row noting `choosing`, with no other tab
-selected. A workspace without tabs says "<name> has no tabs" over the prompt.
+selected. A workspace without tabs says "Choose what to open first in <name>" over the prompt.
 Without a profile the listing is the terminal and the tmux sessions; with a
 verified profile connection it is the terminal, documents and sheets, the
 agents that need the person or work (in the tree's order) and three of the

@@ -1,7 +1,7 @@
 //! Settings › Profiles › Join a profile: this machine joins a profile another
-//! machine is home to. It lists the profiles open for joining on the local
-//! network; once one is chosen, this machine shows its fingerprint, and an
-//! approver checks it on a machine of the profile and approves.
+//! machine is home to, with a join code from one of the profile's machines.
+//! The code approves the join. Where setup asks for approval all the same,
+//! this machine shows its fingerprint for an approver to check.
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -15,7 +15,7 @@ use agent_interface_roster::{
     pro::Feature,
     profiles::{
         operations,
-        setup::join::{Action, Announced, Event, Outcome, Pending, Request, RootRefusal, Start},
+        setup::join::{Action, Event, Outcome, Pending, Request, RootRefusal, Start, named_in},
     },
 };
 use futures::{StreamExt, channel::mpsc};
@@ -52,21 +52,22 @@ const RECONNECT: Duration = Duration::from_secs(30);
 const ABANDON_TRIES: u32 = 6;
 
 enum Stage {
-    /// Looking for profiles open for joining.
-    Looking,
-    Found(Vec<Announced>),
-    LookFailed(SharedString),
+    /// No join was started: the join code is asked for.
+    Asking,
     /// The join isn't waiting for approval yet; `name` is the profile's.
-    Joining {
-        name: SharedString,
-    },
+    Joining { name: SharedString },
     /// An approver checks the fingerprint and answers.
     Waiting(Pending),
-    /// The join ended, or can't go on.
+    /// This machine is a machine of the profile called `name` now; `profile`
+    /// is its ID, when it is served here and so can be opened.
+    Joined {
+        name: SharedString,
+        profile: Option<String>,
+    },
+    /// The join ended without that, or can't go on.
     Ended {
         title: SharedString,
         note: SharedString,
-        joined: bool,
         /// It needs Pro: on the profile's home for a machine, here for a
         /// second profile.
         pro: Option<Feature>,
@@ -87,7 +88,6 @@ enum RootAsk {
 
 /// What a worker reports.
 enum Update {
-    Looked(Result<Vec<Announced>, SharedString>),
     Ran(Result<Box<Event>, SharedString>),
     /// The join changed on this machine's service to this step and
     /// exchange, or, from a timer, may have changed.
@@ -102,7 +102,7 @@ pub(super) struct Pane {
     note: Option<SharedString>,
     /// A request is running.
     busy: bool,
-    /// Counts the searches and joins this page started; a worker's update
+    /// Counts the joins this page started or left; a worker's update
     /// for an earlier one changes nothing.
     generation: u64,
     /// The join changed while a request ran: ask again once it ends.
@@ -122,7 +122,7 @@ pub(super) struct Pane {
     /// Gives a join in progress up when the app quits.
     _quitting: gpui::Subscription,
     _released: gpui::Subscription,
-    /// The field a join code is typed in, once asked for.
+    /// The field a join code is typed in, made when the page asks for one.
     code: Option<(gpui::Entity<NameField>, gpui::Subscription)>,
     /// How the last join named its profile, and the profile's name: Check
     /// again, or Pro coming on, starts it anew.
@@ -130,15 +130,23 @@ pub(super) struct Pane {
     /// The Pro card's code field and its word that Pro is on, made the
     /// first time the card shows.
     pro: Option<(Entity<NameField>, Subscription)>,
-    /// The field a folder for the profile's work is typed in: before a join
-    /// starts, and again once Core asked for one. The join carries it.
+    /// The field for the folder of the profile's work: before a join starts,
+    /// and again once Core refused the folder. Every join carries one.
     root: Option<(Entity<NameField>, Subscription)>,
+    /// The folder last put in that field for the person; none once they
+    /// wrote or chose one, which then stays.
+    suggested: Option<String>,
     /// Whether that field took the keys since Core asked for a folder.
     root_focused: bool,
     pub focus: FocusHandle,
 }
 
+/// Show the workspace of the profile just joined, by its ID and name.
+#[derive(Clone)]
+pub(super) struct OpenWorkspace(pub String, pub String);
+
 impl EventEmitter<Back> for Pane {}
+impl EventEmitter<OpenWorkspace> for Pane {}
 
 impl Drop for Pane {
     /// A page closed with a join in progress, by another Settings tab or the
@@ -164,9 +172,9 @@ impl Pane {
             }
         })
         .detach();
-        let mut pane = Self {
+        Self {
             client,
-            stage: Stage::Looking,
+            stage: Stage::Asking,
             join: None,
             note: None,
             busy: false,
@@ -187,6 +195,7 @@ impl Pane {
             started: None,
             pro: None,
             root: None,
+            suggested: Some(String::new()),
             root_focused: false,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
@@ -195,9 +204,7 @@ impl Pane {
                 let key = format!("join:{}", cx.entity_id());
                 move |_, cx| pro::let_go(&key, cx)
             }),
-        };
-        pane.look(cx);
-        pane
+        }
     }
 
     /// Stop this page's workers and give a join in progress up from a
@@ -215,10 +222,11 @@ impl Pane {
 
     /// Whether a join was started and hasn't ended.
     pub(super) fn join_live(&self) -> bool {
-        self.join.is_some() && !matches!(self.stage, Stage::Ended { .. })
+        self.join.is_some() && !matches!(self.stage, Stage::Joined { .. } | Stage::Ended { .. })
     }
 
-    fn look(&mut self, cx: &mut Context<Self>) {
+    /// Leave a join that ended and ask for a code again.
+    fn start_over(&mut self, cx: &mut Context<Self>) {
         if self.join_live() {
             return;
         }
@@ -226,49 +234,11 @@ impl Pane {
         self.generation += 1;
         self.retry = None;
         self.following.store(false, Ordering::Release);
-        self.stage = Stage::Looking;
+        self.stage = Stage::Asking;
         self.join = None;
         self.note = None;
         (self.busy, self.changed, self.cancelling) = (false, false, false);
-        let (client, live, sender) = (self.client.clone(), self.live.clone(), self.sender.clone());
-        let generation = self.generation;
-        cx.background_executor()
-            .spawn(async move {
-                let id = uuid::Uuid::now_v7().simple().to_string();
-                let found = client
-                    .discover(&id, &|| live.load(Ordering::Acquire))
-                    .map_err(|_| SharedString::from("Couldn't look for profiles on this network."));
-                let _ = sender.unbounded_send((generation, Update::Looked(found)));
-            })
-            .detach();
         cx.notify();
-    }
-
-    fn start(&mut self, profile: &Announced, cx: &mut Context<Self>) {
-        // Only from the list on show, once.
-        if !matches!(self.stage, Stage::Found(_)) || self.join.is_some() {
-            return;
-        }
-        let id = uuid::Uuid::now_v7().simple().to_string();
-        let start = Start::Headless {
-            profile_id: profile.profile_id.clone(),
-            home: profile.home.clone(),
-            addresses: profile.addresses.clone(),
-        };
-        if Request::join(&id, &start).is_err() {
-            self.note = Some("This profile can't be joined from here.".into());
-            cx.notify();
-            return;
-        }
-        let root = self.folder(cx);
-        let Ok(request) = Request::join_in(&id, &start, root.as_deref()) else {
-            self.note = Some(root_error(root.as_deref()));
-            cx.notify();
-            return;
-        };
-        let name = SharedString::from(profile.profile_name.clone());
-        self.started = Some((start, name.clone()));
-        self.begin(request, name, cx);
     }
 
     /// Check again, or Pro came on: the join that ended for want of Pro
@@ -280,34 +250,108 @@ impl Pane {
         let Some((start, name)) = self.started.clone() else {
             return;
         };
-        let root = self.folder(cx);
-        let asked = matches!(
-            self.stage,
-            Stage::Ended {
-                root: Some(RootAsk::Here),
-                ..
-            }
-        );
-        if asked && root.is_none() {
-            self.note = Some("Type a full folder path.".into());
-            cx.notify();
-            return;
-        }
-        let id = uuid::Uuid::now_v7().simple().to_string();
-        match Request::join_in(&id, &start, root.as_deref()) {
-            Ok(request) => self.begin(request, name, cx),
-            Err(_) => {
-                self.note = Some(root_error(root.as_deref()));
-                cx.notify();
-            }
+        if let Some(request) = self.request(&start, cx) {
+            self.begin(request, name, cx);
         }
     }
 
-    /// The folder typed for the profile's work on this machine, if any.
-    fn folder(&self, cx: &Context<Self>) -> Option<String> {
-        let (field, _) = self.root.as_ref()?;
-        let root = field.read(cx).value().trim().to_owned();
-        (!root.is_empty()).then_some(root)
+    /// The join `start` names, with the folder typed for the profile's work,
+    /// or a note about the folder.
+    fn request(&mut self, start: &Start, cx: &mut Context<Self>) -> Option<Request> {
+        let root = self
+            .root
+            .as_ref()
+            .map(|(field, _)| field.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let made = if root.is_empty() {
+            Err("Type or choose a folder for this profile\u{2019}s work.".into())
+        } else {
+            Request::join_in(&id, start, Some(&root)).map_err(|_| root_error(&root))
+        };
+        made.inspect_err(|note: &SharedString| self.note = Some(note.clone()))
+            .inspect_err(|_| cx.notify())
+            .ok()
+    }
+
+    /// Suggest a folder for the profile `name`, unless the person wrote or
+    /// chose one.
+    fn suggest_folder(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
+        let (Some((field, _)), Some(_), Some(home)) = (&self.root, &self.suggested, home()) else {
+            return;
+        };
+        let folder = suggested_folder(&home, name);
+        field.update(cx, |field, cx| field.set_value(&folder, cx));
+        self.suggested = Some(folder);
+    }
+
+    /// Choose the folder in the system's own panel.
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = picked(chosen.await) else {
+                return;
+            };
+            let _ = this.update(cx, |pane, cx| pane.take_folder(folder, cx));
+        })
+        .detach();
+    }
+
+    /// Put the folder chosen in the field, or say why it can't be used: the
+    /// field then keeps what it held.
+    fn take_folder(&mut self, folder: Result<String, &'static str>, cx: &mut Context<Self>) {
+        if self.join_live() {
+            return;
+        }
+        self.note = match (folder, &self.root) {
+            (Ok(folder), Some((field, _))) => {
+                // The person's own, even where it is the one suggested.
+                self.suggested = None;
+                field.update(cx, |field, cx| field.set_value(&folder, cx));
+                None
+            }
+            (Ok(_), None) => None,
+            (Err(why), _) => Some(why.into()),
+        };
+        cx.notify();
+    }
+
+    /// The folder for the profile's work: what it is for, the field and the
+    /// system's folder panel.
+    fn folder_field(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = tokens();
+        let field = self.root.as_ref().map(|(field, _)| field.clone());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s8))
+            .pt(px(t.space.s8))
+            .child(ui::group_title(
+                "Folder for this profile\u{2019}s work",
+                "Agents of this profile work inside this folder on this computer. Each profile has its own.",
+            ))
+            .children(field.map(|field| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            ui::setup_field(field.read(cx).focus.is_focused(window))
+                                .debug_selector(|| "join-folder".into())
+                                .child(field.clone()),
+                        ),
+                    )
+                    .child(
+                        ui::button("join-folder-choose", "Choose\u{2026}", ui::Button::Secondary)
+                            .on_click(cx.listener(|pane, _, _, cx| pane.choose_folder(cx))),
+                    )
+            }))
     }
 
     /// This page's join, held in the app's Pro session.
@@ -362,7 +406,7 @@ impl Pane {
             format!("This machine already serves a profile. Serving {name} too is part of Pro.")
                 .into();
         let actions = pro::Actions {
-            not_now: Some(pro::hook(cx, Self::look)),
+            not_now: Some(pro::hook(cx, Self::start_over)),
             resume: Some(pro::hook(cx, Self::resume_held)),
             ..Default::default()
         };
@@ -386,23 +430,9 @@ impl Pane {
     }
 
     #[cfg(test)]
-    pub(super) fn is_looking(&self) -> bool {
-        matches!(self.stage, Stage::Looking)
-    }
-
-    #[cfg(test)]
-    pub(super) fn ask_for_code_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_for_code(window, cx);
-    }
-
-    #[cfg(test)]
-    pub(super) fn joined_title(&self) -> Option<&str> {
+    pub(super) fn joined(&self) -> Option<&str> {
         match &self.stage {
-            Stage::Ended {
-                title,
-                joined: true,
-                ..
-            } => Some(title.as_ref()),
+            Stage::Joined { name, .. } => Some(name.as_ref()),
             _ => None,
         }
     }
@@ -410,30 +440,6 @@ impl Pane {
     #[cfg(test)]
     pub(super) fn back_for_test(&mut self, cx: &mut Context<Self>) {
         self.back(cx);
-    }
-
-    /// Show the field a join code is typed in.
-    fn ask_for_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.code.is_some() || self.join_live() {
-            return;
-        }
-        let field = cx.new(|cx| NameField::bare("", window, cx));
-        window.focus(&field.read(cx).focus.clone(), cx);
-        let events = cx.subscribe(&field, |pane, _, event, cx| match event {
-            NameEvent::Save => pane.start_code(cx),
-            NameEvent::Cancel => {
-                pane.code = None;
-                pane.note = None;
-                cx.notify();
-            }
-            NameEvent::Changed(_) => {
-                if pane.note.take().is_some() {
-                    cx.notify();
-                }
-            }
-        });
-        self.code = Some((field, events));
-        cx.notify();
     }
 
     /// Join with the code typed: the code approves the join, so there is no
@@ -449,22 +455,19 @@ impl Pane {
         if code.is_empty() {
             return;
         }
-        let id = uuid::Uuid::now_v7().simple().to_string();
+        let name: SharedString = named_in(&code).map_or("the profile".into(), Into::into);
         let start = Start::Code { code };
+        // Any request ID of the form setup takes.
+        let id = uuid::Uuid::now_v7().simple().to_string();
         if Request::join(&id, &start).is_err() {
             self.note = Some("That isn\u{2019}t a join code.".into());
             cx.notify();
             return;
         }
-        let root = self.folder(cx);
-        let Ok(request) = Request::join_in(&id, &start, root.as_deref()) else {
-            self.note = Some(root_error(root.as_deref()));
-            cx.notify();
-            return;
-        };
-        self.code = None;
-        self.started = Some((start, "the profile".into()));
-        self.begin(request, "the profile".into(), cx);
+        if let Some(request) = self.request(&start, cx) {
+            self.started = Some((start, name.clone()));
+            self.begin(request, name, cx);
+        }
     }
 
     /// Send the join once, or its cancellation once the person gave it up;
@@ -586,14 +589,6 @@ impl Pane {
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
-            Update::Looked(found) => {
-                if matches!(self.stage, Stage::Looking) {
-                    self.stage = match found {
-                        Ok(profiles) => Stage::Found(profiles),
-                        Err(message) => Stage::LookFailed(message),
-                    };
-                }
-            }
             Update::Ran(ran) => {
                 self.busy = false;
                 let answered = match ran {
@@ -615,7 +610,7 @@ impl Pane {
                     self.changed = false;
                     // Back leaves once the join is given up, but stays to
                     // show a join that completed first.
-                    if self.leaving && !matches!(self.stage, Stage::Ended { joined: true, .. }) {
+                    if self.leaving && !matches!(self.stage, Stage::Joined { .. }) {
                         self.leave(cx);
                         return;
                     }
@@ -658,7 +653,7 @@ impl Pane {
     fn settle(&mut self, event: Event) -> bool {
         match after(event, &self.profile_name(), self.cancelling) {
             Ok(stage) => {
-                if !matches!(stage, Stage::Ended { .. }) && self.cancelling {
+                if self.cancelling && !matches!(stage, Stage::Joined { .. } | Stage::Ended { .. }) {
                     // Still in progress: the cancellation is asked again.
                     self.changed = true;
                 } else {
@@ -718,9 +713,9 @@ fn wait(period: Duration, going: &dyn Fn() -> bool) -> bool {
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
-        let (name, by_code) = match &self.started {
-            Some((start, name)) => (name.clone(), matches!(start, Start::Code { .. })),
-            None => ("the profile".into(), false),
+        let name = match &self.started {
+            Some((_, name)) => name.clone(),
+            None => "the profile".into(),
         };
         let held = match &self.stage {
             Stage::Ended {
@@ -736,13 +731,31 @@ impl Render for Pane {
                 NameEvent::Save => pane.again(cx),
                 NameEvent::Cancel if !pane.join_live() => pane.back(cx),
                 NameEvent::Cancel => {}
-                NameEvent::Changed(_) => {
+                NameEvent::Changed(folder) => {
+                    if pane.suggested.as_ref() != Some(folder) {
+                        pane.suggested = None;
+                    }
                     if pane.note.take().is_some() {
                         cx.notify();
                     }
                 }
             });
             self.root = Some((field, events));
+            self.suggest_folder(None, cx);
+        }
+        if code_allowed(&self.stage) && self.code.is_none() {
+            let field = cx.new(|cx| NameField::bare("", window, cx));
+            let events = cx.subscribe(&field, |pane, _, event, cx| match event {
+                NameEvent::Save => pane.start_code(cx),
+                NameEvent::Cancel => pane.back(cx),
+                NameEvent::Changed(code) => {
+                    pane.suggest_folder(named_in(code).as_deref(), cx);
+                    pane.note = None;
+                    cx.notify();
+                }
+            });
+            window.focus(&field.read(cx).focus.clone(), cx);
+            self.code = Some((field, events));
         }
         let asked = matches!(
             self.stage,
@@ -779,55 +792,37 @@ impl Render for Pane {
                 ),
             );
         match &self.stage {
-            Stage::Looking => {
-                page = page
-                    .child(ui::group_title(
-                        "Join a profile",
-                        "Add this machine to a profile another machine is home to.",
-                    ))
-                    .child(ui::group_note("Looking for profiles open for joining…"))
-            }
-            Stage::LookFailed(message) => {
-                page = page.child(ui::group_note(message.clone())).child(
-                    div().flex().child(
-                        ui::button("join-look-again", "Look again", ui::Button::Secondary)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.look(cx))),
-                    ),
-                )
-            }
-            Stage::Found(profiles) => {
+            Stage::Asking => {
                 page = page.child(ui::group_title(
                     "Join a profile",
-                    "Profiles open for joining on this network. On a machine of the profile, open it for joining first.",
+                    "Paste a join code. On a machine of the profile, open Settings › Profiles, the profile, and choose Get a join code.",
                 ));
-                if profiles.is_empty() {
-                    page = page.child(ui::group_note("No profile is open for joining right now."));
-                } else {
-                    let mut card = ui::group_card();
-                    for (index, profile) in profiles.iter().enumerate() {
-                        let chosen = profile.clone();
-                        card = card.child(
-                            ui::group_row(
-                                SharedString::from(format!("join-profile-{index}")),
-                                index == 0,
-                                Some(
-                                    ui::profile_mark(&profile.profile_name, t.size.profile_mark)
-                                        .into_any_element(),
+                if let Some((field, _)) = &self.code {
+                    page = page.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    ui::setup_field(field.read(cx).focus.is_focused(window))
+                                        .child(field.clone()),
                                 ),
-                                profile.profile_name.clone(),
-                                div().text_color(c.muted).child("Join"),
                             )
-                            .on_click(cx.listener(move |pane, _, _, cx| pane.start(&chosen, cx))),
-                        );
-                    }
-                    page = page.child(card);
+                            .child(
+                                ui::button("join-code-start", "Join", ui::Button::Primary)
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.start_code(cx))),
+                            ),
+                    );
                 }
-                page = page.child(
-                    div().flex().child(
-                        ui::button("join-look-again", "Look again", ui::Button::Secondary)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.look(cx))),
-                    ),
-                );
+                if let Some(name) = self
+                    .code
+                    .as_ref()
+                    .and_then(|(field, _)| named_in(field.read(cx).value()))
+                {
+                    page = page.child(ui::group_note(format!("This code joins {name}.")));
+                }
+                page = page.child(self.folder_field(window, cx));
             }
             Stage::Joining { name } => {
                 page = page.child(ui::group_title(
@@ -891,11 +886,7 @@ impl Render for Pane {
             // The plan lives on the profile's home: this machine says where
             // to start Pro, and asks again when told.
             Stage::Ended { pro: Some(_), .. } => {
-                let home = if by_code {
-                    "the profile\u{2019}s home".to_owned()
-                } else {
-                    format!("the home of {name}")
-                };
+                let home = "the profile\u{2019}s home";
                 page = page
                     .child(ui::group_title(
                         format!("One step on {home}"),
@@ -903,17 +894,15 @@ impl Render for Pane {
                     ))
                     .child(steps([
                         format!(
-                            "On {home}, open Settings \u{203a} Profiles, choose {name}, then Open for joining or Get a join code."
+                            "On {home}, open Settings \u{203a} Profiles, choose {name}, then Get a join code."
                         ),
                         "Start Pro there when it asks.".into(),
                         "Come back here and choose Check again.".into(),
                     ]))
                     .child(again_or_cancel(cx))
-                    .when(by_code, |page| {
-                        page.child(ui::group_note(
-                            "Your join code is kept, so there is nothing to start over.",
-                        ))
-                    });
+                    .child(ui::group_note(
+                        "Your join code is kept, so there is nothing to start over.",
+                    ));
             }
             Stage::Ended {
                 title,
@@ -922,15 +911,8 @@ impl Render for Pane {
                 ..
             } => {
                 page = page.child(ui::group_title(title.clone(), note.clone()));
-                if let (RootAsk::Here, Some((field, _))) = (ask, &self.root) {
-                    page = page.child(
-                        div().flex().child(
-                            div().flex_1().min_w_0().child(
-                                ui::setup_field(field.read(cx).focus.is_focused(window))
-                                    .child(field.clone()),
-                            ),
-                        ),
-                    );
+                if *ask == RootAsk::Here {
+                    page = page.child(self.folder_field(window, cx));
                 }
                 page = page
                     .child(
@@ -951,78 +933,52 @@ impl Render for Pane {
                             )
                             .child(
                                 ui::button("join-root-cancel", "Cancel", ui::Button::Secondary)
-                                    .on_click(cx.listener(|pane, _, _, cx| pane.look(cx))),
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
                             ),
                     )
-                    .when(by_code, |page| {
-                        page.child(ui::group_note(
-                            "Your join code is kept, so there is nothing to start over.",
-                        ))
-                    });
+                    .child(ui::group_note(
+                        "Your join code is kept, so there is nothing to start over.",
+                    ));
             }
-            Stage::Ended {
-                title,
-                note,
-                joined,
-                pro: None,
-                root: None,
-            } => {
-                page = page.child(ui::group_title(title.clone(), note.clone()));
-                if !joined {
+            Stage::Joined { name, profile } => {
+                page = page.child(ui::group_title(
+                    format!("Joined {name}"),
+                    match profile {
+                        Some(_) => format!(
+                            "This machine is now a machine of {name}. A workspace shows its agents."
+                        ),
+                        None => format!("This machine is now a machine of {name}."),
+                    },
+                ));
+                if let Some(profile) = profile {
+                    let open = OpenWorkspace(profile.clone(), name.to_string());
                     page = page.child(
                         div().flex().child(
-                            ui::button("join-again", "Start again", ui::Button::Secondary)
-                                .on_click(cx.listener(|pane, _, _, cx| pane.look(cx))),
+                            ui::button("join-open", format!("Open {name}"), ui::Button::Primary)
+                                .debug_selector(|| "join-open".into())
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(open.clone()))),
                         ),
                     );
                 }
             }
+            Stage::Ended {
+                title,
+                note,
+                pro: None,
+                root: None,
+            } => {
+                page = page
+                    .child(ui::group_title(title.clone(), note.clone()))
+                    .child(
+                        div().flex().child(
+                            ui::button("join-again", "Start again", ui::Button::Secondary)
+                                .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
+                        ),
+                    );
+            }
         }
         if self.busy && matches!(self.stage, Stage::Waiting(_)) {
             page = page.child(ui::group_note("Working…"));
-        }
-        if code_allowed(&self.stage) {
-            page = match &self.code {
-                None => page.child(
-                    div().flex().child(
-                        ui::button("join-with-code", "Join with a code", ui::Button::Secondary)
-                            .on_click(
-                                cx.listener(|pane, _, window, cx| pane.ask_for_code(window, cx)),
-                            ),
-                    ),
-                ),
-                Some((field, _)) => page
-                    .child(ui::group_note(
-                        "Enter the join code from a machine of the profile: Settings › Profiles, the profile, Get a join code.",
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    ui::setup_field(field.read(cx).focus.is_focused(window))
-                                        .child(field.clone()),
-                                ),
-                            )
-                            .child(
-                                ui::button("join-code-start", "Join", ui::Button::Primary)
-                                    .on_click(cx.listener(|pane, _, _, cx| pane.start_code(cx))),
-                            ),
-                    ),
-            };
-            if let Some((field, _)) = &self.root {
-                page = page
-                    .child(ui::group_note(
-                        "Folder on this machine for the profile\u{2019}s work. Left empty, Agent Interface Core asks for one if it is needed.",
-                    ))
-                    .child(
-                        ui::setup_field(field.read(cx).focus.is_focused(window))
-                            .debug_selector(|| "join-folder".into())
-                            .child(field.clone()),
-                    );
-            }
         }
         if let Some(note) = &self.note {
             page = page.child(div().text_color(c.attention_text).child(note.clone()));
@@ -1037,19 +993,72 @@ pub(in crate::desktop) fn path_too_long_note(limit: usize) -> SharedString {
     format!("That folder path is too long for this computer (at most {limit} UTF-8 bytes).").into()
 }
 
-fn root_error(root: Option<&str>) -> SharedString {
-    match root.and_then(|root| operations::check_local_path_length(root).err()) {
-        Some(limit) => path_too_long_note(limit),
-        None => NOT_A_ROOT.into(),
+fn root_error(root: &str) -> SharedString {
+    match operations::check_local_path_length(root) {
+        Err(limit) => path_too_long_note(limit),
+        Ok(()) => NOT_A_ROOT.into(),
     }
+}
+
+const NO_PANEL: &str = "The folder panel couldn\u{2019}t be opened. Type a full folder path.";
+const NOT_SENDABLE: &str = "That folder can\u{2019}t be used: its path ends in a space, or holds characters that can\u{2019}t be sent. The folder shown here is unchanged. Choose or type another.";
+
+/// What the system's folder panel answered: the folder as text, or why there
+/// is none to use; nothing when it was closed without a choice.
+fn picked<E: std::fmt::Display, C>(
+    answer: Result<Result<Option<Vec<std::path::PathBuf>>, E>, C>,
+) -> Option<Result<String, &'static str>> {
+    match answer {
+        Ok(Ok(Some(paths))) => {
+            // A join sends its folder without the space around it.
+            let folder = paths
+                .first()?
+                .to_str()
+                .filter(|path| path.trim() == *path && !path.chars().any(char::is_control));
+            Some(folder.map(str::to_owned).ok_or(NOT_SENDABLE))
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(event = "folder_panel_failed", %error, "The folder panel failed");
+            Some(Err(NO_PANEL))
+        }
+        Ok(Ok(None)) | Err(_) => None,
+    }
+}
+
+/// The person's home folder, where a profile's folder is suggested.
+fn home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(Into::into)
+        .or_else(|| crate::library::location::user_home(None))
+}
+
+/// `agent-interface/NAME` in `home`, NAME made of the profile's name with
+/// what a folder name is better without as dashes.
+fn suggested_folder(home: &std::path::Path, name: Option<&str>) -> String {
+    let plain: String = name
+        .unwrap_or_default()
+        .chars()
+        .map(|letter| {
+            if letter.is_alphanumeric() {
+                letter
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    let plain = plain.trim_matches('-').to_lowercase();
+    let folder = if plain.is_empty() { "profile" } else { &plain };
+    home.join("agent-interface")
+        .join(folder)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Whether a join code may be entered: before any join starts.
 fn code_allowed(stage: &Stage) -> bool {
-    matches!(
-        stage,
-        Stage::Looking | Stage::Found(_) | Stage::LookFailed(_)
-    )
+    matches!(stage, Stage::Asking)
 }
 
 /// The stage a result leads to, or, for a result that ends nothing, the
@@ -1057,20 +1066,18 @@ fn code_allowed(stage: &Stage) -> bool {
 /// A result that can't be retried ends the join, unless it answers a
 /// cancellation, which is asked again.
 fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedString> {
-    let ended = |title: &str, note: String, joined: bool| {
+    let ended = |title: &str, note: String| {
         Ok(Stage::Ended {
             title: SharedString::from(title.to_owned()),
             note: note.into(),
-            joined,
             pro: None,
             root: None,
         })
     };
     let rooting = |note: String, root: RootAsk| {
         Ok(Stage::Ended {
-            title: "A workspace root is needed".into(),
+            title: "A folder is needed for the profile\u{2019}s work".into(),
             note: note.into(),
-            joined: false,
             pro: None,
             root: Some(root),
         })
@@ -1087,7 +1094,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             machine,
         })) => rooting(
             format!(
-                "Profile {profile} has no workspace root on {}. There, open Settings \u{203a} Profiles, the profile, then set one under Terminals. Nothing was joined.",
+                "Profile {profile} has no folder for its work on {}. There, open Settings \u{203a} Profiles, the profile, and set one under Folder for this profile\u{2019}s work. Nothing was joined.",
                 if machine.is_empty() {
                     "one of its machines"
                 } else {
@@ -1105,36 +1112,30 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             RootAsk::Here,
         ),
         Some(Outcome::AwaitApproval(pending)) => Ok(Stage::Waiting(pending)),
-        Some(Outcome::Joined { served: true }) => ended(
-            "Joined",
-            format!("This machine is now a machine of {name}. Its agents can work here."),
-            true,
-        ),
-        Some(Outcome::Joined { served: false }) => ended(
-            "Joined",
-            format!("This machine is now a machine of {name}."),
-            true,
-        ),
+        Some(Outcome::Joined { served }) => {
+            // Core's own name for it, where it gives one.
+            let (profile, named) = served.unzip();
+            Ok(Stage::Joined {
+                name: named.filter(|named| !named.is_empty()).unwrap_or_else(|| name.to_owned()).into(),
+                profile,
+            })
+        }
         Some(Outcome::Denied) => ended(
             "Not approved",
             format!("The request to join {name} was denied."),
-            false,
         ),
         Some(Outcome::Expired) => ended(
             "The request lapsed",
             "It lapsed before it was approved. Start again.".into(),
-            false,
         ),
         Some(Outcome::Cancelled) => ended(
             "Join cancelled",
             "Nothing changed on this machine.".into(),
-            false,
         ),
         // The page says what to do in Pro's words.
         Some(Outcome::ProRequired { feature }) => Ok(Stage::Ended {
             title: SharedString::default(),
             note: SharedString::default(),
-            joined: false,
             pro: Some(if feature == "second_profile" {
                 Feature::SecondProfile
             } else {
@@ -1145,13 +1146,14 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         Some(Outcome::Failed { reason }) => ended(
             "Couldn't join",
             match reason.as_str() {
-                "home_unreachable" => format!("The home of {name} couldn't be reached."),
+                "home_unreachable" => format!(
+                    "The home of {name} couldn't be reached, or the join code is older than 15 minutes. Check that the home is online, or get a new code."
+                ),
                 "refused" => format!("The home of {name} refused the request."),
                 "code_used" => "That join code was used already. Get a new one.".into(),
                 "code_expired" => "That join code lapsed. Get a new one.".into(),
                 _ => "The join couldn't finish. Start again.".into(),
             },
-            false,
         ),
         _ => {
             let message = event
@@ -1169,7 +1171,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             if cancelling {
                 Err(format!("Not cancelled yet: {message}").into())
             } else if final_failure {
-                ended("Couldn't join", message, false)
+                ended("Couldn't join", message)
             } else {
                 Err(message.into())
             }
@@ -1188,7 +1190,7 @@ fn again_or_cancel(cx: &mut Context<Pane>) -> impl IntoElement {
         )
         .child(
             ui::button("join-pro-cancel", "Cancel", ui::Button::Secondary)
-                .on_click(cx.listener(|pane, _, _, cx| pane.look(cx))),
+                .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
         )
 }
 
@@ -1219,7 +1221,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const HOME_KEY: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
     const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";
 
     /// Build a scripted fake `agent-interface setup --file <req> --jsonl` executable.
@@ -1277,34 +1278,6 @@ exit $(/bin/cat "$exit_file")
             .filter(|line| !line.trim().is_empty())
             .map(|line| serde_json::from_str(line).expect("valid captured request JSON"))
             .collect()
-    }
-
-    fn discovered_reply(profiles: serde_json::Value) -> (i32, serde_json::Value) {
-        (
-            0,
-            json!({
-                "schema_version": 4,
-                "request_id": "__REQ_ID__",
-                "seq": 1,
-                "type": "result",
-                "action": "discover_profiles",
-                "status": "completed",
-                "code": "discovered",
-                "message": "discovered",
-                "data": {"profiles": profiles},
-                "completed_steps": ["preflight", "service", "discover"],
-                "retry": "same_request"
-            }),
-        )
-    }
-
-    fn team_announced() -> serde_json::Value {
-        json!({
-            "profile_id": "1a2b3c4d5e6f",
-            "profile_name": "Team",
-            "home": HOME_KEY,
-            "addresses": ["192.168.1.20:7480"]
-        })
     }
 
     fn approval_required_reply() -> (i32, serde_json::Value) {
@@ -1379,17 +1352,60 @@ exit $(/bin/cat "$exit_file")
         (1, reply)
     }
 
-    /// Choose Team from the list the first reply gives.
-    fn choose_team(pane: &Entity<Pane>, cx: &mut gpui::VisualTestContext) {
+    /// Paste a code as long as Core writes one, and join with it.
+    fn join_by_code(pane: &Entity<Pane>, cx: &mut gpui::VisualTestContext) {
         cx.refresh().unwrap();
         cx.run_until_parked();
-        let chosen = pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Found(profiles) => profiles[0].clone(),
-            _ => panic!("expected Stage::Found"),
+        let field = pane.read_with(cx, |view, _| view.code.as_ref().unwrap().0.clone());
+        field.update(cx, |field, cx| field.set_value(&"e".repeat(1_480), cx));
+        pane.update_in(cx, |view, _, cx| view.start_code(cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_page_opens_on_the_code_field_and_asks_core_nothing_before_join(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(dir.path(), &[joined_reply()]);
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let field = pane.read_with(cx, |view, _| view.code.as_ref().unwrap().0.clone());
+        assert!(cx.update(|window, cx| field.read(cx).focus.is_focused(window)));
+        assert!(read_captured(&capture).is_empty());
+
+        // Pasted and sent with Enter, nothing chosen first.
+        let code = "e".repeat(1_480);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+        cx.simulate_keystrokes("secondary-v");
+        cx.simulate_keystrokes("enter");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["join"]["by"], "code");
+        assert_eq!(sent[0]["join"]["code"], json!(code));
+        assert_eq!(
+            pane.read_with(cx, |view, _| view.joined().map(str::to_owned)),
+            Some("Team".to_owned())
+        );
+
+        // The way on: its button asks for the profile's workspace.
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        let _asks = cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, open: &OpenWorkspace, _| {
+                seen.borrow_mut().push((open.0.clone(), open.1.clone()));
+            })
         });
-        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
+        let button = cx.debug_bounds("join-open").expect("Open shows").center();
+        cx.simulate_click(button, gpui::Modifiers::default());
+        assert_eq!(
+            *asked.borrow(),
+            [("1a2b3c4d5e6f".to_owned(), "Team".to_owned())]
+        );
     }
 
     #[gpui::test]
@@ -1399,14 +1415,10 @@ exit $(/bin/cat "$exit_file")
         let dir = tempfile::tempdir().unwrap();
         let (client, capture) = fake_setup_cli(
             dir.path(),
-            &[
-                discovered_reply(json!([team_announced()])),
-                pro_required_reply("machines"),
-                approval_required_reply(),
-            ],
+            &[pro_required_reply("machines"), approval_required_reply()],
         );
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
-        choose_team(&pane, cx);
+        join_by_code(&pane, cx);
         pane.read_with(cx, |view, _| {
             assert!(!view.join_live());
             assert!(matches!(
@@ -1430,16 +1442,150 @@ exit $(/bin/cat "$exit_file")
             assert!(matches!(view.stage, Stage::Waiting(_)));
         });
         let sent = read_captured(&capture);
-        assert_eq!(sent.len(), 3);
-        assert_eq!(sent[2]["action"], "join_profile");
-        assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
-        assert_eq!(sent[1]["join"], sent[2]["join"]);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1]["action"], "join_profile");
+        assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+        assert_eq!(sent[0]["join"], sent[1]["join"]);
+    }
+
+    /// A code as Core writes one, for the profile `name`.
+    fn code_for(name: &str) -> String {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        URL_SAFE_NO_PAD.encode(json!({"v": 2, "profile_name": name}).to_string())
     }
 
     #[gpui::test]
-    fn a_join_refused_for_want_of_a_root_starts_anew_with_the_folder_typed(
+    fn the_folder_is_suggested_from_the_code_until_the_person_writes_one(
         cx: &mut gpui::TestAppContext,
     ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, capture) = fake_setup_cli(dir.path(), &[joined_reply()]);
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("join-folder").is_some());
+        let (code, folder) = pane.read_with(cx, |view, _| {
+            (
+                view.code.as_ref().unwrap().0.clone(),
+                view.root.as_ref().unwrap().0.clone(),
+            )
+        });
+        let home = home().unwrap();
+        let shown = |cx: &gpui::VisualTestContext| {
+            folder.read_with(cx, |field, _| std::path::PathBuf::from(field.value()))
+        };
+        let write = |field: &Entity<NameField>, text: &str, cx: &mut gpui::VisualTestContext| {
+            field.update_in(cx, |field, window, cx| {
+                window.focus(&field.focus.clone(), cx)
+            });
+            cx.simulate_keystrokes("secondary-a");
+            cx.simulate_input(text);
+            cx.run_until_parked();
+        };
+        assert_eq!(shown(cx), home.join("agent-interface/profile"));
+        write(&code, &code_for("Main work"), cx);
+        assert_eq!(shown(cx), home.join("agent-interface/main-work"));
+
+        // Without a folder nothing is sent.
+        folder.update(cx, |field, cx| field.set_value(" ", cx));
+        pane.update_in(cx, |view, _, cx| view.start_code(cx));
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |view, _| view.note.is_some() && !view.join_live()));
+        assert!(read_captured(&capture).is_empty());
+
+        // One the person wrote stays when another code is pasted.
+        write(&folder, "/ws/team", cx);
+        write(&code, &code_for("Other"), cx);
+        assert_eq!(shown(cx), std::path::Path::new("/ws/team"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = read_captured(&capture);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["join"]["root"], "/ws/team");
+    }
+
+    /// Choose `path` in the system's folder panel.
+    fn choose(pane: &Entity<Pane>, path: std::path::PathBuf, cx: &mut gpui::VisualTestContext) {
+        pane.update(cx, |view, cx| view.choose_folder(cx));
+        cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+        cx.run_until_parked();
+    }
+
+    /// The page with a code for Team in it, and its folder field.
+    fn page_for_team(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<Pane>,
+        Entity<NameField>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, _) = fake_setup_cli(dir.path(), &[]);
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let (code, folder) = pane.read_with(cx, |view, _| {
+            (
+                view.code.as_ref().unwrap().0.clone(),
+                view.root.as_ref().unwrap().0.clone(),
+            )
+        });
+        code.update(cx, |field, cx| field.set_value(&code_for("Team"), cx));
+        cx.run_until_parked();
+        (dir, pane, folder, cx)
+    }
+
+    /// A join sends its folder without the space around it, so a folder
+    /// whose name ends in one would be another folder.
+    #[gpui::test]
+    fn a_chosen_folder_that_would_be_sent_as_another_is_refused(cx: &mut gpui::TestAppContext) {
+        let (_dir, pane, folder, cx) = page_for_team(cx);
+        let before = folder.read_with(cx, |field, _| field.value().to_owned());
+        choose(&pane, "/ws/team ".into(), cx);
+        assert!(pane.read_with(cx, |view, _| view.note.is_some()));
+        assert_eq!(
+            folder.read_with(cx, |field, _| field.value().to_owned()),
+            before
+        );
+
+        // One that can be sent takes the note away.
+        choose(&pane, "/ws/my team".into(), cx);
+        assert!(pane.read_with(cx, |view, _| view.note.is_none()));
+        assert_eq!(
+            folder.read_with(cx, |field, _| field.value().to_owned()),
+            "/ws/my team"
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_chosen_folder_whose_path_is_no_text_is_said_to_be_unusable(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::ffi::OsStringExt;
+        let (_dir, pane, _, cx) = page_for_team(cx);
+        let path = std::ffi::OsString::from_vec(b"/ws/te\xffam".to_vec());
+        choose(&pane, path.into(), cx);
+        assert!(pane.read_with(cx, |view, _| view.note.is_some()));
+    }
+
+    #[gpui::test]
+    fn a_folder_the_person_chose_stays_even_where_it_was_the_suggested_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, pane, folder, cx) = page_for_team(cx);
+        let team = home().unwrap().join("agent-interface/team");
+        choose(&pane, team.clone(), cx);
+        let code = pane.read_with(cx, |view, _| view.code.as_ref().unwrap().0.clone());
+        code.update(cx, |field, cx| field.set_value(&code_for("Other"), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            folder.read_with(cx, |field, _| std::path::PathBuf::from(field.value())),
+            team
+        );
+    }
+
+    #[gpui::test]
+    fn a_join_whose_folder_core_refuses_starts_anew_with_another(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (_, mut refused) = pro_required_reply("machines");
         refused["code"] = json!("dedicated_root_required");
@@ -1447,20 +1593,10 @@ exit $(/bin/cat "$exit_file")
         refused["data"] = json!({
             "profile": null, "machine_id": "07".repeat(32), "machine_name": "studio",
         });
-        let (client, capture) = fake_setup_cli(
-            dir.path(),
-            &[
-                discovered_reply(json!([team_announced()])),
-                (1, refused),
-                approval_required_reply(),
-            ],
-        );
+        let (client, capture) =
+            fake_setup_cli(dir.path(), &[(1, refused), approval_required_reply()]);
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
-        choose_team(&pane, cx);
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        // Nothing is sent until a folder is typed.
-        pane.update_in(cx, |view, _, cx| view.again(cx));
+        join_by_code(&pane, cx);
         let field = pane.read_with(cx, |view, _| {
             assert!(matches!(
                 view.stage,
@@ -1469,10 +1605,10 @@ exit $(/bin/cat "$exit_file")
                     ..
                 }
             ));
-            assert!(view.note.is_some());
             view.root.as_ref().unwrap().0.clone()
         });
         assert!(cx.update(|window, cx| field.read(cx).focus.is_focused(window)));
+        assert!(cx.debug_bounds("join-folder").is_some());
         field.update(cx, |field, cx| field.set_value(" /ws/team ", cx));
         pane.update_in(cx, |view, _, cx| view.again(cx));
         cx.refresh().unwrap();
@@ -1481,35 +1617,27 @@ exit $(/bin/cat "$exit_file")
             assert!(matches!(view.stage, Stage::Waiting(_)));
         });
         let sent = read_captured(&capture);
-        assert_eq!(sent.len(), 3);
-        assert!(sent[1]["join"].get("root").is_none());
-        assert_eq!(sent[2]["join"]["root"], "/ws/team");
-        assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
-    }
-
-    /// A folder typed before joining goes with the first request, so Core
-    /// need not refuse the join to ask for one.
-    #[gpui::test]
-    fn a_folder_typed_before_joining_goes_with_the_join(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let (client, capture) = fake_setup_cli(
-            dir.path(),
-            &[
-                discovered_reply(json!([team_announced()])),
-                approval_required_reply(),
-            ],
-        );
-        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("join-folder").is_some());
-        let field = pane.read_with(cx, |view, _| view.root.as_ref().unwrap().0.clone());
-        field.update(cx, |field, cx| field.set_value("/ws/team", cx));
-        choose_team(&pane, cx);
-        cx.run_until_parked();
-        let sent = read_captured(&capture);
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1]["join"]["root"], "/ws/team");
+        assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
+    }
+
+    #[test]
+    fn a_folder_panel_that_fails_says_so_and_one_closed_says_nothing() {
+        assert_eq!(picked(Ok::<_, ()>(Err("no portal"))), Some(Err(NO_PANEL)));
+        assert_eq!(picked(Ok::<_, ()>(Ok::<_, String>(None))), None);
+    }
+
+    #[test]
+    fn a_suggested_folder_is_one_plain_folder_in_agent_interface() {
+        let folder = |name| suggested_folder(std::path::Path::new("/home/u"), name);
+        assert_eq!(folder(Some("Main")), "/home/u/agent-interface/main");
+        assert_eq!(
+            folder(Some("../Équipe / 2")),
+            "/home/u/agent-interface/équipe---2"
+        );
+        assert_eq!(folder(Some("...")), "/home/u/agent-interface/profile");
+        assert_eq!(folder(None), "/home/u/agent-interface/profile");
     }
 
     #[gpui::test]
@@ -1523,7 +1651,6 @@ exit $(/bin/cat "$exit_file")
         let (client, capture) = fake_setup_cli(
             dir.path(),
             &[
-                discovered_reply(json!([team_announced()])),
                 pro_required_reply("second_profile"),
                 approval_required_reply(),
             ],
@@ -1547,7 +1674,7 @@ exit $(/bin/cat "$exit_file")
             pro::use_session(pro_client, cx);
             Pane::new(client, cx)
         });
-        choose_team(&pane, cx);
+        join_by_code(&pane, cx);
         let key = pane.update_in(cx, |view, window, cx| {
             assert!(matches!(
                 view.stage,
@@ -1562,7 +1689,7 @@ exit $(/bin/cat "$exit_file")
             );
             view.key(cx)
         });
-        assert_eq!(read_captured(&capture).len(), 2);
+        assert_eq!(read_captured(&capture).len(), 1);
 
         // Signed in with Pro on: the join goes anew, with no second press.
         cx.update(|_, cx| {
@@ -1578,8 +1705,8 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
         let sent = read_captured(&capture);
-        assert_eq!(sent.len(), 3);
-        assert_ne!(sent[1]["request_id"], sent[2]["request_id"]);
+        assert_eq!(sent.len(), 2);
+        assert_ne!(sent[0]["request_id"], sent[1]["request_id"]);
         pane.read_with(cx, |view, cx| {
             assert!(matches!(view.stage, Stage::Waiting(_)));
             assert!(
@@ -1590,65 +1717,18 @@ exit $(/bin/cat "$exit_file")
     }
 
     #[gpui::test]
-    fn failed_discovery_surfaces_look_failed_and_retrying_lists_announced_profiles(
+    fn a_join_waits_for_approval_and_completes_under_the_same_request_id(
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let (client, _) = fake_setup_cli(
-            dir.path(),
-            &[
-                (1, json!({"error": "unavailable"})),
-                discovered_reply(json!([team_announced()])),
-            ],
-        );
+        let (client, capture) =
+            fake_setup_cli(dir.path(), &[approval_required_reply(), joined_reply()]);
 
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        pane.read_with(cx, |view, _| {
-            assert!(matches!(view.stage, Stage::LookFailed(_)));
-        });
-
-        pane.update_in(cx, |view, _, cx| view.look(cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Found(profiles) => {
-                assert_eq!(profiles.len(), 1);
-                assert_eq!(profiles[0].profile_name, "Team");
-                assert_eq!(profiles[0].profile_id, "1a2b3c4d5e6f");
-            }
-            _ => panic!("expected Stage::Found after retry"),
-        });
-    }
-
-    #[gpui::test]
-    fn choosing_announced_profile_awaits_approval_and_completes_under_same_request_id(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let (client, capture) = fake_setup_cli(
-            dir.path(),
-            &[
-                discovered_reply(json!([team_announced()])),
-                approval_required_reply(),
-                joined_reply(),
-            ],
-        );
-
-        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        let chosen = pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Found(profiles) => profiles[0].clone(),
-            _ => panic!("expected Stage::Found"),
-        });
-        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
+        join_by_code(&pane, cx);
 
         pane.read_with(cx, |view, _| match &view.stage {
             Stage::Waiting(pending) => {
@@ -1663,18 +1743,18 @@ exit $(/bin/cat "$exit_file")
         cx.run_until_parked();
 
         pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Ended { title, joined, .. } => {
-                assert_eq!(title.as_ref(), "Joined");
-                assert!(*joined);
+            Stage::Joined { name, profile } => {
+                assert_eq!(name.as_ref(), "Team");
+                assert_eq!(profile.as_deref(), Some("1a2b3c4d5e6f"));
             }
-            _ => panic!("expected Stage::Ended joined"),
+            _ => panic!("expected Stage::Joined"),
         });
 
         let sent = read_captured(&capture);
-        assert_eq!(sent.len(), 3);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["action"], "join_profile");
         assert_eq!(sent[1]["action"], "join_profile");
-        assert_eq!(sent[2]["action"], "join_profile");
-        assert_eq!(sent[1]["request_id"], sent[2]["request_id"]);
+        assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
     }
 
     #[gpui::test]
@@ -1696,35 +1776,23 @@ exit $(/bin/cat "$exit_file")
                 "retry": "new_request"
             }),
         );
-        let (client, capture) = fake_setup_cli(
-            dir.path(),
-            &[discovered_reply(json!([team_announced()])), denied],
-        );
+        let (client, capture) = fake_setup_cli(dir.path(), &[denied]);
 
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        let chosen = pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Found(profiles) => profiles[0].clone(),
-            _ => panic!("expected Stage::Found"),
-        });
-        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
+        join_by_code(&pane, cx);
 
         pane.read_with(cx, |view, _| {
             assert!(!view.join_live());
             assert!(view.retry.is_none());
             match &view.stage {
-                Stage::Ended { title, joined, .. } => {
-                    assert_eq!(title.as_ref(), "Not approved");
-                    assert!(!joined);
-                }
+                Stage::Ended { title, .. } => assert_eq!(title.as_ref(), "Not approved"),
                 _ => panic!("expected denied Stage::Ended"),
             }
         });
-        assert_eq!(read_captured(&capture).len(), 2);
+        assert_eq!(read_captured(&capture).len(), 1);
     }
 
     #[gpui::test]
@@ -1732,13 +1800,9 @@ exit $(/bin/cat "$exit_file")
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let (client, capture) = fake_setup_cli(dir.path(), &[discovered_reply(json!([]))]);
+        let (client, capture) = fake_setup_cli(dir.path(), &[]);
 
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        pane.update_in(cx, |view, window, cx| view.ask_for_code(window, cx));
         cx.refresh().unwrap();
         cx.run_until_parked();
 
@@ -1758,7 +1822,7 @@ exit $(/bin/cat "$exit_file")
             );
             assert!(!view.join_live());
         });
-        assert_eq!(read_captured(&capture).len(), 1);
+        assert_eq!(read_captured(&capture).len(), 0);
     }
 
     #[gpui::test]
@@ -1780,14 +1844,7 @@ exit $(/bin/cat "$exit_file")
                 "retry": "new_request"
             }),
         );
-        let (client, capture) = fake_setup_cli(
-            dir.path(),
-            &[
-                discovered_reply(json!([team_announced()])),
-                approval_required_reply(),
-                cancelled,
-            ],
-        );
+        let (client, capture) = fake_setup_cli(dir.path(), &[approval_required_reply(), cancelled]);
 
         let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
         let back_count = std::rc::Rc::new(std::cell::Cell::new(0usize));
@@ -1800,13 +1857,7 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        let chosen = pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Found(profiles) => profiles[0].clone(),
-            _ => panic!("expected Stage::Found"),
-        });
-        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
+        join_by_code(&pane, cx);
 
         pane.update_in(cx, |view, _, cx| view.back(cx));
         cx.refresh().unwrap();
@@ -1816,10 +1867,10 @@ exit $(/bin/cat "$exit_file")
         pane.read_with(cx, |view, _| assert!(!view.join_live()));
 
         let sent = read_captured(&capture);
-        assert_eq!(sent.len(), 3);
-        assert_eq!(sent[1]["action"], "join_profile");
-        assert_eq!(sent[2]["action"], "cancel_join_profile");
-        assert_eq!(sent[1]["request_id"], sent[2]["request_id"]);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["action"], "join_profile");
+        assert_eq!(sent[1]["action"], "cancel_join_profile");
+        assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
     }
 
     /// Esc in Settings › Profiles › Join never gives a join waiting for
@@ -1845,14 +1896,7 @@ exit $(/bin/cat "$exit_file")
                 "retry": "new_request"
             }),
         );
-        let (client, capture) = fake_setup_cli(
-            dir.path(),
-            &[
-                discovered_reply(json!([team_announced()])),
-                approval_required_reply(),
-                cancelled,
-            ],
-        );
+        let (client, capture) = fake_setup_cli(dir.path(), &[approval_required_reply(), cancelled]);
         crate::desktop::tests::allow_external_wakes(cx);
         let (settings, cx) = cx.add_window_view(SettingsWindow::for_test);
         let dismissed = std::rc::Rc::new(std::cell::Cell::new(0usize));
@@ -1871,20 +1915,14 @@ exit $(/bin/cat "$exit_file")
         cx.refresh().unwrap();
         cx.run_until_parked();
         let pane = profiles.read_with(cx, |page, _| page.join_pane().expect("join pane open"));
-        let chosen = pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Found(profiles) => profiles[0].clone(),
-            _ => panic!("expected Stage::Found"),
-        });
-        pane.update_in(cx, |view, _, cx| view.start(&chosen, cx));
-        cx.refresh().unwrap();
-        cx.run_until_parked();
+        join_by_code(&pane, cx);
         assert!(pane.read_with(cx, |view, _| view.join_live()));
 
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(pane.read_with(cx, |view, _| view.join_live()));
         assert!(profiles.read_with(cx, |page, cx| page.under_way(cx)));
-        assert_eq!(read_captured(&capture).len(), 2, "Esc sent no cancellation");
+        assert_eq!(read_captured(&capture).len(), 1, "Esc sent no cancellation");
         assert_eq!(dismissed.get(), 0, "Esc kept Settings open over the join");
         settings.update_in(cx, |settings, window, cx| {
             window.focus(&settings.focus_handle(), cx)
