@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shoot the Code repositories list under Xvfb.
+"""Shoot the Code repositories list and opened repository views under Xvfb.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 code.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -66,7 +66,172 @@ def write_lines(path, count, prefix, stamp):
     os.utime(path, (stamp, stamp))
 
 
-def init_repo(repo_dir, subject, stamp, files=None):
+def write_text(path, content, stamp):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    os.utime(path, (stamp, stamp))
+
+
+def write_bytes(path, data, stamp):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    os.utime(path, (stamp, stamp))
+
+
+WINDOW_RS_BASE = """//! Sliding backpressure window for paired packet queues.
+
+use std::collections::VecDeque;
+
+/// Maximum frames held in flight before pausing the upstream reader.
+pub const DEFAULT_LIMIT: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowState {
+    Open,
+    Paused,
+}
+
+#[derive(Debug)]
+pub struct QueueWindow {
+    limit: usize,
+    pending: VecDeque<u64>,
+}
+
+impl QueueWindow {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            pending: VecDeque::new(),
+        }
+    }
+
+    pub fn push(&mut self, seq: u64) -> FlowState {
+        self.pending.push_back(seq);
+        if self.pending.len() >= self.limit {
+            FlowState::Paused
+        } else {
+            FlowState::Open
+        }
+    }
+}
+"""
+
+WINDOW_RS_CHANGED = """//! Sliding backpressure window for paired packet queues.
+
+use std::collections::VecDeque;
+
+/// Maximum frames held in flight before pausing the upstream reader.
+pub const DEFAULT_LIMIT: usize = 128;
+
+/// High-water ratio at which the queue pauses upstream reads.
+const HIGH_WATER_NUM: usize = 3;
+const HIGH_WATER_DEN: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowState {
+    Open,
+    Backpressure,
+    Draining,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowMetrics {
+    pub in_flight: usize,
+    pub high_water: usize,
+    pub dropped_frames: u64,
+}
+
+#[derive(Debug)]
+pub struct QueueWindow {
+    limit: usize,
+    high_water: usize,
+    dropped_frames: u64,
+    pending: VecDeque<u64>,
+}
+
+impl QueueWindow {
+    pub fn new(limit: usize) -> Self {
+        let limit = limit.max(4);
+        let high_water = ((limit * HIGH_WATER_NUM) / HIGH_WATER_DEN).max(1);
+        Self {
+            limit,
+            high_water,
+            dropped_frames: 0,
+            pending: VecDeque::with_capacity(limit),
+        }
+    }
+
+    /// Queue a frame sequence number and report the resulting flow state.
+    pub fn push(&mut self, seq: u64) -> FlowState {
+        if self.pending.len() >= self.limit {
+            self.dropped_frames = self.dropped_frames.saturating_add(1);
+            return FlowState::Backpressure;
+        }
+        self.pending.push_back(seq);
+        self.state()
+    }
+
+    /// Acknowledge all frames up to and including `ack_seq`.
+    pub fn acknowledge(&mut self, ack_seq: u64) -> FlowState {
+        while let Some(&front) = self.pending.front() {
+            if front <= ack_seq {
+                self.pending.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.state()
+    }
+
+    pub fn state(&self) -> FlowState {
+        if self.pending.len() >= self.high_water {
+            FlowState::Backpressure
+        } else if self.pending.is_empty() {
+            FlowState::Open
+        } else {
+            FlowState::Draining
+        }
+    }
+
+    pub fn metrics(&self) -> WindowMetrics {
+        WindowMetrics {
+            in_flight: self.pending.len(),
+            high_water: self.high_water,
+            dropped_frames: self.dropped_frames,
+        }
+    }
+}
+"""
+
+RANKER_RS_BASE = """//! Incremental token ranker for local shard indexes.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Posting {
+    pub doc_id: u32,
+    pub offset: u32,
+    pub weight: u16,
+}
+
+/// Rank postings by descending weight, breaking ties by document order.
+pub fn rank_postings(postings: &mut [Posting]) {
+    postings.sort_by(|a, b| {
+        b.weight
+            .cmp(&a.weight)
+            .then_with(|| a.doc_id.cmp(&b.doc_id))
+            .then_with(|| a.offset.cmp(&b.offset))
+    });
+}
+
+/// Keep only the top `limit` ranked postings for the caller.
+pub fn top_postings(mut postings: Vec<Posting>, limit: usize) -> Vec<Posting> {
+    rank_postings(&mut postings);
+    postings.truncate(limit);
+    postings
+}
+"""
+
+
+def init_repo(repo_dir, subject, stamp, files=None, texts=None):
     repo_dir.mkdir(parents=True, exist_ok=True)
     git(repo_dir, "init", "-q", "-b", "main", stamp=stamp)
     readme = repo_dir / "README.md"
@@ -74,13 +239,17 @@ def init_repo(repo_dir, subject, stamp, files=None):
     os.utime(readme, (stamp, stamp))
     for rel, count, prefix in files or []:
         write_lines(repo_dir / rel, count, prefix, stamp)
+    for rel, content in texts or []:
+        write_text(repo_dir / rel, content, stamp)
     git(repo_dir, "add", "-A", stamp=stamp)
     git(repo_dir, "commit", "-qm", subject, stamp=stamp)
 
 
 def build_fixtures(repos_root):
     """Create invented private Git repositories spanning several days."""
-    # 1. Two long changed worktrees with large counts, two agents (one working).
+    # 1. Two long changed worktrees with large counts, two agents (one working),
+    #    plus realistic Rust files, duplicate basenames, deleted/renamed/binary
+    #    files, and four worktrees for the opened-repository views.
     harbor = repos_root / "harbor-router"
     base_ts = NOW - 6 * 3600
     init_repo(
@@ -90,6 +259,31 @@ def build_fixtures(repos_root):
         files=[
             ("src/router.rs", 3210, "// router line"),
             ("src/handshake.rs", 1140, "// handshake line"),
+        ],
+        texts=[
+            ("Cargo.toml", '[workspace]\nmembers = ["crates/router"]\n'),
+            ("docs/protocol.md", "# Harbor Packet Protocol\n\nFrame layout notes.\n"),
+            ("crates/router/Cargo.toml", '[package]\nname = "harbor-router"\nversion = "0.1.0"\n'),
+            ("crates/router/src/lib.rs", "pub mod channel;\npub mod codec;\npub mod queue;\n"),
+            ("crates/router/src/queue/mod.rs", "pub mod frame;\npub mod window;\n"),
+            ("crates/router/src/queue/window.rs", WINDOW_RS_BASE),
+            ("crates/router/src/queue/frame.rs", "pub struct QueuedFrame { pub seq: u64 }\n"),
+            ("crates/router/src/queue/tests.rs", "// Queue unit tests.\n"),
+            ("crates/router/src/codec/mod.rs", "pub mod frame;\n"),
+            ("crates/router/src/codec/frame.rs", "pub struct WireFrame { pub tag: u8 }\n"),
+            (
+                "crates/router/src/session.rs",
+                "pub struct Session { pub id: u64, pub active: bool }\n"
+                "impl Session {\n"
+                "    pub fn open(id: u64) -> Self { Self { id, active: true } }\n"
+                "    pub fn close(&mut self) { self.active = false; }\n"
+                "}\n",
+            ),
+            (
+                "crates/router/src/legacy_poll.rs",
+                "// Legacy polling loop removed in favor of backpressure windows.\n"
+                "pub fn poll_once() -> bool { false }\n",
+            ),
         ],
     )
     wt_stream = repos_root / "harbor-router-stream"
@@ -107,6 +301,35 @@ def build_fixtures(repos_root):
     )
     write_lines(wt_stream / "src/router.rs", 0, "", ts_stream)
     write_lines(wt_stream / "src/backpressure.rs", 19420, "// frame", ts_stream)
+    write_text(wt_stream / "crates/router/src/queue/window.rs", WINDOW_RS_CHANGED, ts_stream)
+    write_text(
+        wt_stream / "crates/router/src/queue/frame.rs",
+        "pub struct QueuedFrame {\n    pub seq: u64,\n    pub bytes: usize,\n}\n",
+        ts_stream,
+    )
+    write_text(
+        wt_stream / "crates/router/src/codec/frame.rs",
+        "pub struct WireFrame {\n    pub tag: u8,\n    pub flags: u8,\n    pub len: u32,\n}\n",
+        ts_stream,
+    )
+    (wt_stream / "crates/router/src/legacy_poll.rs").unlink()
+    git(
+        wt_stream,
+        "mv",
+        "crates/router/src/session.rs",
+        "crates/router/src/channel.rs",
+        stamp=ts_stream,
+    )
+    write_text(
+        wt_stream / "crates/router/src/counters.rs",
+        "#[derive(Default)]\npub struct Counters {\n    pub frames_in: u64,\n    pub frames_out: u64,\n}\n",
+        ts_stream,
+    )
+    write_bytes(
+        wt_stream / "crates/router/assets/binary.dat",
+        b"\x89PKT\x00\x01\x02\x03\x00harbor-sample-frame",
+        ts_stream,
+    )
     git(wt_stream, "add", "-A", stamp=ts_stream)
     git(
         wt_stream,
@@ -142,13 +365,27 @@ def build_fixtures(repos_root):
     )
     os.utime(wt_handshake / "src/timeout_budget.rs", (ts_handshake, ts_handshake))
 
-    # 2. Today: one changed worktree tag.
+    wt_baseline = repos_root / "harbor-router-baseline"
+    ts_baseline = NOW - 5 * 3600
+    git(
+        harbor,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "release/v2-baseline",
+        str(wt_baseline),
+        "main",
+        stamp=ts_baseline,
+    )
+
+    # 2. Today: one changed worktree tag, 16 worktrees total (for many-worktrees view).
     lantern = repos_root / "lantern-index"
     init_repo(
         lantern,
         "Prepare shard reader",
-        NOW - 7 * 3600,
-        files=[("src/ranker.rs", 65, "// old ranker")],
+        NOW - 19 * 3600,
+        texts=[("src/ranker.rs", RANKER_RS_BASE)],
     )
     wt_ranker = repos_root / "lantern-index-ranker"
     ts_ranker = NOW - 3 * 3600
@@ -163,7 +400,19 @@ def build_fixtures(repos_root):
         "main",
         stamp=ts_ranker,
     )
-    write_lines(wt_ranker / "src/ranker.rs", 0, "", ts_ranker)
+    write_text(
+        wt_ranker / "src/ranker.rs",
+        RANKER_RS_BASE
+        + "\n/// Merge two sorted posting slices without allocating twice.\n"
+        "pub fn merge_postings(a: &[Posting], b: &[Posting]) -> Vec<Posting> {\n"
+        "    let mut merged = Vec::with_capacity(a.len() + b.len());\n"
+        "    merged.extend_from_slice(a);\n"
+        "    merged.extend_from_slice(b);\n"
+        "    rank_postings(&mut merged);\n"
+        "    merged\n"
+        "}\n",
+        ts_ranker,
+    )
     write_lines(wt_ranker / "src/incremental.rs", 340, "// token offset", ts_ranker)
     git(wt_ranker, "add", "-A", stamp=ts_ranker)
     git(
@@ -175,12 +424,43 @@ def build_fixtures(repos_root):
     )
     os.utime(wt_ranker / "src/incremental.rs", (ts_ranker, ts_ranker))
 
-    # 3. Yesterday: clean repository.
+    # 14 additional clean worktrees (total 16 with main + topic/incremental-ranker)
+    # ordered deterministically by decreasing committer_time so shard-08 sits at #8.
+    for idx in range(2, 16):
+        wt_shard = repos_root / f"lantern-index-shard-{idx:02d}"
+        ts_shard = NOW - (3 + idx) * 3600
+        git(
+            lantern,
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            f"shard-{idx:02d}",
+            str(wt_shard),
+            "main",
+            stamp=ts_shard,
+        )
+        git(
+            wt_shard,
+            "commit",
+            "--allow-empty",
+            "-qm",
+            f"Checkpoint shard {idx:02d} baseline",
+            stamp=ts_shard,
+        )
+
+    # 3. Yesterday: clean repository (single worktree, realistic files).
     cobalt = repos_root / "cobalt-ledger"
     init_repo(
         cobalt,
         "Verify balanced journal entries before snapshot",
         NOW - 26 * 3600,
+        texts=[
+            ("Cargo.toml", '[package]\nname = "cobalt-ledger"\nversion = "0.2.0"\n'),
+            ("src/ledger.rs", "pub struct Entry { pub account: u32, pub delta: i64 }\n"),
+            ("src/snapshot.rs", "pub fn checksum(entries: &[super::ledger::Entry]) -> i64 {\n    entries.iter().map(|e| e.delta).sum()\n}\n"),
+            ("src/balance.rs", "pub fn is_balanced(sum: i64) -> bool { sum == 0 }\n"),
+        ],
     )
 
     # 4. Last week: clean repository.
@@ -364,9 +644,118 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             else:
                 ui.shot("06-code-slim-choices")
 
-            # Back to wide for empty states.
+            # Back to wide for opened-repository shots (S4) before mutating agents.
             ui.resize(W, H)
             ui.still()
+
+            # 09: Changed open (realistic Rust file, duplicate basenames with
+            #     muted folders, deleted/renamed/binary files, Worktrees at foot).
+            if ui.click("harbor-router", tries=10, min_x=PANEL + 260, min_y=80):
+                time.sleep(2.5)
+                ui.still()
+                ui.click(
+                    "window.rs",
+                    tries=10,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                )
+                ui.still()
+                ui.shot("09-code-open-changed")
+
+                # 10: All files with a deep file revealed (indent guides, folder
+                #     change dots, M/A/D/R badges).
+                ui.click(
+                    "files",
+                    tries=8,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=40,
+                    max_y=140,
+                )
+                ui.still()
+                ui.shot("10-code-open-all-files")
+
+                # 11: File that cannot be shown (binary -> "Not a text file").
+                ui.click(
+                    "Changed",
+                    tries=8,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=40,
+                    max_y=140,
+                )
+                ui.still()
+                ui.click(
+                    "binary.dat",
+                    tries=10,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                )
+                ui.still()
+                ui.shot("11-code-open-unreadable-file")
+
+                # 12: Open repository in a pane ~900 px wide.
+                ui.click(
+                    "window.rs",
+                    tries=10,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                )
+                ui.resize(1196, 900)
+                ui.still()
+                ui.shot("12-code-open-900")
+
+                # Return to wide list via Escape.
+                ui.resize(W, H)
+                ui.key("Escape")
+                ui.still()
+
+            # 13: 16 worktrees with the open one below the fifth (shard-08).
+            if ui.click("lantern-index", tries=10, min_x=PANEL + 260, min_y=80):
+                time.sleep(2.5)
+                ui.still()
+                ui.click(
+                    "ranker.rs",
+                    tries=8,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                )
+                found_wt = None
+                for _ in range(8):
+                    found_wt = ui.find(
+                        "shard-08",
+                        min_x=PANEL,
+                        max_x=PANEL + 280,
+                        min_y=H - 220,
+                        max_y=H - 28,
+                    )
+                    if found_wt:
+                        break
+                    ui.scroll(PANEL + 110, H - 80, up=False, times=4)
+                if found_wt:
+                    ui.click_on(found_wt, settle=2.0)
+                else:
+                    print("missing shard-08")
+                ui.still()
+                ui.shot("13-code-open-many-worktrees")
+                ui.key("Escape")
+                ui.still()
+
+            # 14: Clean worktree (Changed dimmed, All files active, "Choose a file").
+            if ui.click("cobalt-ledger", tries=10, min_x=PANEL + 260, min_y=80):
+                time.sleep(2.5)
+                ui.still()
+                ui.shot("14-code-open-clean")
+                ui.key("Escape")
+                ui.still()
 
             # 07: Being changed with nothing (only clean repositories active).
             before = polls["n"]
