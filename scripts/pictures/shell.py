@@ -8,10 +8,11 @@ Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Then one agent moves to another machine
 and back, with keys typed at its pane in between, and the panel lists agents on
-other machines, at three widths. Last, Settings, an owner's plan in it, its
-Import menu and its theme editor.
+other machines, at three widths. Panes of three of those follow: one open and
+then without its connection, one refused, one that never opened. Last, Settings,
+an owner's plan in it, its Import menu and its theme editor.
 """
-import json, subprocess, sys, tempfile, time
+import base64, json, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
@@ -65,6 +66,12 @@ ELSEWHERE = {
     "dependency-update-review": (OFFLINE, "busy", 0), "screenshot-regression-suite": (OFFLINE, "busy", 3),
     "accessibility-audit": (ONLINE, "idle", 2),
 }
+# What two of them show in their terminals, and how an open is answered once
+# such a terminal is lost, or when there never was one.
+SCREENS = {"scout": ["Running the whole suite. Two tests fail in the parser,", "both on an empty line at the end of a file."],
+           "robin": ["The branch is clean and the suite passed. Nothing is waiting."]}
+AWAY = (503, "machine_unreachable", "The machine is out of reach.")
+REFUSALS = {"scout": AWAY, "robin": (403, "forbidden", "This terminal is not shared with you."), "fern": AWAY}
 # The accounts each CLI has on the machine: (id, label, week %, session %).
 # agent-interface-core runs on Personal and moves to Studio at its next start.
 ACCOUNTS = {"claude": [("personal", "Personal", 78, 41), ("studio", "Studio", 22, 9), ("team", "Team", 5, 2)],
@@ -135,6 +142,8 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
     moved = {}
     # Whether the roster lists only the agents on other machines.
     elsewhere = []
+    # The open terminals of agents on other machines, and whose are lost.
+    streams, lost = {}, set()
     presence = dict(state="dnd", set_at=iso(NOW - 1800))
 
     def tmux(*args, sock=profile_sock, check=True):
@@ -151,7 +160,26 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                     state=state, online=state != "offline", state_since=NOW - since, dir="/work/" + name,
                     machine=machine)
 
+    def frame(**fields):
+        return json.dumps(fields).encode() + b"\n"
+
+    def lose(name):
+        lost.add(name)
+        streams.pop(name).write(frame(type="ended", reason="connection_lost"))
+
     class Provider(http.server.BaseHTTPRequestHandler):
+        def stream(self, name):
+            """The terminal of an agent on another machine, until the app closes it."""
+            text = "\r\n".join(["", *SCREENS[name], "", "> "])
+            self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+                             b"Upgrade: agent-interface-terminal-v1\r\n\r\n"
+                             + frame(type="opened", agent=name, access="type", cols=100, rows=40)
+                             + frame(type="output", data_b64=base64.b64encode(text.encode()).decode())
+                             + frame(type="repaint_end"))
+            streams[name] = self.wfile
+            for _ in self.rfile:
+                pass
+
         def do_GET(self):
             requests.append(self.path)
             path = self.path.partition("?")[0]
@@ -204,7 +232,11 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 return send_json(self, 200, dict(ok=True, session=name, name=name, runtime=runtime,
                                                  already_existed=False, ready="ready", evidence=[]))
             if self.path == "/api/terminals/open":
-                return send_json(self, 404, dict(detail=dict(code="not_found", message="The agent has no running session.")))
+                name = sent.get("agent")
+                if name in SCREENS and name not in lost:
+                    return self.stream(name)
+                status, code, message = REFUSALS.get(name, (404, "not_found", "The agent has no running session."))
+                return send_json(self, status, dict(detail=dict(code=code, message=message)))
             send_json(self, 404, {})
 
         def do_PUT(self):
@@ -414,6 +446,19 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                     time.sleep(0.5)
                 ui.command("xdotool", "mouseup", "1")
                 ui.shot(f"machines-{width}")
+            # Panes of those agents. A lost connection says nothing for a moment.
+            panel, pane = dict(max_x=420), dict(min_x=420)
+            if ui.click("scout", **panel) and ui.wait("suite", **pane):
+                ui.shot("remote-open")
+                lose("scout")
+                time.sleep(3)
+                ui.shot("remote-reconnecting")
+            if ui.click("robin", **panel) and ui.wait("suite", **pane):
+                lose("robin")
+                time.sleep(3)
+                ui.shot("remote-refused")
+            if ui.click("fern", **panel, settle=3):
+                ui.shot("remote-never-open")
             # Settings as it opens, on Appearance, and the plan. Then its editor with a
             # copy of the theme, every colour the same, scrolled to where the numbers are.
             ui.key("ctrl+comma", settle=3)

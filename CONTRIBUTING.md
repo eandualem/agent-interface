@@ -90,7 +90,8 @@ PICTURES=/tmp/pictures cargo nextest run -p agent-interface-app scenarios::pictu
 
 Add the view's name (`scenarios::pictures::usage`) to draw only that one, and
 set `THEME` for a theme other than dark. The data is a fixture. Documents'
-pages and terminals are not drawn, since they need a web view and tmux.
+pages and this machine's terminals are not drawn, since they need a web view
+and tmux; `scenarios::pictures::remote` draws the panes of an agent elsewhere.
 
 On Linux, `scripts/pictures/draw.sh` draws the running app instead, pages and
 terminals included, against a stand-in Agent Interface Core. It needs `xvfb`, `xfwm4`,
