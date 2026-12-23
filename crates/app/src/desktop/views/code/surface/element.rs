@@ -14,7 +14,7 @@ use gpui::{
 use super::{
     Frame, Surface,
     fold::{self, Button},
-    lines::{Label, Lines, Piece, Side, text as text_of, width},
+    lines::{Label, Lines, Piece, Side, Stretch, text as text_of, width},
     next,
     select::part_of,
 };
@@ -43,6 +43,8 @@ impl Surface {
         let (t, c) = (tokens(), colors());
         let kept = self.lines.take().filter(Lines::are_current);
         let mut lines = kept.unwrap_or_else(|| Lines::new(window));
+        #[cfg(test)]
+        lines.drawn.clear();
 
         // The numbers of both texts fit, so the text stays where it is when
         // the file is shown the other way.
@@ -149,26 +151,32 @@ impl Surface {
                     let mut taken = |y| {
                         window.paint_quad(mark(y, t.space.s8, px(bar), c.attention_text));
                     };
-                    if taken_out(changes, line) {
+                    if screen_line.starts_line() && taken_out(changes, line) {
                         taken(top);
                     }
                     let below = line + 1;
-                    if below == open.text().lines() && taken_out(changes, below) {
+                    if screen_line.ends_line()
+                        && below == open.text().lines()
+                        && taken_out(changes, below)
+                    {
                         taken(bottom - px(bar));
                     }
                 }
 
                 let letters = baseline(&lines.letter, top, bottom - top, window);
-                let number = lines.label(Label::Number(line + 1), window);
-                let x = gutter - number.width;
-                paint(&number, x, letters, window, cx);
-                if let Some(sign) = sign {
-                    let sign = lines.label(sign, window);
-                    let x = gutter + (left - gutter - sign.width) / 2.0;
-                    paint(&sign, x, letters, window, cx);
+                if screen_line.starts_line() {
+                    let number = lines.label(Label::Number(line + 1), window);
+                    let x = gutter - number.width;
+                    paint(&number, x, letters, window, cx);
+                    if let Some(sign) = sign {
+                        let sign = lines.label(sign, window);
+                        let x = gutter + (left - gutter - sign.width) / 2.0;
+                        paint(&sign, x, letters, window, cx);
+                    }
                 }
 
-                let words = lines.line(open, side, line);
+                let stretch = Stretch::new(side, line, screen_line);
+                let words = lines.line(open, stretch);
                 // An empty line has no pieces, but its end can be selected.
                 let count = match words.columns.width() {
                     0 => 0,
@@ -176,18 +184,27 @@ impl Surface {
                 };
                 let (mut piece, mut x) = match count {
                     0 => (0, 0.0),
-                    _ => lines.first(open, (side, line), &words, across, window),
+                    _ => lines.first(open, stretch, &words, across, window),
                 };
                 let mut pieces = Vec::new();
                 while piece < count && x < across + shown {
-                    let shaped = lines.piece(open, (side, line, piece), &words, x, window);
+                    let shaped = lines.piece(open, (stretch, piece), &words, x, window);
                     let start = x;
                     x += shaped.width;
-                    pieces.push((start, words.columns.bytes(piece).start, shaped));
+                    let byte = stretch.before + words.columns.bytes(piece).start;
+                    pieces.push((start, byte, shaped));
                     piece += 1;
                 }
+                #[cfg(test)]
+                lines.drawn.push(match (pieces.first(), pieces.last()) {
+                    (Some((_, first, _)), Some((_, last, piece))) => {
+                        let start = screen_line.line.start;
+                        start + first..start + last + piece.length
+                    }
+                    _ => stretch.start..stretch.start,
+                });
                 let marks = change.map_or_else(Vec::new, |change| {
-                    marked(open, &mut lines, change, (side, line), &pieces)
+                    marked(open, &mut lines, change, stretch, &pieces)
                 });
                 let strong = match side {
                     Side::Base => c.removed_strong,
@@ -208,7 +225,7 @@ impl Surface {
                         window.paint_quad(fill(ground, strong).corner_radii(inset));
                     }
                     if let Some((part, goes_on)) = part {
-                        let end = (goes_on && piece == count)
+                        let end = (goes_on && screen_line.ends_line() && piece == count)
                             .then(|| (x, x + width(lines.advance) / 2.0));
                         if let Some((from, to)) = tinted(&pieces, &part, end) {
                             let corners = (point(at(from), top), point(at(to), bottom));
@@ -269,8 +286,8 @@ impl Surface {
 }
 
 /// From where to where the selected part of a line reaches, of the pieces in
-/// sight: where each starts, in pixels and in bytes. `end` is what is tinted
-/// for the end of the line, if that is selected and in sight.
+/// sight: where each starts, in pixels and in bytes of the line. `end` is what
+/// is tinted for the end of the line, if that is selected and in sight.
 fn tinted(
     pieces: &[(f64, usize, Rc<Piece>)],
     part: &Range<usize>,
@@ -289,13 +306,13 @@ fn tinted(
         .reduce(|(from, to), (one, other)| (from.min(one), to.max(other)))
 }
 
-/// From where to where the changed words of a line reach, of the pieces in
+/// From where to where the changed words of a stretch reach, of the pieces in
 /// sight.
 pub(super) fn marked(
     open: &Open,
     lines: &mut Lines,
     change: usize,
-    (side, line): (Side, usize),
+    Stretch { side, line, .. }: Stretch,
     pieces: &[(f64, usize, Rc<Piece>)],
 ) -> Vec<(f64, f64)> {
     let (Some((_, first, _)), Some((_, last, piece))) = (pieces.first(), pieces.last()) else {

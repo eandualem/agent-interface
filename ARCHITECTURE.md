@@ -3322,8 +3322,10 @@ beside numbers and marks that stay. Where it can, the rows end above a strip for
 the thumb, where a press selects nothing. A step of the wheel moves the place at
 once and asks for a frame only when something moved.
 
-Shaped text is kept between frames, by line and piece of a line (at most a few
-frames' worth), and under it by what it shows: its text and colours. So an edit
+Shaped text is kept between frames, by the bytes of a screen line and the piece
+of it (at most a few frames' worth), so another width of the view never brings
+back what was drawn for the last one. Under that it is kept by what it shows: its
+text and colours. So an edit
 has the lines in sight read again but shapes only those that look different, and
 a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece

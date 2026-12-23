@@ -29,16 +29,58 @@ fn shown_broken<'a>(
         Text::new(&(lines(0..40) + changed + &lines(41..80)))
     };
     let (surface, cx) = shown(compared(text(before), text(after), mode), cx);
+    set_columns(20, &surface, cx);
+    (surface, cx)
+}
+
+/// Give the lines another room, as a view of another width does.
+fn set_columns(columns: usize, surface: &Entity<Surface>, cx: &mut VisualTestContext) {
     surface.update(cx, |surface, cx| {
         surface.open.set_room(Some(Room {
-            columns: 20,
+            columns,
             wide: 1.66,
             widths: Widths::default(),
         }));
         cx.notify();
     });
     cx.run_until_parked();
-    (surface, cx)
+}
+
+/// The screen lines in sight with a line on them, and what of it they show.
+fn stretches(surface: &Surface) -> Vec<(Stretch, String)> {
+    let sight = surface.sight();
+    let lines = sight.lines.iter();
+    lines
+        .filter_map(|shown| {
+            let (side, line) = match shown.on {
+                Row::Same { current, .. } | Row::Added { current, .. } => (Side::Current, current),
+                Row::Removed { base, .. } => (Side::Base, base),
+                Row::Fold(_) => return None,
+            };
+            let words = text(&surface.open, side).slice(shown.part.bytes.clone());
+            Some((Stretch::new(side, line, shown), words.into_owned()))
+        })
+        .collect()
+}
+
+/// A place on the screen line that starts with some words.
+fn on(
+    words: &str,
+    column: usize,
+    surface: &Entity<Surface>,
+    cx: &mut VisualTestContext,
+) -> Point<Pixels> {
+    surface.read_with(cx, |surface, _| {
+        let sight = surface.sight();
+        let is_there = |line: &&Shown| {
+            let text = surface.open.text().slice(line.part.bytes.clone());
+            matches!(line.on, Row::Added { .. }) && text.starts_with(words)
+        };
+        let line = sight.lines.iter().find(is_there).unwrap();
+        let middle = f64::midpoint(line.top, line.bottom()) as f32;
+        let advance = surface.lines.as_ref().unwrap().advance;
+        surface.last.text.origin + point(advance * column as f32, px(middle))
+    })
 }
 
 /// The first and the last screen line of the line put in, if they are in sight.
@@ -169,4 +211,84 @@ fn what_stands_in_the_place_of_a_line_taken_out_is_read_from_its_start(cx: &mut 
     let now = read(&surface, cx);
     assert!(now.0.starts_with("new000"), "{now:?}");
     assert!((now.1 - there.1).abs() < 1e-6, "{now:?}, {there:?}");
+}
+
+/// The first screen line of a line starts at the same byte in any room.
+#[gpui::test]
+fn another_room_draws_every_screen_line_to_its_own_end(cx: &mut TestAppContext) {
+    let long = paragraph("w");
+    let (surface, cx) = shown_broken(("line 40\n", &long), Mode::Changed, cx);
+    for columns in [20, 31, 12, 20] {
+        set_columns(columns, &surface, cx);
+        surface.read_with(cx, |surface, _| {
+            let shown = stretches(surface).into_iter();
+            let wanted: Vec<_> = shown.map(|(shown, _)| shown.start..shown.end).collect();
+            let drawn = &surface.lines.as_ref().unwrap().drawn;
+            assert_eq!(*drawn, wanted, "for {columns} columns");
+            assert!(drawn.iter().any(|bytes| bytes.len() > columns / 2));
+        });
+    }
+}
+
+#[gpui::test]
+fn the_pointer_selects_on_the_screen_line_it_is_on(cx: &mut TestAppContext) {
+    let long = paragraph("w");
+    let (surface, cx) = shown_broken(("line 40\n", &long), Mode::Changed, cx);
+    press(on("w004", 5, &surface, cx), 1, cx);
+    drag(on("w008", 4, &surface, cx), cx);
+    assert_eq!(selected(&surface, cx), ["", "w005 w006 w007 w008"]);
+    release(corner(), cx);
+    // In a word, and right of where the line is broken.
+    for (column, word) in [(6, "w005"), (30, "w007")] {
+        press(on("w004", column, &surface, cx), 2, cx);
+        assert_eq!(selected(&surface, cx), ["", word]);
+        release(corner(), cx);
+    }
+    press(on("w004", 6, &surface, cx), 3, cx);
+    assert_eq!(selected(&surface, cx), ["", long.as_str()]);
+}
+
+#[gpui::test]
+fn a_tab_goes_to_the_stops_of_its_screen_line(cx: &mut TestAppContext) {
+    // From the start of the line, the letter behind it would stand at 5.
+    let line = "aaaa bbbb cccc ddd eeee\tf gg\n";
+    let (surface, cx) = shown_broken(("line 40\n", line), Mode::Changed, cx);
+    press(on("eeee", 8, &surface, cx), 1, cx);
+    drag(on("eeee", 9, &surface, cx), cx);
+    assert_eq!(selected(&surface, cx), ["", "f"]);
+}
+
+#[gpui::test]
+fn changed_words_stand_where_they_are_on_their_screen_line(cx: &mut TestAppContext) {
+    let before = paragraph("w");
+    let after = before.replace("w050", "other");
+    let (surface, cx) = shown_broken((&before, &after), Mode::Changed, cx);
+    let mut found = Vec::new();
+    for down in [0.0, 500.0] {
+        wheel(0.0, down, cx);
+        cx.update(|window, cx| {
+            surface.update(cx, |surface, _| {
+                let stretches = stretches(surface);
+                let (open, lines) = (&surface.open, surface.lines.as_mut().unwrap());
+                let is_changed = |side, line| match side {
+                    Side::Base => open.rows().row_of_removed(line).is_some(),
+                    Side::Current => open.rows().changes()[0].current.contains(&line),
+                };
+                for (stretch, words) in stretches {
+                    if !is_changed(stretch.side, stretch.line) {
+                        continue;
+                    }
+                    let line = lines.line(open, stretch);
+                    let piece = lines.piece(open, (stretch, 0), &line, 0.0, window);
+                    let pieces = [(0.0, stretch.before, piece)];
+                    for (from, to) in marked(open, lines, 0, stretch, &pieces) {
+                        let advance = width(lines.advance);
+                        let column = |x: f64| (x / advance).round() as usize;
+                        found.push(words[column(from)..column(to)].to_owned());
+                    }
+                }
+            });
+        });
+    }
+    assert_eq!(found, ["w050", "other"]);
 }

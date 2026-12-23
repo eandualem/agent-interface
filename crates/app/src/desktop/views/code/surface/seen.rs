@@ -1,9 +1,9 @@
 //! Whether the reader has seen what changed in the file.
 //!
-//! They have once the end of the last change was in the view, all of its row,
-//! for a moment without a break. Only where the changes are shown: the whole
-//! file does not show the lines taken out. It is said once, and again after a
-//! program has written something else into the file.
+//! They have once the last screen line of the last change was in the view, all
+//! of it, for a moment without a break. Only where the changes are shown: the
+//! whole file does not show the lines taken out. It is said once, and again
+//! after a program has written something else into the file.
 
 use std::time::{Duration, Instant};
 

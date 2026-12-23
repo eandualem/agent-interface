@@ -20,7 +20,7 @@ use gpui::{
 use super::{
     Frame, Heights, Surface,
     fold::{Button, is_drag},
-    lines::{Side, text, width},
+    lines::{Side, Stretch, text, width},
 };
 
 /// How many columns a key scrolls sideways.
@@ -157,19 +157,26 @@ impl Surface {
         if by == By::Line {
             return Some((side, text.start_of(line)..text.start_of(line + 1)));
         }
-        let bytes = shown.line.clone();
+        let bytes = shown.part.bytes.clone();
         let byte = if y < top {
             bytes.start
         } else if y > bottom {
             bytes.end
         } else {
+            let stretch = Stretch::new(side, line, shown);
             // Only as far as it is in sight, where everything is shaped.
             let across = self.across.min(frame.across);
             let shown = (width(frame.text.size.width) - 1.0).max(0.0);
             let x = width(at.x - frame.text.left()).clamp(0.0, shown);
-            bytes.start + lines.byte_at(open, (side, line), across + x, window)
+            bytes.start + lines.byte_at(open, stretch, across + x, window)
         };
         Some(match by {
+            // Right of where a line is broken, this is the word in front of
+            // that, not the one that goes on below.
+            By::Word if byte == bytes.end && !shown.ends_line() => {
+                let words = text.slice(bytes.clone()).trim_end().len();
+                (side, text.word(bytes.start + words.saturating_sub(1)))
+            }
             By::Word => (side, text.word(byte)),
             _ => (side, byte..byte),
         })

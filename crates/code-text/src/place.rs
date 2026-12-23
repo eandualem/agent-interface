@@ -155,12 +155,8 @@ impl Place {
         self.in_sight(walk).any(|(part, ..)| part == *wanted)
     }
 
-    /// Start the view so that a row begins `below` pixels under its edge, or
-    /// as near to that as there is text.
-    pub fn put(&mut self, walk: &Walk, row: usize, below: f64) {
-        self.put_part(walk, walk.part(row, 0, Side::After), below);
-    }
-
+    /// Start the view so that a screen line begins `below` pixels under its
+    /// edge, or as near to that as there is text.
     pub(crate) fn put_part(&mut self, walk: &Walk, part: Part, below: f64) {
         let has_rows = walk.rows.count_rows() > 0;
         let spot = has_rows.then(|| walk.scrolled(Spot { part, above: 0.0 }, -below));
@@ -376,7 +372,7 @@ mod tests {
 
     /// Start the view some pixels from the top.
     fn set(place: &mut Place, walk: &Walk, top: f64) {
-        place.put(walk, 0, walk.heights.head - top);
+        place.put_part(walk, walk.part(0, 0, Side::After), walk.heights.head - top);
     }
 
     #[test]
@@ -752,7 +748,7 @@ mod tests {
             ..walk(&rows, SMALL)
         };
         let mut place = Place::default();
-        place.put(&walk, 1, 0.0);
+        place.put_part(&walk, walk.part(1, 0, Side::After), 0.0);
         place.scroll(&walk, 205.0);
         assert_eq!(reads(&rows, &text, &place), "w040 w041 w042 w043 ");
 

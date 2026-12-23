@@ -21,7 +21,7 @@ use gpui::{
 use super::{
     element::marked,
     fold::Button,
-    lines::{Lines, Side, text, width},
+    lines::{Lines, Side, Stretch, text, width},
     next::Next,
     *,
 };
@@ -314,6 +314,18 @@ fn scrolling_shapes_a_line_once(cx: &mut TestAppContext) {
     assert_eq!(shapes(&surface, cx), there);
 }
 
+/// A line that is not broken.
+fn whole(open: &Open, side: Side, line: usize) -> Stretch {
+    let Range { start, end } = text(open, side).line(line);
+    Stretch {
+        side,
+        line,
+        before: 0,
+        start,
+        end,
+    }
+}
+
 /// Work on the lines of a file that is all one line.
 fn one_line(line: &str, cx: &mut TestAppContext, look: impl FnOnce(&Open, &mut Lines, &Window)) {
     let text = Text::new(line);
@@ -325,8 +337,9 @@ fn one_line(line: &str, cx: &mut TestAppContext, look: impl FnOnce(&Open, &mut L
 #[gpui::test]
 fn a_click_and_the_cursor_agree_past_tabs_and_wide_characters(cx: &mut TestAppContext) {
     one_line("\ta\t界👩‍💻\t\tb", cx, |open, lines, window| {
-        let line = lines.line(open, Side::Current, 0);
-        let piece = lines.piece(open, (Side::Current, 0, 0), &line, 0.0, window);
+        let all = whole(open, Side::Current, 0);
+        let line = lines.line(open, all);
+        let piece = lines.piece(open, (all, 0), &line, 0.0, window);
         let text = open.text().slice(0..open.text().end());
         let stops: Vec<usize> = [
             "",
@@ -362,20 +375,19 @@ fn a_click_and_the_cursor_agree_past_tabs_and_wide_characters(cx: &mut TestAppCo
 fn scrolling_sideways_moves_every_piece_by_as_much(cx: &mut TestAppContext) {
     let line = "漢字かな and\tso on 👩‍💻 ".repeat(1500);
     one_line(&line, cx, |open, lines, window| {
-        let line = lines.line(open, Side::Current, 0);
+        let all = whole(open, Side::Current, 0);
+        let line = lines.line(open, all);
         let mut starts = std::collections::BTreeMap::new();
         let mut look = |across: u32, lines: &mut Lines| {
             let across = f64::from(across);
-            let (first, mut x) = lines.first(open, (Side::Current, 0), &line, across, window);
+            let (first, mut x) = lines.first(open, all, &line, across, window);
             for number in first..line.columns.pieces() {
                 if x >= across + 600.0 {
                     break;
                 }
                 let start = *starts.entry(number).or_insert(x);
                 assert!((start - x).abs() < 1e-3, "piece {number} at {across}");
-                x += lines
-                    .piece(open, (Side::Current, 0, number), &line, x, window)
-                    .width;
+                x += lines.piece(open, (all, number), &line, x, window).width;
             }
             lines.end_frame();
             first
@@ -396,10 +408,11 @@ fn scrolling_sideways_moves_every_piece_by_as_much(cx: &mut TestAppContext) {
 fn a_very_long_line_shapes_only_what_is_in_sight(cx: &mut TestAppContext) {
     for unit in ["let a = 1; ", "漢字"] {
         one_line(&unit.repeat(20_000), cx, |open, lines, window| {
-            let line = lines.line(open, Side::Current, 0);
+            let all = whole(open, Side::Current, 0);
+            let line = lines.line(open, all);
             let across = 100_000.0;
-            let (first, x) = lines.first(open, (Side::Current, 0), &line, across, window);
-            let piece = lines.piece(open, (Side::Current, 0, first), &line, x, window);
+            let (first, x) = lines.first(open, all, &line, across, window);
+            let piece = lines.piece(open, (all, first), &line, x, window);
             assert!(x <= across && across < x + piece.width, "{unit}");
             assert!(
                 lines.shapes <= lines::NEAR + 1,
@@ -559,9 +572,10 @@ fn changed_words_stand_where_they_are_in_their_line(cx: &mut TestAppContext) {
                 (Side::Current, 1, 4.0..9.0),
                 (Side::Current, 2, 11.0..12.0),
             ] {
-                let words = lines.line(open, side, line);
-                let piece = lines.piece(open, (side, line, 0), &words, 0.0, window);
-                let found = marked(open, lines, 0, (side, line), &[(0.0, 0, piece)]);
+                let all = whole(open, side, line);
+                let words = lines.line(open, all);
+                let piece = lines.piece(open, (all, 0), &words, 0.0, window);
+                let found = marked(open, lines, 0, all, &[(0.0, 0, piece)]);
                 let [(from, to)] = found[..] else {
                     panic!("{found:?} in line {line} of {side:?}");
                 };
