@@ -233,11 +233,16 @@ pub fn edge_thumb(handle: ScrollHandle) -> impl IntoElement {
     .inset_0()
 }
 
+/// Whether an area that can be scrolled this far has a thumb.
+pub fn has_thumb(most: Pixels) -> bool {
+    // Less than a pixel over is rounding, not something to scroll to.
+    most >= px(1.0)
+}
+
 /// Where the thumb starts and how long it is, in an area `shown` long,
 /// scrolled `at` of `most`; none while everything fits.
 fn thumb(shown: Pixels, at: Pixels, most: Pixels) -> Option<(Pixels, Pixels)> {
-    // Less than a pixel over is rounding, not something to scroll to.
-    if most < px(1.0) || shown <= px(0.0) {
+    if !has_thumb(most) || shown <= px(0.0) {
         return None;
     }
     let length = (shown * (shown / (shown + most)))

@@ -802,6 +802,27 @@ fn a_drag_held_past_an_edge_scrolls_to_the_end_and_no_further(cx: &mut TestAppCo
     assert_eq!(frame(cx), (left, false));
 }
 
+#[gpui::test]
+fn a_press_on_the_strip_of_the_thumb_moves_and_selects_nothing(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Whole), cx);
+    cx.simulate_resize(size(px(200.0), px(400.0)));
+    cx.run_until_parked();
+    let before = next_frame(&surface, cx);
+    let strip = point(px(150.0), px(398.0));
+    press(strip, 1, cx);
+    drag(strip + point(px(20.0), px(0.0)), cx);
+    assert_eq!(next_frame(&surface, cx), before);
+    assert_eq!(selected(&surface, cx), ["", ""]);
+    cx.update(|window, cx| assert!(surface.read(cx).focus.is_focused(window)));
+    release(strip, cx);
+
+    // For a selection made in the text, it is past the edge.
+    press(point(px(150.0), px(200.0)), 1, cx);
+    drag(strip, cx);
+    let (left, goes_on) = next_frame(&surface, cx);
+    assert!(left < before.0 && goes_on, "{left} of {}", before.0);
+}
+
 struct Pane {
     surface: Entity<Surface>,
     shown: bool,

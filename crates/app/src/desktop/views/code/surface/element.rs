@@ -20,7 +20,7 @@ use super::{
     select::part_of,
 };
 use crate::desktop::{
-    components::{paint_thumbs, wash},
+    components::{has_thumb, paint_thumbs, wash},
     design::{colors, tokens},
     views::reading::look,
 };
@@ -103,7 +103,7 @@ impl Surface {
         // The thumb that goes sideways has a strip of its own, or it would lie
         // on the last row.
         let (pane, mut bounds) = (text, bounds);
-        let has_strip = furthest(lines.longest) > 0.0;
+        let has_strip = has_thumb(px(furthest(lines.longest) as f32));
         if has_strip {
             let strip = px(t.size.scroll_thumb + t.space.s4).min(bounds.size.height);
             bounds.size.height -= strip;
@@ -277,7 +277,7 @@ impl Surface {
             lines.longest.max(ends)
         };
         self.last.across = furthest(lines.longest);
-        let needs_strip = self.last.across > 0.0;
+        let needs_strip = has_thumb(px(self.last.across as f32));
         if across != self.across.min(self.last.across) || has_strip != needs_strip {
             // Now that the end is known, the text belongs elsewhere. A frame
             // cannot ask for another one before it is done.
