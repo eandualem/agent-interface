@@ -806,6 +806,19 @@ fn a_step_back_from_within_a_change_goes_to_its_start(cx: &mut TestAppContext) {
     assert_eq!(events.take(), [SurfaceEvent::Moved { change: 1, of: 2 }]);
 }
 
+#[gpui::test]
+fn scrolling_away_and_back_ends_a_step(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let events = told(&surface, cx);
+    // The end of the file keeps the last change below where the reader reads.
+    surface.update(cx, |surface, cx| surface.go_to_change(GoTo::Last, cx));
+    cx.run_until_parked();
+    assert_eq!(events.take(), [SurfaceEvent::Moved { change: 8, of: 9 }]);
+    wheel(0.0, -10.0, cx);
+    wheel(0.0, 10.0, cx);
+    assert_eq!(events.take(), [SurfaceEvent::Moved { change: 7, of: 9 }]);
+}
+
 /// A file that nothing is known of but its two texts.
 fn unread(lines: usize) -> Open {
     let made = file(lines, Mode::Changed);

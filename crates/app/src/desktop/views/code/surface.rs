@@ -6,7 +6,11 @@
 
 use std::{ops::Range, time::Instant};
 
-use agent_interface_code_text::{open::Open, place::Heights, rows::Mode};
+use agent_interface_code_text::{
+    open::Open,
+    place::Heights,
+    rows::{Hunk, Mode},
+};
 use gpui::{
     Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
     IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*,
@@ -78,7 +82,11 @@ pub(super) struct Surface {
     drawn: bool,
     /// The change to go to once that is possible.
     wanted: Option<GoTo>,
-    stepped: Option<steps::Stepped>,
+    /// The change last gone to, until the reader scrolls. They are at it even
+    /// where another starts nearer to where they read: at the end of a file a
+    /// change cannot be put there, and in the whole file several can share a
+    /// row. Not its number, which another change above it moves.
+    stepped: Option<Hunk>,
     /// The change the reader was last said to be at, and of how many.
     told: Option<(usize, usize)>,
     seen: seen::Seen,
@@ -165,7 +173,7 @@ impl Surface {
         self.open.scroll(self.heights(), down);
         // A trackpad glides on past an end, and a frame draws all around us.
         if before != *self.open.place() {
-            self.wanted = None;
+            (self.wanted, self.stepped) = (None, None);
             cx.notify();
         }
     }

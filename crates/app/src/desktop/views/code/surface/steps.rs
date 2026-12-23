@@ -1,9 +1,6 @@
 //! From one change to the next, and which one the reader is at.
 
-use agent_interface_code_text::{
-    place::{Place, top_of},
-    rows::{At, Hunk},
-};
+use agent_interface_code_text::{place::top_of, rows::At};
 use gpui::Context;
 
 use super::{GoTo, Surface, SurfaceEvent, element::in_sight};
@@ -13,15 +10,6 @@ const PUT_AT: f64 = 0.3;
 
 /// How far down the view a change has to start for the reader to be at it.
 const READ_AT: f64 = 0.4;
-
-/// The change last gone to. The reader is at it as long as neither it nor the
-/// view has moved: near the end of a file a change cannot be put where it is
-/// read, and in the whole file several can share a row.
-pub(super) struct Stepped {
-    /// Not its number, which another change above it moves.
-    change: Hunk,
-    place: Place,
-}
 
 impl Surface {
     /// Go to the change after the one the reader is at. After the last one it
@@ -104,10 +92,7 @@ impl Surface {
             let top = top_of(rows, heights, row) - PUT_AT * heights.view;
             self.open.scroll_to(heights, top);
         }
-        self.stepped = Some(Stepped {
-            change,
-            place: *self.open.place(),
-        });
+        self.stepped = Some(change);
     }
 
     /// Say at which change the reader is, if that is not what was said last.
@@ -133,15 +118,15 @@ impl Surface {
             .or_else(|| (!rows.changes().is_empty()).then_some(0))
     }
 
-    /// The change last gone to, if the reader is still there.
+    /// The change last gone to, if it is still one and the reader did not scroll.
     fn stepped_to(&self) -> Option<usize> {
-        let Stepped { change, place } = self.stepped.as_ref()?;
+        let change = self.stepped.as_ref()?;
         let changes = self.open.rows().changes();
         let start = change.current.start;
         let number = changes
             .binary_search_by_key(&start, |change| change.current.start)
             .ok()?;
-        (place == self.open.place() && changes[number] == *change).then_some(number)
+        (changes[number] == *change).then_some(number)
     }
 
     /// The row the reader is taken to read, or the last one above it.
