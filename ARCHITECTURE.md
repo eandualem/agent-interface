@@ -3072,7 +3072,8 @@ stands, so only those in sight are shaped. In other text the shaped pieces
 before it say so, for the first 8 of a line, and an estimate past those.
 The changed words of a change in sight are found once and kept until the file
 changes. Another theme throws all of it away. `surface/bench.rs` measures frames
-with the system's own fonts.
+with the system's own fonts, and `surface/pictures.rs` draws pictures to look at
+on macOS.
 
 The background takes the newest text from the disk (`Surface::arrived`), compares
 the text with its base and then looks for its longest line, and beside that

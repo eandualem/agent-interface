@@ -25,6 +25,8 @@ mod element;
 mod fold;
 mod jobs;
 mod lines;
+#[cfg(all(test, target_os = "macos"))]
+mod pictures;
 mod seen;
 mod select;
 mod steps;
