@@ -810,8 +810,6 @@ mod view_tests {
         harness.finish();
     }
 
-    // `debug_bounds` is recorded only with debug assertions.
-    #[cfg(debug_assertions)]
     const NEWS: &str = "/api/stream?kinds=conversations.changed,resync";
 
     #[gpui::test]
@@ -825,9 +823,14 @@ mod view_tests {
             |core| {
                 core.enable_peer_stream();
                 core.route(
+                    "POST",
+                    &format!("/api/conversations/document/{DOC_ID}/read"),
+                    FakeReply::ok(json!({ "read_through": 11, "unread": 0, "total": 2 })),
+                );
+                core.route(
                     "GET",
                     &path,
-                    FakeReply::ok(conversation_page(first, Some(10), None)),
+                    FakeReply::ok(conversation_page(first.clone(), Some(10), None)),
                 );
             },
             cx,
@@ -890,14 +893,92 @@ mod view_tests {
             entries(c) == 2
         });
         assert_eq!(reads(&harness.core), 1);
+        let paced = |harness: &mut ConvHarness, pace: Duration| {
+            draw_window(&mut harness.visual);
+            wait_until(
+                &mut harness.visual,
+                harness.window,
+                TEST_TIMEOUT,
+                |c, cx| interval(c, cx) == pace && c.pace == Some(pace),
+            );
+        };
+        paced(&mut harness, CLOSED_POLL);
 
-        harness.core.end_streams(NEWS);
+        // Seen too soon after the last marker, a reply is marked by the timer.
+        let third = |read| {
+            let mut entries = first.clone();
+            entries.push(entry_json(12, false, "One more thing.", None));
+            FakeReply::ok(conversation_page(entries, Some(read), None))
+        };
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                let later = std::time::Instant::now() + Duration::from_secs(600);
+                c.stored.as_mut().unwrap().mark_at = Some(later);
+            })
+            .unwrap();
+        harness.core.route("GET", &path, third(11));
+        harness
+            .core
+            .push_event_on(NEWS, "conversations.changed", &changed(DOC_ID));
+        paced(&mut harness, OPEN_POLL);
+        harness.core.route("GET", &path, third(12));
+        harness
+            .core
+            .push_event_on(NEWS, "conversations.changed", &changed(DOC_ID));
         wait_until(
             &mut harness.visual,
             harness.window,
             TEST_TIMEOUT,
-            |c, cx| interval(c, cx) == OPEN_POLL,
+            |c, cx| interval(c, cx) == CLOSED_POLL,
         );
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.start_polling(cx))
+            .unwrap();
+        paced(&mut harness, CLOSED_POLL);
+
+        // An older message that could not be read is soon tried again.
+        let older = format!("{path}&entries=5");
+        harness.core.route("GET", &older, FakeReply::raw(500, "{}"));
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, _| {
+                let pending = entry_json(5, true, "Any news?", Some("pending"));
+                c.stored.as_mut().unwrap().earlier = vec![serde_json::from_value(pending).unwrap()];
+            })
+            .unwrap();
+        harness
+            .core
+            .push_event_on(NEWS, "conversations.changed", &changed(DOC_ID));
+        paced(&mut harness, OPEN_POLL);
+        let settled = entry_json(5, true, "Any news?", Some("delivered"));
+        harness.core.route(
+            "GET",
+            &older,
+            FakeReply::ok(conversation_page(vec![settled], Some(12), None)),
+        );
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| {
+                c.refresh(cx);
+                c.start_polling(cx);
+            })
+            .unwrap();
+        wait_until(
+            &mut harness.visual,
+            harness.window,
+            TEST_TIMEOUT,
+            |c, cx| interval(c, cx) == CLOSED_POLL,
+        );
+        harness
+            .window
+            .update(&mut harness.visual, |c, _, cx| c.start_polling(cx))
+            .unwrap();
+        paced(&mut harness, CLOSED_POLL);
+
+        harness.core.end_streams(NEWS);
+        paced(&mut harness, OPEN_POLL);
         harness.finish();
     }
 
@@ -910,6 +991,8 @@ mod view_tests {
         assert_eq!(poll_interval(false, true, Some(true), true), None);
     }
 
+    // `debug_bounds` is recorded only with debug assertions.
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn a_reply_shows_the_cells_its_revision_changed(cx: &mut gpui::TestAppContext) {
         let base = format!("/api/conversations/document/{DOC_ID}");
@@ -2594,6 +2677,13 @@ mod view_tests {
             })
             .unwrap();
         open_redelivery(&key, &unanswered);
+        // It arrives before the answer, which says it still waits, is here.
+        let arrived = entry_json(42, true, "Missed message", Some("delivered"));
+        harness.core.route(
+            "GET",
+            &format!("{base}?limit=50"),
+            FakeReply::ok(conversation_page(vec![arrived], Some(42), None)),
+        );
         let since = harness.core.requests().len();
         harness
             .window
@@ -2613,14 +2703,14 @@ mod view_tests {
         );
         wait_until(&mut harness.visual, harness.window, TEST_TIMEOUT, |c, _| {
             c.stored.as_ref().is_some_and(|s| {
-                matches!(s.redelivery.get(&42), Some(Redelivery::Queued(_)))
+                s.redelivery.is_empty()
                     && s.page.as_ref().is_some_and(|p| {
                         p.entries.iter().any(|e| {
                             e.id == 42
                                 && matches!(
                                     e.body,
                                     stored::Body::Message {
-                                        delivery: Some(stored::Delivery::Pending),
+                                        delivery: Some(stored::Delivery::Delivered),
                                         ..
                                     }
                                 )

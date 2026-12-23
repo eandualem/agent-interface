@@ -454,6 +454,8 @@ pub(super) struct Conversation {
     /// True when the current draft was edited from an uncertain prior attempt.
     prior_may_have_arrived: bool,
     _poll: Option<Task<()>>,
+    /// The interval that timer last went by ([`Self::keep_pace`]).
+    pace: Option<Duration>,
     /// Core's word that a conversation changed, once this one is first read.
     news: Option<(Entity<news::News>, Subscription)>,
     _input: Subscription,
@@ -1097,7 +1099,8 @@ impl Conversation {
     }
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
-        if self.poll_interval(cx).is_none() {
+        self.pace = self.poll_interval(cx);
+        if self.pace.is_none() {
             self._poll = None;
             return;
         }
@@ -1406,6 +1409,7 @@ impl Conversation {
             dropped_images_notice: None,
             prior_may_have_arrived: false,
             _poll: None,
+            pace: None,
             news: None,
             _input: input,
             _paste: paste,
@@ -2324,14 +2328,39 @@ impl Conversation {
 
     fn poll_interval(&self, cx: &App) -> Option<Duration> {
         let supported = self.stored.as_ref()?.supported;
-        // What a failed read missed is not announced again: it is soon tried
-        // again.
+        // What a failed read missed is not announced again, nor that a read
+        // marker is still to be moved: both are soon tried again.
         let announced = self.read_error.is_none()
+            && self.older_refresh_error().is_none()
+            && !self.marker_owed()
             && self
                 .news
                 .as_ref()
                 .is_some_and(|(news, _)| news.read(cx).sure());
         poll_interval(self.shown(), self.open, supported, announced)
+    }
+
+    /// Look sooner if the timer was set for longer than it now should be.
+    fn keep_pace(&mut self, cx: &mut Context<Self>) {
+        if self
+            .poll_interval(cx)
+            .is_some_and(|due| self.pace.is_some_and(|pace| due < pace))
+        {
+            self.start_polling(cx);
+        }
+    }
+
+    /// Whether Core has yet to be told of an entry the person saw.
+    fn marker_owed(&self) -> bool {
+        let Some(stored) = self.stored.as_ref().filter(|_| self.open) else {
+            return false;
+        };
+        let last = stored.last().min(self.painted);
+        last.is_some()
+            && stored
+                .page
+                .as_ref()
+                .is_some_and(|page| page.read_through < last && stored.marking < last)
     }
 
     /// Hear of changes to this conversation as Core announces them.
@@ -2351,7 +2380,7 @@ impl Conversation {
     fn hear(&mut self, heard: &news::Heard, cx: &mut Context<Self>) {
         let ours = match heard {
             // Read as often as without announcements from now on.
-            news::Heard::Ended => return self.start_polling(cx),
+            news::Heard::Ended => return self.keep_pace(cx),
             news::Heard::Changed(Change::Read) => true,
             news::Heard::Changed(Change::Conversation { kind, artifact_id }) => {
                 self.stored.as_ref().is_some_and(|stored| {
@@ -2372,16 +2401,18 @@ impl Conversation {
     /// Core announces changes; opening or revealing restarts the timer
     /// immediately.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let due = self.poll_interval(cx)?;
-        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
-        let sleep = next_poll_wait(due, elapsed);
-        if elapsed.is_none_or(|elapsed| elapsed >= due) {
-            self.refresh(cx);
-        }
+        // The interval is settled here: until then nothing restarts this timer.
+        self.pace = None;
         if let Some(painted) = self.painted {
             self.mark_read(painted, cx);
         }
-        Some(sleep)
+        self.pace = self.poll_interval(cx);
+        let due = self.pace?;
+        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
+        if elapsed.is_none_or(|elapsed| elapsed >= due) {
+            self.refresh(cx);
+        }
+        Some(next_poll_wait(due, elapsed))
     }
 
     /// The person can see this conversation's button or panel.
@@ -2539,11 +2570,7 @@ impl Conversation {
                 if follow_up {
                     conversation.refresh(cx);
                 }
-                // The timer may be set for as long as while changes are
-                // announced.
-                if before_error.is_none() && conversation.read_error.is_some() {
-                    conversation.start_polling(cx);
-                }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -2732,7 +2759,7 @@ impl Conversation {
             return;
         };
         if !read_marker_due(stored.mark_at, std::time::Instant::now()) {
-            return;
+            return self.keep_pace(cx);
         }
         let (Some(last), Some(page)) = (stored.last(), stored.page.as_ref()) else {
             return;
@@ -2779,6 +2806,7 @@ impl Conversation {
                 {
                     cx.notify();
                 }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -3120,7 +3148,7 @@ impl Conversation {
                                 }
                             }
                         }
-                        conversation.add_entry(*entry);
+                        conversation.add_entry(*entry, cx);
                         // A closed or hidden thread keeps none; it reads them when shown.
                         if !conversation.open || !conversation.shown() {
                             conversation.release_hidden(cx);
@@ -3192,7 +3220,7 @@ impl Conversation {
             close_redelivery(&key, &sent, previously_unconfirmed, &state);
             let _ = this.update(cx, |conversation, cx| {
                 if let Some(accepted) = accepted {
-                    conversation.add_entry(*accepted);
+                    conversation.add_entry(*accepted, cx);
                 }
                 if let Some(stored) = conversation.stored.as_mut() {
                     stored.redelivery.insert(entry, state);
@@ -3204,8 +3232,10 @@ impl Conversation {
         cx.notify();
     }
 
-    /// Put an entry Core returned in its place, replacing the shown copy.
-    fn add_entry(&mut self, entry: stored::Entry) {
+    /// Put an entry Core returned in its place, replacing the shown copy, and
+    /// read it again: its delivery may have been announced and read before
+    /// this older answer came.
+    fn add_entry(&mut self, entry: stored::Entry, cx: &mut Context<Self>) {
         let id = entry.id;
         let Some(stored) = self.stored.as_mut() else {
             return;
@@ -3217,6 +3247,9 @@ impl Conversation {
             page.entries.sort_by_key(|entry| entry.id);
         }
         self.parsed_bodies.borrow_mut().remove(&BodyKey::Stored(id));
+        if self.shown() {
+            self.refresh(cx);
+        }
     }
 
     /// Whether the expanded discussion currently occupies its panel width.
