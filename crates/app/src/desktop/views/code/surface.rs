@@ -4,15 +4,21 @@
 //! `agent-interface-code-text`, which knows nothing of how it looks. Here they
 //! are drawn, as one element, and the wheel moves them.
 
-use agent_interface_code_text::{open::Open, place::Heights, rows::Mode};
-use gpui::{Context, IntoElement, Render, ScrollWheelEvent, Window, canvas, div, prelude::*, px};
+use std::ops::Range;
 
-use crate::desktop::design::tokens;
+use agent_interface_code_text::{open::Open, place::Heights, rows::Mode};
+use gpui::{
+    Bounds, Context, FocusHandle, Focusable, IntoElement, MouseButton, Pixels, Render,
+    ScrollWheelEvent, Window, canvas, div, prelude::*, px,
+};
+
+use crate::desktop::{SelectAll, design::tokens};
 
 #[cfg(test)]
 mod bench;
 mod element;
 mod lines;
+mod select;
 #[cfg(test)]
 mod tests;
 
@@ -28,25 +34,35 @@ pub(super) struct Surface {
     /// `None` until the first frame, which knows the font.
     lines: Option<lines::Lines>,
     last: Frame,
+    /// What is selected in the base text, of lines taken out. A selection in
+    /// the current text is kept by `open`.
+    removed: Option<Range<usize>>,
+    drag: Option<select::Drag>,
+    focus: FocusHandle,
 }
 
 /// What the last frame knew, for what happens before the next one.
 #[derive(Clone, Copy, Default)]
 struct Frame {
-    /// The height of the view.
-    height: f64,
+    /// Where the text is, without the numbers and marks beside it.
+    text: Bounds<Pixels>,
+    /// The right edge of the numbers.
+    numbers: Pixels,
     /// The most the text can be scrolled sideways.
     across: f64,
 }
 
 impl Surface {
-    pub(super) fn new(open: Open, widest: usize) -> Self {
+    pub(super) fn new(open: Open, widest: usize, cx: &mut Context<Self>) -> Self {
         Self {
             open,
             widest,
             across: 0.0,
             lines: None,
             last: Frame::default(),
+            removed: None,
+            drag: None,
+            focus: cx.focus_handle(),
         }
     }
 
@@ -58,8 +74,9 @@ impl Surface {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Open, Heights) -> R,
     ) -> R {
-        let heights = self.heights();
+        let (heights, version) = (self.heights(), self.open.text().version());
         let answer = change(&mut self.open, heights);
+        self.follow_drag(version);
         if let Some(lines) = &mut self.lines {
             lines.forget();
         }
@@ -71,22 +88,30 @@ impl Surface {
     fn wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let step = event.delta.pixel_delta(px(tokens().size.code_row));
         let (across, down) = (f64::from(f32::from(step.x)), f64::from(f32::from(step.y)));
-        let before = (self.across, *self.open.place());
         // A finger never goes quite straight, so a step is only of one way.
         if across.abs() > down.abs() {
-            let most = self.last.across;
-            self.across = (self.across.min(most) - across).clamp(0.0, most);
+            let (before, most) = (self.across, self.last.across);
+            self.across = (before.min(most) - across).clamp(0.0, most);
+            if before != self.across {
+                cx.notify();
+            }
         } else {
-            self.open.scroll(self.heights(), -down);
+            self.scroll(-down, cx);
         }
+    }
+
+    /// Scroll by some pixels, down if positive.
+    fn scroll(&mut self, down: f64, cx: &mut Context<Self>) {
+        let before = *self.open.place();
+        self.open.scroll(self.heights(), down);
         // A trackpad glides on past an end, and a frame draws all around us.
-        if before != (self.across, *self.open.place()) {
+        if before != *self.open.place() {
             cx.notify();
         }
     }
 
     fn heights(&self) -> Heights {
-        let (size, view) = (&tokens().size, self.last.height);
+        let (size, view) = (&tokens().size, lines::width(self.last.text.size.height));
         let foot = match self.open.rows().mode() {
             Mode::Changed => f64::from(size.code_foot),
             Mode::Whole => {
@@ -103,18 +128,30 @@ impl Surface {
     }
 }
 
+impl Focusable for Surface {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl Render for Surface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let surface = cx.entity();
         div()
             .id("code-surface")
             .size_full()
+            .cursor_text()
+            .track_focus(&self.focus)
             .on_scroll_wheel(cx.listener(Self::wheel))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(|surface, _: &SelectAll, _, cx| surface.select_all(cx)))
             .child(
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
                         surface.update(cx, |surface, cx| surface.draw(bounds, window, cx));
+                        select::follow_pointer(&surface, window);
                     },
                 )
                 .size_full(),

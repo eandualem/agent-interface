@@ -59,7 +59,7 @@ impl Bench {
         let window = cx
             .open_window(size(px(width), px(height)), |_, cx| {
                 let columns = columns(&open);
-                cx.new(|_| Surface::new(open, columns))
+                cx.new(|cx| Surface::new(open, columns, cx))
             })
             .unwrap();
         cx.run_until_parked();

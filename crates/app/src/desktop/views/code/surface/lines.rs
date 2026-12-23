@@ -178,6 +178,23 @@ impl Lines {
         (last, x)
     }
 
+    /// The byte of a line that a click at `x` in it puts the cursor at.
+    pub(super) fn byte_at(
+        &mut self,
+        open: &Open,
+        (side, number): (Side, usize),
+        x: f64,
+        window: &Window,
+    ) -> usize {
+        let line = self.line(open, side, number);
+        if line.columns.width() == 0 {
+            return 0;
+        }
+        let (piece, start) = self.first(open, (side, number), &line, x, window);
+        let shaped = self.piece(open, (side, number, piece), &line, start, window);
+        line.columns.bytes(piece).start + shaped.byte_at(x - start)
+    }
+
     /// A piece of a line, which starts at `x` in it.
     pub(super) fn piece(
         &mut self,
@@ -264,7 +281,7 @@ pub(super) struct Piece {
     /// Where a cursor can stand. `None` in plain text, where that is before
     /// every byte.
     stops: Option<Stops>,
-    length: usize,
+    pub(super) length: usize,
 }
 
 impl Piece {
@@ -479,7 +496,7 @@ pub(super) fn width(pixels: Pixels) -> f64 {
     f32::from(pixels).into()
 }
 
-fn text(open: &Open, side: Side) -> &Text {
+pub(super) fn text(open: &Open, side: Side) -> &Text {
     match side {
         Side::Base => open.base(),
         Side::Current => open.text(),

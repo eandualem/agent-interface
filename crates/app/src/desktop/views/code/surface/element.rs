@@ -1,5 +1,7 @@
 //! One frame of the code: the rows in sight, from the top to the lower edge.
 
+use std::{ops::Range, rc::Rc};
+
 use agent_interface_code_text::{
     place::{Heights, Place},
     rows::{Hunk, Mode, Row, Rows},
@@ -10,11 +12,13 @@ use gpui::{
 
 use super::{
     Frame, Surface,
-    lines::{Label, Lines, Side, width},
+    lines::{Label, Lines, Piece, Side, text as text_of, width},
+    select::part_of,
 };
 use crate::desktop::{
     components::{paint_thumbs, wash},
     design::{colors, tokens},
+    views::reading::look,
 };
 
 /// A row in sight, and its edges in pixels below the top of the view.
@@ -80,7 +84,8 @@ impl Surface {
         let furthest = |longest: f64| (longest + past - shown).max(0.0);
         lines.longest = lines.longest.max(self.widest as f64 * width(lines.advance));
         self.last = Frame {
-            height: width(bounds.size.height),
+            text,
+            numbers: gutter,
             across: furthest(lines.longest),
         };
         let (heights, across) = (self.heights(), self.across.min(self.last.across));
@@ -94,6 +99,8 @@ impl Surface {
         let open = &self.open;
         let (rows, changes) = (open.rows(), open.rows().changes());
         let whole = rows.mode() == Mode::Whole;
+        let (removed, selected) = (self.selected(Side::Base), self.selected(Side::Current));
+        let tint = look().selection;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for Placed { row, top, bottom } in in_sight(rows, *open.place(), heights) {
                 let (top, bottom) = (edge(top), edge(bottom));
@@ -105,8 +112,16 @@ impl Surface {
                 };
                 let bar = t.size.code_bar;
                 let (side, line, sign) = match row {
-                    Row::Fold(_) => {
+                    Row::Fold(hidden) => {
                         window.paint_quad(fill(ground, wash(false)));
+                        // What is hidden is copied too, so it is to be seen.
+                        let text = open.text();
+                        if !selected.is_empty()
+                            && text.start_of(hidden.start) < selected.end
+                            && selected.start < text.start_of(hidden.end)
+                        {
+                            window.paint_quad(fill(ground, tint));
+                        }
                         continue;
                     }
                     Row::Same { current, .. } => (Side::Current, current, None),
@@ -149,19 +164,45 @@ impl Surface {
                 }
 
                 let words = lines.line(open, side, line);
-                if words.columns.width() == 0 {
-                    continue;
+                // An empty line has no pieces, but its end can be selected.
+                let count = match words.columns.width() {
+                    0 => 0,
+                    _ => words.columns.pieces(),
+                };
+                let (mut piece, mut x) = match count {
+                    0 => (0, 0.0),
+                    _ => lines.first(open, (side, line), &words, across, window),
+                };
+                let mut pieces = Vec::new();
+                while piece < count && x < across + shown {
+                    let shaped = lines.piece(open, (side, line, piece), &words, x, window);
+                    let start = x;
+                    x += shaped.width;
+                    pieces.push((start, words.columns.bytes(piece).start, shaped));
+                    piece += 1;
                 }
-                let (mut piece, mut x) = lines.first(open, (side, line), &words, across, window);
+                let selected = match side {
+                    Side::Base => &removed,
+                    Side::Current => &selected,
+                };
+                let part = (!selected.is_empty())
+                    .then(|| part_of(&text_of(open, side).line(line), selected))
+                    .flatten();
+                let at = |x: f64| left + px((x - across) as f32);
                 window.with_content_mask(Some(ContentMask { bounds: text }), |window| {
-                    while piece < words.columns.pieces() && x < across + shown {
-                        let shaped = lines.piece(open, (side, line, piece), &words, x, window);
-                        let start = left + px((x - across) as f32);
-                        for (x, part) in &shaped.parts {
-                            paint(part, start + *x, top, height, window, cx);
+                    if let Some((part, goes_on)) = part {
+                        let end = (goes_on && piece == count)
+                            .then(|| (x, x + width(lines.advance) / 2.0));
+                        if let Some((from, to)) = tinted(&pieces, &part, end) {
+                            let corners = (point(at(from), top), point(at(to), bottom));
+                            let ground = Bounds::from_corners(corners.0, corners.1);
+                            window.paint_quad(fill(ground, tint));
                         }
-                        x += shaped.width;
-                        piece += 1;
+                    }
+                    for (x, _, shaped) in &pieces {
+                        for (within, part) in &shaped.parts {
+                            paint(part, at(*x) + *within, top, height, window, cx);
+                        }
                     }
                 });
                 let rest = words.columns.width() - words.columns.column(piece);
@@ -180,6 +221,27 @@ impl Surface {
         lines.end_frame();
         self.lines = Some(lines);
     }
+}
+
+/// From where to where the selected part of a line reaches, of the pieces in
+/// sight: where each starts, in pixels and in bytes. `end` is what is tinted
+/// for the end of the line, if that is selected and in sight.
+fn tinted(
+    pieces: &[(f64, usize, Rc<Piece>)],
+    part: &Range<usize>,
+    end: Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    pieces
+        .iter()
+        .filter_map(|(x, byte, piece)| {
+            let start = part.start.max(*byte) - byte;
+            let end = part.end.min(byte + piece.length).checked_sub(*byte)?;
+            // Text that runs from the right has its start on that side.
+            let (one, other) = (x + piece.x_of(start), x + piece.x_of(end));
+            (start < end).then(|| (one.min(other), one.max(other)))
+        })
+        .chain(end)
+        .reduce(|(from, to), (one, other)| (from.min(one), to.max(other)))
 }
 
 fn paint(

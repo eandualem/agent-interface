@@ -4,14 +4,19 @@ use agent_interface_code_text::{
     colour::Language,
     columns::widest,
     diff,
+    open::Arrived,
     place::{Place, top_of},
+    rows::Row,
     text::{Selection, Text},
 };
-use gpui::{Entity, ScrollDelta, TestAppContext, VisualTestContext, point, size};
+use gpui::{
+    Entity, Keystroke, Modifiers, MouseDownEvent, Point, ScrollDelta, TestAppContext,
+    VisualTestContext, point, size,
+};
 
 use super::{
     element::{Placed, in_sight},
-    lines::{Lines, Side, width},
+    lines::{Lines, Side, text, width},
     *,
 };
 
@@ -66,7 +71,7 @@ pub(super) fn columns(open: &Open) -> usize {
 /// The file in a window of its own, drawn once.
 fn shown(open: Open, cx: &mut TestAppContext) -> (Entity<Surface>, &mut VisualTestContext) {
     let columns = columns(&open);
-    let (surface, cx) = cx.add_window_view(|_, _| Surface::new(open, columns));
+    let (surface, cx) = cx.add_window_view(|_, cx| Surface::new(open, columns, cx));
     cx.simulate_resize(size(px(600.0), px(400.0)));
     cx.run_until_parked();
     (surface, cx)
@@ -309,5 +314,192 @@ fn a_very_long_line_shapes_only_what_is_in_sight(cx: &mut TestAppContext) {
             assert!(x <= across && across < x + piece.width, "{unit}");
             assert!(lines.shapes <= 33, "{} for {unit}", lines.shapes);
         });
+    }
+}
+
+/// The middle of a row, right before a column. Nothing is scrolled yet.
+fn spot(
+    surface: &Entity<Surface>,
+    row: usize,
+    column: usize,
+    cx: &mut VisualTestContext,
+) -> Point<Pixels> {
+    surface.read_with(cx, |surface, _| {
+        let (rows, heights) = (surface.open.rows(), surface.heights());
+        let middle = (top_of(rows, heights, row) + top_of(rows, heights, row + 1)) / 2.0;
+        let advance = surface.lines.as_ref().unwrap().advance;
+        surface.last.text.origin + point(advance * column as f32, px(middle as f32 + 1.0))
+    })
+}
+
+fn press(at: Point<Pixels>, clicks: usize, cx: &mut VisualTestContext) {
+    cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        click_count: clicks,
+        ..Default::default()
+    });
+}
+
+fn drag(to: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+}
+
+fn release(at: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+}
+
+fn corner() -> Point<Pixels> {
+    point(px(0.0), px(0.0))
+}
+
+/// What is selected in the base text and in the current one.
+fn selected(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> [String; 2] {
+    surface.read_with(cx, |surface, _| {
+        [Side::Base, Side::Current].map(|side| {
+            let bytes = surface.selected(side);
+            text(&surface.open, side).slice(bytes).into_owned()
+        })
+    })
+}
+
+#[gpui::test]
+fn a_drag_selects_without_shaping_and_ends_where_it_is_released(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Whole), cx);
+    let before = shapes(&surface, cx);
+    let (from, to) = (spot(&surface, 2, 4, cx), spot(&surface, 4, 11, cx));
+    press(from, 1, cx);
+    for part in 1..=10 {
+        drag(from + (to - from) * (part as f32 / 10.0), cx);
+    }
+    let lines = "value_2 = 2; // of many\nlet value_3 = 3; // of many\nlet value_4";
+    assert_eq!(selected(&surface, cx), ["", lines]);
+    // Back over where it was begun.
+    drag(spot(&surface, 1, 4, cx), cx);
+    let above = "value_1 = 1; // of many\nlet ";
+    assert_eq!(selected(&surface, cx), ["", above]);
+    assert_eq!(shapes(&surface, cx), before);
+
+    release(point(px(5000.0), px(-5000.0)), cx);
+    drag(to, cx);
+    assert_eq!(selected(&surface, cx), ["", above], "it was released");
+    // Nobody heard of this release.
+    press(from, 1, cx);
+    cx.simulate_mouse_move(to, None, Modifiers::none());
+    drag(to, cx);
+    assert_eq!(selected(&surface, cx), ["", ""], "a click selects nothing");
+}
+
+#[gpui::test]
+fn words_lines_and_numbers_select_as_a_whole(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Whole), cx);
+    press(spot(&surface, 2, 6, cx), 2, cx);
+    assert_eq!(selected(&surface, cx), ["", "value_2"]);
+    drag(spot(&surface, 2, 1, cx), cx);
+    assert_eq!(selected(&surface, cx), ["", "let value_2"]);
+    release(corner(), cx);
+    let line = |n: usize| format!("let value_{n} = {n}; // of many\n");
+    press(spot(&surface, 3, 6, cx), 3, cx);
+    assert_eq!(selected(&surface, cx), [String::new(), line(3)]);
+    release(corner(), cx);
+    let mut number = spot(&surface, 5, 0, cx);
+    number.x = px(5.0);
+    press(number, 1, cx);
+    drag(spot(&surface, 4, 9, cx), cx);
+    assert_eq!(selected(&surface, cx), [String::new(), line(4) + &line(5)]);
+    release(corner(), cx);
+
+    surface.update(cx, |surface, cx| surface.select_all(cx));
+    surface.read_with(cx, |surface, _| {
+        assert_eq!(
+            surface.selected(Side::Current),
+            0..surface.open.text().end()
+        );
+    });
+}
+
+#[gpui::test]
+fn lines_taken_out_are_selected_only_by_themselves(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    // Lines 0 to 16 are folded away, and line 20 is another one.
+    let (removed, added) = surface.read_with(cx, |surface, _| {
+        let rows = surface.open.rows();
+        assert_eq!(rows.row(0), Some(Row::Fold(0..17)));
+        (rows.row_of_removed(20).unwrap(), rows.row_of(20))
+    });
+    press(spot(&surface, removed, 4, cx), 1, cx);
+    drag(spot(&surface, removed, 12, cx), cx);
+    assert_eq!(selected(&surface, cx), ["value_20", ""]);
+    drag(spot(&surface, added, 3, cx), cx);
+    assert_eq!(selected(&surface, cx), ["", "let"]);
+    // Over the lines above into the lower half of the fold, then all of it.
+    let mut fold = spot(&surface, 0, 4, cx);
+    drag(fold, cx);
+    let [base, current] = selected(&surface, cx);
+    assert_eq!((base.as_str(), current.lines().count()), ("", 3));
+    fold.y -= px(5.0);
+    drag(fold, cx);
+    assert_eq!(selected(&surface, cx)[1].lines().count(), 20);
+
+    // What is no longer shown is not selected either.
+    drag(spot(&surface, removed, 12, cx), cx);
+    assert_eq!(selected(&surface, cx), ["value_20", ""]);
+    surface.update(cx, |surface, cx| {
+        surface.change(cx, |open, _| open.set_mode(Mode::Whole));
+        assert!(surface.drag.is_none());
+    });
+    assert_eq!(selected(&surface, cx), ["", ""]);
+}
+
+#[gpui::test]
+fn a_drag_goes_on_while_the_file_is_written(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Whole), cx);
+    press(spot(&surface, 2, 4, cx), 1, cx);
+    drag(spot(&surface, 2, 9, cx), cx);
+    surface.update(cx, |surface, cx| {
+        surface.change(cx, |open, heights| {
+            let (text, base) = (open.text(), open.base());
+            let mut next = text.clone();
+            next.edit(&[(0..0, "use one;\nuse two;\n")]);
+            let arrived = Arrived::new(base, open.left(), &next);
+            assert!(open.arrived(heights, arrived));
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(selected(&surface, cx), ["", "value"]);
+    // The line at the top stays there, and so does what is under the pointer.
+    let to = surface.read_with(cx, |surface, _| {
+        let row = surface.open.text().line_of(surface.open.selection().head);
+        let (rows, heights) = (surface.open.rows(), surface.heights());
+        let top = surface.open.place().scrolled(rows, heights).0;
+        px((top_of(rows, heights, row) - top) as f32 + 10.0)
+    });
+    let mut at = spot(&surface, 0, 11, cx);
+    at.y = to;
+    drag(at, cx);
+    assert_eq!(selected(&surface, cx), ["", "value_2"]);
+}
+
+#[gpui::test]
+fn the_keys_scroll_and_leave_the_others_alone(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(1000, Mode::Whole), cx);
+    let mut key = |name: &str| {
+        surface.update(cx, |surface, cx| {
+            let used = surface.key(&Keystroke::parse(name).unwrap(), cx);
+            let (rows, heights) = (surface.open.rows(), surface.heights());
+            let (top, most) = surface.open.place().scrolled(rows, heights);
+            (used, top, most - top)
+        })
+    };
+    assert_eq!(key("down").1, 20.0);
+    assert_eq!(key("space").1, 400.0);
+    assert_eq!(key("pagedown").1, 780.0);
+    assert_eq!(key("shift-space").1, 400.0);
+    assert_eq!(key("pageup").1, 20.0);
+    assert_eq!(key("up").1, 0.0);
+    assert_eq!(key("end").2, 0.0);
+    assert_eq!(key("home").1, 0.0);
+    for other in ["left", "x", "escape", "alt-down", "shift-down"] {
+        assert_eq!(key(other), (false, 0.0, key("home").2), "{other}");
     }
 }
