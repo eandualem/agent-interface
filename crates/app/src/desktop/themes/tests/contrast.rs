@@ -79,7 +79,7 @@ const SHAPES: &str = "
 ";
 
 /// A thing under the pointer against the same at rest, a chosen one against
-/// one under the pointer.
+/// one under the pointer, a sunk block against the window around it.
 const STATES: &str = "
     hover, selected | surface | 1.05 | pane, lifted, quick
     selected | hover | 1.03 | pane, lifted, quick
@@ -88,6 +88,8 @@ const STATES: &str = "
     button hover | field | 1.1 | pane, lifted, quick
     window hover | chrome | 1.05 | pane
     window chosen | window hover | 1.03 | pane
+    tab well | chrome | 1.05 | pane
+    status row | foot | 1.05 | pane
     segment hover | panel | 1.05 | pane, quick
     segment chosen | segment hover | 1.03 | pane, quick
 ";
@@ -121,11 +123,9 @@ const KEPT: &str = "
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
     catppuccin-latte accent_text: tint on outgoing_surface 4.08
-    catppuccin-latte muted: selected 3.49, status row 3.38, tint in status row 2.92, added line 4.13
+    catppuccin-latte muted: selected 3.49, tint in status row 3.04, added line 4.13
     catppuccin-latte muted: removed line 4.10, removed word 2.94
-    catppuccin-latte text: status row hover 4.46
-    catppuccin-latte text_2: selected 4.45, status row 4.32, tab well hover 4.41, added word 3.92
-    catppuccin-latte text_2: removed word 3.75
+    catppuccin-latte text_2: selected 4.45, added word 3.92, removed word 3.75
     catppuccin-mocha info: added word 2.95
     catppuccin-mocha muted: added word 2.79
     catppuccin-mocha text_2: added word 3.51, removed word 4.46
@@ -140,9 +140,8 @@ const NOT_YET: &str = "
     github-dark attention_text: menu 3.97
     github-dark hover: surface 1.01
     github-dark muted: menu 3.67, menu row 2.84, added word 2.59, removed word 2.65
-    github-light accent_text: tint on outgoing_surface 4.35, tint in status row 3.43
-    github-light attention_text: tint in status row 3.48
-    github-light muted: tint in status row 3.20
+    github-light accent_text: tint on outgoing_surface 4.35
+    github-light muted: tint in status row 3.27
     gruvbox-dark attention_text: tint in status row 3.15, menu 3.68, menu row 2.96
     gruvbox-dark code_number: added word 2.70
     gruvbox-dark info: added word 2.70
@@ -165,10 +164,8 @@ const NOT_YET: &str = "
     one-dark text: menu row 4.23
     one-dark text_2: menu 4.43, menu row 3.77, added word 2.71, removed word 3.45
     one-dark violet: added word 2.75
-    one-light accent: status row 2.84
-    one-light accent_text: tint on outgoing_surface 4.29, tint in status row 3.49
-    one-light attention_text: tint in status row 3.45
-    one-light muted: status row 3.29, tint in status row 2.93, status row hover 2.87
+    one-light accent_text: tint on outgoing_surface 4.29
+    one-light muted: status row 3.48, tint in status row 3.09
     solarized-dark accent_text: tint on outgoing_surface 4.16
     solarized-dark attention_text: menu 4.12
     solarized-dark muted: menu 3.76, added line 4.01, added word 2.77
@@ -176,14 +173,12 @@ const NOT_YET: &str = "
     solarized-dark text: menu row 4.04, window chosen 4.45, button hover 4.42
     solarized-dark text_2: menu row 4.00, added word 3.41
     solarized-light accent_text: tint on outgoing_surface 4.22
-    solarized-light muted: surface 4.30, selected 3.40, status row 3.23, tint in status row 2.85
-    solarized-light muted: status row hover 2.91, added line 3.73, removed line 3.78
-    solarized-light muted: added word 2.78, removed word 2.84
-    solarized-light text: selected 4.36, tab well 4.41, status row 4.14, tab well hover 4.16
-    solarized-light text: window chosen 4.30, tab well chosen 3.96, segment chosen 4.34
-    solarized-light text: status row hover 3.73
-    solarized-light text_2: selected 4.36, tab well 4.41, status row 4.14, tab well hover 4.16
-    solarized-light text_2: added word 3.56, removed word 3.64
+    solarized-light muted: surface 4.30, selected 3.40, status row 3.34, tint in status row 2.94
+    solarized-light muted: added line 3.73, removed line 3.78, added word 2.78, removed word 2.84
+    solarized-light text: selected 4.36, status row 4.28, tab well hover 4.30, window chosen 4.30
+    solarized-light text: tab well chosen 4.09, segment chosen 4.34, status row hover 3.85
+    solarized-light text_2: selected 4.36, status row 4.28, tab well hover 4.30, added word 3.56
+    solarized-light text_2: removed word 3.64
     tokyo-night accent: menu 2.84
     tokyo-night muted: menu 4.14
     tokyo-night text_2: menu row 4.30
