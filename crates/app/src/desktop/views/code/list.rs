@@ -878,6 +878,41 @@ mod tests {
         close_window(&mut visual, window);
     }
 
+    #[gpui::test]
+    fn enter_opens_no_repository_that_has_left_the_list(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let bench = test_support::bench_repositories(1);
+        let initial = BTreeMap::from([("p-enter".to_owned(), bench.known)]);
+        let (repos, _) = test_support::new_test_repos("p-enter", initial, cx);
+        test_support::wait_for(cx, &repos, |r| r.known_loaded);
+        let (window, mut visual) = open_window(cx, |window, cx| {
+            let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.pick(listing::Pick::Shelf(listing::Shelf::Changed), cx);
+            code.focus(window, cx);
+            code
+        });
+        draw_window(&mut visual);
+        visual.simulate_keystrokes("down");
+
+        // Its last change is taken back, and then there is one again.
+        for changed_files in [0, 1] {
+            repos.update(&mut visual, |r, cx| {
+                let states = r.repos.values_mut();
+                for worktree in states.flat_map(|state| &mut state.known.worktrees) {
+                    worktree.changed_files = changed_files;
+                }
+                r.rebuild_entries();
+                cx.notify();
+            });
+            draw_window(&mut visual);
+            visual.simulate_keystrokes("enter");
+            let is_open = window.read_with(&visual, |code, _| code.is_open());
+            assert_eq!(is_open.unwrap(), changed_files > 0, "{changed_files}");
+        }
+        close_window(&mut visual, window);
+    }
+
     // `debug_bounds` is recorded only with debug assertions.
     #[cfg(debug_assertions)]
     #[gpui::test]
