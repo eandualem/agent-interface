@@ -308,9 +308,33 @@ The code view colours what a word is, with these tokens and no others:
 | Behind a line put in, and the words put in there | `added_wash`, `added_strong` |
 | Behind a line taken out, and the words taken out there | `removed_wash`, `removed_strong` |
 
-In the built-in themes each colour of the text keeps 4.5:1 on the pane and on
-both washes, and in every bundled theme strings and numbers do, which a test
-checks.
+Every shipped theme is held to these contrasts by one test
+(`themes/tests/contrast.rs`):
+
+| What | Where | At least |
+| --- | --- | --- |
+| Words and names (`text`, `text_2`) | Everything they stand on, a row under the pointer or chosen too | 4.5:1 |
+| Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors in a page's wells too | 4.5:1 |
+| The same | The window and its wells; a card or a list's row under the pointer; labels also in a page's wells and on cards and rows | 3.5:1 |
+| The same | A menu's row while it is washed; a count in the status row while its word is under the pointer | 3:1 |
+| Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
+| Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
+| `+` and `−` beside a changed line | Their line's wash | 3:1 |
+| Dots, bars and icons | A page, the window and a menu | 3:1 |
+| `faint`, in rings and line numbers | The pane; changed lines; the window's foot | 3:1; 2.9:1; 2.4:1 |
+
+A menu's row is washed only while it is pointed at or chosen, and its words
+keep 4.5:1 at rest; so do the coloured words of a card and a list's row, lit
+no longer than that. A count in the status row keeps 3.5:1 at rest. Words put
+in or taken out are short marks in a line that itself keeps 4.5:1. The sign
+beside a line needs less because the line's ground says the same; where `ok`
+and `attention_text` are words they keep 4.5:1. The test also tells the states
+of a row from each other, and the colours of the code and of an agent's state.
+
+A pair under its floor stands in the test by name with the contrast it has.
+Three are Dark's and four are Light's, on purpose; the others are faults of the
+bundled themes that are not mended yet. A new pair of colour and ground gets a
+row in the test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
@@ -332,7 +356,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `icon`, `tick`, `icon_button` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button` | `Primary` (accent fill), `Secondary` (field with border), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text) |
+| `button` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text) |
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |

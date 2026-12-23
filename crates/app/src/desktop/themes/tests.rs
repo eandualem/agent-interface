@@ -1,6 +1,6 @@
-use gpui::Rgba;
-
 use super::*;
+
+mod contrast;
 
 #[test]
 fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
@@ -10,64 +10,6 @@ fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
     let design = resolve_text("mine", theme).expect("a 0.4.2 theme loads");
     let accent = resolve_text("mine", r##"{ "color": { "accent": "#112233" } }"##).unwrap();
     assert_eq!(design.colors.accent, accent.colors.accent);
-}
-
-#[test]
-fn every_shipped_theme_keeps_its_words_readable_on_the_window() {
-    // The navigation panel and the status row stand on the window, from
-    // its top to its accent-faded foot.
-    let mut designs = vec![
-        ("dark", design::builtin(false).clone()),
-        ("light", design::builtin(true).clone()),
-    ];
-    for (id, text) in BUNDLED {
-        designs.push((id, resolve_text(id, text).unwrap()));
-    }
-    for (id, design) in designs {
-        let c = &design.colors;
-        let foot = crate::desktop::components::mix(c.chrome, c.accent, c.chrome_fade);
-        for (name, colour, floor) in [
-            ("text", c.text, 4.5),
-            ("text_2", c.text_2, 4.5),
-            ("muted", c.muted, 3.5),
-            ("attention_text", c.attention_text, 3.5),
-        ] {
-            for window in [c.chrome, foot] {
-                let ratio = made::contrast(colour, window);
-                assert!(ratio >= floor, "{id} {name}: {ratio:.2} < {floor}");
-            }
-        }
-    }
-}
-
-#[test]
-fn code_is_readable_on_the_pane_and_on_changed_lines() {
-    let ids = ["dark", "light"].into_iter();
-    for id in ids.chain(BUNDLED.iter().map(|(id, _)| *id)) {
-        let c = &resolve(id).unwrap().colors;
-        let washed = |wash: Rgba| {
-            let full = Rgba { a: 1.0, ..wash };
-            crate::desktop::components::mix(c.surface, full, wash.a)
-        };
-        for (name, colour) in [
-            ("violet", c.violet),
-            ("info", c.info),
-            ("code", c.code),
-            ("muted", c.muted),
-            ("text_2", c.text_2),
-            ("code_string", c.code_string),
-            ("code_number", c.code_number),
-        ] {
-            // The bundled themes' other colours are their projects' own.
-            if !name.starts_with("code_") && !matches!(id, "dark" | "light") {
-                continue;
-            }
-            for ground in [c.surface, washed(c.added_wash), washed(c.removed_wash)] {
-                let ratio = made::contrast(colour, ground);
-                assert!(ratio >= 4.5, "{id}, {name}: {ratio:.2}");
-            }
-        }
-    }
 }
 
 #[test]
@@ -374,6 +316,77 @@ fn a_child_theme_remakes_what_its_parent_did_not_choose() {
     .unwrap()
     .colors;
     assert!(made::contrast(child.on_accent, child.accent) >= 4.5);
+}
+
+#[test]
+fn a_label_a_parent_chose_is_made_again_where_it_no_longer_reads() {
+    // Nord's own is dark, for its red. This red is darker.
+    let deep = r##"{ "extends": "nord", "color": { "attention": "#8f3040" } }"##;
+    let child = resolve_text("mine", deep).unwrap().colors;
+    assert!(made::contrast(child.on_attention, child.attention) >= 4.5);
+}
+
+#[test]
+fn a_label_a_parent_chose_stays_where_it_still_reads() {
+    let nord = resolve("nord").unwrap().colors;
+    let pale = r##"{ "extends": "nord", "color": { "attention": "#cf898f" } }"##;
+    let child = resolve_text("mine", pale).unwrap().colors;
+    assert_eq!(child.on_attention, nord.on_attention);
+}
+
+#[test]
+fn a_themes_own_accent_reads_as_words_on_its_tint() {
+    // This purple nearly reads on Nord's pane, but not on its own tint.
+    let own = r##"{ "extends": "nord", "color": { "accent": "#b48ead" } }"##;
+    let c = resolve_text("mine", own).unwrap().colors;
+    assert!(
+        c.accent_text.r > c.accent_text.g,
+        "Nord's blue is still there"
+    );
+    for under in [c.surface, c.raised, c.panel] {
+        let tint = crate::desktop::components::over(c.accent_soft, under);
+        assert!(made::contrast(c.accent_text, tint) >= 4.5);
+    }
+    // A title bar or a sidebar far from the pane does not pull them along.
+    for far in [
+        r##""ground": "#2c2c2c""##,
+        r##""panel": "#2c2c2c""##,
+        r##""panel": "#8fa8c8""##,
+    ] {
+        let text = format!(
+            r##"{{ "extends": "light", "color": {{ "surface": "#ffffff",
+                "accent": "#007acc", {far} }} }}"##
+        );
+        let c = resolve_text("mine", &text).unwrap().colors;
+        let tint = crate::desktop::components::over(c.accent_soft, c.surface);
+        assert!(made::contrast(c.accent_text, tint) >= 4.5, "{far}");
+        assert!(made::contrast(c.accent_text, c.surface) < 6.0, "{far}");
+    }
+}
+
+#[test]
+fn words_are_read_on_a_see_through_card_as_it_is_seen() {
+    // Dark's gold reads on its tint on either of these.
+    for own in [r##""panel": "#00000010""##, r##""raised": "#ffffff10""##] {
+        let text = format!(r##"{{ "color": {{ {own} }} }}"##);
+        let c = resolve_text("mine", &text).unwrap().colors;
+        let dark = &design::builtin(false).colors;
+        assert_eq!(c.accent_text, dark.accent_text, "{own}");
+    }
+}
+
+#[test]
+fn a_button_on_a_see_through_field_is_washed_as_it_is_seen() {
+    use crate::desktop::components::over;
+    let own = r##"{ "color": { "field": "#ffffff10" } }"##;
+    let c = resolve_text("mine", own).unwrap().colors;
+    let wash = gpui::Rgba {
+        a: c.wash_strong,
+        ..c.text
+    };
+    let hovered = over(over(wash, c.field), c.surface);
+    let washed = over(wash, over(c.field, c.surface));
+    assert_eq!(design::to_hex(hovered), design::to_hex(washed));
 }
 
 #[test]
