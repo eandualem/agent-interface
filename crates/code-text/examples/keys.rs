@@ -412,6 +412,13 @@ fn main() {
     past_lines_put_back(&mut open, 1_000);
     past_lines_put_back(&mut open, 10_000);
 
+    // Many small changes become one in each function, and come apart again.
+    print!("the same with a third of the lines changed, ");
+    let mut open = opened(&base, &text(2));
+    let most = |open: &mut Open, n| select_lines(open, function(n), 50_000);
+    let comment = |open: &Open| lines::comment(open.text(), open.syntax(), open.selection());
+    key(&mut open, "50,000 lines made comments", 5, most, comment);
+
     // As many lines as a function has, so that all others stay where they are.
     let long = |n| {
         format!(
