@@ -7,6 +7,7 @@ mod retry;
 #[cfg(test)]
 mod session_end_tests;
 mod stopped;
+mod waiting;
 
 use crate::desktop::components::Scrolling as _;
 pub(super) use retry::Observation;
@@ -691,7 +692,7 @@ impl LiveTerminal {
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
-        self.choose_listed();
+        self.choose_listed(cx);
         let name = agent.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
@@ -1121,7 +1122,7 @@ impl LiveTerminal {
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
         cx.emit(Starting);
-        self.choose_listed();
+        self.choose_listed(cx);
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
@@ -1238,6 +1239,9 @@ impl LiveTerminal {
 
     fn start_remote(&mut self, reconnect: bool, cx: &mut Context<Self>) {
         use crate::view::remote::{PANE, Remote, layout};
+        if self.waits_for_a_person(cx) {
+            return;
+        }
         self.closed = None;
         // A reconnect keeps the last screen and reason until the new stream
         // opens, instead of flashing an empty Connecting panel each attempt.
@@ -1324,6 +1328,11 @@ impl LiveTerminal {
                                     error = RUN_VIEW_ENDED.into();
                                 }
                                 terminal.remote_retry = retries_after_end(&error, at_home);
+                                if error == crate::view::remote::ACCESS_ENDED
+                                    && !terminal.remote_retry
+                                {
+                                    terminal.target.leave_to_a_person(cx);
+                                }
                                 terminal.remote_restarting =
                                     error == crate::view::remote::PROCESS_EXITED;
                                 terminal.session_over =

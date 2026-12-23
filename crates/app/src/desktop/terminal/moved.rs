@@ -54,7 +54,8 @@ impl LiveTerminal {
     }
 
     /// A person opens or starts whichever agent has the pane's name now.
-    pub(super) fn choose_listed(&mut self) {
+    pub(super) fn choose_listed(&mut self, cx: &mut Context<Self>) {
+        self.target.wait_no_more(cx);
         self.registration = self.listed_registration();
         self.renamed = false;
     }

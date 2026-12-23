@@ -132,8 +132,12 @@ and refuses an open with `machine_removed` until it is down. The home is never
 removed, so there it means that the agent's machine is out of reach, and the pane
 goes on trying. Any other machine that hears it from the home ends all its agents
 and leaves the profile. So on those a pane whose access ended waits for **Open
-again**, and `Connection::open_terminal`, the only place that asks for a terminal,
-first reads `GET /api/agents` anew. Only once the home has answered does it ask;
+again**. The app keeps that for the terminal, by its profile's ID and its session
+(`terminal/waiting.rs`), until it quits: another pane, a new window or a profile
+resolved again opens nothing either and says the same, until a person presses
+**Open again** in one of its panes or starts its agent there. And
+`Connection::open_terminal`, the only place that asks for a terminal, first reads
+`GET /api/agents` anew. Only once the home has answered does it ask;
 until then the home counts as out of reach, and the pane tries again later. A home
 that is stopping ends its terminals first and refuses that read soon after, so
 this makes such an open unlikely, not impossible. Whether this machine is the home
