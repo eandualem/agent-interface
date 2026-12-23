@@ -1,9 +1,0 @@
-# risk: below
-# names: none
-2	Example	string
-2	$HOME	string
-3	# End of help	string
-5	if	keyword
-5	then	keyword
-5	exit	keyword
-5	fi	keyword

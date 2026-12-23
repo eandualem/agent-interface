@@ -1,8 +1,0 @@
-# risk: line
-# names: none
-2	min	keyword
-2	0.25	number
-3	max	keyword
-3	1.2E+8	number
-4	error	keyword
-4	5e-9	number

@@ -1,4 +1,0 @@
-[[targets]]
-name = "web"
-[[targets]]
-name = "worker"

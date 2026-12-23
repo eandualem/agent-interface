@@ -1,8 +1,0 @@
-# risk: below
-1	pattern	keyword
-2	files	string
-3	# keep this backslash	string
-5	scan	type
-5	scan	name:section
-6	limit	keyword
-6	20	number

@@ -1,9 +1,0 @@
-# risk: line
-# names: none
-1	export	keyword
-1	CACHE_DIR	type
-1	HOME	type
-1	.cache	string
-1	reports	string
-2	OUT	type
-2	%s	string

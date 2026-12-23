@@ -1,7 +1,0 @@
-# risk: below
-1	Notice	name:function
-2	return	keyword
-4	/* Shown during retries.	comment
-5	Keep the action visible. */	comment
-6	Open the help page at https://example.test/help	plain
-7	message	plain

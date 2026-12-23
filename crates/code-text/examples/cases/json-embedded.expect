@@ -1,9 +1,0 @@
-# risk: below
-# names: none
-2	message	keyword
-2	retry	string
-2	true	string
-2	count	string
-2	2	string
-3	ok	keyword
-3	false	keyword

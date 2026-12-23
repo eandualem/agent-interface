@@ -21,8 +21,3 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-# Only for the examples that compare them. What is not chosen goes.
-tree-sitter = "=0.27.3"
-tree-sitter-python = "=0.25.0"
-tree-sitter-rust = "=0.24.2"
-tree-sitter-typescript = "=0.23.2"

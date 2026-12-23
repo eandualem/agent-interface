@@ -1,8 +1,0 @@
-# risk: below
-2	$name	string
-2	date	string
-3	# This isn't	string
-4	run	string
-6	run_demo	function
-6	run_demo	name:function
-6	return	keyword

@@ -1,8 +1,0 @@
-# risk: below
-1	First line	string
-2	# status	string
-2	waiting	string
-3	Last line	string
-4	show_notice	name:function
-4	show_notice	function
-5	notice	type

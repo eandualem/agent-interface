@@ -1,9 +1,0 @@
-# risk: line
-1	limits	type
-1	limits	name:section
-2	ratio	keyword
-2	2.5e+3	number
-3	mask	keyword
-3	0xFF_00	number
-4	jobs	keyword
-4	1_000	number

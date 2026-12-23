@@ -1,9 +1,0 @@
-# risk: line
-1	targets	name:section
-1	targets	type
-2	name	keyword
-2	web	string
-3	targets	name:section
-3	targets	type
-4	name	keyword
-4	worker	string

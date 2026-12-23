@@ -1,6 +1,0 @@
-# risk: below
-# names: none
-2	#	string
-2	user	string
-2	$USER	string
-4	export	keyword

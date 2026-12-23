@@ -1,9 +1,0 @@
-# risk: line
-1	profiles."night.shift"	name:section
-1	profiles	type
-1	night.shift	type
-2	report.name	keyword
-2	daily	string
-3	limits	keyword
-3	jobs	keyword
-3	4	number

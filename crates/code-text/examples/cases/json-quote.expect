@@ -1,7 +1,0 @@
-# risk: below
-# names: none
-2	note	keyword
-2	She said	string
-2	OK	string
-3	count	keyword
-3	3	number

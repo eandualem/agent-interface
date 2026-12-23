@@ -1,8 +1,0 @@
-# risk: below
-1	send_note	function
-1	send_note	name:function
-3	Hello	string
-3	recipient	type
-4	Today's total	string
-4	count	type
-6	return	keyword

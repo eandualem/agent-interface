@@ -1,8 +1,0 @@
-# risk: below
-2	old value	string
-4	# current version	string
-5	price	string
-5	$total	string
-7	finish	function
-7	finish	name:function
-7	return	keyword
