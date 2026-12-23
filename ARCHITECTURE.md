@@ -3128,7 +3128,9 @@ worktree tags are rebuilt only when repository or agent data changes. A swarm's
 agent goes there by the first standing agent above it (`LiveAgents::local_agents`,
 up `superior`), and by no name when the roster does not say who that is; its
 folder is scanned as any other. A worktree in which only a swarm's agents work
-has no tag on its repository's row.
+(`is_swarms`) has no tag on its repository's row, and a click on that row opens
+it only when it was the last one open or there is no other
+(`newest_worktree_top`).
 
 The last-known repository list is persisted per profile in `code.json` beside
 `settings.toml` (`seen::load_beside_settings` / `seen::save_beside_settings`),

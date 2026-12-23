@@ -2820,10 +2820,11 @@ start no Git and a worktree is read again only when its last read is older than
 again at once.
 
 Click a repository row (or press **Enter** on the selected row) to open its
-last opened worktree in this pane, or the worktree with the newest work; click
-a worktree tag to open that worktree directly. Repositories with no readable
-worktrees stay plain. Inside an open repository, the top bar shows **Code** to
-return to the list (along with **Escape**), the
+last opened worktree in this pane, or the worktree with the newest work. A
+swarm's worktree opens this way only if it was the last one open or the
+repository has no other. Click a worktree tag to open that worktree directly.
+Repositories with no readable worktrees stay plain. Inside an open repository,
+the top bar shows **Code** to return to the list (along with **Escape**), the
 repository name, and the active worktree. The files column switches between
 **Changed** (flat list of modified, added, deleted and renamed files with `+`
 and `−` counts; dimmed when a worktree has no changes) and **All files** (folder

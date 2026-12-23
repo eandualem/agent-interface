@@ -8,6 +8,7 @@
 //! file reads, JSON decoding, or path canonicalization.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
@@ -203,6 +204,14 @@ struct WorktreeAgent {
     working: bool,
     /// Whether a swarm brought it.
     swarm: bool,
+}
+
+/// Whether only a swarm's agents work in the worktree at `top`: it is gone
+/// with the swarm, so nothing offers it until its repository is open.
+fn is_swarms(agents: &HashMap<PathBuf, Vec<WorktreeAgent>>, top: &Path) -> bool {
+    agents
+        .get(top)
+        .is_some_and(|agents| agents.iter().all(|agent| agent.swarm))
 }
 
 /// What the Code list shows while waiting for `code.json` or the first scan.
@@ -1006,19 +1015,24 @@ impl Repositories {
             .is_some_and(|state| state.known.worktrees.iter().any(|wt| wt.top == top))
     }
 
-    /// Worktree with the newest work for `common`, excluding missing ones.
+    /// Worktree with the newest work for `common`, excluding missing ones. A
+    /// swarm's comes only when there is no other, and then the main one first.
     pub(super) fn newest_worktree_top(&self, common: &Path) -> Option<PathBuf> {
         let state = self.repos.get(common)?;
         state
             .known
             .worktrees
             .iter()
-            .max_by(|a, b| {
-                a.last_work
-                    .cmp(&b.last_work)
-                    .then_with(|| a.committer_time.cmp(&b.committer_time))
-                    .then_with(|| a.is_main.cmp(&b.is_main))
-                    .then_with(|| b.top.cmp(&a.top))
+            .max_by_key(|&wt| {
+                let swarms = is_swarms(&self.worktree_agents, &wt.top);
+                (
+                    !swarms,
+                    swarms && wt.is_main,
+                    wt.last_work,
+                    wt.committer_time,
+                    wt.is_main,
+                    Reverse(&wt.top),
+                )
             })
             .map(|wt| wt.top.clone())
     }
@@ -1687,17 +1701,12 @@ impl Repositories {
                 .collect();
             about_parts.extend(agents.iter().map(|(name, _)| *name));
 
-            // A swarm's worktree, in which only its agents work, has no tag:
-            // it is gone with the swarm. Opened, the repository still lists it.
-            let of_swarm = |wt: &KnownWorktree| {
-                let agents = worktree_agents.get(&wt.top);
-                agents.is_some_and(|agents| agents.iter().all(|agent| agent.swarm))
-            };
+            // A swarm's worktree has no tag; the opened repository lists it.
             let mut changed_worktrees: Vec<&KnownWorktree> = state
                 .known
                 .worktrees
                 .iter()
-                .filter(|wt| wt.is_being_changed(now) && !of_swarm(wt))
+                .filter(|wt| wt.is_being_changed(now) && !is_swarms(&worktree_agents, &wt.top))
                 .collect();
             changed_worktrees.sort_by(|a, b| {
                 b.last_work
@@ -1923,6 +1932,25 @@ mod tests {
         });
     }
 
+    /// The worktree `/cached/NAME`, changed at `last_work`.
+    fn cached(name: &str, last_work: i64) -> KnownWorktree {
+        KnownWorktree {
+            top: Path::new("/cached").join(name),
+            name: name.into(),
+            branch: Some(name.into()),
+            head: Some("1".repeat(40)),
+            committer_time: last_work,
+            subject: name.into(),
+            is_main: name == "main",
+            is_default: name == "main",
+            last_work,
+            changed_files: 1,
+            total_added: 1,
+            total_removed: 0,
+            counts_known: true,
+        }
+    }
+
     #[gpui::test]
     fn a_swarms_worktree_has_no_tag_and_leaves_its_place_to_the_next(
         cx: &mut gpui::TestAppContext,
@@ -1933,21 +1961,7 @@ mod tests {
         // The swarm's is the newest, so it would have the first tag.
         let worktrees: Vec<KnownWorktree> = [("swarm/fix", 0), ("feature", 10), ("main", 20)]
             .into_iter()
-            .map(|(name, ago)| KnownWorktree {
-                top: Path::new("/cached").join(name),
-                name: name.into(),
-                branch: Some(name.into()),
-                head: Some("1".repeat(40)),
-                committer_time: now - ago,
-                subject: name.into(),
-                is_main: name == "main",
-                is_default: name == "main",
-                last_work: now - ago,
-                changed_files: 1,
-                total_added: 1,
-                total_removed: 0,
-                counts_known: true,
-            })
+            .map(|(name, ago)| cached(name, now - ago))
             .collect();
         let known = KnownRepository {
             common: common.clone(),
@@ -1991,6 +2005,58 @@ mod tests {
             assert_eq!(entry.who, "lead");
             assert_eq!(r.compute_worktree_order(&common).tops.len(), 3);
         });
+    }
+
+    #[gpui::test]
+    fn a_row_opens_a_swarms_worktree_only_when_there_is_no_other(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let common = PathBuf::from("/cached/atlas/.git");
+        let (repos, _) = new_test_repos("p-swarm-opens", BTreeMap::new(), cx);
+        wait_for(cx, &repos, |r| r.known_loaded);
+
+        // The worktrees, newest first; those only a swarm works in; the one
+        // that opens.
+        for (worktrees, swarms, opens) in [
+            // The roster is not read yet, so no swarm is known.
+            (&["fix", "feature", "main"][..], &[][..], "fix"),
+            (&["fix", "feature", "main"], &["fix"], "feature"),
+            (&["fix", "main"], &["fix"], "main"),
+            (&["fix", "main"], &["fix", "main"], "main"),
+            // The main one is bare or its folder is gone.
+            (&["fix", "later"], &["fix", "later"], "fix"),
+        ] {
+            repos.update(cx, |r, _| {
+                let known = KnownRepository {
+                    common: common.clone(),
+                    name: "atlas".into(),
+                    default_branch: Some("main".into()),
+                    last_work: 100,
+                    subject: "work".into(),
+                    worktrees: (0..)
+                        .zip(worktrees)
+                        .map(|(ago, name)| cached(name, 100 - ago))
+                        .collect(),
+                };
+                r.repos.insert(common.clone(), RepoState::from_known(known));
+                r.local_agents = swarms
+                    .iter()
+                    .map(|name| LocalAgent {
+                        name: "lead".into(),
+                        folder: Path::new("/cached").join(name),
+                        working: true,
+                        swarm: true,
+                    })
+                    .collect();
+                for agent in &r.local_agents {
+                    let folder = agent.folder.clone();
+                    r.canonical_folders.insert(folder.clone(), Some(folder));
+                }
+                r.index_stale = true;
+                r.rebuild_entries();
+                let top = r.newest_worktree_top(&common);
+                assert_eq!(top, Some(Path::new("/cached").join(opens)), "{worktrees:?}");
+            });
+        }
     }
 
     #[gpui::test]
