@@ -270,6 +270,10 @@ impl Shared {
         // The first call says `all`, so nothing has to be named before it.
         desk.out.lose();
         desk.work = Work::all();
+        if desk.ended {
+            // It ended with no bell to ring, and has to be let go of.
+            desk.ring();
+        }
     }
 
     /// The thread that reads events is gone.

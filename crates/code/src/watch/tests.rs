@@ -594,6 +594,29 @@ fn every_watch_shares_one_instance() {
 }
 
 #[test]
+fn a_watch_dropped_at_once_leaves_nothing_behind() {
+    let repo = Repo::new();
+    let place = repo.place();
+    let told = Told::of(&place);
+    // Nothing else wakes the thread that lets go of the others.
+    told.watch.set_active(false);
+
+    let held: Vec<_> = (0..20)
+        .map(|_| {
+            let held = Arc::new(());
+            let left = Arc::downgrade(&held);
+            drop(Watch::start(&place, move |_| {
+                let _ = &held;
+            }));
+            left
+        })
+        .collect();
+    wait_for("what they held is let go of", || {
+        held.iter().all(|left| left.strong_count() == 0)
+    });
+}
+
+#[test]
 fn goes_without_an_instance_until_there_is_one() {
     static NONE_LEFT: AtomicBool = AtomicBool::new(true);
     static ASKED: AtomicBool = AtomicBool::new(false);
