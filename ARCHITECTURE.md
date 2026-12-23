@@ -3162,8 +3162,9 @@ hold what `repository::stamp` looks at, the index, `info/exclude`, and the
 `HEAD`, its log and the index of each submodule (`watch/records.rs`). Not
 noticed are writes through a memory map, changes made by another machine on a
 network folder, a changed `core.excludesFile`, and a commit in a submodule whose
-`.git` is a folder of its own. `cargo run --release -p agent-interface-code
---example watch_bench` measures it on 50,000 files.
+`.git` is a folder of its own or that stands in another submodule. `cargo run
+--release -p agent-interface-code --example watch_bench` measures it on 50,000
+files.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
