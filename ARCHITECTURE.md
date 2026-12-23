@@ -3095,7 +3095,10 @@ per-job deadlines and cancellation (`Until`), checkout discovery (`place`),
 repository and worktree reads (`repository`), bounded worktree change reads
 (`changes`), tree walking (`tree`), and the last-known snapshot schema
 (`known`), with no GPUI dependency. Git runs with `--no-ext-diff`,
-`--no-textconv`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`, no global or
+`--no-textconv`, `core.fsmonitor=false`, `GIT_OPTIONAL_LOCKS=0`,
+`diff.autoRefreshIndex=false` (a diff would otherwise rewrite the index after a
+file was only touched; such a file is left out because Git counts no lines of
+it or, if it is binary, because its hash is the base's), no global or
 system configuration (with one exception: `global_excludes_file` reads the
 person's `core.excludesFile` once from outside any repository and passes only
 that path on to untracked-file reads when a repository defines none of its
