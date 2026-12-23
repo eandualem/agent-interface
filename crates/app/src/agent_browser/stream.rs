@@ -32,8 +32,8 @@
 //! `Page.captureScreenshot`, and for what the person does in the view,
 //! `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent` and
 //! `Input.insertText`. No script or emulation reaches the page. Input goes on the same connection, so it never waits
-//! behind the agent's commands. At most one mouse move and one wheel turn
-//! wait for Chrome's answer: newer ones join the one waiting, also when moves
+//! behind the agent's commands. At most one mouse move and [`TURNS`] wheel
+//! turns wait for Chrome's answer: newer ones join the next one, also when moves
 //! and turns interleave, so a fast trackpad never builds a backlog. Otherwise
 //! the page's address and title are read from Chrome's target list. After some
 //! navigations Chrome sends no frame of the new page until it changes again,
@@ -122,6 +122,13 @@ const REFRESH: Duration = Duration::from_millis(1500);
 /// How long a mouse move or wheel turn waits for Chrome's answer before the
 /// next is sent anyway.
 const ANSWER: Duration = Duration::from_secs(1);
+/// How many wheel turns wait for Chrome's answer at most. Chrome answers one
+/// about two pictures after it, so a client that waits for each answer scrolls
+/// at half the page's rate (ARCHITECTURE.md).
+const TURNS: usize = 4;
+/// How long after the last answer a swipe is over, so that one more turn,
+/// without distance, ends its scroll in Chrome ([`Inputs::ended`]).
+const SWIPE: Duration = Duration::from_millis(50);
 /// How often a hidden page's screenshot is taken.
 const SHOT: Duration = Duration::from_secs(1);
 /// How long a screenshot is awaited before the page is connected to anew.
@@ -346,8 +353,8 @@ fn push(waiting: &mut VecDeque<Input>, input: Input) {
 }
 
 /// The next input to send: none while the first waiting is a move or wheel
-/// turn and one of its kind waits for Chrome's answer, so what follows it
-/// waits too and nothing is reordered.
+/// turn and as many of its kind as may do wait for Chrome's answer, so what
+/// follows it waits too and nothing is reordered.
 fn next(waiting: &mut VecDeque<Input>, moving: bool, wheeling: bool) -> Option<Input> {
     match waiting.front()? {
         Input::Moved(_) if moving => None,
@@ -1135,6 +1142,8 @@ fn watch(
     let mut hidden: Option<Instant> = None;
     let mut shots = Shots::default();
     let mut inputs = Inputs::default();
+    // The last wheel turn, without its distance.
+    let mut turned: Option<Input> = None;
     let mut listed: Option<Instant> = None;
     let mut refresh = Refresh::default();
     loop {
@@ -1220,7 +1229,18 @@ fn watch(
             };
             let kind = match input {
                 Input::Moved(_) => Some(Pending::Move),
-                Input::Wheel { .. } => Some(Pending::Wheel),
+                Input::Wheel {
+                    x, y, modifiers, ..
+                } => {
+                    turned = Some(Input::Wheel {
+                        x,
+                        y,
+                        dx: 0.,
+                        dy: 0.,
+                        modifiers,
+                    });
+                    Some(Pending::Wheel)
+                }
                 _ => None,
             };
             // The input that ends a rest goes right behind the switch to
@@ -1243,7 +1263,21 @@ fn watch(
             };
             inputs.sent(id, kind, now);
         }
-        socket.get_mut().wait = cast.wait(Instant::now());
+        let more = lock(shared)
+            .input
+            .iter()
+            .any(|input| matches!(input, Input::Wheel { .. }));
+        // It moves nothing, so it is no reason to put off the page's rest.
+        if inputs.ended(more, now)
+            && let Some(turn) = turned.take()
+        {
+            let Some(id) = send(socket, Outgoing::Input(turn)) else {
+                return Ended::Lost;
+            };
+            inputs.sent(id, Some(Pending::Wheel), now);
+        }
+        let now = Instant::now();
+        socket.get_mut().wait = cast.wait(now).min(inputs.wait(now));
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
                 endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
@@ -1274,6 +1308,9 @@ fn watch(
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
                         cast.rests = false;
+                        // Another page may show next: it gets no turn that
+                        // ends a scroll of this one.
+                        (inputs.open, inputs.quiet) = (false, None);
                         hide(&mut lock(shared));
                         wake();
                     }
@@ -1375,10 +1412,16 @@ enum Pending {
 #[derive(Default)]
 struct Inputs {
     unanswered: HashSet<u64>,
-    /// The mouse move and wheel turn sent last, until answered or `ANSWER`
+    /// The mouse move sent last and the wheel turns, until answered or `ANSWER`
     /// has passed.
     moving: Option<(u64, Instant)>,
-    wheeling: Option<(u64, Instant)>,
+    wheeling: Vec<(u64, Instant)>,
+    /// Whether two turns were under way together since a scroll was ended.
+    /// Chrome may then keep the scroll open: the page does not snap or say
+    /// `scrollend`, and the next turn still moves what the last one did.
+    open: bool,
+    /// Since when no turn has been under way or waiting.
+    quiet: Option<Instant>,
     /// Whether a refused input has been logged.
     refused: bool,
 }
@@ -1388,29 +1431,48 @@ impl Inputs {
         self.unanswered.insert(id);
         match kind {
             Some(Pending::Move) => self.moving = Some((id, now)),
-            Some(Pending::Wheel) => self.wheeling = Some((id, now)),
+            Some(Pending::Wheel) => {
+                self.wheeling.push((id, now));
+                self.open |= self.wheeling.len() > 1;
+            }
             None => {}
         }
     }
 
-    /// Whether a move and a wheel turn wait for Chrome's answer at `now`.
+    /// Whether a move, and as many wheel turns as may, wait for Chrome's answer
+    /// at `now`.
     fn in_flight(&mut self, now: Instant) -> (bool, bool) {
-        let waits = |sent: &mut Option<(u64, Instant)>| {
-            if sent.is_some_and(|(_, at)| now.duration_since(at) >= ANSWER) {
-                *sent = None;
-            }
-            sent.is_some()
-        };
-        (waits(&mut self.moving), waits(&mut self.wheeling))
+        let waits = |(_, at): &(u64, Instant)| now.duration_since(*at) < ANSWER;
+        self.moving = self.moving.filter(waits);
+        self.wheeling.retain(waits);
+        (self.moving.is_some(), self.wheeling.len() >= TURNS)
+    }
+
+    /// Whether a swipe has just ended that Chrome may keep open, and its scroll
+    /// is to be ended by a turn without distance. `more` turns waiting go first.
+    fn ended(&mut self, more: bool, now: Instant) -> bool {
+        if !self.open || more || !self.wheeling.is_empty() {
+            self.quiet = None;
+            return false;
+        }
+        if now.duration_since(*self.quiet.get_or_insert(now)) < SWIPE {
+            return false;
+        }
+        (self.open, self.quiet) = (false, None);
+        true
+    }
+
+    /// How long a read may wait at `now` before a swipe may have ended.
+    fn wait(&self, now: Instant) -> Duration {
+        self.quiet.map_or(IDLE, |since| {
+            (since + SWIPE).saturating_duration_since(now).min(IDLE)
+        })
     }
 
     /// Chrome answered request `id`: whether it was an input request.
     fn answered(&mut self, id: u64) -> bool {
-        for sent in [&mut self.moving, &mut self.wheeling] {
-            if sent.is_some_and(|(sent, _)| sent == id) {
-                *sent = None;
-            }
-        }
+        self.moving = self.moving.filter(|(sent, _)| *sent != id);
+        self.wheeling.retain(|(sent, _)| *sent != id);
         self.unanswered.remove(&id)
     }
 }
@@ -2418,6 +2480,65 @@ mod tests {
     }
 
     #[test]
+    fn wheel_turns_go_on_before_chrome_answers_and_then_join() {
+        let (mut waiting, mut inputs) = (VecDeque::new(), Inputs::default());
+        let now = Instant::now();
+        let mut turn = |inputs: &mut Inputs, id: u64, dy: f32, now: Instant| {
+            push(&mut waiting, wheel(5., dy));
+            let (moving, wheeling) = inputs.in_flight(now);
+            let sent = next(&mut waiting, moving, wheeling);
+            if sent.is_some() {
+                inputs.sent(id, Some(Pending::Wheel), now);
+            }
+            sent
+        };
+        for id in 0..TURNS as u64 {
+            assert_eq!(turn(&mut inputs, id, 1., now), Some(wheel(5., 1.)));
+        }
+        // As many as may wait for an answer: the next ones become one turn,
+        // which goes with any answer.
+        assert_eq!(turn(&mut inputs, 10, 2., now), None);
+        assert_eq!(turn(&mut inputs, 10, 3., now), None);
+        assert!(inputs.answered(2));
+        assert_eq!(turn(&mut inputs, 10, 4., now), Some(wheel(5., 9.)));
+        assert_eq!(turn(&mut inputs, 11, 5., now), None);
+        // Answers that never come hold nothing back for longer than `ANSWER`.
+        assert_eq!(
+            turn(&mut inputs, 11, 6., now + ANSWER),
+            Some(wheel(5., 11.))
+        );
+    }
+
+    #[test]
+    fn a_swipe_of_turns_under_way_together_is_ended_once() {
+        let (mut inputs, start) = (Inputs::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        let turn = |inputs: &mut Inputs, id| inputs.sent(id, Some(Pending::Wheel), start);
+        // Turns one after another leave no scroll open.
+        for id in 0..3 {
+            turn(&mut inputs, id);
+            assert!(inputs.answered(id));
+            assert!(!inputs.ended(false, at(0)) && !inputs.ended(false, at(500)));
+        }
+        turn(&mut inputs, 3);
+        turn(&mut inputs, 4);
+        assert!(inputs.answered(3));
+        assert!(!inputs.ended(false, at(500)), "one is still under way");
+        assert!(inputs.answered(4));
+        assert!(!inputs.ended(false, at(1000)));
+        assert_eq!(inputs.wait(at(1020)), Duration::from_millis(30));
+        // The swipe goes on: the time starts anew.
+        assert!(!inputs.ended(true, at(1040)));
+        assert!(!inputs.ended(false, at(1060)) && !inputs.ended(false, at(1109)));
+        assert!(inputs.ended(false, at(1110)));
+        // The turn that ends it needs no other.
+        turn(&mut inputs, 5);
+        assert!(inputs.answered(5));
+        assert!(!inputs.ended(false, at(2000)) && !inputs.ended(false, at(3000)));
+        assert_eq!(inputs.wait(at(3000)), IDLE);
+    }
+
+    #[test]
     fn a_ring_ends_a_read_and_a_message_half_read_goes_on() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -2453,6 +2574,62 @@ mod tests {
         page.write_all(b"ge").unwrap();
         assert_eq!(socket.read().unwrap(), Message::text("page"));
         assert!(start.elapsed() < RETRY * 10);
+    }
+
+    #[test]
+    fn one_turn_without_distance_follows_a_swipe_of_turns_under_way_together() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, turns) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            // No target list, and no wait for one.
+            thread::spawn(move || listener.incoming().for_each(drop));
+            let live = Message::text(frame(1, &jpeg()));
+            socket.send(live).unwrap();
+            let mut held = Vec::new();
+            while let Ok(message) = socket.read() {
+                let Message::Text(text) = message else { break };
+                let message: Value = serde_json::from_str(&text).unwrap();
+                if message["params"]["type"] != "mouseWheel" {
+                    continue;
+                }
+                let down = message["params"]["deltaY"].as_f64().unwrap();
+                held.push(message["id"].clone());
+                // The turn of 2 px is answered only with the one after it.
+                if down != 2. {
+                    for id in held.drain(..) {
+                        let answer = serde_json::json!({"id": id, "result": {}});
+                        socket.send(Message::text(answer.to_string())).unwrap();
+                    }
+                }
+                sent.send(down).unwrap();
+            }
+        });
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            || {},
+        );
+        let next = || turns.recv_timeout(Duration::from_secs(10)).unwrap();
+        let nothing = || turns.recv_timeout(SWIPE * 6).is_err();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stream.take_frame().is_none() {
+            assert!(Instant::now() < deadline, "the page never delivered");
+            thread::sleep(Duration::from_millis(5));
+        }
+        stream.send(wheel(5., 1.));
+        assert_eq!(next(), 1.);
+        assert!(nothing(), "a turn answered alone ends its own scroll");
+        stream.send(wheel(5., 2.));
+        assert_eq!(next(), 2.);
+        stream.send(wheel(5., 3.));
+        assert_eq!((next(), next()), (3., 0.));
+        assert!(nothing());
+        drop(stream);
+        server.join().unwrap();
     }
 
     #[test]
