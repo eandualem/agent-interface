@@ -1,0 +1,275 @@
+//! Which folders to watch, and which changed files count. Git is asked for
+//! both, on a thread of the `Watch` it is for, so that a slow answer holds up
+//! no other.
+//!
+//! A folder is watched first and listed for the folders in it afterwards, so
+//! nothing made in between is missed. What stood in a folder before it was
+//! watched is told by naming the folder.
+
+use std::{
+    collections::HashSet,
+    fs, mem,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use super::{Failed, Folder, Hold, Home, Hub};
+use crate::{
+    Until,
+    git::ReadError,
+    tree::TIMEOUT,
+    watch::{
+        Touched,
+        desk::{Shared, Work},
+        records::{self, Records},
+        rules::Rules,
+    },
+};
+
+/// The life of the thread that asks Git for one `Watch`.
+pub(in crate::watch) fn run(home: &Home, shared: &Arc<Shared>) {
+    loop {
+        if let Some((hub, id)) = home.join(shared) {
+            let mut cover = Cover {
+                hub,
+                id,
+                shared: Arc::clone(shared),
+                rules: None,
+                pass: 0,
+            };
+            while let Some(work) = shared.next_work() {
+                cover.answer(work);
+            }
+        }
+        if shared.leave() {
+            return;
+        }
+    }
+}
+
+struct Cover {
+    hub: Arc<Hub>,
+    id: u64,
+    shared: Arc<Shared>,
+    rules: Option<Rules>,
+    /// Counts how often folders were gone through.
+    pass: u64,
+}
+
+impl From<ReadError> for Failed {
+    fn from(_: ReadError) -> Self {
+        Self::Git
+    }
+}
+
+impl Cover {
+    fn answer(&mut self, mut work: Work) {
+        let mut learned = Touched::default();
+        let mut done = self.go_through(&mut work, &mut learned);
+        if matches!(done, Err(Failed::Git)) {
+            // Git also gives up when a folder it is asked about has just become
+            // a link. A second look finds it as it is now.
+            work.anew = true;
+            done = self.go_through(&mut work, &mut learned);
+        }
+        // What nobody could judge counts.
+        for name in mem::take(&mut work.names) {
+            learned.add(name);
+        }
+        match done {
+            Ok(()) if work.anew => self.hub.settle(self.id, true),
+            Ok(()) => {}
+            Err(_) => self.hub.settle(self.id, false),
+        }
+        self.shared.finish(learned);
+    }
+
+    fn go_through(&mut self, work: &mut Work, learned: &mut Touched) -> Result<(), Failed> {
+        self.pass += 1;
+        if work.anew || work.git {
+            self.go_through_git(work.anew, learned)?;
+        }
+        if work.anew || self.rules.is_none() {
+            self.rules = Some(Rules::read(&self.shared.place.top, &self.soon())?);
+        }
+        let Some(rules) = &self.rules else {
+            return Ok(());
+        };
+
+        let mut with_files = HashSet::new();
+        let mut enter = vec![PathBuf::new()];
+        let mut unsure = Vec::new();
+        if work.anew {
+            with_files = rules.with_files(&[], &self.soon())?;
+        } else {
+            let mut from = self.outermost(work);
+            if !from.is_empty() {
+                with_files = rules.with_files(&from, &self.soon())?;
+            }
+            if work.index {
+                for folder in rules.tracked_though_ignored(&self.soon())? {
+                    if !self.hub.holds(self.id, &Folder::of_files(&folder)) {
+                        from.push(folder.clone());
+                    }
+                    with_files.insert(folder);
+                }
+            }
+            (enter, unsure) = from
+                .into_iter()
+                .partition(|folder| with_files.contains(folder));
+        }
+        // The folder of a name is gone if it is not watched, and was told.
+        work.names.retain(|name| {
+            let folder = name.parent().unwrap_or(Path::new(""));
+            self.hub.holds(self.id, &Folder::of_files(folder))
+        });
+
+        loop {
+            while let Some(folder) = enter.pop() {
+                for below in self.enter(&folder, learned)? {
+                    if with_files.contains(&below) {
+                        enter.push(below);
+                    } else {
+                        unsure.push(below);
+                    }
+                }
+            }
+            if unsure.is_empty() && work.names.is_empty() {
+                break;
+            }
+            let asked: Vec<PathBuf> = unsure.iter().chain(&work.names).cloned().collect();
+            let ignored = rules.ignored(&asked, &self.soon())?;
+            self.shared
+                .desk()
+                .answered(work, |name| ignored.contains(name));
+            for name in mem::take(&mut work.names) {
+                if !ignored.contains(&name) {
+                    learned.add(name);
+                }
+            }
+            for folder in mem::take(&mut unsure) {
+                if ignored.contains(&folder) {
+                    self.hub.let_go(self.id, &Folder::of_files(&folder));
+                } else if self.is_other_repository(&folder) {
+                    self.shut(&folder)?;
+                } else {
+                    enter.push(folder);
+                }
+            }
+        }
+        if work.anew {
+            self.hub.let_go_before(self.id, false, self.pass);
+        }
+        Ok(())
+    }
+
+    /// The time by which one question to Git has to be answered.
+    fn soon(&self) -> Until {
+        self.shared.until.renewed(TIMEOUT)
+    }
+
+    /// The new folders of `work` that are not below another of them. Those that
+    /// are gone again, or stand in a folder that is not watched, do not count.
+    fn outermost(&self, work: &Work) -> Vec<PathBuf> {
+        let mut outermost: Vec<PathBuf> = Vec::new();
+        for folder in &work.folders {
+            let below = outermost
+                .last()
+                .is_some_and(|above| folder.starts_with(above));
+            let above = folder.parent().unwrap_or(Path::new(""));
+            if !below
+                && self.hub.holds(self.id, &Folder::of_files(above))
+                && fs::symlink_metadata(self.shared.place.top.join(folder))
+                    .is_ok_and(|found| found.is_dir())
+            {
+                outermost.push(folder.clone());
+            }
+        }
+        outermost
+    }
+
+    /// Watch `folder` and say which folders stand in it.
+    fn enter(&self, folder: &Path, learned: &mut Touched) -> Result<Vec<PathBuf>, Failed> {
+        let at = self.shared.place.top.join(folder);
+        match self.hold(Folder::of_files(folder), &at, false)? {
+            Hold::New(before) => {
+                if let Some(before) = before {
+                    learned.add(before.path.to_path_buf());
+                }
+                if !learned.has(folder) {
+                    learned.add(folder.to_path_buf());
+                }
+            }
+            Hold::Standing => {}
+            Hold::Missing if folder.as_os_str().is_empty() => return Err(Failed::Ended),
+            Hold::Missing => return Ok(Vec::new()),
+        }
+        let Ok(entries) = fs::read_dir(&at) else {
+            return Ok(Vec::new());
+        };
+        Ok(entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.file_name())
+            .filter(|name| name != ".git")
+            .map(|name| folder.join(name))
+            .collect())
+    }
+
+    fn is_other_repository(&self, folder: &Path) -> bool {
+        let git = self.shared.place.top.join(folder).join(".git");
+        fs::symlink_metadata(git).is_ok()
+    }
+
+    /// Watch another repository only for whether it stays one.
+    fn shut(&self, folder: &Path) -> Result<(), Failed> {
+        let at = self.shared.place.top.join(folder);
+        let folder = Folder::of_files(folder);
+        if !self.hub.is_shut(self.id, &folder) {
+            self.hub.let_go(self.id, &folder);
+        }
+        self.hold(folder, &at, true)?;
+        Ok(())
+    }
+
+    fn go_through_git(&self, anew: bool, learned: &mut Touched) -> Result<(), Failed> {
+        let place = &self.shared.place;
+        let exclude = records::exclude(place);
+        let mut found = false;
+        // What was made before its folder was watched is found by looking again.
+        let records = loop {
+            let records = Records::of(place);
+            let mut more = false;
+            for home in records.homes() {
+                match self.hold(Folder::of_git(home), home, false)? {
+                    Hold::New(_) => {
+                        more = true;
+                        if !anew && exclude.parent() == Some(home) {
+                            self.shared.desk().rules_changed();
+                        }
+                    }
+                    Hold::Standing => {}
+                    Hold::Missing if home == place.common || home == place.git_dir => {
+                        return Err(Failed::Ended);
+                    }
+                    Hold::Missing => {}
+                }
+            }
+            if !more {
+                break records;
+            }
+            found = true;
+        };
+        self.hub.let_go_before(self.id, true, self.pass);
+        let mut desk = self.shared.desk();
+        if found || desk.records != records {
+            learned.git = true;
+            desk.records = records;
+        }
+        Ok(())
+    }
+
+    fn hold(&self, folder: Folder, at: &Path, shut: bool) -> Result<Hold, Failed> {
+        self.hub.hold(self.id, folder, at, self.pass, shut)
+    }
+}

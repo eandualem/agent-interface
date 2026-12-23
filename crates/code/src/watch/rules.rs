@@ -72,6 +72,27 @@ impl Rules {
         Ok(with_files)
     }
 
+    /// The folders that hold a tracked file which the rules would ignore, and
+    /// all folders above them.
+    pub(super) fn tracked_though_ignored(
+        &self,
+        until: &Until,
+    ) -> Result<HashSet<PathBuf>, ReadError> {
+        let args = [
+            "-c",
+            "core.fsmonitor=false",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+        ];
+        let listed = self.ask(&args, None, until)?;
+        let mut folders = HashSet::new();
+        each_folder(&listed, |folder| folders.insert(folder.to_path_buf()));
+        Ok(folders)
+    }
+
     /// Those of `names`, files or folders, that Git ignores. A folder in which
     /// something is tracked is not ignored, though most of it may be.
     pub(super) fn ignored(
