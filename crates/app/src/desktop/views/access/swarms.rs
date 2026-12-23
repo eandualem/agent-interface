@@ -242,17 +242,15 @@ impl Pane {
                         .child(selection::text(self, &too, cx))
                 }))
                 .child(
-                    self.busy(
-                        ui::button_if(
-                            self.sending.is_none(),
-                            CLEAR,
-                            "Remove all",
-                            Button::Secondary,
-                        )
-                        .h(px(t.size.icon_button))
-                        .debug_selector(|| CLEAR.to_owned())
-                        .on_click(set(CLEAR.to_owned(), agent, to, cx)),
-                    ),
+                    ui::button_if(
+                        self.sending.is_none(),
+                        CLEAR,
+                        "Remove all",
+                        Button::Secondary,
+                    )
+                    .h(px(t.size.icon_button))
+                    .debug_selector(|| CLEAR.to_owned())
+                    .on_click(set(CLEAR.to_owned(), agent, to, cx)),
                 ),
         )
     }
