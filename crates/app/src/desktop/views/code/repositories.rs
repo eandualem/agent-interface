@@ -29,6 +29,8 @@ use agent_interface_code::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Context, Entity, Global, Task};
 
+#[cfg(test)]
+use super::open::ReadGate;
 use super::*;
 use crate::desktop::agent_status::LocalAgent;
 
@@ -517,7 +519,7 @@ struct ScanShared {
     read_seq: Arc<AtomicU64>,
     sink: AnswerSink,
     #[cfg(test)]
-    worktree_gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
+    worktree_gate: Option<ReadGate>,
     queue: Mutex<ScanQueue>,
     phase_ready: Condvar,
 }
@@ -685,7 +687,7 @@ fn spawn_scan(
     read_seq: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     sink: AnswerSink,
-    #[cfg(test)] worktree_gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
+    #[cfg(test)] worktree_gate: Option<ReadGate>,
 ) {
     let _ = std::thread::Builder::new()
         .name(format!("code-scan-{scan_id}"))
@@ -833,7 +835,7 @@ pub(in crate::desktop::views) struct Repositories {
     /// Shared monotonic counter for repository and worktree reads (scan and open).
     read_seq: Arc<AtomicU64>,
     #[cfg(test)]
-    pub(super) scan_worktree_gate: Option<Arc<dyn Fn(&Path) + Send + Sync>>,
+    pub(super) scan_worktree_gate: Option<ReadGate>,
     /// Sorted union of folders for the active or last completed scan.
     scanned_union: Vec<PathBuf>,
     active_gen: u64,

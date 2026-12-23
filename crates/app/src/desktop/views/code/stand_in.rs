@@ -126,14 +126,12 @@ fn strip_line_ending(mut slice: &str) -> &str {
 /// length capped at [`MAX_LINE_CHARS`] characters plus an ellipsis.
 fn display_width(line: &str) -> usize {
     let mut width = 0usize;
-    let mut chars = 0usize;
-    for ch in line.chars() {
+    for (chars, ch) in line.chars().enumerate() {
         if chars == MAX_LINE_CHARS {
             width += 1;
             break;
         }
         width += if ch == '\t' { TAB_SPACES } else { 1 };
-        chars += 1;
     }
     width
 }
@@ -142,8 +140,7 @@ fn display_width(line: &str) -> usize {
 /// and cuts lines over [`MAX_LINE_CHARS`] characters with `"…"`.
 fn format_display_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len().min(MAX_LINE_CHARS));
-    let mut chars = 0usize;
-    for ch in line.chars() {
+    for (chars, ch) in line.chars().enumerate() {
         if chars == MAX_LINE_CHARS {
             out.push('\u{2026}');
             break;
@@ -153,7 +150,6 @@ fn format_display_line(line: &str) -> String {
         } else {
             out.push(ch);
         }
-        chars += 1;
     }
     out
 }
