@@ -2470,9 +2470,9 @@ build-time advisory exception are described below.
   Unix socket after the peer identity check.
 - **`rustix` 1.1.6:** effective-UID access for that check. MIT OR Apache-2.0
   OR Apache-2.0 WITH LLVM-exception. The app also uses this pinned workspace
-  dependency for safe nonblocking pipes and owned discovery-process cleanup,
-  and `agent-interface-tmux` enables its `event` feature for `poll(2)` in
-  bounded command captures. Test fixtures use it to check process liveness and
+  dependency for safe nonblocking pipes and owned discovery-process cleanup.
+  Its `event` feature gives `poll(2)` to the screencast client's reads and to
+  `agent-interface-tmux`'s bounded command captures. Test fixtures use it to check process liveness and
   probe private Unix sockets.
 - **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by the
   macOS bridge to configure WebKit peer connections and its
@@ -3807,13 +3807,11 @@ fast trackpad never builds a backlog in Chrome, and an answer not heard
 within a second counts as one.
 Presses, keys and text are never joined or reordered, so a move waiting is
 sent before a later press. The platform repeats a drag held still every 16
-ms; the view sends a repeated point once. The client's reads wait 5 ms while
-input came in the last second or waits for Chrome's answer, so input leaves
-within a few milliseconds; 20 ms while the view has the keyboard or the
-pointer is over the page in the active window, so the first key or click
-after a pause leaves within 20 ms without the client waking 200 times a
-second; and 100 ms otherwise, so a first input then leaves within one
-100 ms read. An error answer to an input request is logged once and leaves the
+ms; the view sends a repeated point once. The client waits in `poll(2)` for
+Chrome and for the view, which writes a byte to a socket pair when it gives
+input, takes a frame, asks for another frame size or goes, and so does a frame
+once decoded: input leaves at once, also after a pause, while a page at rest
+wakes the client about ten times a second, for what is due at a time. An error answer to an input request is logged once and leaves the
 screencast as it is; an error answer to the screencast's own requests still
 counts as a refusal. Input given while the client reconnects is dropped, not
 replayed on the new connection, except a mouse release, also one whose

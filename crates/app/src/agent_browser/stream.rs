@@ -54,8 +54,9 @@
 
 use std::{
     collections::{HashSet, VecDeque},
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::{SocketAddr, TcpStream},
+    os::unix::net::UnixStream,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -66,6 +67,10 @@ use std::{
 
 use base64::Engine as _;
 use gpui::RenderImage;
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+};
 use serde_json::Value;
 use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
@@ -87,17 +92,9 @@ const QUALITY: u32 = 90;
 /// may be. tungstenite's own 16 MiB would end the connection at the PNG of a
 /// 2880x1800 page that hardly compresses, over 20 MB in base64.
 const LARGEST: usize = 64 << 20;
-/// How long a read waits before the client checks for an acknowledgement
-/// to send or a request to stop. Short, so the next frame is asked for soon
-/// after the view draws one.
-const POLL: Duration = Duration::from_millis(5);
-/// How long a read waits while no frame waits to be drawn or acknowledged.
+/// How long a read waits at most, so that what is due at a time is done about
+/// then. The view ends it sooner ([`Shared::ring`]).
 const IDLE: Duration = Duration::from_millis(100);
-/// How long a read waits while the view has the keyboard but no input has
-/// come lately: short enough that the first key after a pause leaves soon,
-/// long enough that a view left focused does not wake the client 200 times a
-/// second.
-const FOCUSED: Duration = Duration::from_millis(20);
 /// How long a page has neither input nor a new frame before it rests.
 const REST: Duration = Duration::from_millis(400);
 /// How long after the last key or text a page rests at the soonest. Counted
@@ -111,9 +108,6 @@ const MOTION: f64 = 0.25;
 /// long it does so before it connects anew.
 const AGAIN: Duration = Duration::from_millis(50);
 const REFUSED: Duration = Duration::from_secs(1);
-/// How long a waiting frame keeps reads short. A view that has not taken it
-/// by then is not painting, so the client looks less often.
-const EAGER: Duration = Duration::from_secs(1);
 /// How long the client waits before it tries an unreachable page again.
 const RETRY: Duration = Duration::from_secs(2);
 /// How often the client reads the page's address and title.
@@ -408,14 +402,10 @@ struct Latest {
     /// Frames replaced before they were drawn, acknowledged when the view
     /// next takes one.
     replaced: Vec<i64>,
-    /// Whether the view took a frame since the client last looked.
-    taken: bool,
     address: Option<String>,
     title: Option<String>,
     /// The person's input waiting to be sent, oldest first.
     input: VecDeque<Input>,
-    /// When the view last gave input.
-    input_at: Option<Instant>,
     /// The largest frame the view asks for, in pixels; none for the page's
     /// own size. See [`Latest::asked`].
     limit: Option<(u32, u32)>,
@@ -456,10 +446,74 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 struct Shared {
     latest: Mutex<Latest>,
     stop: AtomicBool,
-    /// Whether the view has the keyboard, so input may come at any moment.
-    focused: AtomicBool,
-    /// Whether the pointer is over the page in the view, so a click may.
-    hovered: AtomicBool,
+    /// Ends the client's read, by its other end in [`Line`].
+    bell: Option<UnixStream>,
+}
+
+impl Shared {
+    /// Have the client look at once at what changed. Rung before its next
+    /// read, it ends that one.
+    fn ring(&self) {
+        if let Some(mut bell) = self.bell.as_ref() {
+            // It never waits: a full one rings already.
+            let _ = bell.write(&[0]);
+        }
+    }
+}
+
+/// The connection to Chrome.
+struct Line {
+    stream: TcpStream,
+    /// Once set, a read ends with `WouldBlock` when it rings or after `wait`,
+    /// also in the middle of a message: tungstenite keeps what it has of one
+    /// and goes on at the next read. Not during its handshake, which would
+    /// fail.
+    bell: Option<UnixStream>,
+    wait: Duration,
+}
+
+impl Line {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            bell: None,
+            wait: IDLE,
+        }
+    }
+}
+
+impl Read for Line {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(mut bell) = self.bell.as_ref() {
+            let mut ends = [
+                PollFd::new(&self.stream, PollFlags::IN),
+                PollFd::new(bell, PollFlags::IN),
+            ];
+            match poll(&mut ends, Timespec::try_from(self.wait).ok().as_ref()) {
+                // A signal only ends the wait early.
+                Ok(_) | Err(Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let [came, rung] = ends.map(|end| !end.revents().is_empty());
+            if rung {
+                let _ = bell.read(&mut [0; 64]);
+            }
+            if rung || !came {
+                return Err(ErrorKind::WouldBlock.into());
+            }
+        }
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for Line {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 /// Every message the client sends.
@@ -572,12 +626,20 @@ impl Stream {
 
     /// Watch the page `source` leads to, found again before each connection.
     fn open_on(source: Source, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let shared = Arc::new(Shared::default());
+        // Without a bell the client still looks every `IDLE`.
+        let (bell, heard) = UnixStream::pair()
+            .and_then(|(bell, heard)| bell.set_nonblocking(true).map(|()| (bell, heard)))
+            .ok()
+            .unzip();
+        let shared = Arc::new(Shared {
+            bell,
+            ..Shared::default()
+        });
         let worker = shared.clone();
         let wake: Wake = Arc::new(wake);
         let started = thread::Builder::new()
             .name("agent-browser-stream".into())
-            .spawn(move || run(&source, &worker, &wake));
+            .spawn(move || run(&source, &worker, heard.as_ref(), &wake));
         if started.is_err() {
             lock(&shared).state = State::Unreachable;
         }
@@ -601,10 +663,11 @@ impl Stream {
         let replaced = std::mem::take(&mut latest.replaced);
         latest.acks.extend(replaced);
         latest.acks.extend(frame.id);
-        latest.taken = true;
         // A live frame drawn: the page shows, and takes input again.
         latest.still &= frame.id.is_none();
         latest.shot_failures = 0;
+        drop(latest);
+        self.shared.ring();
         Some(frame)
     }
 
@@ -617,7 +680,8 @@ impl Stream {
             return;
         }
         push(&mut latest.input, input);
-        latest.input_at = Some(Instant::now());
+        drop(latest);
+        self.shared.ring();
     }
 
     /// Ask for frames no larger than `limit` in pixels: Chrome fits the page
@@ -625,6 +689,7 @@ impl Stream {
     /// and the view keeps its frame until the next comes.
     pub fn limit(&self, limit: (u32, u32)) {
         self.latest().limit = Some(limit);
+        self.shared.ring();
     }
 
     /// Whether the page is hidden behind another, so the view shows a
@@ -638,18 +703,6 @@ impl Stream {
         latest.still && latest.shot_failures >= STALE_AFTER
     }
 
-    /// Whether the view has the keyboard, so the client looks for input
-    /// often.
-    pub fn set_focused(&self, focused: bool) {
-        self.shared.focused.store(focused, Ordering::Relaxed);
-    }
-
-    /// Whether the pointer is over the page in the view, so the client
-    /// looks for input often.
-    pub fn set_hovered(&self, hovered: bool) {
-        self.shared.hovered.store(hovered, Ordering::Relaxed);
-    }
-
     fn latest(&self) -> std::sync::MutexGuard<'_, Latest> {
         lock(&self.shared)
     }
@@ -658,6 +711,7 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.ring();
     }
 }
 
@@ -704,7 +758,7 @@ enum Over {
 
 /// A connection to the page `target`.
 struct Connected {
-    socket: WebSocket<TcpStream>,
+    socket: WebSocket<Line>,
     over: Over,
     target: String,
 }
@@ -751,7 +805,7 @@ impl Source {
     }
 }
 
-fn run(source: &Source, shared: &Arc<Shared>, wake: &Wake) {
+fn run(source: &Source, shared: &Arc<Shared>, bell: Option<&UnixStream>, wake: &Wake) {
     while !shared.stop.load(Ordering::Relaxed) {
         match source.connect() {
             Found::Connected(connected) => {
@@ -760,6 +814,7 @@ fn run(source: &Source, shared: &Arc<Shared>, wake: &Wake) {
                     over,
                     target,
                 } = *connected;
+                socket.get_mut().bell = bell.and_then(|bell| bell.try_clone().ok());
                 restart(shared);
                 wake();
                 let ended = watch(&mut socket, &over, &target, shared, wake);
@@ -873,15 +928,16 @@ fn sizes() -> WebSocketConfig {
     WebSocketConfig::default().max_frame_size(Some(LARGEST))
 }
 
-fn connect(port: u16, target: &str) -> Option<WebSocket<TcpStream>> {
+fn connect(port: u16, target: &str) -> Option<WebSocket<Line>> {
     if !page_id(target) {
         return None;
     }
     let stream = local(port)?;
     stream.set_nodelay(true).ok()?;
     let url = format!("ws://127.0.0.1:{port}/devtools/page/{target}");
-    let (socket, _) = tungstenite::client::client_with_config(url, stream, Some(sizes())).ok()?;
-    socket.get_ref().set_read_timeout(Some(IDLE)).ok()?;
+    let line = Line::new(stream);
+    let (socket, _) = tungstenite::client::client_with_config(url, line, Some(sizes())).ok()?;
+    socket.get_ref().stream.set_read_timeout(Some(IDLE)).ok()?;
     Some(socket)
 }
 
@@ -950,6 +1006,17 @@ impl Cast {
     /// Let the page rest once it is time.
     fn settle(&mut self, now: Instant) {
         self.rests |= !self.waiting && now >= self.rest_at();
+    }
+
+    /// How long a read may wait at `now`: until the page may rest or a refused
+    /// start is asked for again, at most `IDLE`.
+    fn wait(&self, now: Instant) -> Duration {
+        let rest = (!self.rests && !self.waiting).then_some(self.rest_at());
+        self.again
+            .or(rest)
+            // A rest already due waits for the view, which rings.
+            .filter(|due| *due > now)
+            .map_or(IDLE, |due| IDLE.min(due - now))
     }
 
     /// `input` is about to be sent. A move with no button held is no reason
@@ -1029,7 +1096,7 @@ impl Cast {
 }
 
 fn watch(
-    socket: &mut WebSocket<TcpStream>,
+    socket: &mut WebSocket<Line>,
     over: &Over,
     target: &str,
     shared: &Arc<Shared>,
@@ -1040,7 +1107,7 @@ fn watch(
         Over::Browser { session } => Some(session.as_str()),
     };
     let mut sent = 0;
-    let mut send = |socket: &mut WebSocket<TcpStream>, message: Outgoing| {
+    let mut send = |socket: &mut WebSocket<Line>, message: Outgoing| {
         sent += 1;
         socket
             .send(Message::text(message.text(sent, session)))
@@ -1063,9 +1130,7 @@ fn watch(
     let mut hidden: Option<Instant> = None;
     let mut shots = Shots::default();
     let mut inputs = Inputs::default();
-    let mut timeout = IDLE;
     let mut listed: Option<Instant> = None;
-    let mut waiting_since: Option<Instant> = None;
     let mut refresh = Refresh::default();
     loop {
         if shared.stop.load(Ordering::Relaxed) {
@@ -1136,29 +1201,7 @@ fn watch(
                 },
             }
         }
-        let (acks, waiting, taken, input_at) = {
-            let mut latest = lock(shared);
-            (
-                std::mem::take(&mut latest.acks),
-                // One still being decoded waits for the view too.
-                latest.frame.is_some() || latest.shown < latest.arrived,
-                std::mem::take(&mut latest.taken),
-                latest.input_at,
-            )
-        };
-        let wanted = read_wait(
-            eager(&mut waiting_since, waiting, taken, Instant::now()),
-            input_at.is_some_and(|at| at.elapsed() < EAGER)
-                || inputs.waiting()
-                || cast.again.is_some(),
-            shared.focused.load(Ordering::Relaxed) || shared.hovered.load(Ordering::Relaxed),
-        );
-        if wanted != timeout {
-            if socket.get_ref().set_read_timeout(Some(wanted)).is_err() {
-                return Ended::Lost;
-            }
-            timeout = wanted;
-        }
+        let acks = std::mem::take(&mut lock(shared).acks);
         for frame in acks {
             if send(socket, Outgoing::Ack(frame)).is_none() {
                 return Ended::Lost;
@@ -1195,6 +1238,7 @@ fn watch(
             };
             inputs.sent(id, kind, now);
         }
+        socket.get_mut().wait = cast.wait(Instant::now());
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
                 endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
@@ -1205,7 +1249,11 @@ fn watch(
                         let decoding = thread::Builder::new()
                             .name("agent-browser-frame".into())
                             .spawn(move || {
-                                if frame.show(&shared) {
+                                let new = frame.show(&shared);
+                                // It may be acknowledged already, and the
+                                // first one tells the scale a limit waits for.
+                                shared.ring();
+                                if new {
                                     wake();
                                 }
                             });
@@ -1272,19 +1320,6 @@ fn show_page(
     }
 }
 
-/// How long a read waits: `POLL` while a frame waits to be acknowledged or
-/// input came within `EAGER` or waits for Chrome's answer, `FOCUSED` while
-/// the view only has the keyboard or the pointer over the page, else `IDLE`.
-fn read_wait(frames: bool, input: bool, focused: bool) -> Duration {
-    if frames || input {
-        POLL
-    } else if focused {
-        FOCUSED
-    } else {
-        IDLE
-    }
-}
-
 /// When to restart the screencast: once, `REFRESH` after the listing shows a
 /// new address. A frame does not cancel it, since it may still be the old
 /// page's. A page that keeps its address is never restarted, however long
@@ -1322,17 +1357,6 @@ impl Refresh {
         }
         due
     }
-}
-
-/// Whether reads should be short: while a frame has waited for the view less
-/// than `EAGER`, so its acknowledgement leaves soon after it is drawn. A view
-/// that takes a frame is painting, so the wait starts again even when a newer
-/// frame already waits.
-fn eager(since: &mut Option<Instant>, waiting: bool, taken: bool, now: Instant) -> bool {
-    if taken || !waiting {
-        *since = None;
-    }
-    waiting && now.duration_since(*since.get_or_insert(now)) < EAGER
 }
 
 /// Which kind of input waits for Chrome's answer before the next of its kind.
@@ -1373,10 +1397,6 @@ impl Inputs {
             sent.is_some()
         };
         (waits(&mut self.moving), waits(&mut self.wheeling))
-    }
-
-    fn waiting(&self) -> bool {
-        self.moving.is_some() || self.wheeling.is_some()
     }
 
     /// Chrome answered request `id`: whether it was an input request.
@@ -2367,6 +2387,44 @@ mod tests {
         restart(&stream.shared);
         assert!(show(9, &mut inputs));
         assert!(stream.take_frame().is_some() && !stream.still());
+    }
+
+    #[test]
+    fn a_ring_ends_a_read_and_a_message_half_read_goes_on() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut page = listener.accept().unwrap().0;
+        let (bell, heard) = UnixStream::pair().unwrap();
+        let shared = Shared {
+            bell: Some(bell),
+            ..Shared::default()
+        };
+        let line = Line {
+            stream,
+            bell: Some(heard),
+            wait: RETRY * 10,
+        };
+        let role = tungstenite::protocol::Role::Client;
+        let mut socket = WebSocket::from_raw_socket(line, role, None);
+        let start = Instant::now();
+        let mut ended = || {
+            matches!(socket.read(), Err(tungstenite::Error::Io(error))
+                if error.kind() == ErrorKind::WouldBlock)
+        };
+        page.write_all(b"\x81\x04pa").unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(IDLE);
+                shared.ring();
+            });
+            assert!(ended());
+        });
+        // Rung between the client's look and its read.
+        shared.ring();
+        assert!(ended());
+        page.write_all(b"ge").unwrap();
+        assert_eq!(socket.read().unwrap(), Message::text("page"));
+        assert!(start.elapsed() < RETRY * 10);
     }
 
     #[test]
