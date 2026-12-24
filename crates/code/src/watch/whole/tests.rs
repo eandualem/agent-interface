@@ -308,6 +308,26 @@ fn a_build_costs_neither_git_nor_a_call() {
 }
 
 #[test]
+fn a_start_and_changed_rules_ask_git_no_more_than_they_need() {
+    let repo = Repo::new();
+    repo.write("target/out", "");
+    let before = git::spawned_count();
+    let case = Case::of(repo);
+    let start = git::spawned_count() - before;
+
+    let before = git::spawned_count();
+    case.write(".gitignore", "target/\n*.log\n*.tmp\n");
+    case.told.until_named(&[".gitignore"]);
+    let changed = git::spawned_count() - before;
+
+    // Three questions find the folders to leave out: whether the repository names
+    // rules of its own, what is ignored, and which of it as a whole folder. A
+    // start asks them twice, as another stream takes over, and once in a process
+    // where the person's rules are. A changed file is asked about itself.
+    assert_eq!([start, changed], [2 * 3 + 1, 3 + 1]);
+}
+
+#[test]
 fn a_first_build_brings_one_stream_and_one_all() {
     let case = Case::new();
     let before = case.hand.started();
