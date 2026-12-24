@@ -1102,6 +1102,8 @@ impl Surface {
                     // A parked page's late notice must not take focus.
                     .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_notice(Notice::Focus); } } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
+                #[cfg(target_os = "linux")]
+                let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
                 let builder = if let Some(script) = figure_script {
                     builder.with_initialization_script(script)
                 } else {
@@ -1435,6 +1437,23 @@ fn configure_linux(
     }
     Ok(())
 }
+
+/// Runs at a page's start, before any listener of its own. WebKit closes an
+/// open dialog or popover on Escape but calls the key unused, so
+/// `on_unused_escape` would hear it too. WebKit sends a keypress next, and one
+/// prevented makes the key used. A page can only keep its Escape with this, as
+/// it can by preventing the key; it tells the app nothing.
+#[cfg(target_os = "linux")]
+const DIALOG_KEEPS_ESCAPE: &str = "{
+  let closes = false;
+  addEventListener('keydown', (event) => {
+    closes = event.key === 'Escape' && (document.querySelector('dialog:modal') !== null
+      || [...document.querySelectorAll(':popover-open')].some((open) => open.popover !== 'manual'));
+  }, true);
+  addEventListener('keypress', (event) => {
+    if (closes && event.key === 'Escape') event.preventDefault();
+  }, true);
+}";
 
 /// Call `on_escape` for each plain Escape the page in `view` leaves unused. X
 /// gives a key to the window under the pointer, so a page also gets those meant

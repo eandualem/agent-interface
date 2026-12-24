@@ -4585,7 +4585,9 @@ those shortcuts. X gives a key to the window under the pointer, so a page also
 gets an Escape meant for the app, pressed or not. WebKit passes a key its page
 did not use on to the view's parent widget, where `on_unused_escape` hears a
 plain Escape. GPUI then gets it as if the window had, in a turn of its own,
-since it may close the page. The child follows pane bounds, interface zoom, theme and overlay visibility;
+since it may close the page. WebKit also calls the Escape unused that closes a
+page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
+keypress after it, which makes it used. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
 until the pane is drawn again, and closing the document destroys it. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
