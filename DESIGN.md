@@ -161,7 +161,7 @@ extending an existing component to drawing a similar one in a view.
   lines joining the levels. A swarm's row is one line, its name, a merge
   glyph while it merges, its count and its fold; what stage it is at is its
   tooltip. A signed-in browser held on another machine is its name and, muted,
-  `watch on` with the machine's: it opens nothing here, so it has no pointer
+  `on` with the machine's: it opens nothing here, so it has no pointer
   and no wash. A fold's target is a little smaller than an icon button and
   nearer the row's end. In a panel too short for all of it, the unpinned
   tabs give way first, down to two rows, then the agents list, down to one,

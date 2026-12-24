@@ -25,6 +25,7 @@ from linux_smoke import DEFAULT_MACHINE, prepare_profile_env, send_json, start_u
 from window import open_window, window_manager
 
 USUAL, NARROWEST = 270, 140  # the panel's widths
+ROW = 31  # from one row of the list to the next
 HERE = dict(id=DEFAULT_MACHINE, name="laptop")
 BUILD = dict(id="b" * 64, name="build-box")
 LONG = dict(id="c" * 64, name="workstation-in-the-back-office")
@@ -114,10 +115,11 @@ with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
                     ui.scroll(width // 2, inside, up=True)
                 ui.shot(f"held-{width}")
                 ui.scroll(width // 2, inside)
-                # Found while its words are whole: a width moves no row up or down.
-                member = member or ui.wait("watch", last=True, max_x=width)
+                # Found while its name is whole: a width moves no row up or down.
+                member = member or ui.wait("coder", max_x=width)
                 if member:
-                    ui.hover_at(width // 2, ui.middle(member)[1])
+                    # Its browser's row is the one below it, in from the left.
+                    ui.hover_at(width - 30, ui.middle(member)[1] + ROW)
                     ui.still()
                     ui.shot(f"held-{width}-member", rest=False)
             print("done")

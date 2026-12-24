@@ -1422,7 +1422,7 @@ The browser's row in the chooser, and **Watch** below, show the page the
 agent is using, or the page you chose from a row while it is open.
 
 An agent that holds a signed-in browser on another machine has one row for
-it: the browser's name, then **watch on** and the machine's name. The row
+it: the browser's name, then **on** and the machine's name. The row
 opens nothing here; watch the browser in Agent Interface on that machine. It
 goes when the hold ends, like the others.
 

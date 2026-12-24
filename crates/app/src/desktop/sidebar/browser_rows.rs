@@ -58,7 +58,7 @@ pub(super) fn elsewhere_row(
                 .text_color(c.muted),
             &t.text.meta,
         )
-        .child(format!("watch on {machine}")),
+        .child(format!("on {machine}")),
     )
     .tooltip(move |_, cx| {
         let tip = tip.clone();
