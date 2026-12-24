@@ -126,6 +126,8 @@ fn frame(
         .flex()
         .flex_col()
         .items_start()
+        // At its foot: what it shows stands right under it.
+        .justify_end()
         .child(inside)
 }
 
