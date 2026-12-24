@@ -278,14 +278,15 @@ impl Session {
     }
 
     /// The app quits: a sign-in that starts or waits is cancelled. One whose
-    /// code is being checked is left to finish.
+    /// code is being checked is left to finish, also as the session drops
+    /// after this: so it is disarmed either way.
     fn give_up(&mut self) {
         if let Some(reply) = self.asked.take() {
             reply.give_up();
         }
         if let Step::Waiting(login) = &mut self.step
-            && !login.verifying
             && std::mem::take(&mut login.armed)
+            && !login.verifying
         {
             let cancel = cancel_login(login.client.clone(), login.id.clone());
             giving_up::cancel_in_background(cancel);

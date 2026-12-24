@@ -26,7 +26,7 @@ fn a_login_that_starts_as_the_app_quits_is_cancelled_unopened(cx: &mut TestAppCo
 }
 
 /// What Core was asked to cancel once the app quit with a login that waits,
-/// its code being checked when `verifying`.
+/// its code being checked when `verifying`, and took its session down.
 fn cancelled_waiting(verifying: bool, cx: &mut TestAppContext) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
     let session = mount(dir.path(), PENDING, cx);
@@ -39,6 +39,9 @@ fn cancelled_waiting(verifying: bool, cx: &mut TestAppContext) -> Vec<String> {
         login.verifying = verifying;
     });
     cx.quit();
+    drop(session);
+    cx.update(|_| {});
+    cx.run_until_parked();
     cancels(dir.path())
 }
 
