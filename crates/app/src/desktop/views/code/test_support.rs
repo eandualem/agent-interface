@@ -82,20 +82,21 @@ impl TestGate {
     }
 }
 
-pub(super) fn wait_for(
+pub(super) fn wait_for<T: 'static>(
     cx: &mut gpui::TestAppContext,
-    entity: &Entity<Repositories>,
-    mut cond: impl FnMut(&Repositories) -> bool,
+    entity: &Entity<T>,
+    mut cond: impl FnMut(&T) -> bool,
 ) {
     let start = Instant::now();
     loop {
         cx.run_until_parked();
-        if entity.read_with(cx, |repos, _| cond(repos)) {
+        if entity.read_with(cx, |value, _| cond(value)) {
             return;
         }
         assert!(
             start.elapsed() < Duration::from_secs(15),
-            "timed out waiting for Repositories condition"
+            "timed out waiting for a condition of {}",
+            std::any::type_name::<T>()
         );
         cx.executor().advance_clock(NOTIFY_EVERY);
         std::thread::sleep(Duration::from_millis(10));

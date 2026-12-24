@@ -5,8 +5,8 @@
   "confinement": {"available": true, "why": null},
   "development_access": {"enabled": false, "available": true, "why": null},
   "tools": [
-    {"name": "uv", "label": "uv", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "yes"},
-    {"name": "go", "label": "Go", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "no"}
+    {"name": "uv", "label": "uv", "runs": "no", "version": null, "why": "it is installed on the machine, and the members' sandbox does not open it", "with_development_access": "yes"},
+    {"name": "go", "label": "Go", "runs": "no", "version": null, "why": "it was not found on the members' search path", "with_development_access": "no"}
   ],
   "clean_browser": {"opens": "yes", "why": null, "localhost": false},
   "network": {"internet": true, "localhost": "machine", "why": null},

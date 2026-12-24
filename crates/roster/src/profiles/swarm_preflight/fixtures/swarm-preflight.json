@@ -1,31 +1,85 @@
 {
   "initiator": "lead",
-  "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop", "os": "macos"},
+  "checked_at": "2026-12-24T09:00:00Z",
+  "machine": {
+    "id": "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+    "name": "laptop",
+    "os": "macos"
+  },
   "runtime": "claude",
   "confinement": {"available": true, "why": null},
   "development_access": {"enabled": false, "available": true, "why": null},
   "tools": [
-    {"name": "git", "label": "Git", "runs": "yes", "version": "git version 2.50.1", "why": null, "with_development_access": null},
-    {"name": "uv", "label": "uv", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "yes"},
-    {"name": "python", "label": "Python", "runs": "unknown", "version": null, "why": "the machine has an older version of Core", "with_development_access": "unknown"},
-    {"name": "node", "label": "Node", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "yes"}
+    {
+      "name": "uv",
+      "label": "uv",
+      "runs": "no",
+      "version": null,
+      "why": "it is installed on the machine, and the members' sandbox does not open it",
+      "with_development_access": "yes"
+    },
+    {
+      "name": "git",
+      "label": "Git",
+      "runs": "yes",
+      "version": "2.51.0",
+      "why": null,
+      "with_development_access": null
+    },
+    {
+      "name": "ffmpeg",
+      "label": "FFmpeg",
+      "runs": "no",
+      "version": null,
+      "why": "it was not found on the members' search path",
+      "with_development_access": "no"
+    }
   ],
-  "clean_browser": {"opens": "yes", "why": null, "localhost": false},
+  "clean_browser": {"label": "Clean browser", "opens": "yes", "why": null, "localhost": false},
   "network": {"internet": true, "localhost": "machine", "why": null},
   "folders": [
-    {"path": "/work/handbook", "access": "read", "from": "swarm_access", "given": false, "why": "it is not there"}
+    {
+      "path": "/Users/alice/work/app/.agent-interface/swarms/<swarm>",
+      "access": "write",
+      "from": "swarm",
+      "given": true,
+      "why": null
+    },
+    {
+      "path": "/Users/alice/work/docs",
+      "access": "read",
+      "from": "swarm_access",
+      "given": false,
+      "why": "it is not there"
+    },
+    {
+      "path": "~/.cache/builds",
+      "access": "write",
+      "from": "machine",
+      "given": true,
+      "why": null
+    }
   ],
   "repositories": [
-    {"repo": "example/app", "access": "write", "from": "swarm", "given": true, "why": null}
+    {"repo": "example/app", "access": "write", "from": "swarm", "given": true, "why": null},
+    {
+      "repo": "example/tracker",
+      "access": "read_issues",
+      "from": "swarm_access",
+      "given": true,
+      "why": null
+    }
   ],
   "turn_on": [
     {
       "what": "development_access",
       "who": "owner",
-      "command": "agent-interface access swarm-access lead --development-access",
-      "tools": ["uv", "node"]
+      "command": "agent-interface access swarm-access lead --profile 0a1b2c3d4e5f --development-access --folder /Users/alice/work/docs --repository example/tracker=read_issues",
+      "tools": ["uv"]
     }
   ],
-  "warnings": ["Members start without Development Access: uv and node do not run."],
-  "checked_at": "2026-12-24T10:12:00Z"
+  "warnings": [
+    "The members start without the folder /Users/alice/work/docs: it is not there",
+    "The members start without Development Access, and these do not run for them without it: uv. The owner turns it on for the next swarm with `agent-interface access swarm-access lead --profile 0a1b2c3d4e5f --development-access --folder /Users/alice/work/docs --repository example/tracker=read_issues`. This replaces the whole Swarm access, so it repeats what is granted there now."
+  ]
 }

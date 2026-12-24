@@ -11,7 +11,7 @@
   "clean_browser": {"opens": "unknown", "why": "laptop did not answer", "localhost": null},
   "network": {"internet": null, "localhost": "unknown", "why": "laptop did not answer"},
   "folders": [
-    {"path": "/work/handbook", "access": "read", "from": "swarm_access", "given": null, "why": "laptop did not answer"}
+    {"path": "/Users/alice/work/docs", "access": "read", "from": "swarm_access", "given": null, "why": "laptop did not answer"}
   ],
   "repositories": [
     {"repo": "example/app", "access": "write", "from": "swarm", "given": true, "why": null}
