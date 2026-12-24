@@ -1,6 +1,7 @@
 //! What waits while Core carries out an order to a browser, and where its
 //! answer is said.
 use super::*;
+use crate::desktop::browser_orders::THIS_MACHINE;
 
 /// Said of an order that may have been carried out.
 const NOT_KNOWN: &str = "Agent Interface Core did not say in time whether this was done. \
@@ -49,6 +50,24 @@ pub(super) fn open_in_use(cx: &mut gpui::TestAppContext, label: &str) -> AccessH
         .unwrap();
     h.settle();
     h
+}
+
+/// Three of the requests ask on the machine of [`in_use`]'s first two browsers.
+fn ask_here(h: &mut AccessHarness) {
+    let mut asked: Value = serde_json::from_str(REQUESTS_FIXTURE).unwrap();
+    for at in [0, 2, 3] {
+        asked["items"][at]["state"] = json!("pending");
+        asked["items"][at]["machine"] = json!("5f2c9e0d1b7a4e38");
+    }
+    h.core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(&asked),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
 }
 
 /// Press `selector`, which has to be in sight, and draw what that shows without
@@ -448,16 +467,6 @@ fn a_first_browser_listed_late_closes_no_card_opened_since(cx: &mut gpui::TestAp
 fn a_request_is_declined_while_its_machine_is_at_work(cx: &mut gpui::TestAppContext) {
     const START: &str = "/api/browser-sign-ins";
     let mut h = open_in_use(cx, "orders-decline");
-    let mut asked: Value = serde_json::from_str(REQUESTS_FIXTURE).unwrap();
-    for at in [0, 2, 3] {
-        asked["items"][at]["state"] = json!("pending");
-        asked["items"][at]["machine"] = json!("5f2c9e0d1b7a4e38");
-    }
-    h.core.route(
-        "GET",
-        "/api/browser-requests?state=open",
-        FakeReply::ok(&asked),
-    );
     let declined =
         [1, 3, 4].map(|n| format!("/api/browser-requests/019a7c105c407a108b203c40d5e6000{n}"));
     for path in &declined {
@@ -465,10 +474,7 @@ fn a_request_is_declined_while_its_machine_is_at_work(cx: &mut gpui::TestAppCont
     }
     let failed = FakeReply::refused(409, "conflict", "Chrome did not open.");
     h.core.route("POST", START, failed);
-    h.window
-        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
-        .unwrap();
-    h.settle();
+    ask_here(&mut h);
 
     let cursor = h.core.request_cursor();
     press(
@@ -595,4 +601,94 @@ fn a_sheet_says_its_refusal_once_it_is_in_sight(cx: &mut gpui::TestAppContext) {
     h.settle();
     assert_eq!((away, found(&h)), ((1, None), (0, Some(BUSY.to_owned()))));
     h.finish();
+}
+
+/// In the smallest window Access is 370 px wide. What can be done about a
+/// browser stays whole within its card, and what it waits for can be read.
+#[gpui::test]
+fn a_narrow_head_keeps_its_buttons_and_words(cx: &mut gpui::TestAppContext) {
+    const WAITS: &str = "access-waits-youtube-Waits for Instagram";
+    let mut h = open_in_use(cx, "orders-narrow");
+    press(&mut h, TAKE_BACK);
+    let whole = h.visual.debug_bounds(WAITS).expect(WAITS).size.width;
+    h.visual.simulate_resize(gpui::size(px(370.0), px(2400.0)));
+    h.visual.update(|window, _| window.refresh());
+    let waits = h.visual.debug_bounds(WAITS).expect(WAITS).size.width;
+    let heads: [(&str, &[&str]); 3] = [
+        (
+            "access-browser-card-instagram",
+            &[
+                "access-browser-ending-instagram",
+                "access-browser-fold-instagram",
+            ],
+        ),
+        (
+            "access-browser-card-youtube",
+            &[
+                WAITS,
+                "access-browser-take-back-youtube",
+                "access-browser-fold-youtube",
+            ],
+        ),
+        (
+            "access-browser-card-facebook",
+            &[
+                "access-browser-take-back-facebook",
+                "access-browser-fold-facebook",
+            ],
+        ),
+    ];
+    assert_eq!((cut(&mut h, &heads), waits >= whole), (vec![], true));
+    h.finish();
+}
+
+/// There an agent's request can be read and answered too, and a site added.
+#[gpui::test]
+fn a_narrow_request_can_be_read_and_answered(cx: &mut gpui::TestAppContext) {
+    const ASKS: &str = "access-request-asks-019a7c105c407a108b203c40d5e60001";
+    const WAITS: &str = "access-waits-019a7c105c407a108b203c40d5e60001-Waits for Instagram";
+    let mut h = open_in_use(cx, "orders-narrow-request");
+    ask_here(&mut h);
+    press(&mut h, TAKE_BACK);
+    let whole = h.visual.debug_bounds(WAITS).expect(WAITS).size.width;
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_add_site(THIS_MACHINE, window, cx);
+        })
+        .unwrap();
+    h.visual.simulate_resize(gpui::size(px(370.0), px(2400.0)));
+    h.visual.update(|window, _| window.refresh());
+    let [asks, waits] = [ASKS, WAITS].map(|part| {
+        let at = h.visual.debug_bounds(part).expect(part);
+        at.size.width
+    });
+    let read = asks >= px(tokens().size.access_label) && waits >= whole;
+    let cards: [(&str, &[&str]); 2] = [
+        (
+            "access-browser-requests",
+            &[
+                WAITS,
+                "access-request-sign-in-019a7c105c407a108b203c40d5e60001",
+                "access-request-decline-019a7c105c407a108b203c40d5e60001",
+            ],
+        ),
+        ("access-browser-first-site", &["access-browser-add-site-go"]),
+    ];
+    assert_eq!((cut(&mut h, &cards), read), (vec![], true));
+    h.finish();
+}
+
+/// The parts of `cards` that run out of their card at a side.
+fn cut(h: &mut AccessHarness, cards: &[(&'static str, &[&'static str])]) -> Vec<&'static str> {
+    let mut cut = Vec::new();
+    for &(card, parts) in cards {
+        let card = h.visual.debug_bounds(card).expect(card);
+        for &part in parts {
+            let at = h.visual.debug_bounds(part).expect(part);
+            if at.left() < card.left() || at.right() > card.right() {
+                cut.push(part);
+            }
+        }
+    }
+    cut
 }

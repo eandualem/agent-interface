@@ -352,11 +352,14 @@ def waits(ui):
     ui.resize(SMALLEST, H)
     ui.wait("Access", tries=30, **heading)
     ui.shot("3-narrowest")
+    ui.scroll((USUAL + SMALLEST) // 2, H // 2)
+    ui.wait("Reports", tries=30, **beside)
+    ui.shot("4-narrowest-browsers")
     ui.resize(W, H)
-    need(ui.click("Travel", tries=30, **beside), "4-another-open")
-    need(ui.click("Add", tries=30, **beside), "4-another-open")
+    need(ui.click("Travel", tries=30, **beside), "5-another-open")
+    need(ui.click("Add", tries=30, **beside), "5-another-open")
     ui.wait("Cancel", tries=30, **beside)
-    ui.shot("4-another-open")
+    ui.shot("5-another-open")
     DRAWN.set()
 
 

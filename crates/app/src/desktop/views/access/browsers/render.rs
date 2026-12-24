@@ -184,7 +184,9 @@ impl Pane {
     }
 
     /// A card's head: its mark, name and sites, which open or close it; who
-    /// is using it, or how many may, with what can be done about it now.
+    /// is using it, or how many may, with what can be done about it now. Where
+    /// the card is too narrow for all of it in one line, first what can be done
+    /// and then what is said go below, each whole.
     fn browser_head(
         &self,
         browser: &Browser,
@@ -200,11 +202,10 @@ impl Pane {
         let name = div()
             .id(SharedString::from(format!("access-browser-{}", browser.id)))
             .flex_1()
-            .min_w_0()
+            .min_w(px(t.size.browser_name))
             .flex()
             .items_center()
             .gap(px(t.space.s12))
-            .h_full()
             .when(toggles, |el| el.cursor_pointer())
             .child(
                 div()
@@ -248,12 +249,17 @@ impl Pane {
                 move |pane, _, _, cx| pane.toggle_browser(&id, cx)
             }));
         let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
-        let mut head = ui::text(
+        let line = || {
             div()
                 .flex()
-                .flex_shrink_0()
+                .flex_wrap()
                 .items_center()
-                .gap(px(t.space.s10))
+                .gap_x(px(t.space.s10))
+                .gap_y(px(t.space.s6))
+        };
+        let head = ui::text(
+            line()
+                .flex_shrink_0()
                 .min_h(px(t.size.card_row))
                 .py(px(t.space.s8))
                 .pl(px(t.space.s16))
@@ -263,6 +269,8 @@ impl Pane {
             &t.text.meta,
         )
         .child(name);
+        let mut said = line().min_w_0();
+        let mut acts = line().min_w_0().ml_auto().justify_end();
         let about = About::Browser(browser.id.clone());
         let free = self.is_free(&about, cx);
         let waits = self.waits(&about, cx).or_else(|| self.carries_out(&id, cx));
@@ -280,7 +288,11 @@ impl Pane {
                     holder.tabs,
                     if holder.tabs == 1 { "" } else { "s" }
                 );
-                head = head
+                let using = div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s10))
                     .child(ui::sending_spinner(SharedString::from(format!(
                         "browser-in-use-{id}"
                     ))))
@@ -330,11 +342,13 @@ impl Pane {
                     .agent
                     .as_ref()
                     .and_then(|_| why_unwatched(here, with_person, known, asked));
-                head = head.children(unwatched.map(|why| {
-                    let selector = format!("access-browser-unwatched-{id}");
-                    div().debug_selector(move || selector).child(why)
-                }));
-                head = head.children(waits);
+                said = said
+                    .child(using)
+                    .children(unwatched.map(|why| {
+                        let selector = format!("access-browser-unwatched-{id}");
+                        div().debug_selector(move || selector).child(why)
+                    }))
+                    .children(waits);
                 let taking_back = self
                     .orders
                     .read(cx)
@@ -342,7 +356,7 @@ impl Pane {
                 if here && !taking_back && (holder.agent.is_some() || endpoint) {
                     let (id, since) = (id.clone(), holder.since.clone());
                     let selector = format!("access-browser-watch-{id}");
-                    head = head.child(
+                    acts = acts.child(
                         small(ui::button(
                             SharedString::from(selector.clone()),
                             "Watch",
@@ -360,11 +374,11 @@ impl Pane {
                 };
                 if taking_back {
                     let selector = format!("access-browser-ending-{id}");
-                    head = head.child(div().debug_selector(move || selector).child(ending));
+                    acts = acts.child(div().debug_selector(move || selector).child(ending));
                 } else if holder.agent.is_some() || !signing_in(browser, detail) {
                     let (id, since) = (id.clone(), holder.since.clone());
                     let selector = format!("access-browser-take-back-{id}");
-                    head = head.child(
+                    acts = acts.child(
                         small(ui::button_if(
                             free,
                             // The hold's, not the browser's: a press begun on
@@ -387,7 +401,7 @@ impl Pane {
             }
             None => {
                 let (label, warn) = state_label(browser, detail);
-                head = head.child(
+                said = said.child(
                     div()
                         .min_w_0()
                         .overflow_hidden()
@@ -397,17 +411,17 @@ impl Pane {
                 );
                 // Between two holds the next agent is still waiting.
                 if let Some(n) = browser.waiting.filter(|n| *n > 0) {
-                    head = head.child(format!("{n} waiting"));
+                    said = said.child(format!("{n} waiting"));
                 }
-                head = head.children(waits);
+                said = said.children(waits);
                 let window = format!("access-browser-window-{id}");
                 if self.orders.read(cx).is_showing(&id) {
                     let selector = format!("access-browser-opening-{id}");
-                    head = head.child(
+                    acts = acts.child(
                         small(ui::busy_button(window, "Opening…")).debug_selector(move || selector),
                     );
                 } else if !signing_in(browser, detail) {
-                    head = head.child(
+                    acts = acts.child(
                         small(ui::icon_label_button_if(
                             free,
                             window,
@@ -432,7 +446,7 @@ impl Pane {
         // as a new browser.
         if unsaved(browser, detail) && toggles {
             let browser = browser.clone();
-            head = head.child(
+            acts = acts.child(
                 small(ui::button_if(
                     free,
                     SharedString::from(format!("access-browser-resume-{id}")),
@@ -445,22 +459,25 @@ impl Pane {
             );
         }
         let label = format!("{} {}", if open { "Close" } else { "Open" }, browser.name);
-        head.when(toggles, |el| {
+        let acts = acts.when(toggles, |el| {
+            let fold = format!("access-browser-fold-{id}");
             el.child(
                 ui::icon_button(
-                    SharedString::from(format!("access-browser-fold-{id}")),
+                    SharedString::from(fold.clone()),
                     if open {
                         "chevron-down"
                     } else {
                         "chevron-right"
                     },
                 )
+                .debug_selector(move || fold)
                 .role(gpui::accesskit::Role::Button)
                 .aria_label(label)
                 .aria_expanded(open)
                 .on_click(cx.listener(move |pane, _, _, cx| pane.toggle_browser(&id, cx))),
             )
-        })
+        });
+        head.child(said).child(acts)
     }
 
     /// Open the browser `id`'s window for the person to use themselves.
@@ -575,12 +592,13 @@ impl Pane {
                 item()
                     .child(ui::agent_mark(&given.agent, t.space.s20))
                     .child(agent_name(&given.agent))
-                    .child(meta(format!("{by}{at}{uses}")).flex_1().min_w_0())
+                    .child(beside_name(meta(format!("{by}{at}{uses}"))))
                     .children(revoked.map(|id| {
                         let remove = format!("{key}-remove");
                         let ready = self.sending.is_none();
                         self.busy(
                             ui::icon_button_if(ready, SharedString::from(remove.clone()), "x")
+                                .ml_auto()
                                 .debug_selector(move || remove)
                                 .on_click(cx.listener({
                                     let key = key.clone();
@@ -728,6 +746,7 @@ impl Pane {
                 None => self
                     .busy(
                         ui::icon_button_if(ready, SharedString::from(format!("{key}-remove")), "x")
+                            .ml_auto()
                             .on_click(cx.listener({
                                 let key = key.clone();
                                 move |pane, _, _, cx| {
@@ -750,15 +769,11 @@ impl Pane {
                     .child(ui::agent_mark(&giver.agent, t.space.s20))
                     .child(agent_name(&giver.agent))
                     .child(ui::pill(model::role_label(giver.role)))
-                    .child(
-                        meta(format!(
-                            "to the {} agent{} in its scope",
-                            giver.under,
-                            if giver.under == 1 { "" } else { "s" }
-                        ))
-                        .flex_1()
-                        .min_w_0(),
-                    )
+                    .child(beside_name(meta(format!(
+                        "to the {} agent{} in its scope",
+                        giver.under,
+                        if giver.under == 1 { "" } else { "s" }
+                    ))))
                     .child(trailing),
             );
         }
@@ -858,11 +873,11 @@ impl Pane {
             let id = id.clone();
             resting_unless(
                 free,
-                ui::text_action_if(free, "access-browser-check", checked).on_click(cx.listener(
-                    move |pane, _, _, cx| {
+                ui::text_action_if(free, "access-browser-check", checked)
+                    .ml_auto()
+                    .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.order(BrowserChange::Check(id.clone()), None, cx);
-                    },
-                )),
+                    })),
             )
         };
         let mut lines = div().flex().flex_col();
@@ -1009,24 +1024,31 @@ impl Pane {
             lines = lines.child(
                 item()
                     .child(
-                        meta(when(&session.started_at, now))
-                            .w(px(t.size.browser_when))
-                            .flex_shrink_0(),
-                    )
-                    .child(
                         div()
-                            .w(px(t.size.browser_when * 1.6))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .child(match &session.agent {
-                                Some(agent) => agent_name(agent),
-                                None => div().text_color(c.text).child("You"),
-                            }),
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s10))
+                            .child(
+                                meta(when(&session.started_at, now))
+                                    .w(px(t.size.browser_when))
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .w(px(t.size.browser_when * 1.6))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(match &session.agent {
+                                        Some(agent) => agent_name(agent),
+                                        None => div().text_color(c.text).child("You"),
+                                    }),
+                            ),
                     )
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(t.size.access_label))
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(used(session, now)),
@@ -1724,7 +1746,11 @@ fn chip_frame(id: SharedString, on: bool) -> Stateful<Div> {
 /// A browser's card, as an agent's detail draws its own: its parts below
 /// its head.
 pub(super) fn card_frame(id: impl Into<SharedString>) -> Stateful<Div> {
-    ui::group_card().id(id.into())
+    let id = id.into();
+    let selector = id.clone();
+    ui::group_card()
+        .id(id)
+        .debug_selector(move || selector.to_string())
 }
 
 /// A card's last line: a muted note and what can be done about it.
@@ -1747,14 +1773,17 @@ pub(super) fn card_footer() -> Div {
 }
 
 /// One part of an open card: its label at the left, as an agent's rows have
-/// theirs, with what is not known yet under it, and its lines beside them.
+/// theirs, with what is not known yet under it, and its lines beside them or,
+/// where the card is too narrow for that, below them.
 pub(super) fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
             .flex()
+            .flex_wrap()
             .flex_shrink_0()
-            .gap(px(t.space.s12))
+            .gap_x(px(t.space.s12))
+            .gap_y(px(t.space.s4))
             .py(px(t.space.s10))
             .pl(px(t.space.s16))
             .pr(px(t.space.s14))
@@ -1774,19 +1803,30 @@ pub(super) fn part(label: &'static str, note: Option<&str>, lines: Div) -> Div {
             .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(label))
             .children(note.map(|note| meta(note.to_owned()))),
     )
-    .child(lines.flex_1().min_w_0())
+    .child(lines.flex_1().min_w(px(t.size.browser_lines)))
 }
 
-/// A line of a card's part.
+/// A line of a card's part. What has no room in it goes below, whole.
 pub(super) fn item() -> Div {
     let t = tokens();
     div()
         .flex()
+        .flex_wrap()
         .flex_shrink_0()
         .items_center()
-        .gap(px(t.space.s10))
-        .h(px(t.size.browser_line))
+        .gap_x(px(t.space.s10))
+        .gap_y(px(t.space.s6))
+        .min_h(px(t.size.browser_line))
         .whitespace_nowrap()
+}
+
+/// What a line says beside a name: it wraps, or goes below the name where that
+/// leaves it too little room.
+pub(super) fn beside_name(words: Div) -> Div {
+    words
+        .flex_1()
+        .min_w(px(tokens().size.access_label))
+        .whitespace_normal()
 }
 
 /// A limit: what it is, what it does, and its switch.
@@ -1794,7 +1834,6 @@ fn limit(label: &'static str, note: String, switch: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     // The note wraps: one says what sharing the browser's sign-ins means.
     item()
-        .h_auto()
         .min_h(px(t.size.browser_band))
         .child(
             div()

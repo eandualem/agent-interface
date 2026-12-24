@@ -3,7 +3,8 @@
 //! waiting to hold it.
 
 use super::render::{
-    add_line, agent_chip, agent_name, card_frame, item, note_line, part, removable_chip,
+    add_line, agent_chip, agent_name, beside_name, card_frame, item, note_line, part,
+    removable_chip,
 };
 use super::*;
 use agent_interface_roster::profiles::browsers::{SignInState, Waiter};
@@ -34,20 +35,14 @@ impl Pane {
                 .map(|at| format!(" · {at}"))
                 .unwrap_or_default();
             let decline_key = format!("access-request-decline-{}", request.id);
-            // Grows with a host that wraps.
             let mut line = item()
-                .h_auto()
-                .min_h(px(t.size.browser_line))
                 .child(ui::agent_mark(&request.agent, t.space.s20))
                 .child(agent_name(&request.agent))
                 // Whole, so two requests for long hosts that differ at
                 // their ends tell apart.
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(format!("{asks}{at}")),
+                    beside_name(div().child(format!("{asks}{at}")))
+                        .debug_selector(|| format!("access-request-asks-{}", request.id)),
                 )
                 .when(!self.on_this_machine(Some(&request.machine)), |el| {
                     el.children(
@@ -92,16 +87,22 @@ impl Pane {
                             )
                         })
                     };
-                    line.children(self.waits(&about, cx))
-                        .child(button)
-                        .child(resting_unless(
-                            declines,
-                            ui::text_action_if(declines, decline_key.clone(), "Decline")
-                                .debug_selector(move || decline_key)
-                                .on_click(
-                                    cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
-                                ),
-                        ))
+                    line.children(self.waits(&about, cx)).child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s10))
+                            .child(button)
+                            .child(resting_unless(
+                                declines,
+                                ui::text_action_if(declines, decline_key.clone(), "Decline")
+                                    .debug_selector(move || decline_key)
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.decline(&decline, cx)
+                                    })),
+                            )),
+                    )
                 }
             };
             lines = lines.child(line);
@@ -339,8 +340,6 @@ impl Pane {
             // their ends.
             lines = lines.child(
                 item()
-                    .h_auto()
-                    .min_h(px(t.size.browser_line))
                     .child(ui::icon("globe", t.size.icon, c.muted))
                     .child(
                         ui::text(
@@ -487,34 +486,45 @@ impl Pane {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(t.space.s8))
+                    .gap_x(px(t.space.s8))
+                    .gap_y(px(t.space.s6))
                     .child(
                         ui::field_frame(false)
                             .flex_1()
+                            .min_w(px(t.size.access_label))
                             .h(px(t.size.chip + t.space.s4))
                             .child(hinted(&self.site_field, "https://site.com/sign-in", cx)),
                     )
                     .children(self.waits(&about, cx))
-                    .child(if opening {
-                        cancel.opacity(colors().pane_dim)
-                    } else {
-                        cancel.on_click(
-                            cx.listener(|pane, _, window, cx| pane.close_add_site(window, cx)),
-                        )
-                    })
-                    .child(if opening {
-                        small(ui::busy_button("access-browser-add-site-go", "Opening…"))
-                            .debug_selector(|| "access-browser-add-site-opening".into())
-                    } else {
-                        small(ui::button_if(
-                            self.is_free(&about, cx),
-                            "access-browser-add-site-go",
-                            "Sign in",
-                            Button::Primary,
-                        ))
-                        .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx)))
-                    }),
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(if opening {
+                                cancel.opacity(colors().pane_dim)
+                            } else {
+                                cancel.on_click(cx.listener(|pane, _, window, cx| {
+                                    pane.close_add_site(window, cx)
+                                }))
+                            })
+                            .child(if opening {
+                                small(ui::busy_button("access-browser-add-site-go", "Opening…"))
+                                    .debug_selector(|| "access-browser-add-site-opening".into())
+                            } else {
+                                small(ui::button_if(
+                                    self.is_free(&about, cx),
+                                    "access-browser-add-site-go",
+                                    "Sign in",
+                                    Button::Primary,
+                                ))
+                                .debug_selector(|| "access-browser-add-site-go".into())
+                                .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx)))
+                            }),
+                    ),
             )
             .child(meta(
                 "Chrome opens at this address for you to sign in. Done adds its site.".into(),
@@ -695,7 +705,7 @@ impl Pane {
                     .child(meta(format!("{}.", at + 1)).w(px(t.space.s20)))
                     .child(ui::agent_mark(agent, t.space.s20))
                     .child(agent_name(agent))
-                    .child(meta(since).flex_1().min_w_0()),
+                    .child(beside_name(meta(since))),
             );
         }
         if let Some(note) = idle_note(detail, now) {
@@ -749,7 +759,6 @@ fn all_agents_line(browser: &Browser, host: &str, switch: Stateful<Div>) -> Div 
     )
     .unwrap_or_else(|| "this machine".into());
     item()
-        .h_auto()
         .min_h(px(t.size.browser_band))
         .child(
             div()
