@@ -6,14 +6,14 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle, point, px
 use serde_json::json;
 
 use super::core_terminals::{
-    Beside, pane_error, pass_a_minute, press_open_again, retained_run, terminal_opens,
+    Beside, pane_error, pass_a_minute, press_open_again, retained_run, terminal_opens, typed,
     worker_away_from_the_home,
 };
 use super::moved_agents::{open_worker, place_worker, worker_listed};
 use super::{
     bind_workspace, close_browser, end_session, focus_terminal_pane, open_bound_browser,
-    open_browser, route_default_core, seed_library, terminal_screen_text, wait_for_browser_loaded,
-    wait_for_save, wait_for_terminal_text, wait_until,
+    open_browser, route_default_core, seed_library, terminal_screen_text, type_terminal_text,
+    wait_for_browser_loaded, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::{
     desktop::{
@@ -733,6 +733,76 @@ fn a_person_scrolled_up_reads_on_after_a_reconnect(cx: &mut TestAppContext) {
     focus_terminal_pane(window, &mut vcx, &pane);
     vcx.simulate_keystrokes("shift-end");
     wait_for_terminal_text(window, &mut vcx, &pane, "THIRD_SCREEN");
+    close_browser(window, &mut vcx);
+}
+
+/// The pane of a tab that is not shown opens its lost session again as well, but
+/// Core sends no screen while it is hidden. Shown again, it has that screen below
+/// the lines it had before, and takes the keys.
+#[gpui::test]
+fn a_tab_that_reconnected_while_hidden_goes_on_once_it_is_shown(cx: &mut TestAppContext) {
+    let core = FakeCore::start("hidden-reconnect");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    print_older_lines(&core, window, &mut vcx, &pane);
+    let lines_above = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, cx| {
+                let view = browser.terminals[&pane].read(cx).terminal_view();
+                view.expect("a screen").read(cx).screen_top()
+            })
+            .unwrap()
+    };
+    let above = lines_above(&vcx);
+    let (own, other) = window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            let own = proposed.tab().unwrap().id.clone();
+            assert!(proposed.add_tab(Some("Other".into()), "/".into(), true));
+            let other = proposed.tab().unwrap().id.clone();
+            browser.save_edit((base, proposed), window, cx);
+            (own, other)
+        })
+        .unwrap();
+    wait_for_save(window, &mut vcx);
+    let choose = |vcx: &mut VisualTestContext, tab: &str| {
+        window
+            .update(vcx, |browser, _, cx| {
+                let layout = browser.layout.as_mut().unwrap();
+                assert!(layout.navigate_mut(|model| model.choose_tab(tab)));
+                cx.notify();
+            })
+            .unwrap();
+    };
+    choose(&mut vcx, &other);
+    wait_until(&mut vcx, window, |browser, cx| {
+        !browser.terminals[&pane].read(cx).is_shown()
+    });
+
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    let heard = |vcx: &mut VisualTestContext, command: &str| {
+        wait_until(vcx, window, |_, _| {
+            let frames = received.lock().unwrap();
+            frames.iter().any(|frame| frame["type"] == command)
+        });
+    };
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    heard(&mut vcx, "pause");
+
+    choose(&mut vcx, &own);
+    heard(&mut vcx, "resume");
+    // Core says so of what it kept back, and sends the whole screen.
+    core.drop_remote_output_without_repaint();
+    core.repaint_remote_terminal(b"SECOND_SCREEN");
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert_eq!(lines_above(&vcx), above);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    type_terminal_text(&mut vcx, "y");
+    wait_until(&mut vcx, window, |_, _| !typed(&received).is_empty());
+    assert_eq!(typed(&received), ["y"]);
+    vcx.simulate_keystrokes("shift-home");
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
     close_browser(window, &mut vcx);
 }
 
