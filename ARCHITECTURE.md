@@ -3399,10 +3399,11 @@ letters, the best first. What is typed is parted at its spaces, and each part
 has to be in the text, capital or small. A part counts most at the start of
 the file's name, then at the start of a word in it, then elsewhere in it, and
 after that in the same three steps for the whole path. The steps of all parts
-are added up, and equally good ones stay in the order given. No view uses it
-yet: it is on trial for Jump and for going to a file. `cargo run --release -p
-agent-interface-code --example finder_bench` compares it with what Jump does
-today, by twenty searches and among up to 200,000 paths.
+are added up. Of equally good ones those in fewer folders come first, since the
+tree lists a folder's files after its folders, and then it is the order given.
+No view uses it yet: it is on trial for Jump and for going to a file. `cargo run
+--release -p agent-interface-code --example finder_bench` compares it with what
+Jump does today, by twenty searches and among up to 200,000 paths.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One

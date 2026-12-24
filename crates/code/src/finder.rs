@@ -12,22 +12,27 @@ mod tests;
 /// between their folders, as [`FileTree::files`](crate::tree::FileTree::files)
 /// gives them.
 ///
-/// Gives the places in `texts` of those found, counted from 0, the best first
-/// and equally good ones in the order given. Nothing typed finds them all. It
-/// looks at every text before it gives an answer.
+/// Gives the places in `texts` of those found, counted from 0, the best first.
+/// Of equally good ones those in fewer folders come first, and then it is the
+/// order given. Nothing typed finds them all, just as they were given. It looks
+/// at every text before it gives an answer.
 pub fn rank<'a>(typed: &str, texts: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
     let (mut wanted, mut text) = (String::new(), String::new());
     lower(typed, &mut wanted);
     let parts: Vec<&str> = wanted.split_whitespace().collect();
-    let mut found: Vec<(usize, usize)> = texts
+    if parts.is_empty() {
+        return (0..texts.into_iter().count()).collect();
+    }
+    let mut found: Vec<_> = texts
         .into_iter()
         .enumerate()
         .filter_map(|(at, given)| {
             lower(given, &mut text);
-            Some((distance(&text, &parts)?, at))
+            let distance = distance(&text, &parts)?;
+            Some(((distance, text.matches('/').count()), at))
         })
         .collect();
-    found.sort_by_key(|&(distance, _)| distance);
+    found.sort_by_key(|&(order, _)| order);
     found.into_iter().map(|(_, at)| at).collect()
 }
 
