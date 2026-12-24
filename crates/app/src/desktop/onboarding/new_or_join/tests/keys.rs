@@ -99,7 +99,7 @@ fn tab_stays_in_first_run_and_reaches_skip(cx: &mut TestAppContext) {
     settle(cx);
     tabs(3, cx);
     press("enter", cx);
-    wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+    first_run_ends(window, cx);
     assert!(machine.sent().is_empty());
     close_browser(window, cx);
 }

@@ -168,6 +168,25 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
+/// Draw first run's fade until it is over. Each round updates the window: a
+/// refresh alone is only queued, and nothing else draws an idle test window.
+#[track_caller]
+fn first_run_ends(window: WindowHandle<Browser>, cx: &mut VisualTestContext) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let over = window.update(cx, |browser, window, _| {
+            window.refresh();
+            browser.onboarding.is_none()
+        });
+        cx.run_until_parked();
+        if over.unwrap() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "first run did not end");
+        std::thread::yield_now();
+    }
+}
+
 fn shows(selector: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds(selector).is_some()
 }
@@ -217,7 +236,7 @@ fn joining_makes_no_profile_and_opens_the_joined_one_in_the_starting_workspace(
         cx.simulate_keystrokes(select_all_chord());
         cx.simulate_input(folder.to_str().unwrap());
         cx.simulate_keystrokes("enter");
-        wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+        first_run_ends(window, cx);
 
         let sent = machine.sent();
         assert_eq!(machine.actions(), ["join_profile"], "served: {served}");
@@ -272,7 +291,7 @@ fn a_join_that_ends_before_the_library_is_read_still_takes_the_starting_workspac
             cx.notify();
         })
         .unwrap();
-    wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+    first_run_ends(window, cx);
     let saved = reload_layout(library.path());
     assert_eq!(saved.workspaces.len(), 1);
     assert_eq!(
@@ -317,7 +336,7 @@ fn a_workspace_that_cannot_be_saved_keeps_first_run_until_it_is(cx: &mut TestApp
             .is_none()
     );
     try_again(&view, &machine, cx);
-    wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+    first_run_ends(window, cx);
     let saved = reload_layout(library.path());
     assert_eq!(saved.workspaces.len(), 1);
     assert_eq!(
@@ -436,7 +455,7 @@ fn skipping_the_question_sends_nothing_and_leaves_the_workspace_as_it_is(cx: &mu
     let (library, window, mut vcx) = first_run_on(&machine, cx);
     let cx = &mut vcx;
     click("first-skip", cx);
-    wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+    first_run_ends(window, cx);
     assert!(machine.sent().is_empty());
     assert!(
         reload_layout(library.path()).workspaces[0]
