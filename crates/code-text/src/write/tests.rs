@@ -571,7 +571,7 @@ fn a_text_is_saved_up_to_the_size_that_can_be_read_again() {
     let words = Refused::TooLarge((3 << 20) + 1).to_string();
     assert_eq!(
         words,
-        "this text is 3.1 MB over the 16 MB that Code can open"
+        "this text was 3.1 MB over the 16 MB that Code can open"
     );
 }
 

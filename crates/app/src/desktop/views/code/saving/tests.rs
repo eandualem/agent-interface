@@ -416,7 +416,7 @@ fn a_text_that_grew_too_large_is_not_saved_and_there_after_a_restart(cx: &mut Te
     desk.cx
         .write_to_clipboard(ClipboardItem::new_string(pasted.clone()));
     desk.keys(0, "enter secondary-v secondary-s");
-    let words = "Not saved: this text is 1 KB over the 16 MB that Code can open.";
+    let words = "Not saved: this text was 1 KB over the 16 MB that Code can open.";
     assert_eq!(desk.says(0), says(words, &["Try again"]));
     assert_eq!(desk.disk(), "one\n");
     desk.restart();

@@ -119,8 +119,9 @@ pub enum Refused {
          save it elsewhere, or give it the folder's sharing"
     )]
     Shared,
-    /// Reading stops at [`reading::MOST`], and the text is over that by so many bytes.
-    #[error("this text is {} over the {} MB that Code can open", size(.0), reading::MOST >> 20)]
+    /// Reading stops at [`reading::MOST`], and the text was over that by so many bytes.
+    /// These words stay while somebody takes out as much.
+    #[error("this text was {} over the {} MB that Code can open", size(.0), reading::MOST >> 20)]
     TooLarge(u64),
 }
 
