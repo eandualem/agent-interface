@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
+pub mod swarm_states;
 mod swarms;
+use swarm_states::SwarmStates;
 pub use swarms::{SwarmAccess, SwarmGrant};
 
 /// The access record's schema this version reads and writes; a record of
@@ -1031,6 +1033,10 @@ pub struct AgentAccess {
     /// own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub swarm_access: Option<Box<SwarmAccess>>,
+    /// How that stands in each swarm it runs now, only in the agent's own
+    /// record and from a Core that lists `swarm_access_live`.
+    #[serde(rename = "swarms", deserialize_with = "swarm_states::read")]
+    pub swarm_states: SwarmStates,
     /// Whether every part the record needs was read, of its own type.
     #[serde(skip)]
     complete: bool,

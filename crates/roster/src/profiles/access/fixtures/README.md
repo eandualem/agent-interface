@@ -41,3 +41,6 @@ Also from that crate:
 - `agent-access-swarm-access.json`, a record with what the agent's swarms
   begin with, and `agent-swarm-access-set.json`, the PUT body that sets it, are
   from Core's development branch, before a release has them.
+
+`swarm-states.json` is our own, by the names Core plans: the `swarms` of such a
+record, with a swarm in each state.

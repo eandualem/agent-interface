@@ -1,0 +1,52 @@
+[
+  {"swarm": "web", "state": "has_it", "members": 2, "members_with_it": 2, "reason": null},
+  {
+    "swarm": "app",
+    "state": "waiting",
+    "members": 5,
+    "members_with_it": 3,
+    "reason": null
+  },
+  {
+    "swarm": "docs",
+    "state": "ending",
+    "members": 5,
+    "members_with_it": 2,
+    "still_have": {
+      "development_access": true,
+      "grants": [
+        {
+          "kind": "folder",
+          "entry": "folder",
+          "machine": "5f2c9e0d1b7a4e38",
+          "machine_name": "laptop",
+          "path": "/home/user/work/docs",
+          "access": "read",
+          "external_read_only": false
+        }
+      ]
+    },
+    "reason": null
+  },
+  {
+    "swarm": "site",
+    "state": "refused",
+    "members": 4,
+    "members_with_it": 0,
+    "reason": "the folder is not on the swarm's machine"
+  },
+  {
+    "swarm": "lab",
+    "state": "unknown",
+    "members": 3,
+    "members_with_it": null,
+    "reason": "desk did not answer"
+  },
+  {
+    "swarm": "tools",
+    "state": "partly",
+    "members": 5,
+    "members_with_it": 3,
+    "reason": "the installed tools could not be read"
+  }
+]

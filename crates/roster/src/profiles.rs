@@ -430,6 +430,13 @@ impl Connection {
         self.local_machine.swarm_access_listed
     }
 
+    /// Whether Core advertised on connection that [`access::SwarmAccess`]
+    /// holds for the swarms that run already too, with how it stands in each
+    /// ([`access::swarm_states`]).
+    pub fn swarm_access_live_listed(&self) -> bool {
+        self.local_machine.swarm_access_live_listed
+    }
+
     pub(crate) fn runtime_skills_listed(&self) -> bool {
         self.local_machine.runtime_skills_listed
     }
