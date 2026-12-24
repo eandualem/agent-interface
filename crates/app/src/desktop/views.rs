@@ -2669,28 +2669,26 @@ impl ViewPane {
         cx.notify();
     }
 
+    /// The documents before and after the open one, in the list that opened it.
+    fn beside(&self) -> [Option<Target>; 2] {
+        let targets = self.targets();
+        let open = self.open.as_ref().map(|open| &open.target);
+        let at = targets.iter().position(|target| Some(target) == open);
+        [-1, 1].map(|by| targets.get(at?.checked_add_signed(by)?).cloned())
+    }
+
     /// The document after the open one in its list, else the one before.
     fn neighbour(&self) -> Option<Target> {
-        let open = &self.open.as_ref()?.target;
-        let targets = self.targets();
-        let at = targets.iter().position(|target| target == open)?;
-        targets
-            .get(at + 1)
-            .or_else(|| targets.get(at.checked_sub(1)?))
-            .cloned()
+        let [previous, next] = self.beside();
+        next.or(previous)
     }
 
     /// Open the previous or next document of the list that opened this one.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else {
-            return;
-        };
-        let targets = self.targets();
-        let Some(at) = targets.iter().position(|target| *target == open.target) else {
-            return;
-        };
-        if let Some(target) = at.checked_add_signed(by).and_then(|next| targets.get(next)) {
-            self.open(target.clone(), cx);
+        let [previous, next] = self.beside();
+        let target = if by < 0 { previous } else { next };
+        if let Some(target) = target {
+            self.open(target, cx);
         }
     }
 
