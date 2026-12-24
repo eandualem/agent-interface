@@ -32,12 +32,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GB = 1000**3
-# The room the builds need where nothing is built yet, and in any case. Reckoned
-# and not measured: sweep_target.py keeps target/ within 5 GB for more builds than
-# these, and Zig's cache in .native/ within about 2. The rest is for the bench's
-# files and for others who write meanwhile.
-ROOM_FOR_ALL = 8 * GB
-ROOM_AT_LEAST = 1 * GB
+# The room the builds need by themselves. What is built already is not taken off,
+# as it can be of other settings, and then these come on top of it. Reckoned and
+# not measured: sweep_target.py keeps target/ within 5 GB with more builds than
+# these and 1 GB of caches they do without, so 4 for target/, 1 for the terminal's
+# core in .native/, and 1 for the bench's files and whoever writes meanwhile. What
+# the first run prints as built_gb puts it right.
+ROOM = 6 * GB
 # As CI builds its tests, unless the environment says otherwise: no line tables, no
 # caches for a next build, and the terminal's core as it is mostly built already.
 # The bench is a release build and has none of these.
@@ -212,11 +213,10 @@ def main() -> int:
     target = Path(json.loads(metadata)["target_directory"])
     built_in = {"target": target, "native": ROOT / ".native"}
     there = {name: size(path) for name, path in built_in.items()}
-    room = max(ROOM_FOR_ALL - sum(there.values()), ROOM_AT_LEAST)
-    if say_room("before_build") < room:
+    if say_room("before_build") < ROOM:
         sys.exit(
             f"The disk of {ROOT} has too little room: the builds are reckoned to need "
-            f"{room / GB:.0f} GB beside what is built there already."
+            f"{ROOM / GB:.0f} GB, also where something is built already."
         )
 
     with tempfile.TemporaryDirectory(prefix="watch-on-mac.") as folder:
