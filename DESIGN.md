@@ -387,6 +387,14 @@ of a row from each other, the pinned tabs' block and the status row from the
 window, changed words from their line, and the colours of the code and of an
 agent's state.
 
+A program picks its text's colours itself, so the grid holds them to 4.5:1 as
+it draws (`view/readable.rs`): one that reads less on its own cell's ground
+goes toward black or white, just as far as it needs, and one that reads already
+is drawn exactly as it was chosen. Text a program asks to be dim has 3:1, so
+that it stays weaker than the text around it. Left as they were chosen: lines,
+blocks and Powerline's signs, which draw frames and pictures and are not read;
+hidden text; and the theme's own colours of selected text and of the cursor.
+
 A pair under its floor stands in the test by name with the contrast it has.
 Three are Dark's and six are Light's, on purpose, and so is Nord's `attention`
 as a shape: it stays the red of Nord's palette and shows by its hue, with words
