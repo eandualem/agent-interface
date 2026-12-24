@@ -236,6 +236,8 @@ impl Conversation {
             .role(gpui::accesskit::Role::RadioGroup)
             .aria_label("Who to ask")
             .max_h(px(t.size.chooser_height))
+            // The thumb stands beside a name as wide as the row, not on its end.
+            .pr(px(t.size.scroll_thumb + t.space.s4))
             .track_focus(&self.chooser_focus)
             .on_key_down(
                 cx.listener(|conversation, event: &gpui::KeyDownEvent, window, cx| {
