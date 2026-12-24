@@ -1483,7 +1483,7 @@ fn core_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(cx: &mut
     drop(dir);
 }
 
-fn drop_file(
+pub(super) fn drop_file(
     w: &mut gpui::Window,
     cx: &mut gpui::App,
     position: gpui::Point<gpui::Pixels>,
