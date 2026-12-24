@@ -358,36 +358,14 @@ impl Pane {
         let check = self.swarm_checks.get(&agent.name);
         let answer = check.and_then(|check| check.answer.as_ref());
         let outdated = answer.is_some_and(|answer| answer.asked.outdated(agent));
-        let dim = |el: Div| el.when(outdated, |el| el.opacity(c.pane_dim));
         let quiet = || ui::text(div().text_color(c.muted), &t.text.meta);
 
-        let mut head = line(false)
+        // The title and what can be done, and nothing else: they always fit.
+        let head = line(false)
             .pr(px(t.space.s12))
-            .child(div().text_color(c.text).child("What a new member gets"));
-        if let Some(answer) = answer {
-            let of = &answer.preflight;
-            let machine =
-                model::machine_label(of.machine.id.as_deref(), of.machine.name.as_deref(), None);
-            let cli = of
-                .runtime
-                .as_deref()
-                .map(|runtime| format!("{} by default", runtime_label(runtime)));
-            // Selected with the answer, so a copy says what it was checked for.
-            let words = |words: String| selection::text(self, &words, cx);
-            head = head
-                .children(machine.map(|machine| dim(ui::machine_chip(words(machine)))))
-                .children(cli.map(|cli| dim(ui::tag_with(words(cli), Tone::Plain))));
-        }
-        head = head.child(div().flex_1());
-        if let Some(answer) = answer {
-            let when = if outdated {
-                "Before the last change".to_owned()
-            } else {
-                listing::age(answer.at)
-            };
-            head = head.child(quiet().child(selection::text(self, &when, cx)));
-        }
-        head = if check.is_some_and(Check::is_running) {
+            .child(div().text_color(c.text).child("What a new member gets"))
+            .child(div().flex_1());
+        let head = if check.is_some_and(Check::is_running) {
             head.child(
                 quiet()
                     .flex()
@@ -410,6 +388,38 @@ impl Pane {
             )
         };
 
+        // What it was checked for and when. Not dimmed with the answer, as it says
+        // why that is, and selected with it.
+        let checked_for = answer.map(|answer| {
+            let of = &answer.preflight;
+            let machine =
+                model::machine_label(of.machine.id.as_deref(), of.machine.name.as_deref(), None);
+            let when = if outdated {
+                "Before the last change".to_owned()
+            } else {
+                listing::age(answer.at)
+            };
+            let words = match of.runtime.as_deref() {
+                Some(runtime) => format!("{} by default · {when}", runtime_label(runtime)),
+                None => when,
+            };
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(t.space.s8))
+                .gap_y(px(t.space.s2))
+                .px(px(t.space.s12))
+                .pb(px(t.space.s4))
+                .children(
+                    machine.map(|machine| ui::machine_chip(selection::text(self, &machine, cx))),
+                )
+                .child(
+                    quiet()
+                        .whitespace_normal()
+                        .child(selection::text(self, &words, cx)),
+                )
+        });
         let error = check.and_then(|check| check.error.as_deref());
         let error = error.map(|message| {
             inline_error(selection::text(self, message, cx))
@@ -419,7 +429,11 @@ impl Pane {
         let rows = answer.map(|answer| {
             let rows = answer.preflight.rows();
             let rows = rows.iter().enumerate();
-            dim(div().flex().flex_shrink_0().flex_col())
+            div()
+                .flex()
+                .flex_shrink_0()
+                .flex_col()
+                .when(outdated, |el| el.opacity(c.pane_dim))
                 .children(rows.map(|(at, row)| self.checked_row(at, row, &answer.preflight, cx)))
         });
         Some(
@@ -428,6 +442,7 @@ impl Pane {
                 .flex_shrink_0()
                 .flex_col()
                 .child(head)
+                .children(checked_for)
                 .children(error)
                 .children(rows),
         )
@@ -480,44 +495,50 @@ impl Pane {
                     el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(version.clone())).into())
                 })
         });
-        // Selected with the row, so a copy of it says how it stands too.
-        let ended = |word: &str, tone| ui::tag_with(selection::text(self, word, cx), tone);
-        let mut head = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(t.space.s10))
-            .gap_y(px(t.space.s2))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .min_w_0()
-                    .max_w_full()
-                    .gap_x(px(t.space.s4))
-                    .text_color(color)
-                    .children(subjects),
-            );
-        if row.standing == Standing::Has {
+        let (note, end) = if row.standing == Standing::Has {
             let (note, level) = beside(&row.subjects[0]);
-            head = head
-                .children(note.map(|note| {
-                    quiet()
-                        .whitespace_normal()
-                        .child(selection::text(self, note, cx))
-                }))
-                .child(div().flex_1())
-                .children(level.map(|level| ended(level, Tone::Quiet)));
+            (note, level.map(|level| (level, Tone::Quiet)))
         } else {
             let helps = row.standing
                 == Standing::Missing {
                     with_development_access: Some(Answer::Yes),
                 };
             let tone = if helps { Tone::Tag } else { Tone::Quiet };
-            head = head
-                .child(div().flex_1())
-                .children(word(row).map(|word| ended(word, tone)));
-        }
+            (None, word(row).map(|word| (word, tone)))
+        };
+        // What it is about wraps in the width its last word leaves, so that word
+        // stands at the right of the first line, however long the rest is.
+        let head = div()
+            .flex()
+            .items_start()
+            .gap(px(t.space.s10))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(t.space.s10))
+                    .gap_y(px(t.space.s2))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .min_w_0()
+                            .max_w_full()
+                            .gap_x(px(t.space.s4))
+                            .text_color(color)
+                            .children(subjects),
+                    )
+                    .children(note.map(|note| {
+                        quiet()
+                            .whitespace_normal()
+                            .child(selection::text(self, note, cx))
+                    })),
+            )
+            // Selected with the row, so a copy of it says how it stands too.
+            .children(end.map(|(word, tone)| ui::tag_with(selection::text(self, word, cx), tone)));
 
         let command = match row.subjects[0] {
             Subject::TurnOn(turn_on) => turn_on.command.as_deref(),

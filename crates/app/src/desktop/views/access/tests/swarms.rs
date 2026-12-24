@@ -9,7 +9,8 @@ const SWITCH: &str = "access-swarm-development";
 const PUT: &str = "/api/agents/worker/swarm-access";
 const CHECK: &str = "access-swarm-check";
 const PREFLIGHT: &str = "/api/agents/worker/swarm-preflight";
-const BEFORE: &str = "Before the last change";
+const NOW: &str = "Claude Code by default · just now";
+const BEFORE: &str = "Claude Code by default · Before the last change";
 
 macro_rules! preflight_text {
     ($name:literal) => {
@@ -105,15 +106,14 @@ fn checked(h: &mut AccessHarness) {
     draw_window(&mut h.visual);
 }
 
-/// The selectable text of the answer, from the machine and the CLI it was
-/// checked for on, which stand before its age.
+/// The selectable text of the answer, from the machine it was checked for on.
 fn answered(h: &AccessHarness) -> Vec<String> {
     let texts = h
         .window
         .read_with(&h.visual, |pane, _| pane.selection.borrow().texts())
         .unwrap();
-    let from = texts.iter().position(|text| text == "just now");
-    texts[from.expect("an answer") - 2..].to_vec()
+    let from = texts.iter().position(|text| text == NOW);
+    texts[from.expect("an answer") - 1..].to_vec()
 }
 
 /// Open the form `slot` at the access it opens with and type `text`.
@@ -401,8 +401,7 @@ fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestApp
         answered(&h),
         [
             "laptop",
-            "Claude Code by default",
-            "just now",
+            NOW,
             "uv,",
             "Node",
             "Runs with Development Access",
@@ -440,8 +439,7 @@ fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestApp
         answered(&h),
         [
             "laptop",
-            "Claude Code by default",
-            "just now",
+            NOW,
             "Whether members can start,",
             "Development Access,",
             "Git,",
@@ -498,11 +496,11 @@ fn a_change_ends_a_check_and_marks_the_answer_before_it(cx: &mut gpui::TestAppCo
 
     // Asked again, it is of the setting as it is, until the machine changes.
     check(&mut h, preflight_fixture!("swarm-preflight.json"));
-    assert_eq!((h.lines(BEFORE), h.lines("just now")), (0, 1));
+    assert_eq!((h.lines(BEFORE), h.lines(NOW)), (0, 1));
     h.agents_json["items"][0]["machine"] = json!({"id": "8d41b7", "name": "desk"});
     serve(&mut h, &now);
     h.read_list();
-    assert_eq!((h.lines(BEFORE), h.lines("just now")), (1, 0));
+    assert_eq!((h.lines(BEFORE), h.lines(NOW)), (1, 0));
 
     // Another agent under its name begins without an answer.
     now["restart_context"]["registration_id"] = json!("019c0000000070008000000000000999");
@@ -531,7 +529,7 @@ fn an_answer_that_comes_while_another_agent_is_chosen_is_kept_for_its_own(
     h.select("worker");
     h.click(ROW);
     h.settle();
-    assert_eq!((h.lines("just now"), h.lines("uv")), (1, 1));
+    assert_eq!((h.lines(NOW), h.lines("uv")), (1, 1));
     h.finish();
 }
 
