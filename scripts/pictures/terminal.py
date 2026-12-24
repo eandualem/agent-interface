@@ -35,10 +35,11 @@ def play(program, name):
     with tempfile.TemporaryDirectory(prefix="ai-terminal-") as d:
         root = Path(d)
         env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
-        shells = str(root / "tmux/shells.sock")
+        # The socket that the profile names: the app opens no session of another one in its workspace.
+        own = str(root / "tmux/profile.sock")
 
         def tmux(*args, check=True):
-            subprocess.run(["tmux", "-S", shells, "-f", "/dev/null", *args], env=env, capture_output=True, timeout=10, check=check)
+            subprocess.run(["tmux", "-S", own, "-f", "/dev/null", *args], env=env, capture_output=True, timeout=10, check=check)
 
         class Provider(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -54,7 +55,7 @@ def play(program, name):
         screen = shlex.quote(str(SCREENS / f"{program}-{OTHER}.ansi"))
         tmux("new-session", "-d", "-s", program, "-x", "120", "-y", "48", f"printf '\\033[?25l'; cat {screen}; exec sleep 100000")
         server = start_unix_server(socket_path, Provider)
-        pane = dict(id="000000000003", agent=program, source_socket=shells, cwd=str(root))
+        pane = dict(id="000000000003", agent=program, source_socket=own, cwd=str(root))
         library = write_library(root, dict(version=2, focus=False, selected="000000000001", workspaces=[
             dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002",
                  tabs=[dict(id="000000000002", name=program, focus=pane["id"], tree=pane)])]))
