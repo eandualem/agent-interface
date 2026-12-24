@@ -9,6 +9,8 @@ const DEFAULT: (&str, &str) = ("offline", "default");
 /// A profile's home, read once a second.
 struct Home {
     silences: Silences,
+    /// The machine `worker` is on.
+    machine: &'static str,
     now: Instant,
 }
 
@@ -16,6 +18,7 @@ impl Home {
     fn new() -> Self {
         Self {
             silences: Silences::default(),
+            machine: OTHER,
             now: Instant::now(),
         }
     }
@@ -27,13 +30,13 @@ impl Home {
         let mut snapshot = Snapshot::default();
         let agents = json!({"items": [{
             "name": "worker", "state": listed.0, "state_source": listed.1,
-            "machine": {"id": OTHER, "name": "old name"},
+            "machine": {"id": self.machine, "name": "old name"},
         }]});
         snapshot.update(agents.to_string().as_bytes());
         let machines = machine.map(|(state, minute)| {
             let last_seen = format!("2026-01-01T00:{minute:02}:00Z");
             json!({"machines": [{
-                "id": OTHER, "name": "build-box", "home": false,
+                "id": self.machine, "name": "build-box", "home": false,
                 "state": state, "last_seen": last_seen,
             }]})
             .to_string()
@@ -91,6 +94,16 @@ fn an_agent_listed_by_default_has_stopped_only_once_its_machine_was_heard_since(
 fn an_agent_whose_machine_said_that_it_stopped_stays_stopped() {
     let mut home = Home::with_a_stopped_worker();
     assert_eq!(home.read(DEFAULT, (ONLINE, 1)), None);
+}
+
+#[test]
+fn an_agent_that_stopped_on_one_machine_waits_for_the_word_of_the_next() {
+    let mut home = Home::with_a_stopped_worker();
+    home.machine = "next-machine";
+    assert_eq!(home.read(DEFAULT, (ONLINE, 1)), UNREPORTED, "handed over");
+    assert_eq!(home.read(DEFAULT, (ONLINE, 1)), UNREPORTED, "not heard");
+    assert_eq!(home.read(DEFAULT, (ONLINE, 2)), UNREPORTED, "just heard");
+    assert_eq!(home.read(DEFAULT, (ONLINE, 2)), None, "nothing else came");
 }
 
 #[test]
