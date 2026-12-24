@@ -411,6 +411,8 @@ impl Placing {
             self.was_shown = false;
         }
         self.release_focus();
+        // Not done above for a view that is away.
+        self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             self.view = None;
