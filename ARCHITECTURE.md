@@ -3297,13 +3297,21 @@ person's `core.excludesFile` once from outside any repository and passes only
 that path on to untracked-file reads when a repository defines none of its
 own), no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
 `protocol.allow=never`), and `GIT_WORK_TREE` set to the worktree (without
-`GIT_DIR`, preserving Git's ownership checks). Before each working-tree diff,
-`worktree_config` reads the repository's `filter.*` driver names and blanks
-each driver's `clean`, `smudge`, `process`, and `required` settings for that
-read—and refuses to run the diff if those names cannot be read—so reading a
-checkout runs none of its filters and holds no lock files. One gap is left: two Git
-processes read the configuration, so a filter that somebody who can write it adds in
-the milliseconds between them is not blanked, and the diff could run it.
+`GIT_DIR`, preserving Git's ownership checks).
+
+A diff of the working tree runs the repository's filters, which are commands, if
+its configuration names any. So Git never sees that configuration there.
+`worktree_config` first reads the few settings that change the answer
+(`ASKED` in `git.rs`: line ends, file modes, links, which signs of a change count,
+sparse checkouts, renames, drivers that count as binary). `OwnConfig` then makes a
+private folder for this one diff, with the version of the repository's format and a
+link to `info/attributes`, and hands it to Git as `GIT_COMMON_DIR`, with the
+repository's objects as `GIT_OBJECT_DIRECTORY`. The settings go along in the
+environment. Git finds the worktree's own folder and its index by itself and still
+checks whose they are. What somebody writes into the configuration meanwhile, there or in
+`config.worktree`, is not read. The app keeps these folders in `git/` beside its
+settings; each is deleted after its diff. If a setting cannot be read, there is no
+diff. `diff.orderFile` is left out: it changes only the order of the list.
 
 `watch::Watch` says what changed on disk in one worktree while it is open, and
 nothing else: it reads no file and no difference. Each call names files and
