@@ -835,6 +835,25 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.resize(W, H)
                     ui.still()
 
+                # The window gets no narrower than this, so the panel is drawn wider.
+                def drag_panel(start, end):
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), "400", "mousedown", "1")
+                    for x in ((start + end) // 2, end):
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), "400")
+                        time.sleep(0.5)
+                    ui.command("xdotool", "mouseup", "1")
+                    ui.still()
+
+                def slim(name):
+                    ui.resize(640, 820)
+                    ui.still()
+                    ui.shot(f"{name}-slimmer")
+                    drag_panel(PANEL, PANEL + 70)
+                    ui.shot(f"{name}-slimmest")
+                    drag_panel(PANEL + 70, PANEL)
+                    ui.resize(W, H)
+                    ui.still()
+
                 if not open_file("20-code-typed"):
                     return
                 write("let answer = 42; ")
@@ -854,6 +873,14 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 write("let second = 7; ")
                 file.unlink()
                 shots("24-code-gone", "Discard")
+                slim("24-code-gone")
+                # With its folder gone too it cannot be made anew.
+                away = file.parent.with_name("away")
+                file.parent.rename(away)
+                if require_click("Save", "24-code-not-saved-again", tries=8, min_x=PANEL, min_y=H // 2):
+                    shots("24-code-not-saved-again", "could")
+                    slim("24-code-not-saved-again")
+                away.rename(file.parent)
                 file.write_text(original)
                 time.sleep(4)
                 # The text that is back is another one, so this is asked first.
@@ -893,25 +920,6 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 shots("27-code-not-saved-list")
 
                 # In slim panes, and once a kept text could not be read.
-                # The window gets no narrower than this, so the panel is drawn wider.
-                def drag_panel(start, end):
-                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), "400", "mousedown", "1")
-                    for x in ((start + end) // 2, end):
-                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), "400")
-                        time.sleep(0.5)
-                    ui.command("xdotool", "mouseup", "1")
-                    ui.still()
-
-                def slim(name):
-                    ui.resize(640, 820)
-                    ui.still()
-                    ui.shot(f"{name}-slimmer")
-                    drag_panel(PANEL, PANEL + 70)
-                    ui.shot(f"{name}-slimmest")
-                    drag_panel(PANEL + 70, PANEL)
-                    ui.resize(W, H)
-                    ui.still()
-
                 slim("27-code-not-saved-list")
                 for kept in root.rglob("code-drafts/*.kept"):
                     kept.chmod(0)
