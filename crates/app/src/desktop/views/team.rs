@@ -499,7 +499,8 @@ fn agent_row(
                             ));
                         if stopping {
                             menu.child(
-                                item("stop-confirm", "Stop agent", TeamAgentAction::Stop)
+                                entry("stop-confirm", "Stop agent")
+                                    .on_click(ui::fresh_click(act(TeamAgentAction::Stop)))
                                     .text_color(c.attention_text),
                             )
                             .child(entry("stop-keep", "Keep").on_click(ask(false)))
@@ -821,6 +822,26 @@ mod tests {
             harness.read(|pane, _| pane.team_notice.clone()),
             Some("Stopped coord.".into())
         );
+        harness.finish();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_double_click_on_stop_only_asks(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::scenarios::press;
+        let mut harness = open_team("team-stop-twice", |_| {}, cx);
+        harness.click("team--coord-more");
+        let since = harness.core.requests().len();
+
+        let stop = harness.visual.debug_bounds("team--coord-stop").unwrap();
+        let at = stop.center();
+        press(&mut harness.visual, at, 1);
+        let answer = harness.visual.debug_bounds("team--coord-stop-confirm");
+        assert!(answer.unwrap().contains(&at), "it stands under the press");
+        press(&mut harness.visual, at, 2);
+
+        assert_eq!(harness.posts(since), 0, "the agent was stopped");
+        assert!(!harness.read(|pane, _| pane.team_actions_in_flight.contains("coord")));
         harness.finish();
     }
 
