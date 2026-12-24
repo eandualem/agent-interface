@@ -769,3 +769,39 @@ fn no_line_of_a_session_that_is_over_stands_above_the_next_one(cx: &mut TestAppC
         close_browser(window, &mut vcx);
     }
 }
+
+/// Core opens a terminal at the size it is asked for, has the program draw at
+/// it and sends that screen. A pane that opens again asks for the size its last
+/// session had: at another one the program is drawn anew twice, and the lines
+/// above its screen wrap elsewhere.
+#[gpui::test]
+fn a_pane_that_opens_again_asks_for_the_size_its_last_session_had(cx: &mut TestAppContext) {
+    let core = FakeCore::start("same-size");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 100, 30, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    let asked = || {
+        let mut requests = core.requests().into_iter();
+        let open = requests.rfind(|request| request.path == OPEN);
+        let open = open.expect("an open").json();
+        (open["cols"].as_u64(), open["rows"].as_u64())
+    };
+    assert_eq!(asked(), (Some(80), Some(24)), "the first time");
+
+    // The next program is drawn in the same pane.
+    for (reason, next) in [
+        ("connection_lost", "SECOND_SCREEN"),
+        ("process_exited", "NEXT_PROGRAM"),
+    ] {
+        core.enable_remote_terminal("worker", "type", 100, 30, next.into());
+        end_session(window, &mut vcx, &pane, || {
+            core.end_remote_terminal(reason);
+        });
+        wait_for_terminal_text(window, &mut vcx, &pane, next);
+        assert_eq!(asked(), (Some(100), Some(30)), "after {reason}");
+    }
+    close_browser(window, &mut vcx);
+}
