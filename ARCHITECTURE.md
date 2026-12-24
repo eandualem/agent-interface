@@ -3603,8 +3603,10 @@ person's was made, and whether it did is found out from the file that gave way:
    `com.apple.macl`, `security.*`). Then it is synced.
 4. The folder is opened again. If it was moved meanwhile, nothing is exchanged.
 5. The two files exchange their names in one step, and what came out is read. If
-   it holds the text that was shown and is otherwise as it was in 2, its name is
-   removed and the folder synced.
+   it holds the text that was shown, its owner, group, mode and number of names
+   are as they were in 2, and its access list is the one that the new file got,
+   its name is removed and the folder synced. The list is compared by itself, as
+   the mode need not show that it keeps somebody out.
 6. If not, the two change back, once, and the person's text is not saved. If that
    fails, or something else than our file comes out, nothing is removed and the
    answer names the file that lies beside the other. So it does if the system
@@ -3625,9 +3627,14 @@ power failure, and which name could not be removed.
 What stays open: a program that writes into the old file during or after the last
 look at it loses that. The name of our new file, `.saving-` and two numbers, is
 taken to be ours; after a crash such a file can lie beside the live one, and Git
-lists it. A folder moved after the last look at it is not noticed. A saved file
-has a new creation date and none of the file system's own flags, such as hidden,
-and attributes that others change between 3 and 5 are lost.
+lists it. A folder moved after the last look at it is not noticed. The worktree
+is opened by its path at each save, so if another checkout stands there by then,
+through a link or in its own right, the save goes into that one, but only if the
+file there holds the very text that was shown. A saved file has a new creation
+date and none of the file system's own flags, such as hidden, and attributes that
+others change between 3 and 5 are lost. If others change the mode or the access
+list then, the two change back, but until they have, our file stands at the path
+with the old ones, and whom these let in can read the new text.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
 program writes the file. No view calls it yet, and but for a save nothing in it
@@ -3701,11 +3708,17 @@ the last one is asked for before `Unsaved::new` and run if that gives nothing,
 once the look before it is through and what it found is stored: a save can end
 between the two calls, and nobody else has the file that gave way to it. A look
 hands out bytes, which need not be text. Once they are stored in a file of their
-own, the old file is read once more and goes only if it still holds just those:
-the program may have been in the middle of writing. The last one is kept as long
-as the file is open. One before it goes once two looks have found nothing in it.
-Which one is the last is told by the number that the end of its save took, as
-looks can come back in any order.
+own they are known, and no look finds them again as long as the file holds just
+these. But the old file does not go with that: the program may only have paused,
+and what it writes next is found with all that stood before it. Only looks let a
+file go. The last one is kept as long as the file is open. One before it goes
+once two looks have found nothing in it. Which one is the last is told by the
+number that the end of its save took, as looks can come back in any order.
+
+A program can write into such a file without an end, a log for one. So a look
+reads the first 16 MiB and says whether the file goes on behind them. What stands
+there is not kept: it is gone with the file, and the app has to tell the person.
+Once such a start is stored, nothing more is found as the file grows.
 
 A file that is left with something unsaved, or while a save runs, stays as an
 `Unsaved`: the text, its steps, the selection and the `Disk`. The save goes on to

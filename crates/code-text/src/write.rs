@@ -32,8 +32,8 @@ use rustix::{
 
 #[cfg(target_os = "macos")]
 use agent_interface_native_fs::access_list as list;
-pub use late::Late;
 use late::holds;
+pub use late::{Late, Start};
 use like::{Traits, is_unsupported};
 use list::List;
 
@@ -230,10 +230,10 @@ impl Save<'_> {
             Err(Errno::NOENT) => return Err(self.read_anew()),
             Err(error) => return Err(io::Error::from(error).into()),
         };
-        let filled = self.fill(&folder, name, &old, &was, &new).and_then(|()| {
+        let filled = self.fill(&folder, name, &old, &was, &new).and_then(|list| {
             // Taken after the exchange, the stamp could be that of a write by
             // somebody else.
-            let ours = (reading::file(&folder, &short)?, Stamp::of(&new)?);
+            let ours = (reading::file(&folder, &short)?, Stamp::of(&new)?, list);
             (self.stop)(Step::Compare)?;
             if self.is_in(&folder) {
                 Ok(ours)
@@ -241,7 +241,7 @@ impl Save<'_> {
                 Err(moved())
             }
         });
-        let (ours, stamp) = match filled {
+        let (ours, stamp, list) = match filled {
             Ok(filled) => filled,
             Err(error) => {
                 self.take_away(&folder, &short, &new);
@@ -266,7 +266,7 @@ impl Save<'_> {
                 _ => error.into(),
             });
         }
-        match self.look(&folder, &short, &was) {
+        match self.look(&folder, &short, &was, list.as_ref()) {
             Ok(old) => {
                 self.take_away(&folder, &short, &old);
                 self.late = Some(Late::new(old, self.shown));
@@ -283,7 +283,7 @@ impl Save<'_> {
     /// Write the text into the new file and make it like the old one. Nobody
     /// who may not read or write that one may do so with this one, at no
     /// moment. So the order counts, and each step only follows if the one
-    /// before it went.
+    /// before it went. Gives back the access list that both have now.
     fn fill(
         &mut self,
         folder: &OwnedFd,
@@ -291,7 +291,7 @@ impl Save<'_> {
         old: &File,
         was: &Traits,
         new: &File,
-    ) -> Result<(), Unwritten> {
+    ) -> Result<Option<List>, Unwritten> {
         (self.stop)(Step::Unshare)?;
         like::unshare(old, new)?;
         (self.stop)(Step::Fill)?;
@@ -316,7 +316,8 @@ impl Save<'_> {
         like::open_up(was, new)?;
         (self.stop)(Step::Settle)?;
         like::check(old, was, new)?;
-        Ok(new.sync_all()?)
+        new.sync_all()?;
+        Ok(list)
     }
 
     /// Whether the folder is still the one that the path leads into. An agent
@@ -344,8 +345,15 @@ impl Save<'_> {
     }
 
     /// Look at what came out from under the path. Only the file that was read
-    /// before, with the text that was shown, may give way.
-    fn look(&mut self, folder: &OwnedFd, short: &OsStr, was: &Traits) -> Result<File, Other> {
+    /// before, with the text that was shown, may give way. `list` is the one
+    /// that ours got from it.
+    fn look(
+        &mut self,
+        folder: &OwnedFd,
+        short: &OsStr,
+        was: &Traits,
+        list: Option<&List>,
+    ) -> Result<File, Other> {
         let old = (self.stop)(Step::Look)
             .map_err(Unread::from)
             .and_then(|()| {
@@ -361,8 +369,11 @@ impl Save<'_> {
         let Ok(Some(old)) = old else {
             return Err(Other::Text);
         };
-        match Traits::of(&old) {
-            Ok(is) if is == *was => Ok(old),
+        // Somebody can be kept out by the list alone, with the mode as it was.
+        let is_like =
+            Traits::of(&old).and_then(|is| Ok(is == *was && List::of(&old)?.as_ref() == list));
+        match is_like {
+            Ok(true) => Ok(old),
             _ => Err(Other::Traits),
         }
     }

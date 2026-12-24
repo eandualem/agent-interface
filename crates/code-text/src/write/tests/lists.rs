@@ -32,6 +32,36 @@ fn save_and_watch(disk: &Disk) -> Written {
     written
 }
 
+/// Somebody is kept out of the file right before the exchange, by its list
+/// alone: of the file there is, or of another one with the same text and mode
+/// that comes in its place.
+fn a_late_list_stays(is_other: bool, keep_out: impl Fn(&Path)) {
+    let disk = Disk::new();
+    let mut list = None;
+    let written = disk.save(&mut |step| {
+        if step == Step::Exchange {
+            let file = disk.file();
+            if is_other {
+                let other = disk.at("worktree/src/other");
+                fs::write(&other, SHOWN).unwrap();
+                fs::set_permissions(&other, Permissions::from_mode(0o640)).unwrap();
+                keep_out(&other);
+                fs::rename(other, &file).unwrap();
+            } else {
+                keep_out(&file);
+            }
+            assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
+            list = list_at(&file);
+        }
+        Ok(())
+    });
+    assert!(list.is_some());
+    assert_eq!(written.word(), "failed", "{:?}", written.result);
+    assert_eq!(list_at(&disk.file()), list);
+    assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
+    assert_eq!(written.left, None);
+}
+
 #[cfg(not(target_os = "macos"))]
 mod linux {
     use std::ffi::CStr;
@@ -138,14 +168,28 @@ mod linux {
         assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
     }
 
+    /// The group may not read it, though the mode says so.
+    fn keep_out(file: &Path) {
+        set(file, LIST, &list([6, 4, 0, 4, 0]));
+    }
+
+    #[test]
+    fn a_list_that_is_set_right_before_the_exchange_stays() {
+        a_late_list_stays(false, keep_out);
+    }
+
+    #[test]
+    fn a_file_that_comes_right_before_the_exchange_keeps_its_list() {
+        a_late_list_stays(true, keep_out);
+    }
+
     /// As `setfacl -b` does it, and `setfacl -m m::-`.
     #[test]
     fn a_mode_is_never_set_without_the_list_it_stood_beside() {
         for smaller in [None, Some(list([6, 4, 0, 0, 0]))] {
             let disk = Disk::new();
             let file = disk.file();
-            // The group may not read it, though the mode says so.
-            set(&file, LIST, &list([6, 4, 0, 4, 0]));
+            keep_out(&file);
             assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
             let written = disk.save(&mut |step| {
                 assert_ne!(step, Step::Exchange);
@@ -217,6 +261,21 @@ mod mac {
         allow("everyone deny delete", &disk.file());
         let written = save_and_watch(&disk);
         println!("with a list that forbids deleting: {:?}", written.result);
+    }
+
+    /// Somebody else: with everyone kept out, the file could not be looked at.
+    fn keep_out(file: &Path) {
+        allow("nobody deny read", file);
+    }
+
+    #[test]
+    fn a_list_that_is_set_right_before_the_exchange_stays() {
+        a_late_list_stays(false, keep_out);
+    }
+
+    #[test]
+    fn a_file_that_comes_right_before_the_exchange_keeps_its_list() {
+        a_late_list_stays(true, keep_out);
     }
 
     #[test]

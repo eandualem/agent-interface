@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::{Disk, GaveWay, State, lock};
+use crate::write::Start;
 
 /// A look through the files that gave way, see [`Disk::look`].
 #[derive(Debug)]
@@ -21,7 +22,7 @@ pub struct Look {
 pub struct Found {
     state: Arc<Mutex<State>>,
     old: Option<GaveWay>,
-    bytes: Vec<u8>,
+    start: Start,
 }
 
 impl Disk {
@@ -44,7 +45,7 @@ impl Disk {
 impl Look {
     /// Read these files, in the background. The last one is kept as long as the
     /// file is open. One that gave way before it goes at the second look that
-    /// finds nothing.
+    /// finds nothing. Nothing else lets one go.
     pub fn run(self) -> Vec<Found> {
         // Nobody else looks at them meanwhile, as two would share the place in
         // the file.
@@ -53,12 +54,12 @@ impl Look {
         let (mut kept, mut found) = (Vec::new(), Vec::new());
         for mut old in lates {
             match old.late.look() {
-                Ok(Some(bytes)) => {
+                Ok(Some(start)) => {
                     old.is_looked_through = false;
                     found.push(Found {
                         state: self.state.clone(),
                         old: Some(old),
-                        bytes,
+                        start,
                     });
                 }
                 Ok(None) if old.is_looked_through && Some(old.ended) < last => {}
@@ -74,21 +75,25 @@ impl Look {
 }
 
 impl Found {
-    /// Every byte of that file. They need not be text.
+    /// The bytes of that file from its start on, up to 16 MiB. They need not be
+    /// text.
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        &self.start.bytes
     }
 
-    /// Say that these bytes are in a file of their own by now, so that the one
-    /// they were found in can go. It is read once more for that, so this belongs
-    /// in the background: a program that was still writing then may have written
-    /// more, and the next look finds all of it.
+    /// Whether the file goes on behind these bytes. That part is not kept, and
+    /// no look tells more of it, so the person has to be told.
+    pub fn is_cut(&self) -> bool {
+        self.start.is_cut
+    }
+
+    /// Say that these bytes are in a file of their own by now, so that no look
+    /// finds them again as long as they are all there is. Nothing is read for
+    /// that, and the file they were found in stays: the program can write more
+    /// into it, and the next look finds that with all that stood before it.
     pub fn stored(mut self) {
-        if let Some(old) = &mut self.old
-            && let Ok(Some(bytes)) = old.late.look()
-            && bytes == self.bytes
-        {
-            self.old = None;
+        if let Some(old) = &mut self.old {
+            old.late.stored(mem::take(&mut self.start));
         }
     }
 }
