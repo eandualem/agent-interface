@@ -146,7 +146,7 @@ impl Code {
         }
         let surface = self.file.read(cx).surface();
         let is_composing = surface.is_some_and(|surface| surface.read(cx).marked().is_some());
-        !is_composing && self.ask(By::Key, window, cx)
+        !is_composing && self.ask_agent(By::Key, window, cx)
     }
 
     /// Open the conversation about the worktree, point its next message at what is
@@ -155,7 +155,7 @@ impl Code {
     /// What was written before keeps its own place where the pill opens it, and where
     /// the key does with no line selected: after a restart the lines that it is about
     /// are known only by that.
-    fn ask(&mut self, by: By, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn ask_agent(&mut self, by: By, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(chat) = self.chat_or_new(window, cx) else {
             return false;
         };
@@ -223,7 +223,7 @@ impl Code {
         match self.chat().filter(is_open).cloned() {
             Some(chat) => chat.update(cx, |chat, cx| chat.toggle(window, cx)),
             None => {
-                self.ask(By::Pill, window, cx);
+                self.ask_agent(By::Pill, window, cx);
             }
         }
         cx.notify();
