@@ -354,7 +354,16 @@ fn settle(
     terminal
 }
 
-/// Let `change` happen, and wait until `pane` is drawn anew because of it.
+/// How many roster reads are in.
+fn reads(window: WindowHandle<Browser>, vcx: &VisualTestContext) -> u64 {
+    let read = window.read_with(vcx, |browser, _| {
+        browser.active_agents().unwrap().observed_seq()
+    });
+    read.unwrap()
+}
+
+/// Let `change` happen, and wait until a roster read since is in and `pane` is drawn
+/// anew because of it.
 fn wait_for_a_draw(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
@@ -362,11 +371,12 @@ fn wait_for_a_draw(
     change: impl FnOnce(),
 ) {
     let terminal = settle(window, vcx, pane);
-    let before = draws(terminal);
+    let (drawn, read) = (draws(terminal), reads(window, vcx));
     change();
     let end = Instant::now() + SCENARIO_TIMEOUT;
-    while draws(terminal) == before {
-        assert!(Instant::now() < end, "the pane shows what it showed before");
+    while reads(window, vcx) == read || draws(terminal) == drawn {
+        let read = reads(window, vcx) != read;
+        assert!(Instant::now() < end, "not drawn, a read since: {read}");
         frame(vcx);
         std::thread::yield_now();
     }
@@ -430,24 +440,13 @@ fn a_pane_says_why_open_again_failed_until_a_newer_roster_lists_its_agent(cx: &m
     assert_eq!(said.as_deref(), Some("The agent has no running session."));
 
     // The next one lists it just the same, so nothing but the pane asks for a draw.
-    let read_at = |vcx: &VisualTestContext| {
-        let read = window.read_with(vcx, |browser, _| {
-            browser.active_agents().unwrap().observed_at()
-        });
-        read.unwrap()
-    };
-    let terminal = settle(window, &mut vcx, &pane);
-    let (before, earlier) = (draws(terminal), read_at(&vcx));
-    next.release();
-    let end = Instant::now() + SCENARIO_TIMEOUT;
-    while read_at(&vcx) == earlier {
-        assert!(Instant::now() < end, "the next read never came");
-        frame(&mut vcx);
-        std::thread::yield_now();
-    }
-    frame(&mut vcx);
-    assert!(draws(terminal) > before, "not drawn since that read");
-    assert!(drawn("stopped-card", window, &mut vcx, &pane).0, "no card");
+    wait_for_a_draw(window, &mut vcx, &pane, || next.release());
+    let (card, _) = drawn("stopped-card", window, &mut vcx, &pane);
+    let stopped = window.read_with(&vcx, |browser, cx| {
+        browser.terminals[&pane].read(cx).shows_stopped_agent()
+    });
+    let said = pane_error(window, &vcx, &pane);
+    assert!(card, "stopped: {stopped:?}, said: {said:?}");
     close_browser(window, &mut vcx);
 }
 
