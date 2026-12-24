@@ -9,7 +9,9 @@ use std::{
 };
 
 use agent_interface_roster::conversations::{self as stored, Author, Body, Kind};
-use gpui::{AnyElement, App, Context, Pixels, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Pixels, SharedString, Window, div, prelude::*, px,
+};
 
 use super::super::{
     clock::{Local, epoch},
@@ -26,6 +28,27 @@ use crate::desktop::{
     notes::NoteDrag,
     settings,
 };
+
+/// The Chat pill, also of a conversation that is still to be made. `label` says what a
+/// press does.
+pub(in crate::desktop::views) fn toggle_pill(
+    label: impl Into<SharedString>,
+    open: bool,
+    unread: u64,
+    state: ui::AgentState,
+    press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let button = div()
+        .id("conversation-open")
+        .debug_selector(|| "conversation-open".into())
+        .role(gpui::accesskit::Role::Button)
+        .aria_label(label)
+        .aria_expanded(open)
+        // Not focusable: a press would take the reader's keys, and a key
+        // opens it too.
+        .on_click(press);
+    ui::conversation_toggle(button, open, unread, state).into_any_element()
+}
 
 impl Conversation {
     /// What a sent message points at. Cells in a workbook show on click.
@@ -163,6 +186,11 @@ impl Conversation {
     /// reader would cover the reader's own controls, or a document's system
     /// view. Closed, it counts new replies or shows the agent's state.
     pub fn toggle_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.pill(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)))
+    }
+
+    /// The same for a reader with something of its own to do as it opens.
+    pub fn pill(&self, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let agent = self.agent();
         let unread = self
             .stored
@@ -186,16 +214,7 @@ impl Conversation {
             (false, true) => format!("Open the conversation{said}"),
             (false, false) => format!("Open the conversation with {agent}{said}"),
         };
-        let button = div()
-            .id("conversation-open")
-            .debug_selector(|| "conversation-open".into())
-            .role(gpui::accesskit::Role::Button)
-            .aria_label(label)
-            .aria_expanded(self.open)
-            // Not focusable: a press would take the reader's keys, and C
-            // opens and closes it from the keyboard.
-            .on_click(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)));
-        ui::conversation_toggle(button, self.open, unread, state).into_any_element()
+        toggle_pill(label, self.open, unread, state, press)
     }
 
     /// With nobody responsible, the agents the person can ask, one chosen.

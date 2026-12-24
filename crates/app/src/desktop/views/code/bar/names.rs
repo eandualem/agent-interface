@@ -47,7 +47,7 @@ impl Code {
         let (t, c) = (tokens(), colors());
         let (_, worktree) = self.opened(cx)?;
         let open = self.open.as_ref()?;
-        let (slim, has_others) = (self.width.slim(), has_others(open));
+        let (slim, has_others) = (self.pane.slim(), has_others(open));
         let with_title = !slim || !has_others;
 
         let shown = (!slim || has_others).then(|| {
@@ -108,7 +108,7 @@ impl Code {
     ) -> Div {
         let t = tokens();
         let branch =
-            (!self.width.slim()).then(|| ui::icon("git-branch", t.size.icon - 2.0, colors().muted));
+            (!self.pane.slim()).then(|| ui::icon("git-branch", t.size.icon - 2.0, colors().muted));
         let button = button("code-worktree", "Worktrees")
             .children(branch)
             .child(shown)
@@ -144,7 +144,7 @@ impl Code {
             .iter()
             .position(|row| Some(&row.path) == open.file.as_ref());
         // A narrow bar has no room for them.
-        let counts = at.filter(|_| !self.width.slim());
+        let counts = at.filter(|_| !self.pane.slim());
         let counts = counts.and_then(|at| rows[at].counts());
         let counts = counts.and_then(|counts| Words::Plain.counts(self, counts, cx));
         let button = button("code-file", "Changed files")

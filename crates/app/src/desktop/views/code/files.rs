@@ -126,7 +126,7 @@ pub(super) fn scroll_offset_for_row(row_idx: usize, total: usize, viewport_h: f3
 impl Code {
     /// Full body when a repository is open: the files column on the left, unless
     /// it is away, and the file area on the right or, in a narrow pane, under it.
-    /// Measures the pane's width so slim layout tracks pane resizes.
+    /// Measures the width it has so that a slim layout follows it.
     pub(super) fn open_body(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let column = self.shows_files().then(|| self.files_column(cx));
         let (over, beside) = if self.has_files_over() {
@@ -137,6 +137,7 @@ impl Code {
         div()
             .relative()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .w_full()
             // The shadow of a column over the code stays off the bar.

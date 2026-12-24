@@ -95,7 +95,7 @@ impl Surface {
     }
 
     /// What an input method has put in and may still change.
-    pub(super) fn marked(&self) -> Option<Range<usize>> {
+    pub(in super::super) fn marked(&self) -> Option<Range<usize>> {
         self.caret.as_ref()?.marked.clone()
     }
 

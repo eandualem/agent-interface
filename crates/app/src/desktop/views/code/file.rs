@@ -34,7 +34,10 @@ use super::{
     surface::{GoTo, Next, Surface, SurfaceEvent},
 };
 
+mod place;
 mod stays;
+
+pub(super) use place::Chosen;
 
 /// How long the file before stays while this one is read.
 const PATIENCE: Duration = Duration::from_millis(150);

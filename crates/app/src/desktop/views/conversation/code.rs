@@ -43,7 +43,6 @@ const TOO_OLD: &str = "This profile's Core can't keep conversations about code y
 pub(super) const GONE: &str = "This worktree's folder is gone, so nothing can be sent.";
 const NOBODY: &str = "No agent works in this worktree.";
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the code view opens it next"))]
 impl Conversation {
     /// The conversation about the code in `worktree`, closed. Core is asked for
     /// nothing before it is open.
@@ -99,6 +98,13 @@ impl Conversation {
         }
         self.persist_draft_metadata(cx);
         cx.notify();
+    }
+
+    /// What the next message points at, and whether lines of it are offered once the
+    /// file is saved.
+    pub fn points_at(&self) -> Option<(&Place, bool)> {
+        let place = self.place.as_ref()?.code.as_deref()?;
+        Some((place, self.code.as_ref()?.unsaved.is_some()))
     }
 
     /// Say whether the worktree's folder is gone. What was said there can still be

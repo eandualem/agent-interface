@@ -2097,6 +2097,18 @@ comes back with one taken back to edit. An agent the person chose is kept by its
 gets the message though another is responsible by then; once it takes part no more, the
 person chooses again.
 
+`views/code/asking.rs` has the conversations of a pane, one for each worktree that
+somebody asked about there, made by the first press of the key or the pill. Until then
+nothing is registered or read. Only the open worktree's reads Core. `File::chosen` says
+what is asked about, by the file on screen and not by the one still to come: its path,
+the lines selected and the commit at `HEAD`, or for lines taken out the base commit and
+the path the file had there. It is taken as somebody asks and does not follow the
+selection. As the agent reads the disk, lines of a text with unsaved changes are only
+offered. `Code::follow_place` takes them back once the file named is typed in, and names
+those selected by then once it is saved. Text written before keeps its place where the
+panel is opened without new lines. The body measures the room that the panel leaves,
+which the files column goes by, and the bar goes by the pane.
+
 `roster::conversations::Client` owns a verified connection and one artifact's
 kind and ID; `roster::feedback::Client` owns a connection and the original
 record. Both verify that the record belongs to the same profile and machine

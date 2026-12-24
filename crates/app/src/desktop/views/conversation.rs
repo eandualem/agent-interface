@@ -57,6 +57,8 @@ mod render;
 mod tests;
 mod thread;
 
+pub(super) use render::toggle_pill;
+
 /// What became of one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Delivery {
@@ -1262,6 +1264,13 @@ impl Conversation {
         slot: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     ) -> Self {
         self.cover = Some(slot);
+        self
+    }
+
+    /// Open in a pane this wide, which its reader measures: known in the first frame, also
+    /// of a conversation that is made to be opened at once.
+    pub(super) fn in_pane(mut self, pane: super::listing::Width) -> Self {
+        self.pane = pane;
         self
     }
 
@@ -3581,6 +3590,12 @@ impl Conversation {
         }
     }
 
+    /// Give the message box the keyboard.
+    pub(super) fn take_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+
     /// Reader shortcuts must not consume typing or navigation in this thread.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.thread_focus.contains_focused(window, cx)
@@ -3593,7 +3608,7 @@ impl Conversation {
         cx.notify();
     }
 
-    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.close(window, cx);
         } else {
@@ -3612,8 +3627,7 @@ impl Conversation {
             self.reveal_new = true;
             self.refresh(cx);
             self.start_polling(cx);
-            let focus = self.field.read(cx).focus.clone();
-            window.focus(&focus, cx);
+            self.take_keys(window, cx);
             self.remember_panel();
             cx.notify();
         }

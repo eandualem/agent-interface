@@ -1,7 +1,7 @@
 //! What the bar over an open repository has beside the way back: the names, while
 //! the files column does not say them (`names`), and at its end the arrows that
 //! lead from one change to the next, the button that puts the files column away,
-//! and the menu (`more`).
+//! the menu (`more`) and the pill that opens the conversation.
 
 use gpui::{Context, Focusable, Window, div, prelude::*, px};
 
@@ -35,8 +35,8 @@ impl Opened {
 impl Code {
     /// The controls of the bar: an arrow to the change before and one to the
     /// change after, as long as there are any, the button for the files column,
-    /// unless that has to be there, and the menu, while there is a text. `room`
-    /// is what is under the bar.
+    /// unless that has to be there, the menu, while there is a text, and the pill of
+    /// the conversation. `room` is what is under the bar.
     pub(in crate::desktop::views) fn bar_controls(
         &self,
         room: &reader_bar::Room,
@@ -56,6 +56,7 @@ impl Code {
                 el.child(files_button(!self.shows_files(), cx))
             })
             .children(more)
+            .children(self.chat_pill(cx))
     }
 
     /// Give the file the keyboard, as after a click in the bar.

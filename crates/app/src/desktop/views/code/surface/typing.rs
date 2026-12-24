@@ -129,7 +129,7 @@ impl Surface {
         true
     }
 
-    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn save(&mut self, cx: &mut Context<Self>) {
         self.saving.save(self.open.text(), cx);
     }
 

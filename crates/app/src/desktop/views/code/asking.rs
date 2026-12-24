@@ -1,0 +1,304 @@
+//! Asking an agent about the code: the conversation about each worktree, and what of the
+//! code its next message points at.
+//!
+//! None of them is there, and Core is asked for nothing, before somebody opens one. What
+//! is chosen as they ask is what the message is about: it does not follow the selection.
+
+use std::{mem, rc::Rc};
+
+use agent_interface_code::known::KnownWorktree;
+use agent_interface_roster::{
+    conversations::code::{Side, Worktree},
+    profiles::Connection,
+};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, Focusable as _, Keystroke, Modifiers, Window,
+    div, prelude::*,
+};
+
+use super::{
+    Code,
+    file::{Chosen, File},
+    open::Opened,
+};
+use crate::desktop::{
+    agent_status::LiveAgents,
+    components::AgentState,
+    views::conversation::{
+        self, Conversation, ConversationEvent, RETAINED_CONVERSATION_CAP, RetainedConversations,
+    },
+};
+
+pub(super) struct Asking {
+    /// The Core that keeps the conversations, and the agents there. `None` where
+    /// nobody can be asked.
+    core: Option<(Connection, LiveAgents)>,
+    chats: RetainedConversations,
+    /// The one about the open worktree.
+    chat: Option<Entity<Conversation>>,
+}
+
+impl Default for Asking {
+    fn default() -> Self {
+        Self {
+            core: None,
+            chats: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
+            chat: None,
+        }
+    }
+}
+
+/// How somebody asks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    Key,
+    Pill,
+}
+
+/// What the conversation about a worktree is found by.
+fn key(open: &Opened) -> String {
+    format!("{}\n{}", open.common.display(), open.top.display())
+}
+
+impl Code {
+    /// Have agents asked through this Core, unless it says that it keeps no
+    /// conversations about code. On a joined machine only asking its home tells.
+    pub(in crate::desktop::views) fn asking_through(
+        mut self,
+        connection: Option<Connection>,
+        agents: LiveAgents,
+    ) -> Self {
+        let keeps_them = |core: &Connection| core.keeps_code_conversations() != Some(false);
+        let connection = connection.filter(keeps_them);
+        self.asking.core = connection.map(|connection| (connection, agents));
+        self
+    }
+
+    /// The conversations that were opened here.
+    pub(in crate::desktop::views) fn chats(&self) -> impl Iterator<Item = &Entity<Conversation>> {
+        self.asking.chats.values()
+    }
+
+    /// The conversation about the open worktree, if one was opened.
+    pub(super) fn chat(&self) -> Option<&Entity<Conversation>> {
+        self.asking.chat.as_ref()
+    }
+
+    /// Whether the conversation has the keyboard.
+    pub(super) fn is_in_chat(&self, window: &Window, cx: &App) -> bool {
+        self.chat()
+            .is_some_and(|chat| chat.read(cx).has_focus(window, cx))
+    }
+
+    // -------------------------------------------------------------- The worktree
+
+    fn known_worktree<'a>(&self, cx: &'a App) -> Option<&'a KnownWorktree> {
+        let open = self.open.as_ref()?;
+        let state = self.repos.read(cx).repo_state(&open.common)?;
+        let mut worktrees = state.known.worktrees.iter();
+        worktrees.find(|known| known.top == open.top)
+    }
+
+    /// The open worktree as Core is told of it. `None` where nobody can be asked about
+    /// it: without such a Core, once its folder is gone, or if the folder's name is no
+    /// text.
+    fn askable(&self, cx: &App) -> Option<Worktree> {
+        self.asking.core.as_ref()?;
+        let open = self.open.as_ref().filter(|open| !open.worktree_gone)?;
+        let branch = self.known_worktree(cx)?.branch.as_deref();
+        let (repository, worktree) = self.opened(cx)?;
+        let name = format!("{repository} · {worktree}");
+        Worktree::new(&open.common, &open.top, branch, &name)
+    }
+
+    /// Have the conversation about the open worktree at hand, if there is one. No other
+    /// one reads Core, and it does only while Code is shown.
+    pub(super) fn follow_open(&mut self, cx: &mut Context<Self>) {
+        let here = self.open.as_ref();
+        let here = here.map(|open| (key(open), open.worktree_gone));
+        let (key, is_gone) = here.unwrap_or_default();
+        let chat = self.asking.chats.get(&key, |_| false, cx);
+        let before = mem::replace(&mut self.asking.chat, chat.clone());
+        if let Some(before) = before.filter(|before| Some(before) != chat.as_ref()) {
+            before.update(cx, |chat, cx| chat.set_active(false, cx));
+        }
+        if let Some(chat) = chat {
+            let is_shown = self.shown;
+            chat.update(cx, |chat, cx| {
+                chat.set_gone(is_gone, cx);
+                chat.set_active(is_shown, cx);
+            });
+        }
+    }
+
+    // ---------------------------------------------------------------- To ask
+
+    /// Whether the key was the one that asks, Cmd+L or Ctrl+L. It does so from
+    /// wherever the keyboard is in this view, but takes nothing from an input method.
+    pub(super) fn ask_by_key(
+        &mut self,
+        key: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if key.key != "l" || key.modifiers != Modifiers::secondary_key() {
+            return false;
+        }
+        let surface = self.file.read(cx).surface();
+        let is_composing = surface.is_some_and(|surface| surface.read(cx).marked().is_some());
+        !is_composing && self.ask(By::Key, window, cx)
+    }
+
+    /// Open the conversation about the worktree, point its next message at what is
+    /// chosen and go to its message box. Whether there is one to open.
+    ///
+    /// What was written before keeps its own place where the pill opens it, and where
+    /// the key does with no line selected: after a restart the lines that it is about
+    /// are known only by that.
+    fn ask(&mut self, by: By, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(chat) = self.chat_or_new(window, cx) else {
+            return false;
+        };
+        let chosen = self.chosen(cx);
+        chat.update(cx, |chat, cx| {
+            let is_meant = chat.panel_is_open() || chosen.as_ref().is_some_and(Chosen::has_lines);
+            let is_taken = chat.draft(cx).is_empty() || by == By::Key && is_meant;
+            if let Some(chosen) = chosen.filter(|_| is_taken) {
+                chat.point_at(chosen.place, chosen.unsaved, cx);
+            }
+            chat.open_panel(window, cx);
+            chat.take_keys(window, cx);
+        });
+        self.follow_place(cx);
+        cx.notify();
+        true
+    }
+
+    fn chat_or_new(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Conversation>> {
+        if let Some(chat) = self.chat() {
+            return Some(chat.clone());
+        }
+        let worktree = self.askable(cx)?;
+        let (connection, agents) = self.asking.core.clone()?;
+        let key = key(self.open.as_ref()?);
+        let (visible, pane) = (self.visible.clone(), self.pane.clone());
+        let file = self.file.focus_handle(cx);
+        let chat = cx.new(|cx| {
+            Conversation::about_code(agents, connection, worktree, visible, window, cx)
+                .with_return_focus(file)
+                .with_document_cover(Rc::default())
+                .in_pane(pane)
+        });
+        let heard = cx.subscribe(&chat, |code, _, event, cx| {
+            if matches!(event, ConversationEvent::Save) {
+                code.file.update(cx, File::save);
+            }
+        });
+        let new = chat.clone();
+        self.asking
+            .chats
+            .insert(key, chat.clone(), Some(heard), |chat| *chat == new, cx);
+        self.follow_open(cx);
+        Some(chat)
+    }
+
+    /// The Chat pill at the end of the bar, where somebody can be asked.
+    pub(super) fn chat_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let press = cx.listener(|code, _: &ClickEvent, window, cx| code.press_pill(window, cx));
+        if let Some(chat) = self.chat() {
+            return Some(chat.read(cx).pill(press));
+        }
+        self.askable(cx)?;
+        let label = "Open the conversation";
+        let state = AgentState::Unknown;
+        Some(conversation::toggle_pill(label, false, 0, state, press))
+    }
+
+    fn press_pill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_open = |chat: &&Entity<Conversation>| chat.read(cx).panel_is_open();
+        match self.chat().filter(is_open).cloned() {
+            Some(chat) => chat.update(cx, |chat, cx| chat.toggle(window, cx)),
+            None => {
+                self.ask(By::Pill, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    // -------------------------------------------------- What a message points at
+
+    /// What is chosen in the open worktree: the file on screen, also while another one
+    /// loads, and the lines selected in it. Where words say why there is no text, the
+    /// file they are about.
+    fn chosen(&self, cx: &App) -> Option<Chosen> {
+        let open = self.open.as_ref()?;
+        let head = self.known_worktree(cx);
+        let head = head.and_then(|known| known.head.as_deref());
+        let on_screen = self.file.read(cx).chosen(&open.top, head, cx);
+        on_screen.or_else(|| Some(Chosen::file(open.file.as_ref()?, head)))
+    }
+
+    /// Keep true what the next message points at. The agent reads the disk: once the
+    /// file has changes that are not saved no lines of it are named, and once it is
+    /// saved those are that are selected then, if they were offered. The offer goes with
+    /// the file.
+    pub(super) fn follow_place(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat().cloned() else {
+            return;
+        };
+        let Some((place, is_offered)) = chat.read(cx).points_at() else {
+            return;
+        };
+        let has_lines = place.side == Side::Current && place.first_line.is_some();
+        if !has_lines && !is_offered {
+            return;
+        }
+        let chosen = self.chosen(cx);
+        let anew = match chosen.filter(|chosen| chosen.place.path == place.path) {
+            Some(chosen) => {
+                let is_over = if chosen.is_unsaved {
+                    has_lines
+                } else {
+                    is_offered
+                };
+                is_over.then_some((chosen.place, chosen.unsaved))
+            }
+            None => is_offered.then(|| (place.clone(), None)),
+        };
+        if let Some((place, unsaved)) = anew {
+            chat.update(cx, |chat, cx| chat.point_at(place, unsaved, cx));
+        }
+    }
+
+    // --------------------------------------------------------- Where it stands
+
+    /// The open repository with the conversation beside it, or over it in a pane too
+    /// narrow for both. The files column goes by the room that is left.
+    pub(super) fn beside_chat(&self, body: AnyElement, cx: &App) -> AnyElement {
+        let Some(chat) = self.chat() else {
+            return body;
+        };
+        let (panel, chat) = (chat.clone(), chat.read(cx));
+        let is_over = chat.panel_is_open() && chat.covers();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .child(body)
+            .map(|row| match is_over {
+                true => row.child(div().absolute().inset_0().flex().child(panel)),
+                false => row.child(panel),
+            })
+            .into_any_element()
+    }
+}
+
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(all(test, debug_assertions))]
+mod tests;
