@@ -4064,7 +4064,7 @@ fn a_check_says_its_day_after_midnight_without_a_new_read() {
         detail: Some(detail),
         ..Default::default()
     };
-    let drawn = |now: &str| age_digest(None, &browsing, &at(now));
+    let drawn = |now: &str| age_digest(None, &browsing, &HashMap::new(), &at(now));
     assert_eq!(drawn("2026-11-27T12:00:00Z"), drawn("2026-11-27T23:59:00Z"));
     assert_ne!(drawn("2026-11-27T23:59:00Z"), drawn("2026-11-28T00:01:00Z"));
 }
