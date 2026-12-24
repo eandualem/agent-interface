@@ -1839,6 +1839,45 @@ mod tests {
             harness.close(&mut vcx);
         }
 
+        /// "Stop agent" takes the place of Stop, under the second press of a
+        /// double click.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_double_click_on_stop_in_the_agents_menu_only_asks(cx: &mut TestAppContext) {
+            use crate::desktop::scenarios::press;
+
+            let reg = "019a7b201f007a528b136c4d2e9f0a17";
+            let snapshot = coder_snapshot("busy", Some(reg));
+            let (harness, mut vcx) =
+                BrowserHarness::start(Some("lc-stop-twice"), true, snapshot, cx);
+            let server = harness.server.as_ref().unwrap();
+            let path = format!("/api/agents/coder/stop?expected_registration_id={reg}");
+            let cleanup = serde_json::json!({"session": "coder", "ok": true, "cleaned_up": true});
+            server.route("POST", &path, FakeReply::ok(cleanup));
+            let cursor = server.request_cursor();
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                })
+                .unwrap();
+            vcx.refresh().unwrap();
+
+            let stop = vcx.debug_bounds("agent-action-stop").expect("Stop");
+            let stop = stop.center();
+            for clicks in [1, 2] {
+                press(&mut vcx, stop, clicks);
+            }
+            // One that was sent has its answer then.
+            harness.wait_until(&mut vcx, |b| b.agent_actions_in_flight.is_empty());
+            let requests = server.requests().split_off(cursor);
+            let posts = requests.iter().filter(|req| req.method == "POST").count();
+            assert_eq!(posts, 0, "the second press is no answer");
+            let question = vcx.debug_bounds("agent-action-stop-confirm");
+            assert!(question.is_some_and(|question| question.contains(&stop)));
+            harness.close(&mut vcx);
+        }
+
         #[cfg(debug_assertions)]
         #[gpui::test]
         fn a_stop_question_does_not_carry_over_to_another_agent(cx: &mut TestAppContext) {

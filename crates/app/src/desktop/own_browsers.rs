@@ -139,15 +139,19 @@ pub(super) enum BrowserRoute {
 
 impl Browser {
     /// What `agent`'s own browser of `kind`, recorded as `link`, is called
-    /// while its pages are unknown: the host its session is at when that is
-    /// found here.
+    /// while its pages are unknown: for a clean one, the host its session is
+    /// at when that is found here.
     fn own_browser_label(
         &self,
         kind: OwnKind,
         link: &agent_interface_roster::AgentBrowserLink,
         cx: &gpui::App,
     ) -> String {
-        self.agent_browser(&link.session).map_or_else(
+        let session = match kind {
+            OwnKind::Clean => self.agent_browser(&link.session),
+            OwnKind::Preview => None,
+        };
+        session.map_or_else(
             || kind.label().to_owned(),
             |session| self.agent_browser_host(session, cx),
         )
@@ -382,7 +386,8 @@ impl Browser {
                 let watched = Watched {
                     name: agent.clone(),
                     endpoint,
-                    session: Some(read.session),
+                    // A preview browser is not looked for among session files.
+                    session: (kind == OwnKind::Clean).then_some(read.session),
                     strict: chosen.is_some(),
                     target: chosen.or(read.target),
                     own: Some(OwnBrowser {

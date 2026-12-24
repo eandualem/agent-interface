@@ -1648,17 +1648,24 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
     }
 }
 
-/// Said when a renewal or existing-account sign-in fails verification.
+/// Said when a renewal or existing-account sign-in fails verification and
+/// Core gives no message.
 pub(super) const VERIFICATION_FAILED_RENEW: &str = "Couldn\u{2019}t verify this sign-in. Nothing \
     was replaced. Your previous login is still saved.";
 
-/// Failure message for a sign-in; `replacing` is true when renewing an
-/// existing account, so `verification_failed` reassures that nothing was
-/// replaced.
+/// Failure message for a sign-in, Core's own where it gives one; `replacing`
+/// is true when renewing an existing account, so `verification_failed` then
+/// says that the login it had is kept.
 pub(super) fn sign_in_failed(action: &SignIn, replacing: bool) -> String {
     match action.error.as_ref() {
         Some(error) if error.code == "verification_failed" && replacing => {
-            VERIFICATION_FAILED_RENEW.into()
+            let message = error.message.trim();
+            if message.is_empty() {
+                return VERIFICATION_FAILED_RENEW.into();
+            }
+            let ended = message.ends_with(['.', '!', '?', '\u{2026}']);
+            let stop = if ended { "" } else { "." };
+            format!("{message}{stop} Your previous login is still saved.")
         }
         Some(error) if !error.message.trim().is_empty() => error.message.trim().to_owned(),
         Some(error) if error.code == "identity_unrecorded" => {

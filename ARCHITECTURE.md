@@ -542,7 +542,9 @@ to repeat the edit; failed saves offer Retry or Discard.
 Workspace and tab selection, pane expansion, and attachment-window selection
 are local to each native window. Header double-click and the pane shortcut toggle
 expansion for the selected tab without changing the saved split tree; Escape
-restores that tab. Each tab retains its own expansion during navigation and shared
+restores that tab. The pane's card notes the second press of a double click on its
+way down and expands on its way back up, unless a control in the header ended it
+(`ui::keep_double_click`). Each tab retains its own expansion during navigation and shared
 library refreshes. The schema-v2 root `focus` flag still seeds only the initially
 selected tab; other tabs start unexpanded in a new window. Ordinary-shell identities belong to the saved
 library. Closing a native window detaches its clients without issuing
@@ -1092,7 +1094,16 @@ without, what is not known, what they have. Tools that stand the same for one
 reason share a row, as does all that is not known for one reason. The network
 has one reason for two answers, which goes only with one that is not a yes. What
 would turn a tool on is a row only where the app has no switch for it, with
-Core's command if a single one fits. No view shows it yet.
+Core's command if a single one fits.
+
+`views/access/preflight.rs` holds the words and draws it at the end of the opened
+**Swarm access** row. `Pane::swarm_checks` keeps one check for each agent, asked
+for by its button alone and read on a thread of its own, as the read can block
+for seconds. A check remembers the setting and the machine it was asked with.
+Each draw begins with `Pane::settle_swarm_checks`: when either is another by now,
+a read under way is dropped, which stops it, and an answer stays but is drawn as
+one from before the change. Another registration under the same name forgets
+both. Nothing of it is stored, so it goes with the pane.
 
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
@@ -3425,6 +3436,28 @@ and is cancelled through its `Until`, which is looked at before each file, for
 each MB and after each find. `cargo run --release -p agent-interface-code
 --example search_bench` measures it on 50,000 files.
 
+`finder::rank` says which of many names or paths a person means by a few
+letters, the best first. What is typed is parted at every space and `/`, and
+each part has to be in the text, capital or small, so a folder between two
+others can be left out. A part counts most at the start of the file's name,
+then at the start of a word in it, then elsewhere in it, and after that in the
+same three steps for the whole path. The steps of all parts are added up, and a
+text typed in full comes before all others. Of equally good ones those come
+first whose whole name was typed, with or without its ending, then those in
+fewer folders, since the tree lists a folder's files after its folders, and then
+it is the order given. `desktop::jump` gives it each of its groups alone, in the
+order the group has with nothing typed. An agent is `machine/name` there and
+Access is `Browsers/Access`, so both words find it and the name counts first. No
+view goes to a file with it yet. `cargo run --release -p agent-interface-code
+--example finder_bench` compares it with what Jump did before: by twenty
+searches, by every file of this repository typed in three ways, and among up to
+200,000 paths. The library `frizbee` 0.13.0 (MIT) was tried there too and not
+taken: it forgives `shorcuts` and finds New workspace by `new ws`, but its
+letters may stand apart, so `set` put four others before Settings in Jump, and
+with a folder left out the file came first less often. Among 200,000 paths `rank`
+takes a median of 12 to 31 ms, so a list that long has to be ranked off the
+interface thread.
+
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
@@ -3460,8 +3493,8 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `workers`, `watch`, `files`, `file`, `next_file`, `reading`, and
-`surface`) is state of the pane, with a memory per repository (the worktree last
+`list`, `open`, `workers`, `watch`, `bar`, `files`, `file`, `next_file`, `reading`,
+and `surface`) is state of the pane, with a memory per repository (the worktree last
 open) and per worktree (mode, file, line, open folders). The pane shows what
 `Repositories` holds: only the store decides which answer is newer, by one number
 shared by all reads and by the repository the changes were read against
@@ -3486,6 +3519,13 @@ takes the first one in sight that is still among them and scrolls so that it
 stays where it is. If none that was in sight is left, the next one below comes to
 the top. A column at its very top stays there, so that new rows are seen, and All
 files begins at the top when it shows because nothing is changed any more.
+
+`Code::files_away` says that the person put the column away, for the pane and
+whatever is open in it, until the pane closes. `Code::shows_files` alone says
+whether it is drawn: with no file open there would be nothing to choose one from, so
+then it is there all the same. How far down it is belongs to `Opened`, so it comes
+back where it was, and steps to another file scroll it also while it is away. The
+bar names the open file meanwhile (`reader_bar::Reader::file`).
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
 A thread finds the worktree and has it watched (`watch::Watch`). If another
@@ -3564,11 +3604,12 @@ A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
 in place of a text (`desktop::views::code::next_file`). It chooses that file as a
 click does, gives it the keyboard and begins at its first change, or at the last
-one after a step back. Under Changed, an open file whose changes were taken back
-leads on from where its row would be: the files Git tracks come first, then the new
-ones, both by path. The files column scrolls to its row only if that is out of
-sight. `Code::sync_file` names the file after the open one, so the name follows
-the `WorktreeRead`.
+one after a step back. An open file that has not changed, or not any more, leads on
+from where its row would be: the files Git tracks come first, then the new ones,
+both by path. Where no file is open, a step leads to the first row, and one back to
+the last. The files column scrolls to its row only if that is out of sight.
+`Code::sync_file` names the file after the open one, so the name follows the
+`WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
 reader's place `code-text` keeps. A frame is one element: it paints the screen
@@ -3627,6 +3668,9 @@ comes back.
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
 view, and past the last or first one ask for another file (`NextFile`,
 `PreviousFile`). Going back from within a long change leads to its start first.
+The arrows in the bar (`desktop::views::code::bar`) make the same steps
+(`File::step`) and give the file the keyboard. They are there while the changes have
+rows, unless an error or a worktree that is gone stands in place of every file.
 The reader is at the change last gone to until they scroll, and then at the last
 one that starts in the upper four tenths of the view or above it. `Moved` says
 which, after a frame in which that or the number of changes is another. `Seen`
@@ -4384,6 +4428,28 @@ opens fills a pane both wider and taller than the page (1440x900 points)
 until its first live frame, larger than its own size and, on a 2x screen,
 slightly soft.
 
+Chrome answers every start of the screencast with a frame, also of a page that
+stands still. `stream::owed` holds it to that: when a start has brought no frame
+that can be shown within five seconds, the page is silent. On macOS the page of
+a minimised or hidden Chrome window is. The wait begins when a start is sent and
+goes on through further starts and an immediate new connection, so that quick
+restarts don't put its end off. It ends when a frame that came after the last
+start is put in the view's slot, not when one arrives, since an outdated or
+unreadable one is never shown. While Chrome calls the page hidden, or a frame
+lies in the slot because the view is not painting, the time does not count, and
+a page out of reach owes nothing until the next start. The view then says that
+the browser sends no picture, or, over the last one, **View only** and **Refresh
+failed**, and the client drops the person's input as on a hidden page, until the
+view draws a new frame. While it is silent the client starts the screencast
+again every five seconds, since a page that can be drawn again but stands still
+sends nothing by itself, and the input that would start it is dropped. Before
+that no request is sent for this: the client starts the screencast at a rest, at
+the input that ends it and at a new address anyway. A known limit: a page that
+rests on a good picture and then stops at the same address is found only by the
+next input or resize, so that first click is still sent; typing without a pause
+puts the rest off, so those keys are sent until about six seconds after the last
+one; and a browser that answers with an old picture is not found at all.
+
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
 into the pane, keeping the desktop layout rather than a narrow one. 300 ms
@@ -4935,8 +5001,8 @@ prior account is unchanged and no agents moved (with account labels looked
 up strictly within `(machine, runtime)` and falling back to "another
 account", never raw IDs). Failures show their own plain messages
 (`identity_unrecorded` directs adding as a new account; `verification_failed`
-on a renewal confirms nothing was replaced and the earlier login stays
-saved; `out_of_band_unsupported` names the target machine). An uncertain
+on a renewal shows Core's message as it is, then that the previous login is
+still saved; `out_of_band_unsupported` names the target machine). An uncertain
 result (`error.code == "outcome_unknown"` or `SignedIn` with an error or
 an unknown or incompatible outcome) uses a single unconfirmed result view
 that refreshes accounts once without selecting an account or showing
@@ -5113,9 +5179,10 @@ The banner's field for a one-time code goes as its sign-in ends, often while
 the rest of a code is still being typed. `desktop/ended_code.rs` then holds the
 keys on a focus of its own, drawn in the window's body wherever the banner is:
 shortcuts work, and what is typed goes to no terminal that connects, no finder
-and no field. A shortcut or a press acts from it as from the panel. What happens
-by itself takes the keys neither from the field nor from there: a terminal that
-connects, or New profile as its agent is up, which closes and goes to the agent.
+and no field. A shortcut acts from it as from the panel, and a press moves the
+keys as it does from anywhere else. What happens by itself takes them neither
+from the field nor from there: a terminal that connects, or New profile as its
+agent is up, which closes and goes to the agent.
 
 ### Joining a profile from this machine
 
@@ -5894,9 +5961,13 @@ be, and Start stays. Its Start saves and sends setup's `first_agent` request; Ad
 agent uses the service's own start instead. Setup is
 complete once setup says the CLI runs (`agent_ready`), whatever its terminal
 shows: its pane opens then, so a sign-in happens in its terminal and focus lands
-there. A CLI that exits right away is a failed setup, worded by its code under
-the button; recovery of its saved request stays under Earlier setups and in the
-profile's Settings page.
+there. It opens in the window setup runs in (for Settings, the one under it),
+which does not come to the front for it: the person may be in another window or
+program by now. If only another window shows the library that setup belongs to,
+it opens there, and that window comes forward while the person is still in
+Settings (`show_in_browser`). A CLI that exits right away is a failed setup,
+worded by its code under the button; recovery of its saved request stays under
+Earlier setups and in the profile's Settings page.
 
 Native profile management exposes saved first-agent setup separately from the
 current runtime catalog. It opens a private setup journal from the already

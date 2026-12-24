@@ -23,6 +23,8 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[cfg(debug_assertions)]
+use super::{assert_free_part_expands, is_expanded, press};
 use super::{
     bind_workspace, close_browser, jump_chord, next_tab_chord, next_workspace_chord,
     open_bound_browser, reload_layout, route_default_core, start_tmux_session,
@@ -1503,6 +1505,98 @@ fn reviews_open_only_over_a_service_that_keeps_them(cx: &mut TestAppContext) {
             .any(|request| request.path.starts_with("/api/reviews"));
         assert_eq!(asked, offered, "{label}");
     }
+}
+
+/// A quick second press on a control in a view's bar is the control's too.
+/// Only the free part of the bar expands the pane.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn two_quick_presses_on_a_control_in_a_views_bar_do_not_expand_the_pane(cx: &mut TestAppContext) {
+    let core = FakeCore::start("bar-presses");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let documents = View {
+        feed: Some(Section::Documents),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, documents, window, cx));
+            pane
+        })
+        .expect("open Documents");
+    wait_for_save(window, &mut vcx);
+    vcx.refresh().expect("draw Documents");
+    vcx.run_until_parked();
+    let view = window
+        .read_with(&vcx, |browser, _| browser.views[&pane].0.clone())
+        .expect("read browser");
+    let last = vcx.debug_bounds("reports-Code").expect("the last tab");
+    let free = gpui::point(last.right() + gpui::px(4.0), last.center().y);
+    assert_free_part_expands(window, &mut vcx, free);
+
+    let sheets = vcx.debug_bounds("reports-Sheets").expect("Sheets");
+    for clicks in [1, 2] {
+        // So that each press shows by itself whether the tab heard it.
+        view.update_in(&mut vcx, |pane, window, cx| {
+            pane.open_section(Section::Documents, window, cx);
+        });
+        vcx.refresh().expect("draw Documents");
+        press(&mut vcx, sheets.center(), clicks);
+        let feed = view.read_with(&vcx, |pane, _| pane.view.feed);
+        assert!(!is_expanded(window, &vcx), "press {clicks}");
+        assert_eq!(feed, Some(Section::Sheets), "press {clicks}");
+    }
+    close_browser(window, &mut vcx);
+}
+
+/// Connections takes the keys at every press, and leaves its view at Escape.
+/// After a double click on its header, Escape brings the other panes back.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn escape_ends_an_expansion_begun_on_the_header_of_connections(cx: &mut TestAppContext) {
+    use crate::desktop::design::tokens;
+
+    let core = FakeCore::start("connections-expanded");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let target = browser.creation_target().expect("creation target");
+            assert!(browser.open_connections(Some(&target), None, false, window, cx));
+        })
+        .expect("open Connections");
+    wait_for_save(window, &mut vcx);
+    vcx.refresh().expect("draw Connections");
+    vcx.run_until_parked();
+    let (pane, header) = window
+        .read_with(&vcx, |browser, _| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            let bounds = browser.pane_bounds.borrow()[&pane];
+            let middle = gpui::px(tokens().size.pane_header / 2.0);
+            let header = gpui::point(bounds.center().x, bounds.top() + middle);
+            (pane, header)
+        })
+        .expect("read browser");
+    press(&mut vcx, header, 1);
+    let has_keys = window
+        .update(&mut vcx, |browser, window, _| {
+            !browser.navigation.as_ref().unwrap().is_focused(window)
+        })
+        .expect("read browser");
+    assert!(has_keys, "Connections takes the keys");
+    press(&mut vcx, header, 2);
+    assert!(is_expanded(window, &vcx));
+    vcx.simulate_keystrokes("escape");
+    assert!(!is_expanded(window, &vcx));
+    let is_there = window
+        .read_with(&vcx, |browser, _| browser.views.contains_key(&pane))
+        .expect("read browser");
+    assert!(is_there, "Escape left Connections");
+    close_browser(window, &mut vcx);
 }
 
 /// The status row under a quick view is the row's to its top: a press
