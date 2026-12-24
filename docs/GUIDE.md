@@ -538,8 +538,8 @@ them in the navigation panel under the agent that started the swarm, and in
 its state in words, what it waits on, its tags, machine and folder. A stopped
 agent's row offers **Resume**, and the menu at a row's end holds **Open its
 card**, **Start a new session** for a stopped agent, and **Restart (new
-session)**, **Restart (resume)**, which keeps its conversation, and **Stop** for
-a running one. After **Stop**, there and on an agent's card,
+session)**, **Restart (resume)**, which goes on with its conversation where that
+can be resumed, and **Stop** for a running one. After **Stop**, there and on an agent's card,
 choose **Stop agent** to confirm, or **Keep** to leave it running.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
@@ -702,8 +702,8 @@ the agent runs on now (or starts on next when stopped). If Core
 cannot verify the current account, the tooltip says so. **Restart now**, in
 the same menu when available, starts a fresh session. Leave the agent running
 to keep its current session. While a change to the agent's mode also waits for a restart,
-**Restart now** isn't offered: choose either **Restart** in the agent's own menu to
-apply both, or undo the mode change.
+**Restart now** isn't offered: choose **Restart (new session)** in the agent's own
+menu to apply both, or undo the mode change.
 
 Only use **Add account** for a new login: the button in the header, or the
 **+** beside a CLI's name on **Accounts**, which starts with that CLI already

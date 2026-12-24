@@ -1935,7 +1935,8 @@ impl Render for TerminalView {
                         .absolute()
                         .bottom(foot)
                         .left_0()
-                        .px(px(SIDE_INSET))
+                        // Where the grid begins.
+                        .when(embedded, |el| el.px(px(SIDE_INSET)))
                         .bg(alert)
                         .text_color(alert_text)
                         .text_sm()
