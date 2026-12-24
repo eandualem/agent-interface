@@ -21,6 +21,9 @@ use futures::channel::oneshot;
 use gpui::{ClipboardItem, Context, Div, SharedString, Task, div, prelude::*, px};
 
 const CHECK: &str = "access-swarm-check";
+/// The least width of what a row is about, enough for a short name: with less
+/// beside it, the word at the row's end goes below.
+const NAME: f32 = 80.0;
 
 /// The check for one agent: one at a time, and the last answer.
 #[derive(Default)]
@@ -360,14 +363,18 @@ impl Pane {
         let outdated = answer.is_some_and(|answer| answer.asked.outdated(agent));
         let quiet = || ui::text(div().text_color(c.muted), &t.text.meta);
 
-        // The title and what can be done, and nothing else: they always fit.
-        let head = line(false)
-            .pr(px(t.space.s12))
-            .child(div().text_color(c.text).child("What a new member gets"))
-            .child(div().flex_1());
+        // The title and what can be done, and nothing else. With too little room
+        // for both, the second goes below and stays at the right.
+        let head = line(false).pr(px(t.space.s12)).child(
+            div()
+                .flex_shrink_0()
+                .text_color(c.text)
+                .child("What a new member gets"),
+        );
         let head = if check.is_some_and(Check::is_running) {
             head.child(
                 quiet()
+                    .ml_auto()
                     .flex()
                     .items_center()
                     .gap(px(t.space.s6))
@@ -383,6 +390,7 @@ impl Pane {
             let name = agent.name.clone();
             head.child(
                 button
+                    .ml_auto()
                     .debug_selector(|| CHECK.to_owned())
                     .on_click(cx.listener(move |pane, _, _, cx| pane.check_swarm(&name, cx))),
             )
@@ -411,11 +419,18 @@ impl Pane {
                 .gap_y(px(t.space.s2))
                 .px(px(t.space.s12))
                 .pb(px(t.space.s4))
-                .children(
-                    machine.map(|machine| ui::machine_chip(selection::text(self, &machine, cx))),
-                )
+                .children(machine.map(|machine| {
+                    let name = selection::text(self, &machine, cx)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis();
+                    ui::machine_chip(name).max_w_full()
+                }))
                 .child(
                     quiet()
+                        .min_w_0()
+                        .max_w_full()
                         .whitespace_normal()
                         .child(selection::text(self, &words, cx)),
                 )
@@ -507,15 +522,18 @@ impl Pane {
             (None, word(row).map(|word| (word, tone)))
         };
         // What it is about wraps in the width its last word leaves, so that word
-        // stands at the right of the first line, however long the rest is.
+        // stands at the right of the first line, however long the rest is. Where
+        // it leaves less than a short name needs, it goes below, at the right too.
         let head = div()
             .flex()
+            .flex_wrap()
             .items_start()
-            .gap(px(t.space.s10))
+            .gap_x(px(t.space.s10))
+            .gap_y(px(t.space.s2))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(NAME))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -533,12 +551,20 @@ impl Pane {
                     )
                     .children(note.map(|note| {
                         quiet()
+                            .min_w_0()
+                            .max_w_full()
                             .whitespace_normal()
                             .child(selection::text(self, note, cx))
                     })),
             )
             // Selected with the row, so a copy of it says how it stands too.
-            .children(end.map(|(word, tone)| ui::tag_with(selection::text(self, word, cx), tone)));
+            .children(end.map(|(word, tone)| {
+                ui::tag_with(selection::text(self, word, cx), tone)
+                    .ml_auto()
+                    .min_w_0()
+                    .max_w_full()
+                    .whitespace_normal()
+            }));
 
         let command = match row.subjects[0] {
             Subject::TurnOn(turn_on) => turn_on.command.as_deref(),

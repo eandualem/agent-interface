@@ -547,3 +547,45 @@ fn a_check_that_fails_says_why_and_keeps_the_answer_before_it(cx: &mut gpui::Tes
     assert!(h.drawn(CHECK));
     h.finish();
 }
+
+/// Just wide enough for its list beside the agent, Access leaves a line of the
+/// answer less than the longest word at a row's end needs.
+#[gpui::test]
+fn an_answer_stays_inside_its_card_where_there_is_little_room(cx: &mut gpui::TestAppContext) {
+    let mut h = open_checking(cx, "swarms-little-room");
+    check(&mut h, preflight_fixture!("swarm-preflight.json"));
+    let width = tokens().size.access_stacked;
+    h.visual.simulate_resize(gpui::size(px(width), px(1600.0)));
+    draw_window(&mut h.visual);
+
+    // The detail's padding is what the card may not reach into.
+    let edge = px(width - tokens().space.s24);
+    let drawn: Vec<_> = h
+        .window
+        .read_with(&h.visual, |pane, _| {
+            let selection = pane.selection.borrow();
+            let texts = selection.texts().into_iter().enumerate();
+            let answer = texts.skip_while(|(_, text)| text != NOW);
+            answer
+                .map(|(part, text)| (text, selection.painted_at(part).unwrap()))
+                .collect()
+        })
+        .unwrap();
+    assert!(
+        drawn
+            .iter()
+            .any(|(text, _)| text == "Runs with Development Access")
+    );
+    for (text, bounds) in drawn {
+        assert!(
+            bounds.size.width > px(0.0) && bounds.right() <= edge,
+            "{text} is cut off: {bounds:?}"
+        );
+    }
+    // What can be pressed is below the title, and still at the right: only the
+    // paddings of the opened row and of the line are beside it.
+    let again = h.visual.debug_bounds(CHECK).unwrap().right();
+    let beside = px(tokens().space.s14 + tokens().space.s12);
+    assert!((edge - again - beside).abs() <= px(2.0), "{again:?}");
+    h.finish();
+}
