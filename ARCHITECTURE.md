@@ -634,12 +634,21 @@ waits for that profile again rather than sending setup another request. An
 older service that answers says to upgrade. A failure stays on the name screen, in
 setup's words, with Try again and Continue with terminals.
 
-An interrupted first run resumes the saved profile by ID, with any Git name
-and email typed for it. If the local profile list is unavailable, first run
-sends `discover_profiles` with `service: user` to start this installation's
-login service. Discovery also listens for LAN announcements for about two
-seconds. First run uses only the local list to find the saved ID. Once that
-list shows the ID is gone, first run asks for a name and sends `initialize`
+An interrupted first run resumes the saved profile by ID, with any Git name and
+email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
+is unavailable, first run sends setup's `start_service`, which starts this
+installation's login service, makes no profile, and says only that the service
+answers (the roster crate's `profiles::setup::service`). An Agent Interface
+Core from before that request refuses it as `validate` with `invalid_request`;
+only then does first run send `discover_profiles` with `service: user`, under a
+new ID. That starts the service too and listens for LAN announcements for about
+two seconds, which first run doesn't use: `discovered` and
+`discovery_unavailable` both mean the service answers. Any other answer is
+shown in setup's own words. Try again sends the same action under the same ID
+while setup says `same_request` may follow, or when its answer was lost, and
+else begins with a new `start_service`. First run uses only the local list to
+find the saved ID. Once that list shows the ID is gone, first run asks for a
+name and sends `initialize`
 with the person's choice. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
 Details shows the reason and the service log location. Without a `agent-interface` command nothing has failed: "Agent
@@ -5124,8 +5133,8 @@ the app, or closing its last window, first waits up to three seconds for those
 cancellations' first attempt. After a broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. The page asks for
-nothing on the local network; first run alone sends `discover_profiles`, for its
-service step.
+nothing on the local network; first run alone sends `discover_profiles`, to
+have a Core from before `start_service` start its service.
 
 ### Where profile terminals start
 

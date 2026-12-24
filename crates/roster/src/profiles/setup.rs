@@ -5,6 +5,7 @@
 pub mod join;
 mod outcome;
 mod recovery;
+pub mod service;
 pub mod start;
 
 use super::{Error, Profile, present, valid_id};
