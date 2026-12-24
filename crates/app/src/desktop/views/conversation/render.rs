@@ -764,6 +764,7 @@ impl Conversation {
                 text,
                 delivery,
                 attachments,
+                changed_files,
                 ..
             } => {
                 if matches!(entry.author, Author::Owner) {
@@ -873,6 +874,7 @@ impl Conversation {
                             ui::changed_chip(
                                 format!("conversation-entry-{id}-changed-{occurrence}-{index}"),
                                 place.label.clone(),
+                                &place.label,
                             )
                             .on_click(cx.listener(
                                 move |_, _, _, cx| {
@@ -880,6 +882,10 @@ impl Conversation {
                                 },
                             ))
                         }))
+                    });
+                    let chips = chips.or_else(|| {
+                        let id = format!("conversation-entry-{id}-file-{occurrence}");
+                        self.changed_files(&id, changed_files, cx)
                     });
                     ui::message_reply(
                         group,

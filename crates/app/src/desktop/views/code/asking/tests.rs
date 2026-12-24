@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use agent_interface_code::place;
+use agent_interface_code::{place, repository::RepoStamp};
 use agent_interface_roster::conversations::code::Place;
 use gpui::{EntityInputHandler as _, TestAppContext, px, size};
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use crate::desktop::views::{
     Section,
     code::{
         file::Step,
+        repositories::Repositories,
         surface::Surface,
         test_support::{fixtures, wait_for},
     },
@@ -53,6 +54,8 @@ fn core(label: &str) -> FakeCore {
     }});
     let registered = json!({"worktree_id": ID});
     core.route("PUT", WORKTREES, FakeReply::ok(registered));
+    let removal = format!("{WORKTREES}/{ID}");
+    core.route("DELETE", &removal, FakeReply::ok(json!({})));
     let read = format!("{CONVERSATIONS}{ID}?limit=50");
     core.route("GET", &read, FakeReply::ok(page(json!([]))));
     let send = format!("{CONVERSATIONS}{ID}/messages");
@@ -189,7 +192,7 @@ impl Desk {
 
     /// Open the chat, where a message about this place was sent before.
     fn ask_again(&mut self, place: &Place) {
-        let sent = json!({
+        self.ask_after(json!({
             "id": 12,
             "kind": "message",
             "created_at": "2026-12-24T10:01:00Z",
@@ -197,9 +200,26 @@ impl Desk {
             "text": "Why?",
             "delivery": "delivered",
             "anchor": {"label": "a place", "code": place}
-        });
+        }));
+    }
+
+    /// Open the chat, where the agent said before that it changed these files.
+    fn ask_after_changes(&mut self, files: [&str; 2]) {
+        self.ask_after(json!({
+            "id": 12,
+            "kind": "message",
+            "created_at": "2026-12-24T10:01:00Z",
+            "author": {"type": "agent", "agent_id": "id-builder", "name": "builder"},
+            "text": "Done.",
+            "anchor": null,
+            "changed_files": files
+        }));
+    }
+
+    /// Open the chat, which has this message.
+    fn ask_after(&mut self, message: Value) {
         let read = format!("{CONVERSATIONS}{ID}?limit=50");
-        let reply = FakeReply::ok(page(json!([sent])));
+        let reply = FakeReply::ok(page(json!([message])));
         self.harness.core.route("GET", &read, reply);
         self.ask();
         let chat = self.chat().unwrap();
@@ -211,7 +231,12 @@ impl Desk {
     /// Press what stands above that message. Gives the file that is open then, and how
     /// the files are listed.
     fn go_back_there(&mut self) -> (Option<String>, FilesMode) {
-        self.harness.click("conversation-reference");
+        self.press("conversation-reference")
+    }
+
+    /// Press a part of the chat, and see the same.
+    fn press(&mut self, part: &'static str) -> (Option<String>, FilesMode) {
+        self.harness.click(part);
         self.settle();
         self.update(|code, _, _| {
             let open = code.open.as_ref().unwrap();
@@ -264,6 +289,58 @@ impl Desk {
             code.open.as_ref().unwrap().is_idle()
         });
         self.harness.draw();
+    }
+
+    /// Have all repositories looked at, as when the pane is shown.
+    fn scan(&mut self) {
+        let (folders, repos) = (vec![self.top.clone()], self.repos());
+        self.harness.update(|pane, _, cx| {
+            repos.update(cx, |repos, cx| {
+                repos.pane_shown(pane.code_pane_id, folders, Some(Vec::new()), cx);
+            });
+        });
+        wait_for(&mut self.harness.visual, &repos, |repos| !repos.scanning);
+        self.harness.draw();
+    }
+
+    /// Have the repository read, with this as what was found, and then once more with
+    /// this `error`.
+    fn find(&mut self, repo: Repository, error: Option<&str>) {
+        let (repos, common, top) = (self.repos(), self.common.clone(), self.top.clone());
+        self.update(|_, _, cx| {
+            repos.update(cx, |repos, cx| {
+                let seq = repos.next_read_seq();
+                repos.apply_repo_read(None, seq, Arc::new(repo), RepoStamp::default());
+                if let Some(error) = error {
+                    let seq = repos.next_read_seq();
+                    repos.apply_repo_error(None, seq, common, top, "shop".into(), error.into());
+                }
+                cx.notify();
+            });
+        });
+        self.harness.visual.run_until_parked();
+        self.harness.draw();
+    }
+
+    fn repos(&mut self) -> Entity<Repositories> {
+        self.update(|code, _, _| code.repos.clone())
+    }
+
+    /// Open the chat about a worktree, and wait until it can be written to there.
+    fn ask_in(&mut self, top: &Path) -> Entity<Conversation> {
+        self.open_worktree(top);
+        self.ask();
+        let chat = self.chat().unwrap();
+        self.harness
+            .wait_until(|_, cx| !chat.read(cx).is_held_back());
+        chat
+    }
+
+    /// How Core was told of worktrees since then.
+    fn told(&self, since: usize) -> Vec<String> {
+        let requests = self.harness.core.requests().split_off(since).into_iter();
+        let told = requests.filter(|request| request.path.starts_with(WORKTREES));
+        told.map(|request| request.method).collect()
     }
 
     /// What the next message points at, and whether lines of it are offered.
@@ -537,6 +614,101 @@ fn nothing_is_sent_while_the_folder_is_gone_that_git_still_lists(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn core_is_told_once_of_a_worktree_that_is_removed_and_again_once_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let mut desk = Desk::new(core("ask-git-removed"), cx);
+    let (top, other) = (desk.top.clone(), desk.other.clone());
+    let beside = other.to_str().unwrap();
+    for open in ["it", "another one", "only the list"] {
+        let chat = desk.ask_in(&other);
+        match open {
+            "it" => {}
+            "another one" => desk.open_worktree(&top),
+            _ => desk.update(|code, _, cx| code.back(cx)),
+        }
+        let since = desk.harness.core.request_cursor();
+        fixtures::git(&top, &["worktree", "remove", "--force", beside]);
+        desk.scan();
+        let removal = format!("{WORKTREES}/{ID}");
+        desk.harness.drive_until_request(since, "DELETE", &removal);
+        fixtures::git(&top, &["commit", "-q", "--allow-empty", "-m", "third"]);
+        desk.scan();
+        assert_eq!(desk.told(since), ["DELETE"], "open: {open}");
+
+        fixtures::git(&top, &["worktree", "add", "-q", beside, "other"]);
+        desk.scan();
+        desk.open_worktree(&other);
+        desk.harness
+            .wait_until(|_, cx| !chat.read(cx).is_held_back());
+        assert_eq!(desk.told(since), ["DELETE", "PUT"], "open: {open}");
+        drop(chat);
+        desk.write("Why?");
+        desk.ask();
+        desk.keys("enter");
+        let send = format!("{CONVERSATIONS}{ID}/messages");
+        desk.harness.drive_until_request(since, "POST", &send);
+    }
+    desk.close();
+}
+
+#[gpui::test]
+fn core_is_told_of_no_worktree_that_git_can_still_have(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-unsure"), cx);
+    let (common, top, other) = (desk.common.clone(), desk.top.clone(), desk.other.clone());
+    let all = desk.update(|code, _, cx| {
+        let state = code.repos.read(cx).repo_state(&common).unwrap();
+        Repository::clone(state.repo.as_ref().unwrap())
+    });
+    let without = |top: &Path| {
+        let mut repo = all.clone();
+        repo.worktrees.retain(|worktree| worktree.top != top);
+        repo
+    };
+    let since = desk.harness.core.request_cursor();
+    desk.find(without(&other), None);
+    assert_eq!(desk.told(since), [""; 0], "nobody has asked about it");
+    desk.find(all.clone(), None);
+    drop(desk.ask_in(&top));
+    desk.find(without(&top), None);
+    assert_eq!(desk.told(since), ["PUT"], "the main one cannot be removed");
+
+    desk.find(all.clone(), None);
+    drop(desk.ask_in(&other));
+    let since = desk.harness.core.request_cursor();
+    let mut is_away = all.clone();
+    let its = is_away.worktrees.iter_mut().find(|its| its.top == other);
+    its.unwrap().missing = true;
+    let mut another_is = without(&other);
+    let mut away = all.worktrees[0].clone();
+    (away.top, away.missing) = ("/away".into(), true);
+    another_is.worktrees.push(away);
+    for (repo, error, why) in [
+        (is_away, None, "its folder is away"),
+        (another_is, None, "another folder is away"),
+        (without(&other), Some("broken"), "the last read failed"),
+    ] {
+        desk.find(repo, error);
+        assert_eq!(desk.told(since), [""; 0], "{why}");
+    }
+
+    // Where Core does not take it, it is told with the next read.
+    let refused = FakeReply::raw(503, "{}");
+    let removal = format!("{WORKTREES}/{ID}");
+    desk.harness.core.enqueue("DELETE", &removal, refused);
+    desk.find(without(&other), None);
+    let repos = desk.repos();
+    desk.update(|_, _, cx| repos.update(cx, |_, cx| cx.notify()));
+    desk.harness.visual.run_until_parked();
+    assert_eq!(desk.told(since), ["DELETE"]);
+    for _ in 0..2 {
+        desk.find(without(&other), None);
+        assert_eq!(desk.told(since), ["DELETE", "DELETE"]);
+    }
+    desk.close();
+}
+
+#[gpui::test]
 fn the_chat_is_beside_the_code_or_over_it_and_the_bar_keeps_its_room(cx: &mut TestAppContext) {
     let mut desk = Desk::new(core("ask-widths"), cx);
     desk.ask();
@@ -648,6 +820,53 @@ fn it_leads_to_the_line_also_to_an_old_one_that_is_back(cx: &mut TestAppContext)
         assert_eq!(first, line, "{place:?}");
         desk.close();
     }
+}
+
+#[gpui::test]
+fn a_file_that_the_agent_changed_opens_at_its_first_change(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-changed"), cx);
+    desk.update(|code, _, cx| code.set_files_mode(FilesMode::AllFiles, cx));
+    desk.open("b.rs");
+    // The second one is drawn last, and so it is the one pressed.
+    desk.ask_after_changes(["a.rs", "long.rs"]);
+    let there = (Some("long.rs".to_owned()), FilesMode::AllFiles);
+    let first = |desk: &mut Desk| desk.update(|code, _, cx| code.file.read(cx).position(cx));
+    assert_eq!(desk.press("conversation-changed"), there);
+    assert_eq!(first(&mut desk), 0, "it has no change");
+    assert!(desk.is_open());
+    assert!(desk.update(|code, window, cx| code.is_in_chat(window, cx)));
+
+    let mut lines = ["let long = 0;\n"; 200];
+    lines[150] = "let long = 1;\n";
+    std::fs::write(desk.top.join("long.rs"), lines.concat()).unwrap();
+    desk.read_again();
+    desk.settle();
+    assert_eq!(first(&mut desk), 0, "nobody waits for a change any more");
+
+    desk.open("b.rs");
+    assert_eq!(desk.press("conversation-changed"), there);
+    let line = first(&mut desk);
+    assert!((120..=150).contains(&line), "{line}");
+
+    desk.update(|code, _, cx| code.file.update(cx, |file, cx| file.go_to_line(20, cx)));
+    assert_eq!(desk.press("conversation-changed"), there);
+    assert_eq!(first(&mut desk), 20, "it was open");
+    desk.close();
+}
+
+#[gpui::test]
+fn a_changed_file_with_a_long_name_is_no_wider_than_the_chat(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-long-name"), cx);
+    let long = format!("src/{}.rs", "a_long_name_".repeat(12));
+    desk.ask_after_changes(["a.rs", &long]);
+    for pane in [1400.0, 700.0] {
+        desk.resize(pane);
+        let mut part = |part| desk.harness.visual.debug_bounds(part).unwrap();
+        let (chip, card) = (part("conversation-changed"), part("conversation-card"));
+        assert!(chip.left() >= card.left(), "{pane}");
+        assert!(chip.right() <= card.right(), "{pane}");
+    }
+    desk.close();
 }
 
 #[test]

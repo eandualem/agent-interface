@@ -2199,6 +2199,17 @@ comes back with one taken back to edit. An agent the person chose is kept by its
 gets the message though another is responsible by then; once it takes part no more, the
 person chooses again.
 
+Once Git has a worktree no more, Core is told that as well
+(`DELETE /api/code/worktrees/{id}`), for each one whose conversation the pane still has,
+also if another is open by then (`Code::tell_of_removed`). That goes by the last read
+of the repository. It waits while that failed or the folder of any worktree is away, as Git can
+list that one under another path, and it leaves out the main worktree, which is not always
+listed. Core is told once, and if it does not answer, again with the next read that brings
+something new. What was said there can still be read. If the worktree comes back, it is
+registered again before anything is sent, also where Core did not answer, as it can have
+heard it. One that is removed while the app is closed, or once the pane has let its
+conversation go, is not told.
+
 `views/code/asking.rs` has the conversations of a pane, one for each worktree that
 somebody asked about there, made by the first press of the key or the pill. Until then
 nothing is registered or read. Only the open worktree's reads Core. `File::chosen` says
@@ -2222,7 +2233,9 @@ the place until the changes of the file are known, as no fold can open before: a
 is there sooner is shown from the line on, and goes there once more with its marks, also
 if the reader has scrolled meanwhile. An old line is gone to only in the base text it was
 counted in, or in the current one if the file is as it was in that commit again. In any
-other the file begins at its top.
+other the file begins at its top. The `changed_files` of an agent's message lead there in
+the same way, as places without lines. A file that such a place opens begins at its first
+change, as after a step to the next file, and one that is open already stays where it is.
 
 An open conversation is drawn with every frame of the code beside it. With 200 messages
 in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it
