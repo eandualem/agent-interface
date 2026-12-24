@@ -740,6 +740,11 @@ impl Onboarding {
             let (result, request) = work.await;
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
+                // The person went on with terminals meanwhile: nothing it
+                // found is carried on with, or saved to be.
+                if view.leaving.is_some() {
+                    return;
+                }
                 match result {
                     Ok(Carried::Joined(bind)) => view.reached(*bind, cx),
                     Ok(carried) => {
