@@ -1065,6 +1065,10 @@ route: a grant, a revocation by grant ID, a capability, one of the CLI's
 extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
 agents (`POST /api/access/bulk`, answered per agent). The
+target scope of a team names everyone in it (`agents`) and, from a Core that
+tells, those who are in because they stand below the agent (`placed`, swarm
+members too). Core refuses to take these out by hand, so the pane offers no way
+to; without the field nobody is in by place. Neither list is cut short. The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
