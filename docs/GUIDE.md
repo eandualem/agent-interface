@@ -37,6 +37,8 @@ profile is made then; the joined one opens by itself, with the agents it has.
 If it can't be opened yet, for example because its home is off, the screen says
 why and offers **Try again** and **Continue with terminals**. Until you choose
 **Continue** on a new profile's name, **Back** or Esc returns to the question.
+These screens work without a mouse: Tab and Shift+Tab move through the buttons
+and fields, Enter presses the one marked, or the main button, and Esc goes back.
 
 A new profile is set up under the name you give it; a computer that has a
 profile isn't asked and carries on with that one. First run then

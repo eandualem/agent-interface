@@ -317,6 +317,9 @@ pub(in crate::desktop) struct Onboarding {
     asked: bool,
     /// A profile this computer joined, which is opened without a guide.
     joined: Option<Joined>,
+    /// What the keyboard reaches on the question, the join's page and the
+    /// screen for a joined profile that can't be opened yet.
+    stops: ui::Stops,
     /// The service's technical reason is shown.
     details: bool,
     /// The layer began to fade.
@@ -363,6 +366,7 @@ impl Onboarding {
             way: None,
             asked: false,
             joined: None,
+            stops: Default::default(),
             details: false,
             leaving: None,
             resume,
@@ -1250,7 +1254,10 @@ impl Onboarding {
                 window.focus(&self.focus, cx);
             }
         }
-        let asking = self.stage == Stage::Way && matches!(self.way, Some(Way::Asked));
+        let by_keys = self.goes_by_keys(next);
+        if by_keys {
+            self.take_lost_keys(window, cx);
+        }
         let back = self.can_ask_again(cx).then(|| self.back_control(cx));
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
         let height = f32::from(window.viewport_size().height);
@@ -1258,7 +1265,8 @@ impl Onboarding {
         let setup_top = ui::setup_top(height, caption);
         let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
         let flow = self.flow.as_ref().map(|(flow, _)| flow.clone());
-        let content: AnyElement = match (&scene, next, flow) {
+        let stops = self.stops.clone();
+        let build = |cx: &mut Context<Self>| match (&scene, next, flow) {
             // After the scene, the flow draws its own screens.
             (None, Some(Stage::Profile), Some(flow)) => flow
                 .update(cx, |flow, cx| {
@@ -1276,8 +1284,14 @@ impl Onboarding {
                     }),
                     _ => None,
                 };
-                opening_content("first-run", height, caption, *scene, parts, waiting)
+                let scroll = by_keys.then_some(&self.stops.scroll);
+                opening_content("first-run", height, caption, *scene, parts, waiting, scroll)
             }
+        };
+        let (content, sizes): (AnyElement, _) = if by_keys {
+            stops.draw(cx, |cx| (build(cx), interface_size()))
+        } else {
+            (build(cx), interface_size())
         };
         let skip = scene.map(|s| {
             skip_control(s.controls).on_click(cx.listener(|view, _, _, cx| view.skip(cx)))
@@ -1301,10 +1315,14 @@ impl Onboarding {
                     }))
                     .child(scene::ticker(self.clock.clone()))
             })
-            .when(asking, |root| {
-                root.track_focus(&self.focus).on_key_down(
-                    cx.listener(|view, event: &KeyDownEvent, _, cx| view.question_key(event, cx)),
-                )
+            .when(by_keys, |root| {
+                root.track_focus(&self.focus)
+                    .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                        view.screen_key(event, window, cx)
+                    }))
+                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                        view.main_key(event, window, cx)
+                    }))
             })
             .when(back.is_some(), |root| {
                 root.capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
@@ -1320,13 +1338,14 @@ impl Onboarding {
             })
             .children(skip)
             .children(back)
-            .child(interface_size())
+            .child(sizes)
     }
 }
 
 /// The opening can settle on Terms or on a setup screen for a returning user.
 /// It stands in a window `height` tall, under a title bar of the app's own that
-/// is `caption` tall.
+/// is `caption` tall. `scroll` is what moves the column, for a screen that
+/// brings a focused control into view.
 pub(super) fn opening_content(
     id: &'static str,
     height: f32,
@@ -1334,6 +1353,7 @@ pub(super) fn opening_content(
     scene: Option<scene::Scene>,
     parts: Option<(SharedString, SharedString, AnyElement)>,
     waiting: bool,
+    scroll: Option<&gpui::ScrollHandle>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let setup_top = ui::setup_top(height, caption);
@@ -1423,6 +1443,7 @@ pub(super) fn opening_content(
         swap(line, tagline, tagline_shown),
         div().child(body),
     )
+    .when_some(scroll, |stage, scroll| stage.track_scroll(scroll))
     .into_any_element()
 }
 
@@ -1467,7 +1488,8 @@ pub(super) fn interface_size() -> gpui::Div {
             .child(ui::icon(icon, t.size.icon, colors().muted))
             .opacity(if next.is_some() { 1. } else { 0.4 })
             .when_some(next, |el, next| {
-                el.cursor_pointer()
+                ui::stop_quiet(el)
+                    .cursor_pointer()
                     .hover(|el| el.bg(ui::wash(true)))
                     .on_click(move |_, _, cx| {
                         if super::terms::pending() {

@@ -62,7 +62,8 @@ impl Onboarding {
         let Some(client) = self.probe.as_ref().and_then(Probe::client) else {
             return;
         };
-        let pane = cx.new(|cx| Pane::for_first_run(client, cx));
+        let stops = self.stops.clone();
+        let pane = cx.new(|cx| Pane::for_first_run(client, stops, cx));
         let events = [
             cx.subscribe_in(&pane, window, |view, _, _: &Back, window, cx| {
                 view.ask_again(window, cx)
@@ -119,13 +120,65 @@ impl Onboarding {
         })
     }
 
-    /// Return takes the first answer.
-    pub(super) fn question_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() && !event.is_held
-        {
-            self.new_profile(cx);
+    /// Whether the screen shown is one of those the keyboard goes through:
+    /// the question, the join's page, or a joined profile not opened yet.
+    pub(super) fn goes_by_keys(&self, next: Option<Stage>) -> bool {
+        let shown = match next {
+            Some(Stage::Way) => true,
+            Some(Stage::Needs) => self.is_unreached(),
+            _ => false,
+        };
+        shown && self.stage != Stage::Scene && self.leaving.is_none()
+    }
+
+    /// The screen takes the keys nothing drawn has: what had them went with
+    /// the screen before. Settings, or a field over it, keeps its own.
+    pub(super) fn take_lost_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.way, Some(Way::Joining(_))) {
+            return;
+        }
+        let lost = window.focused(cx).is_none_or(|focused| {
+            self.stops.owns(&focused) && !self.focus.contains_focused(window, cx)
+        });
+        if lost {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Tab goes through the screen. A key still held from the one before is
+    /// no answer to this one.
+    pub(super) fn screen_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "escape");
+        if held || self.stops.key(event, &self.focus, window, cx) {
             cx.stop_propagation();
         }
+    }
+
+    /// Enter presses the main button while nothing else has the keys. The
+    /// join's page has its own.
+    pub(super) fn main_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "enter"
+            || event.keystroke.modifiers.modified()
+            || !self.focus.is_focused(window)
+        {
+            return;
+        }
+        match self.way {
+            Some(Way::Asked) => self.new_profile(cx),
+            None if self.is_unreached() => self.apply_choice(NeedsChoice::RetryService, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     /// The way back from the name screen, where the scene has its Skip.
@@ -147,6 +200,7 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.key == "escape"
+            && !event.is_held
             && !event.keystroke.modifiers.modified()
             && self.can_ask_again(cx)
         {

@@ -19,6 +19,7 @@ mod conversation;
 mod interactions;
 mod reveal;
 mod scrolls;
+mod stops;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -28,6 +29,7 @@ pub use conversation::*;
 pub use interactions::*;
 pub use reveal::Reveal;
 pub use scrolls::*;
+pub use stops::{Stops, stop_field, stop_quiet};
 pub use views::*;
 
 /// Apply a type style.
@@ -300,7 +302,7 @@ pub(super) fn button_frame(
     );
     // As in `choice_pill`: a hover is registered when not ready too, so it
     // stays tracked.
-    match kind {
+    let frame = match kind {
         Button::Primary => base
             .bg(c.accent)
             .text_color(c.on_accent)
@@ -343,6 +345,12 @@ pub(super) fn button_frame(
                 el
             }
         }),
+    };
+    // On the accent the ring's own colour, the accent too, would not show.
+    match (ready, kind) {
+        (false, _) => frame,
+        (true, Button::Primary) => stops::stop(frame, c.on_accent),
+        (true, _) => stop_quiet(frame),
     }
 }
 

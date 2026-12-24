@@ -70,6 +70,18 @@ impl Pane {
             stay,
         });
     }
+
+    /// What there was to say was read: first run goes on.
+    pub(super) fn go_on(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Joined { name, profile, .. } = &self.stage {
+            let (name, profile) = (name.to_string(), profile.clone());
+            cx.emit(Joined {
+                profile,
+                name,
+                stay: false,
+            });
+        }
+    }
 }
 
 /// Make the folder `typed` and what is missing above it, for this user alone,

@@ -14,7 +14,7 @@ use gpui::{
 
 use super::super::design::{colors, tokens};
 use super::super::icons;
-use super::{Button, Tone, button, button_frame, button_if, icon, tag, text};
+use super::{Button, Tone, button, button_frame, button_if, icon, stop_quiet, tag, text};
 
 // ---------------------------------------------------------------- records
 //
@@ -892,7 +892,7 @@ pub fn text_action_if(
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    text(
+    let action = text(
         div()
             .id(id.into())
             .flex_shrink_0()
@@ -915,8 +915,9 @@ pub fn text_action_if(
                 }
             }),
         &t.text.meta,
-    )
-    .child(label.into())
+    );
+    let action = if ready { stop_quiet(action) } else { action };
+    action.child(label.into())
 }
 
 /// A primary button that is working: the label stays at full contrast, a

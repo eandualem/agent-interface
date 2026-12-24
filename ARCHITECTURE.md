@@ -676,6 +676,13 @@ nothing. Once the question shows, no later check changes the way; only the
 person does. Back from the name screen drops the flow, while nothing was sent
 (`Flow::unsent`).
 
+These screens are built inside `components::Stops`, which makes every ready
+button of the shared makers a tab stop of GPUI's, also those of the Pro card.
+GPUI walks the stops of the whole window, so Tab passes over what lies under
+first run, and it scrolls nothing, so the stop reached scrolls itself into view.
+It presses a focused button as the key is let go, if it went down there; first
+run drops a held Enter or Esc for the rest.
+
 Join shows the Join page's own component (`profile_join::Pane`, below) and never
 sends `initialize`. Once Core has joined, first run saves the profile's ID as
 `setup_profile`, as it does for one it made, and opens it without a press and

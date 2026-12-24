@@ -222,6 +222,15 @@ impl Onboarding {
         ))
     }
 
+    /// Whether the screen for a joined profile that can't be opened shows.
+    pub(super) fn is_unreached(&self) -> bool {
+        self.joined.is_some()
+            && matches!(
+                self.needs_screen(),
+                Some(super::NeedsScreen::ServiceFailed { .. })
+            )
+    }
+
     /// The screen for a joined profile that can't be opened, and why.
     pub(super) fn unreached(
         &self,

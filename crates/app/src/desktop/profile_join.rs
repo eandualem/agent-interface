@@ -4,6 +4,7 @@
 //! The code approves the join. Where setup asks for approval all the same,
 //! this machine shows its fingerprint for an approver to check.
 mod joined;
+mod keys;
 mod words;
 
 pub(super) use joined::Joined;
@@ -141,6 +142,10 @@ pub(super) struct Pane {
     /// First run waits for the person to go on, as the page has something to
     /// say about the join that went through.
     waits: bool,
+    /// What the keyboard reaches in first run, which owns them.
+    stops: Option<ui::Stops>,
+    /// The stage changed, and what had the keys may have gone with it.
+    turned: bool,
     pub focus: FocusHandle,
 }
 
@@ -199,6 +204,8 @@ impl Pane {
             folder: String::new(),
             first_run: false,
             waits: false,
+            stops: None,
+            turned: false,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
             // sign-in goes too.
@@ -209,10 +216,11 @@ impl Pane {
         }
     }
 
-    /// The same page, as a screen of first run.
-    pub fn for_first_run(client: Client, cx: &mut Context<Self>) -> Self {
+    /// The same page, as a screen of first run, whose `stops` it adds to.
+    pub fn for_first_run(client: Client, stops: ui::Stops, cx: &mut Context<Self>) -> Self {
         let mut page = Self::new(client, cx);
         page.first_run = true;
+        page.stops = Some(stops);
         page
     }
 
@@ -253,6 +261,7 @@ impl Pane {
         self.retry = None;
         self.following.store(false, Ordering::Release);
         self.stage = Stage::Asking;
+        self.turned = true;
         self.join = None;
         self.note = None;
         (self.busy, self.changed, self.cancelling) = (false, false, false);
@@ -361,9 +370,12 @@ impl Pane {
                     .gap(px(t.space.s8))
                     .child(
                         div().flex_1().min_w_0().child(
-                            ui::setup_field(field.read(cx).focus.is_focused(window))
-                                .debug_selector(|| "join-folder".into())
-                                .child(field.clone()),
+                            ui::stop_field(
+                                ui::setup_field(field.read(cx).focus.is_focused(window)),
+                                &field.read(cx).focus,
+                            )
+                            .debug_selector(|| "join-folder".into())
+                            .child(field.clone()),
                         ),
                     )
                     .child(
@@ -412,7 +424,9 @@ impl Pane {
                     pane.resume_held(cx);
                 }
             });
-            self.pro = Some((pro::code_field(window, cx), resume));
+            let field = pro::code_field(window, cx);
+            self.field_stop(&field, cx);
+            self.pro = Some((field, resume));
         }
         let mut gate = pro::Gate::new(self.key(cx), Feature::SecondProfile).holding(
             format!("This machine joins {name} as soon as you are signed in."),
@@ -443,6 +457,7 @@ impl Pane {
         (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining { name };
+        self.turned = true;
         self.note = None;
         self.ask(cx);
         self.follow();
@@ -680,6 +695,9 @@ impl Pane {
                 } else {
                     self.note = None;
                 }
+                // An answer that changes nothing leaves the keys where they are.
+                self.turned |=
+                    std::mem::discriminant(&self.stage) != std::mem::discriminant(&stage);
                 self.stage = stage;
                 true
             }
@@ -732,6 +750,18 @@ fn wait(period: Duration, going: &dyn Fn() -> bool) -> bool {
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.stops.clone() {
+            Some(stops) => {
+                self.keep_keys(window, cx);
+                stops.draw(cx, |cx| self.page(window, cx))
+            }
+            None => self.page(window, cx),
+        }
+    }
+}
+
+impl Pane {
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (t, c) = (tokens(), colors());
         let name = match &self.started {
             Some((_, name)) => name.clone(),
@@ -760,6 +790,7 @@ impl Render for Pane {
                     }
                 }
             });
+            self.field_stop(&field, cx);
             self.root = Some((field, events));
             self.suggest_folder(None, cx);
         }
@@ -774,6 +805,7 @@ impl Render for Pane {
                     cx.notify();
                 }
             });
+            self.field_stop(&field, cx);
             window.focus(&field.read(cx).focus.clone(), cx);
             self.code = Some((field, events));
         }
@@ -794,13 +826,14 @@ impl Render for Pane {
             .track_focus(&self.focus)
             // Esc goes back, but never gives a join in progress up: Back
             // and Cancel do that.
-            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                     if !pane.join_live() && !pane.stays_joined() {
                         pane.back(cx);
                     }
                     cx.stop_propagation();
                 }
+                pane.main_key(event, window, cx);
             }))
             .flex()
             .flex_col()
@@ -828,8 +861,11 @@ impl Render for Pane {
                             .gap(px(t.space.s8))
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    ui::setup_field(field.read(cx).focus.is_focused(window))
-                                        .child(field.clone()),
+                                    ui::stop_field(
+                                        ui::setup_field(field.read(cx).focus.is_focused(window)),
+                                        &field.read(cx).focus,
+                                    )
+                                    .child(field.clone()),
                                 ),
                             )
                             // First run has its button under the folder.
@@ -967,18 +1003,13 @@ impl Render for Pane {
                         "Your join code is kept, so there is nothing to start over.",
                     ));
             }
-            Stage::Joined { name, profile, .. } if self.first_run => {
+            Stage::Joined { name, .. } if self.first_run => {
                 // It goes on by itself, unless there is something to read.
                 if self.waits {
-                    let joined = Joined {
-                        profile: profile.clone(),
-                        name: name.to_string(),
-                        stay: false,
-                    };
                     page = page.child(
                         ui::setup_button("join-go-on", format!("Open {name}"), true, false)
                             .debug_selector(|| "join-go-on".into())
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(joined.clone()))),
+                            .on_click(cx.listener(|pane, _, _, cx| pane.go_on(cx))),
                     );
                 }
             }
