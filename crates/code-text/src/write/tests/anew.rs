@@ -28,6 +28,9 @@ impl Disk {
     }
 }
 
+/// What another program does.
+type Does = fn(&Disk);
+
 /// The steps before the file has its name, but for the first.
 const BEFORE: [Step; 7] = [
     Step::Create,
@@ -65,7 +68,7 @@ fn a_file_made_anew_has_every_byte_and_is_for_its_owner_alone() {
 /// name.
 #[test]
 fn nothing_is_ever_replaced_by_a_file_made_anew() {
-    let deeds: [(&str, fn(&Disk)); 3] = [
+    let deeds: [(&str, Does); 3] = [
         ("changed", |disk| fs::write(disk.file(), AGENT).unwrap()),
         ("no file", |disk| fs::create_dir(disk.file()).unwrap()),
         ("link", |disk| {
