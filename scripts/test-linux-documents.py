@@ -62,7 +62,7 @@ body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } m
 </style></head><body><main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
-<p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p></main>
+<p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p></main><footer><p></p></footer>
 <script>
 // Read after the host has applied its palette, not the authored CSS alone.
 window.addEventListener('load', () => {

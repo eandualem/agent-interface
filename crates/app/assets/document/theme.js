@@ -502,12 +502,13 @@
   // innermost first. A sheet laid over the page, as `main { background: #fff }` on
   // a grey body, is one of them; a card among others is not.
   const holders = () => {
-    const parts = document.body?.querySelectorAll('h1, h2, h3, p, li, td') ?? [];
+    // Some documents are written in `div` alone.
+    const parts = document.body?.querySelectorAll('h1, h2, h3, p, li, td, div') ?? [];
     if (!parts.length) return [];
-    const last = parts[Math.floor((parts.length * 3) / 4)];
+    const first = Math.floor(parts.length / 4);
+    const last = parts[parts.length - 1 - first];
     const found = [];
-    let at = parts[Math.floor(parts.length / 4)].parentElement;
-    for (; at && at !== document.body; at = at.parentElement) {
+    for (let at = parts[first]; at && at !== document.body; at = at.parentElement) {
       if (at.contains(last)) found.push(at);
     }
     return found;
@@ -529,14 +530,17 @@
     let from = oklch(fill).l;
     // A sheet further from the text than the page behind it is what one reads
     // on, so it takes the theme's page. Else it would be a raised card that
-    // fills the view.
+    // fills the view. It lies on the same side of the text as the page, but
+    // text too close to its page says nothing about which end is which.
+    const isClose = () => Math.abs(text - from) < 0.2;
+    const side = isClose() ? 0 : Math.sign(text - from);
     for (const element of holders()) {
       const own = solid(element, 'backgroundColor');
-      const l = own ? oklch(own).l : from;
-      if (text > from ? l < from : l > from) from = l;
+      const away = own ? text - oklch(own).l : 0;
+      const isSameSide = !side || Math.sign(away) === side;
+      if (isSameSide && Math.abs(away) > Math.abs(text - from)) from = text - away;
     }
-    // Text too close to its page says nothing about which end is which.
-    page = Math.abs(text - from) < 0.2
+    page = isClose()
       ? text > 0.5
         ? { from: 0, span: 1 }
         : { from: 1, span: -1 }
