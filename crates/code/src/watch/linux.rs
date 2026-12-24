@@ -7,6 +7,8 @@
 //! folders they stand for. It is there while any `Watch` is.
 
 mod cover;
+#[cfg(test)]
+mod tests;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -123,7 +125,7 @@ impl Drop for Watch {
 
 /// Wakes the thread that reads events.
 #[derive(Clone)]
-pub(super) struct Bell(Arc<OwnedFd>);
+struct Bell(Arc<OwnedFd>);
 
 impl Bell {
     fn new() -> io::Result<Self> {
@@ -131,7 +133,7 @@ impl Bell {
         Ok(Self(Arc::new(bell)))
     }
 
-    pub(super) fn ring(&self) {
+    fn ring(&self) {
         // This fails only when it has rung for longer than anyone can count.
         let _ = rustix::io::write(&*self.0, &1_u64.to_ne_bytes());
     }
@@ -295,7 +297,8 @@ impl Hub {
         }
         state.last += 1;
         let id = state.last;
-        shared.joined(self.bell.clone());
+        let bell = self.bell.clone();
+        shared.joined(Box::new(move || bell.ring()));
         let member = Member {
             shared: Arc::clone(shared),
             folders: BTreeMap::new(),
