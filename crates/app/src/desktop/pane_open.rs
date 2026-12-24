@@ -31,6 +31,46 @@ pub(super) fn profile_attachment(
 }
 
 impl Browser {
+    /// Note that the pane `id`, attached as `attachment`, is to open the agent
+    /// registered as `registration` and no other of its name, or whichever has the
+    /// name with none. Only a remote pane that has no terminal: one that has knows
+    /// its agent itself, and a local one goes over tmux.
+    pub(super) fn expect_agent(
+        &mut self,
+        id: &str,
+        attachment: Attachment,
+        registration: Option<String>,
+    ) {
+        if self.terminals.contains_key(id) {
+            return;
+        }
+        match registration.filter(|_| attachment.remote_profile.is_some()) {
+            Some(registration) => {
+                let agent = (attachment, registration);
+                self.expected_agents.insert(id.to_owned(), agent);
+            }
+            None => {
+                self.expected_agents.remove(id);
+            }
+        }
+    }
+
+    /// [`Self::expect_agent`] for every pane of the tab selected in `layout`, by the
+    /// registration of the agent it is attached to.
+    pub(super) fn expect_agents(
+        &mut self,
+        layout: &Layout,
+        registration: impl Fn(&str) -> Option<String>,
+    ) {
+        let leaves = layout.tab().map(|tab| tab.tree.leaves());
+        for leaf in leaves.unwrap_or_default() {
+            if let Some(attachment) = leaf.attachment.clone() {
+                let registration = registration(&attachment.session);
+                self.expect_agent(&leaf.id, attachment, registration);
+            }
+        }
+    }
+
     /// Open a terminal from an empty pane's chooser, only if the pane is
     /// still empty once shared changes are applied.
     pub(super) fn open_terminal_in_empty(

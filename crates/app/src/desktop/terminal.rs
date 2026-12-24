@@ -371,7 +371,7 @@ pub(super) struct LiveTerminal {
     /// said before says nothing of the next one.
     gone: Option<Instant>,
     /// The registration of the agent it was last attached to, once the roster
-    /// has given one.
+    /// has given one, or of the one it is to open first.
     registration: Option<String>,
     /// The machine that the session on the screen runs on, or ran.
     machine: Option<String>,

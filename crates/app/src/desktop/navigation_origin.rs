@@ -28,6 +28,9 @@ pub(super) struct AgentTarget {
     pub origin: Origin,
     pub name: String,
     pub remote_profile: Option<String>,
+    /// The registration that the roster gave the agent as its row was drawn. It is no
+    /// part of whether the row still stands: Core says whose the name is by then.
+    pub registration: Option<String>,
 }
 
 /// A new subscription generation follows a moved pane; queued old events expire.
@@ -150,15 +153,20 @@ impl Browser {
         space: &agent_interface_model::Workspace,
         name: &str,
     ) -> Option<AgentTarget> {
-        let remote = match self.workspace_profiles.route(space) {
-            Route::Bound(connection) => self
-                .workspace_agents(space)
-                .and_then(|agents| agents.machine(name))
-                .and_then(|machine| machine.remote_profile(connection.identity())),
-            _ => None,
+        let (remote, registration) = match self.workspace_profiles.route(space) {
+            Route::Bound(connection) => {
+                let agents = self.workspace_agents(space);
+                let machine = agents.and_then(|agents| agents.machine(name));
+                (
+                    machine.and_then(|machine| machine.remote_profile(connection.identity())),
+                    agents.and_then(|agents| agents.registration_id(name)),
+                )
+            }
+            _ => (None, None),
         };
         Some(AgentTarget {
             remote_profile: remote,
+            registration,
             origin: self.navigation_origin(&space.id)?,
             name: name.to_owned(),
         })
@@ -216,7 +224,14 @@ impl Browser {
         // Even the pane it was begun from: going there leaves the draft.
         self.draft = None;
         let model = self.layout.as_mut().unwrap().model_mut();
-        model.choose_workspace(&workspace) && model.choose_tab(&tab) && model.choose_pane(&pane)
+        let chosen = model.choose_workspace(&workspace)
+            && model.choose_tab(&tab)
+            && model.choose_pane(&pane);
+        // One not shown since the app started opens its terminal only now.
+        if chosen && let Some(attachment) = model.pane().and_then(|leaf| leaf.attachment.clone()) {
+            self.expect_agent(&pane, attachment, target.registration.clone());
+        }
+        chosen
     }
 
     /// The agent's pane in `space`, in its selected tab first.

@@ -65,6 +65,17 @@ impl Target {
 }
 
 impl LiveTerminal {
+    /// Open only the agent registered as `registration`: the one a person chose, or
+    /// the one its pane showed before. For a terminal just made.
+    pub fn expect_agent(&mut self, registration: String) {
+        self.registration = Some(registration);
+    }
+
+    /// The registration of the agent that it goes by now, if it knows one.
+    pub fn registration(&self) -> Option<String> {
+        self.registration.clone()
+    }
+
     /// Whether the session this pane attached is still there.
     pub(super) fn attached(&self, cx: &gpui::App) -> bool {
         self.view.is_some() && !self.client_gone(cx)
@@ -323,10 +334,12 @@ impl LiveTerminal {
     }
 
     /// An open by the name brought another agent's session, which is dropped.
-    /// The pane says so under what it said of its own agent's end.
+    /// The pane says so under what it said of its own agent's end, if it had a
+    /// session of it.
     pub(super) fn refuse_another(&mut self, cx: &mut Context<Self>) {
-        self.error
-            .get_or_insert_with(|| crate::view::remote::PROCESS_EXITED.into());
+        if self.error.is_none() {
+            self.error = Some(self.no_longer_registered());
+        }
         self.leave_the_name(cx);
     }
 
