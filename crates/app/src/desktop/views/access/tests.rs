@@ -1,6 +1,8 @@
 //! Behavioural GPUI tests for the Access and Named Browsers pane.
 
 #[cfg(debug_assertions)]
+mod answers;
+#[cfg(debug_assertions)]
 mod development;
 #[cfg(debug_assertions)]
 mod extras;
@@ -1551,6 +1553,51 @@ fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn an_agent_in_a_team_by_its_place_has_no_way_out_there(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "scope-placed", r#"{"items":[]}"#, |agents| {
+        let mut add = |name: &str, role: &str, tags: Value| {
+            let mut agent = agents["items"][1].clone();
+            agent["name"] = json!(name);
+            agent["registration_id"] = json!(format!("reg-{name}"));
+            agent["role"] = json!(role);
+            agent["tags"] = tags;
+            agents["items"].as_array_mut().unwrap().push(agent);
+        };
+        add("helper", "main", json!([]));
+        add("fix-coder", "swarm_member", json!(["swarm:fix"]));
+        add("fix-lead", "swarm_coordinator", json!(["swarm:fix"]));
+        // One that the list of agents doesn't have (yet) is shown by its name.
+        agents["items"][0]["target_scope"] = json!({
+            "kind": "team",
+            "agents": ["helper", "fix-coder", "reviewer", "fix-lead", "new"],
+            "placed": ["helper", "fix-coder", "fix-lead", "new"],
+        });
+    });
+    h.open_fold(agents::Fold::Manages);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            use scope::Member::{Added, Placed, Swarm};
+            let model = pane.model.as_ref().unwrap();
+            let worker = model.agent("worker").unwrap();
+            assert_eq!(
+                scope::team(&worker.access.target_scope, model),
+                [
+                    Added("reviewer"),
+                    Placed("helper"),
+                    Placed("new"),
+                    Swarm("fix", 2)
+                ]
+            );
+        })
+        .unwrap();
+    let mut drawn = |line: &'static str| h.visual.debug_bounds(line).is_some();
+    assert!(drawn("access-scope-agent-reviewer-remove"));
+    assert!(drawn("access-scope-placed-helper") && drawn("access-scope-swarm-fix"));
+    assert!(!drawn("access-scope-agent-helper-remove"));
+    h.finish();
+}
+
+#[gpui::test]
 fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_with(cx, "gh-registered-again", r#"{"items":[]}"#, |agents| {
         agents["items"][0]["registration_id"] = json!("reg-worker-1");
@@ -2221,18 +2268,9 @@ fn the_menu_of_who_may_give_browsers_opens_with_held_agents(cx: &mut gpui::TestA
 }
 
 /// Why the last order to the browser `id` was refused, as its card says it.
-fn refused<'a>(pane: &'a Pane, id: &str) -> Option<&'a str> {
+fn refused<'a>(pane: &Pane, id: &str, cx: &'a gpui::App) -> Option<&'a str> {
     let about = browsers::About::Browser(id.to_owned());
-    pane.browsing.refused.get(&about).map(String::as_str)
-}
-
-/// `change` as it stands when Core answers it.
-fn answered(change: BrowserChange) -> browsers::Order {
-    browsers::Order {
-        change,
-        draft: None,
-        opened: 0,
-    }
+    pane.orders.read(cx).said(&about)
 }
 
 #[gpui::test]
@@ -2327,11 +2365,7 @@ fn a_changes_reply_keeps_no_endpoint_of_an_earlier_hold(cx: &mut gpui::TestAppCo
         let detail = serde_json::from_value(reply.clone()).unwrap();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
-                pane.browsed(
-                    &answered(BrowserChange::Check("youtube".into())),
-                    detail,
-                    cx,
-                );
+                pane.browsed(&BrowserChange::Check("youtube".into()), None, detail, cx);
             })
             .unwrap();
     };
@@ -2418,6 +2452,23 @@ fn a_folded_cards_delete_refusal_stands_on_it(cx: &mut gpui::TestAppContext) {
             assert!(!pane.browsing.confirming());
         })
         .unwrap();
+    // Drawn before what was sent is run: Core can take a minute. The card is
+    // left folded, for the refusal.
+    #[cfg(debug_assertions)]
+    for card in ["folded", "open"] {
+        h.visual.update(|window, _| window.refresh());
+        assert!(
+            h.visual
+                .debug_bounds("access-browser-under-way-youtube")
+                .is_some(),
+            "the {card} card says that it is being removed"
+        );
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.toggle_browser("youtube", cx);
+            })
+            .unwrap();
+    }
     drive_until_request(
         &h.core,
         &mut h.visual,
@@ -2433,7 +2484,7 @@ fn a_folded_cards_delete_refusal_stands_on_it(cx: &mut gpui::TestAppContext) {
 
     h.window
         .update(&mut h.visual, |pane, window, cx| {
-            let said = refused(pane, "youtube").expect("said on its card");
+            let said = refused(pane, "youtube", cx).expect("said on its card");
             assert!(said.contains("can't be reached"), "{said}");
             assert!(pane.notice.is_none());
             assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
@@ -2610,8 +2661,8 @@ fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::
     draw_window(&mut h.visual);
 
     h.window
-        .read_with(&h.visual, |pane, _| {
-            let said = refused(pane, "youtube").expect("said on its card");
+        .read_with(&h.visual, |pane, cx| {
+            let said = refused(pane, "youtube", cx).expect("said on its card");
             assert!(said.contains("hasn't confirmed"), "{said}");
         })
         .unwrap();
@@ -2661,13 +2712,13 @@ fn a_browsers_limits_name_their_revision_and_a_change_elsewhere_is_shown(
     );
     assert_eq!(put.json()["expected_revision"], json!(3));
     assert_eq!(put.json()["keep_on_sites"], json!(false));
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.is_sending() && refused(pane, "youtube").is_some()
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, cx| {
+        !pane.is_sending() && refused(pane, "youtube", cx).is_some()
     });
     draw_window(&mut h.visual);
     h.window
-        .read_with(&h.visual, |pane, _| {
-            let said = refused(pane, "youtube").unwrap();
+        .read_with(&h.visual, |pane, cx| {
+            let said = refused(pane, "youtube", cx).unwrap();
             assert!(said.contains("changed elsewhere"), "{said}");
             let detail = pane.browsing.detail.as_ref().unwrap();
             assert!(detail.policies.keep_on_sites);
@@ -4493,12 +4544,12 @@ fn taking_back_a_hold_that_is_over_ends_no_other(cx: &mut gpui::TestAppContext) 
     );
     assert!(h.visual.debug_bounds(TAKE_BACK).is_some());
     h.window
-        .read_with(&h.visual, |pane, _| {
+        .read_with(&h.visual, |pane, cx| {
             let holder = pane.model.as_ref().unwrap().browsers.items[0]
                 .holder
                 .as_ref();
             assert_eq!(holder.map(|holder| holder.since.as_str()), Some(next));
-            assert_eq!(refused(pane, "instagram"), Some(REFUSED));
+            assert_eq!(refused(pane, "instagram", cx), Some(REFUSED));
         })
         .unwrap();
     h.finish();
@@ -4934,9 +4985,9 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
     );
     h.settled();
     h.window
-        .read_with(&h.visual, |pane, _| {
+        .read_with(&h.visual, |pane, cx| {
             assert!(!pane.browsing.detail_fresh);
-            assert!(refused(pane, DEFAULT_ID).is_some());
+            assert!(refused(pane, DEFAULT_ID, cx).is_some());
         })
         .unwrap();
 
@@ -7059,7 +7110,8 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
             holder.as_mut().unwrap().agent = None;
             // The take-back above is over: a hold being taken back is not
             // watched.
-            pane.browsing.taking_back.clear();
+            pane.orders
+                .update(cx, |orders, _| orders.taken_back.clear());
             pane.watch_browser("instagram", &since, cx);
             pane.keep_browser();
         })
@@ -7219,7 +7271,7 @@ fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestA
             pane.watch_browser("instagram", &since, cx);
             pane.pushed(pushed, cx);
             let change = BrowserChange::Check("instagram".into());
-            pane.browsed(&answered(change), older, cx);
+            pane.browsed(&change, None, older, cx);
             assert!(holds(pane));
         })
         .unwrap();

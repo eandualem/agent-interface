@@ -1,5 +1,9 @@
 //! Peer invitations, review and delivery history on the owner's profile socket.
-use super::{AddError, Connection, Error, added, successful, valid_id};
+use super::{
+    AddError, Connection, Error, added,
+    stream::{Frame, Frames, stream_error},
+    successful, valid_id,
+};
 use crate::{RESPONSE_LIMIT, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -761,7 +765,7 @@ impl Connection {
         cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(),
     ) -> Result<(), Error> {
-        let mut frame = PeerFrame::default();
+        let mut frames = Frames::default();
         let resume = cursor.clone();
         crate::transport::local::stream_with_cancel(
             self.socket.to_str().ok_or(Error::Invalid)?,
@@ -770,72 +774,40 @@ impl Connection {
             resume.as_deref(),
             std::time::Duration::from_secs(45),
             cancel,
-            &mut |chunk| frame.push(chunk, cursor, changed),
+            &mut |bytes| {
+                let mut valid = true;
+                let within = frames.push(bytes, &mut |frame| {
+                    valid = valid && follow(&frame, cursor, changed);
+                });
+                within && valid
+            },
         )
-        .map_err(super::stream::stream_error)
+        .map_err(stream_error)
     }
 }
 
-#[derive(Default)]
-struct PeerFrame {
-    line: Vec<u8>,
-    kind: Vec<u8>,
-    id: Option<String>,
-    data: Vec<u8>,
-}
-
-impl PeerFrame {
-    fn push(
-        &mut self,
-        chunk: &[u8],
-        cursor: &mut Option<String>,
-        changed: &mut dyn FnMut(),
-    ) -> bool {
-        for &byte in chunk {
-            if byte != b'\n' {
-                if self.line.len() >= 64 * 1024 {
-                    return false;
-                }
-                self.line.push(byte);
-                continue;
-            }
-            let line = self.line.trim_ascii_end();
-            if line.is_empty() {
-                match self.kind.as_slice() {
-                    b"hello" => {
-                        #[derive(Deserialize)]
-                        struct Hello {
-                            cursor: String,
-                        }
-                        let Ok(hello) = serde_json::from_slice::<Hello>(&self.data) else {
-                            return false;
-                        };
-                        if cursor.is_none() {
-                            *cursor = Some(hello.cursor);
-                        }
-                        changed();
-                    }
-                    b"resync" | b"peer.connections.changed" => {
-                        *cursor = self.id.take();
-                        changed();
-                    }
-                    _ => {}
-                }
-                self.kind.clear();
-                self.data.clear();
-                self.id = None;
-            } else if let Some(value) = line.strip_prefix(b"event:") {
-                self.kind = value.trim_ascii().to_vec();
-            } else if let Some(value) = line.strip_prefix(b"id:") {
-                let Ok(value) = std::str::from_utf8(value.trim_ascii()) else {
-                    return false;
-                };
-                self.id = Some(value.into());
-            } else if let Some(value) = line.strip_prefix(b"data:") {
-                self.data = value.trim_ascii_start().to_vec();
-            }
-            self.line.clear();
+/// Keep the cursor of a frame that says something changed, and pass that on.
+/// False for a frame that can't be read.
+fn follow(frame: &Frame, cursor: &mut Option<String>, changed: &mut dyn FnMut()) -> bool {
+    #[derive(Deserialize)]
+    struct Hello {
+        cursor: String,
+    }
+    match frame.kind {
+        b"hello" => {
+            let Ok(hello) = serde_json::from_slice::<Hello>(frame.data) else {
+                return false;
+            };
+            cursor.get_or_insert(hello.cursor);
         }
-        true
+        b"resync" | b"peer.connections.changed" => {
+            let Ok(id) = frame.id.map(std::str::from_utf8).transpose() else {
+                return false;
+            };
+            *cursor = id.map(str::to_owned);
+        }
+        _ => return true,
     }
+    changed();
+    true
 }

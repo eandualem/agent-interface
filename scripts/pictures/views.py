@@ -119,16 +119,21 @@ SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
 OUTSIDE = "path '%s' is outside the profile's Dedicated Workspace Root '/home/me/work'; set external_read_only=true for an owner read-only grant"
 
 
+def below(name):
+    return [each for r in ROSTER if r[4] == name for each in (r[0], *below(r[0]))]
+
+
 def access(name, role, superior, repo, detail=False):
     top, coord = role == "orchestrator", role == "coordinator"
     mode = "unsandboxed" if top else "sandboxed"
     reach = dict(kind="profile", items=[]) if top else dict(kind="repositories", items=(
         [dict(repo="agent-interface/agent-interface-core", access="write", source="role")] if coord else
         [dict(repo=repo, access="write", source="own_repository")] if repo else []))
-    team = [r[0] for r in ROSTER if r[4] == name]
+    placed = below(name)  # in the team by their place; one more is added by hand
+    scope = dict(kind="team", agents=placed + (["Beacon"] if name == "harbor" else []), placed=placed) if coord else dict(kind="profile" if top else "none", agents=[])
     rec = dict(mode=mode, live_mode=mode, mode_pending_until_restart=False, unsandboxed_skip_prompts=top,
                execution_access=dict(grants=[grant(name, i, g) for i, g in enumerate(GRANTS.get(name, []) + (SSH.get(name, []) if detail else []))], reach=reach),
-               target_scope=dict(kind="profile" if top else "team" if coord else "none", agents=[] if top else team if coord else []),
+               target_scope=scope,
                capabilities={k: (top and k not in ("machines", "docker")) or (coord and k in ("folders", "repos", "agents")) for k in CAPS})
     if detail:
         rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=NO_DEV if top else DEV,
@@ -771,6 +776,8 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                         if click("Swarm", tries=5):
                             scroll(20)
                             shot(v, "swarms-empty")
+                    if click("harbor", tries=5) and click("Manages", tries=5):
+                        shot(v, "team-by-place")
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
                     shot(v, "bulk-edit")
                     click("Close", tries=3)

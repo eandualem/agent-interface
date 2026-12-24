@@ -179,9 +179,9 @@ impl Machine {
             QUIET,
             live,
             &mut |bytes| {
-                frames.push(bytes, &mut |kind, data| {
-                    if kind == b"join.progress"
-                        && let Ok(progress) = serde_json::from_slice::<Progress>(data)
+                frames.push(bytes, &mut |read| {
+                    if read.kind == b"join.progress"
+                        && let Ok(progress) = serde_json::from_slice::<Progress>(read.data)
                     {
                         changed(progress);
                     }

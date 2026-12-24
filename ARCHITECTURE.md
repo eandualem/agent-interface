@@ -1065,6 +1065,10 @@ route: a grant, a revocation by grant ID, a capability, one of the CLI's
 extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
 agents (`POST /api/access/bulk`, answered per agent). The
+target scope of a team names everyone in it (`agents`) and, from a Core that
+tells, those who are in because they stand below the agent (`placed`, swarm
+members too). Core refuses to take these out by hand, so the pane offers no way
+to; without the field nobody is in by place. Neither list is cut short. The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
@@ -1323,28 +1327,42 @@ changed elsewhere since with `409 stale_revision` and the limits it holds now,
 which the card shows (unless a newer read is already shown) with a line that
 the switch was not made. A stale refusal it can't read
 leaves those limits waiting for a fresh read. Orders to the browsers, their
-sign-ins and the site requests (`views/access/browsers/orders.rs`) don't share
-the lock of the changes to agents. Agent Interface Core gives the browsers of
-one machine one order at a time, and can take minutes for one, so the pane keeps
-at most one for each machine, by the key that `Pane::machine_of` alone works out.
-Orders to two machines, and a change to an agent, run side by side. Declining a
-request doesn't take its machine's turn (`DELETE /api/browser-requests/{id}`
-changes only Agent Interface Core's own record), so it goes by the request: it
-waits for an order about that request alone, such as its **Sign in**, and nothing
-else waits for it. The machine's other browsers rest meanwhile and say **Waits
-for** the one it is about. An order carries what its answer settles: the change
-and the draft it was sent from. Its answer opens a card only if the person opened
-none since the press, and never touches the notice on top, which belongs to the
-agents' changes. A refusal, or a take-back that the machine has not confirmed,
-stands in the form it was sent from while that is drawn, else on the browser's
-card or the request's line, until the next order there. That a machine is busy
-with another client's order is a refusal like any other: Core's words are shown
-and nothing is sent again. Without an answer in time, or with `outcome_unknown`,
-the order may still have been carried out: the same place then says that this is
-not known, but for a site added always the browser's card, as its line is not
-drawn while a sign-in is under way.
-**Take it back** ends the hold it
-was pressed on (`DELETE /api/browsers/{id}/hold`), which has to be listed still.
+sign-ins and the site requests don't share the lock of the changes to agents.
+Agent Interface Core gives the browsers of one machine one order at a time, and
+can take minutes for one, longer than a view, a window or a connection may last.
+So `app::desktop::browser_orders` keeps them, one `BrowserOrders` for each
+profile as reached from this machine (`profile_id` and `installation_id`), for
+as long as the app runs: at most one order for each machine, the holds taken
+back, which are over however long a list read before shows them, and what is
+left to say. It only holds data: an order goes over the connection it was
+pressed with, and every list of browsers or requests that Access or
+`site_requests` reads whole tells it what is gone. Access, in any window, and
+Waiting on You send through it and draw from it, so an order pressed in one is
+under way in all. Orders to two machines, and a change to an agent, run side by
+side. Declining a request doesn't take its machine's turn (`DELETE
+/api/browser-requests/{id}` changes only Agent Interface Core's own record), so
+it goes by the request: it waits for an order about that request alone, such as
+its **Sign in**, and nothing else waits for it. The machine's other browsers and
+requests rest meanwhile and say **Waits for** the one it is about, whose card
+says in its head what is being done. Every view takes an answer into what it
+shows. Only the pane it was pressed in (`views/access/browsers/orders.rs`) knows
+the draft it was sent from, and closes that; it opens a card only if the person
+opened none since the press, and never touches the notice on top, which belongs
+to the agents' changes. A refusal, or a take-back that the machine has not
+confirmed, stands in the form it was sent from while that is drawn, else on the
+browser's card or the request's line, until the next order there. The new
+browser's sheet stands for its browser's card: it takes its own order's refusal
+once it is in sight again. Those about a browser that nobody has seen are
+counted beside Access in the status row, and Access then opens on its browsers;
+a request's are not, as the request is counted beside Decisions. What was seen
+is dropped when Access closes, and what is said of a browser once a whole list
+no longer has it. That a machine is busy with another client's order is a
+refusal like any other: Core's words are shown and nothing is sent again.
+Without an answer in time, or with `outcome_unknown`, the order may still have
+been carried out: the same place then says that this is not known, but for a
+site added always the browser's card, as its line is not drawn while a sign-in
+is under way. **Take it back** ends the hold it was pressed on (`DELETE
+/api/browsers/{id}/hold`), which has to be listed still.
 With `browser_release_expected_holder_v1` in the profile's capabilities it
 carries that hold's start as Core gave it (`expected_holder_since`), so Core
 answers `409 conflict` and ends nothing once another hold stands: the view says
@@ -1427,9 +1445,10 @@ selection while those reads finish. Agent Usage refreshes every 15 seconds.
 Skill previews keep their 256 KiB limit.
 
 The service also pushes agent state changes on `GET /api/stream`, as
-Server-Sent Events. `Connection::watch_with_cancel` follows that stream on a worker of its
-own. An `agent.state` (state, reason, since and the issue the agent works
-on) or `agent.changed` (what an agent waits on, its background counts and its
+Server-Sent Events. One reader (`Frames` in `profiles/stream.rs`) takes every such
+stream of the service apart, and a line or a frame's data over 64 KiB ends the stream.
+`Connection::watch_with_cancel` follows this one on a worker of its own.
+An `agent.state` (state, reason, since and the issue the agent works on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. An `agent.browser.changed` event carries no registration and
