@@ -11,12 +11,17 @@ use super::{
 #[cfg(target_os = "linux")]
 mod linux;
 
-pub(super) fn frame(
-    content: impl IntoElement,
-    title: &'static str,
-    window: &mut Window,
-    _cx: &mut gpui::App,
-) -> Div {
+/// Set as a global, it makes a test's windows draw the app's own title bar:
+/// they have no native window whose caption the app could take over.
+#[cfg(test)]
+pub(super) struct OwnCaption;
+
+#[cfg(test)]
+impl gpui::Global for OwnCaption {}
+
+/// How tall the title bar is that the app draws itself at the top of `window`,
+/// or 0 where it draws none. All else in the window starts under it.
+pub(super) fn caption_height(window: &Window, _cx: &mut gpui::App) -> f32 {
     // A tiling window manager places and frames its windows itself.
     let tiling = tiling_window_manager();
     #[cfg(target_os = "linux")]
@@ -28,16 +33,30 @@ pub(super) fn frame(
             || (cfg!(target_os = "linux")
                 && matches!(window.window_decorations(), Decorations::Client { .. })))
         && !window.is_fullscreen();
+    #[cfg(test)]
+    let client = client || _cx.has_global::<OwnCaption>();
+    if client { tokens().size.titlebar } else { 0.0 }
+}
+
+pub(super) fn frame(
+    content: impl IntoElement,
+    title: &'static str,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Div {
+    let caption = caption_height(window, cx);
+    let client = caption > 0.0;
     let (t, c) = (tokens(), colors());
     let mut frame = div().relative().size_full().flex().flex_col();
     if client {
         frame = frame.child(
             div()
                 .id("window-caption")
+                .debug_selector(|| "window-caption".into())
                 .flex()
                 .items_center()
                 .flex_shrink_0()
-                .h(px(t.size.titlebar))
+                .h(px(caption))
                 .pl(px(t.space.s12))
                 .text_color(c.text_2)
                 .font_family(t.font.ui.clone())

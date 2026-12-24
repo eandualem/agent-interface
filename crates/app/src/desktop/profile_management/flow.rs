@@ -8,7 +8,7 @@ use crate::{
         design::{colors, tokens},
         name::NameField,
         onboarding::{self, scene},
-        pro,
+        pro, window_controls,
     },
     profiles::{
         Client,
@@ -1840,7 +1840,7 @@ impl Render for Flow {
             (t.space.s16, div().into_any_element())
         } else {
             (
-                ui::setup_top(height),
+                ui::setup_top(height, window_controls::caption_height(window, cx)),
                 scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0).into_any_element(),
             )
         };
@@ -1876,6 +1876,7 @@ pub(in crate::desktop) mod tests {
     use super::*;
 
     pub(in crate::desktop) mod plans;
+    mod title_bar;
     mod workspaces;
 
     #[test]
