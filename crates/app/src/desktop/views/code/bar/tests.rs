@@ -381,9 +381,7 @@ fn with_bar(top: &Path, cx: &mut TestAppContext) -> (test_core::BoundViewHarness
 }
 
 /// The bar, the name of the open file in it, the first arrow and the last
-/// button, with the column away, in a pane of each of these widths. In the
-/// first one there has to be room for all of them with the column there, or
-/// its button is out of reach.
+/// button, with the column away, in a pane of each of these widths.
 fn parts_with_the_column_away<const N: usize>(
     [repository, branch, file]: [&str; 3],
     widths: [f32; N],
@@ -480,6 +478,6 @@ fn a_very_long_file_name_ends_where_the_buttons_begin(cx: &mut TestAppContext) {
     let file = "a_long_name_".repeat(12) + ".rs";
     let branch = "a-branch-name-".repeat(11);
     let names = ["sample", branch.as_str(), file.as_str()];
-    let [_, [_, name, ..]] = parts_with_the_column_away(names, [2600.0, 900.0], cx);
+    let [_, [_, name, ..]] = parts_with_the_column_away(names, [1000.0, 900.0], cx);
     assert!(name.size.width > px(300.0), "{name:?}");
 }
