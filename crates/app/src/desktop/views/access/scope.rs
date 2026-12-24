@@ -157,20 +157,18 @@ impl Pane {
             return line;
         }
         let (name, member) = (agent.name.clone(), member.to_owned());
+        let id = format!("{key}-remove");
         line.child(
             self.busy(
-                ui::icon_button_if(
-                    self.sending.is_none(),
-                    SharedString::from(format!("{key}-remove")),
-                    "x",
-                )
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.send(
-                        key.clone(),
-                        Change::ScopeAgent(name.clone(), member.clone(), false),
-                        cx,
-                    );
-                })),
+                ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
+                    .debug_selector(move || id)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.send(
+                            key.clone(),
+                            Change::ScopeAgent(name.clone(), member.clone(), false),
+                            cx,
+                        );
+                    })),
             ),
         )
     }
