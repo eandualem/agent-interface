@@ -46,6 +46,10 @@ impl FirstSignIn {
             unavailable: false,
         }];
         let asked = connection.clone();
+        // Before the dialog is made: a code field it opens by itself takes the
+        // keyboard only from what had it then.
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let dialog = cx.new(|cx| {
             let shown = Rc::new(Cell::new(true));
             let accounts = Some((snapshot, true));
@@ -59,6 +63,7 @@ impl FirstSignIn {
                 window,
                 cx,
             );
+            dialog.alone = true;
             dialog.continue_in_browser(cx);
             dialog
         });
@@ -82,8 +87,6 @@ impl FirstSignIn {
                 },
             ),
         ];
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         Self {
             dialog,
             focus,
@@ -114,8 +117,6 @@ impl Render for FirstSignIn {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w_full()
-            .flex()
-            .justify_center()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|first, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {

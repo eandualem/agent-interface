@@ -1136,24 +1136,33 @@ fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::
     settle(cx);
     assert!(!sent.exists());
 
-    // Enter does what the button says, and Escape comes back to the choices.
-    let since = server.request_cursor();
-    cx.simulate_keystrokes("enter");
-    settle(cx);
-    let asked = server.wait_for_request(since, "POST", SIGN_INS);
-    assert_eq!(
-        asked.json(),
-        json!({"runtime": "codex", "surface": "usage"})
-    );
-    assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    server.wait_for_request(since, "DELETE", SIGN_IN);
-    form.update_in(cx, |view, window, cx| {
-        assert!(view.signing_in.is_none());
-        assert!(view.name_focus(cx).is_focused(window));
-        assert_eq!(view.sign_in_first(cx), first);
-    });
+    // Enter does what the button says. Cancel, clicked where it is drawn, and
+    // Escape come back to the choices.
+    for click in [true, false] {
+        let since = server.request_cursor();
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let asked = server.wait_for_request(since, "POST", SIGN_INS);
+        assert_eq!(
+            asked.json(),
+            json!({"runtime": "codex", "surface": "usage"})
+        );
+        assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+        if click {
+            cx.refresh().unwrap();
+            let cancel = cx.debug_bounds("sign-in-cancel-running").unwrap();
+            cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        settle(cx);
+        form.update_in(cx, |view, window, cx| {
+            assert!(view.signing_in.is_none(), "click {click}");
+            assert!(view.name_focus(cx).is_focused(window));
+            assert_eq!(view.sign_in_first(cx), first);
+        });
+        server.wait_for_request(since, "DELETE", SIGN_IN);
+    }
 
     // Signed in: the choices are back, and Enter starts the agent in it.
     let done = crate::desktop::tests::FakeReply::ok(codex_sign_in("signed_in", json!("a")));

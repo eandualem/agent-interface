@@ -188,6 +188,8 @@ pub(super) struct Dialog {
     pub(super) runtime: Option<String>,
     /// Opened from one CLI, whose list is not shown.
     pub(super) scoped: bool,
+    /// On a page of its own, over nothing: as before a first agent.
+    pub(super) alone: bool,
     /// Signing in to a kept account again, by account ID, rather than adding one.
     renewal_account: Option<String>,
     /// The agent signed in from its pane, by name: Core picks its account,
@@ -550,6 +552,7 @@ impl Dialog {
             choices: Vec::new(),
             runtime,
             scoped,
+            alone: false,
             renewal_account: None,
             agent: None,
             registration_id: None,
@@ -2198,9 +2201,16 @@ impl Dialog {
             }
             Stage::Users(users) => self.users_stage(card, users, cx),
         };
-        // Over the whole pane, so nothing behind the dialog takes a click.
-        div()
+        let place = div()
             .id("sign-in-cover")
+            .flex()
+            .items_start()
+            .justify_center();
+        if self.alone {
+            return place.w_full().scrolls_when(false).child(card);
+        }
+        // Over the whole pane, so nothing behind the dialog takes a click.
+        place
             .occlude()
             .absolute()
             .inset_0()
@@ -2208,9 +2218,6 @@ impl Dialog {
             .pt(px(t.space.s24))
             .pb(px(t.space.s24))
             .px(px(t.space.s16))
-            .flex()
-            .items_start()
-            .justify_center()
             .child(card)
     }
 }
@@ -2848,6 +2855,7 @@ impl Dialog {
         .when(!ended, |el| {
             el.child(
                 ui::link(div().id("sign-in-cancel-running"))
+                    .debug_selector(|| "sign-in-cancel-running".into())
                     .text_color(c.attention_text)
                     .child(if self.cancelling {
                         "Cancelling…"
