@@ -534,6 +534,25 @@ fn a_joined_profile_that_does_not_answer_is_said_with_a_way_on(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_profile_that_answers_after_first_run_was_left_brings_nothing_back(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (view, bound, cx) = alone(&machine, None, cx);
+    assert_asked(cx);
+    machine.lists(&[machine.team(Some(false))]);
+    view.update(cx, |view, cx| {
+        view.keep_joined("profile-team");
+        view.service = Service::Checking;
+        view.start_service(cx);
+        // Before it answers, as from the screen for a missing Git.
+        view.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
+    });
+    settle(cx);
+    let now = Settings::current();
+    assert!(now.setup_done && now.setup_profile.is_none());
+    assert!(bound.borrow().is_empty());
+}
+
+#[gpui::test]
 fn after_a_join_no_name_is_asked_for_whatever_core_lists(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     // Joined, but Core serves nothing here yet.
