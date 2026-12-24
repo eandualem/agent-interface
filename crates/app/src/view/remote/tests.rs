@@ -73,6 +73,11 @@ fn key(ch: &str) -> Input {
     })
 }
 
+/// What a terminal hears that goes on with no session before it.
+fn nothing_older() -> Receiver<Option<History>> {
+    mpsc::channel().1
+}
+
 fn fixture(
     grant: &'static str,
     serve: impl FnOnce(BufReader<UnixStream>) + Send + 'static,
@@ -179,7 +184,7 @@ fn saved_remote_attachment_drives_ghostty_with_the_granted_access() {
         let connection = profile.connect().unwrap();
         let (stream, writer, close) = connection.open_terminal(&attachment.session).unwrap();
         let (wake, woken) = mpsc::channel();
-        let remote = Remote::start(stream, writer, close, move || {
+        let remote = Remote::start(stream, writer, close, nothing_older(), move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -248,7 +253,7 @@ fn a_stalled_repaint_ends_the_view_and_detaches_the_socket() {
     });
     let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
     let (wake, done) = mpsc::channel();
-    let view = Remote::start(stream, writer, close, move || {
+    let view = Remote::start(stream, writer, close, nothing_older(), move || {
         let _ = wake.send(());
     })
     .unwrap();
@@ -336,7 +341,7 @@ fn large_remote_paste_over_8_mib_streams_with_echo_ordering_and_place_guard() {
     let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
     let (wake, woken) = mpsc::channel();
     let remote = Arc::new(
-        Remote::start(stream, writer, close, move || {
+        Remote::start(stream, writer, close, nothing_older(), move || {
             let _ = wake.send(());
         })
         .unwrap(),
@@ -443,7 +448,7 @@ fn closing_remote_cancels_in_flight_large_paste() {
     let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
     let (wake, woken) = mpsc::channel();
     let remote = Arc::new(
-        Remote::start(stream, writer, close, move || {
+        Remote::start(stream, writer, close, nothing_older(), move || {
             let _ = wake.send(());
         })
         .unwrap(),
@@ -475,7 +480,7 @@ fn closing_remote_cancels_in_flight_large_paste() {
 fn open(profile: &Profile) -> (Arc<Remote>, Receiver<()>) {
     let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
     let (wake, woken) = mpsc::channel();
-    let remote = Remote::start(stream, writer, close, move || {
+    let remote = Remote::start(stream, writer, close, nothing_older(), move || {
         let _ = wake.send(());
     })
     .unwrap();

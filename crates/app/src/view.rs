@@ -679,6 +679,12 @@ impl TerminalView {
         }
     }
 
+    /// The rows above its screen once its session has ended, for the next view
+    /// of the same session. Given out once.
+    pub(crate) fn take_history(&self) -> Option<agent_interface_term::history::History> {
+        self.panes().take_history()
+    }
+
     /// Whether it still shows the lost view's screen.
     pub(crate) fn shows_last_screen(&self) -> bool {
         self.grid.borrow().last_screen

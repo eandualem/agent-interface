@@ -6,6 +6,7 @@ use crate::panes::Update;
 use agent_interface_roster::profiles::terminal::{Access, Close, Event, Stream, Writer};
 use agent_interface_term::{
     Terminal,
+    history::History,
     input::{Scroll, stream_paste},
 };
 use std::{
@@ -62,6 +63,9 @@ struct State {
     latest: Option<Update>,
     spare: Option<Screen>,
     ended: Option<String>,
+    /// The rows above the screen at the end, for the terminal that goes on
+    /// with the session.
+    history: Option<History>,
     paused: bool,
     /// When a hidden view was last shown.
     shown: Option<Instant>,
@@ -104,10 +108,14 @@ pub(crate) struct Remote {
 }
 
 impl Remote {
+    /// `older` brings the rows to put above the screen, if there are any. The
+    /// worker takes up nothing of the stream before it has that answer, or
+    /// its sender is gone.
     pub(crate) fn start(
         mut stream: Stream,
         writer: Writer,
         close: Close,
+        older: Receiver<Option<History>>,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
         let state = Arc::new(Mutex::new(State::default()));
@@ -129,22 +137,36 @@ impl Remote {
         std::thread::Builder::new()
             .name("remote-terminal-grid".into())
             .spawn(move || {
-                let reason =
-                    run(pending, size, access, &worker_state, &wake).unwrap_or_else(|error| {
-                        match error.kind() {
-                            // The transport went away, or stalled during a repaint
-                            // or a write; the service may answer again.
-                            io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut => CONNECTION_LOST.to_owned(),
-                            _ => error.to_string(),
-                        }
-                    });
+                let older = older.recv().ok().flatten();
+                // Outlives the stream, however that ends.
+                let mut grid = None;
+                let ended = Grid::new(size).and_then(|new| {
+                    let grid = grid.insert(new);
+                    grid.write_history(older);
+                    run(pending, grid, size, access, &worker_state, &wake)
+                });
+                let reason = ended.unwrap_or_else(|error| {
+                    match error.kind() {
+                        // The transport went away, or stalled during a repaint
+                        // or a write; the service may answer again.
+                        io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut => CONNECTION_LOST.to_owned(),
+                        _ => error.to_string(),
+                    }
+                });
                 worker_close.detach();
-                worker_state.lock().unwrap().ended = Some(reason);
+                // Read before the lock, which the interface thread takes too.
+                let history = grid
+                    .filter(|_| reason != PROCESS_EXITED)
+                    .and_then(Grid::into_history);
+                let mut state = worker_state.lock().unwrap();
+                state.history = history;
+                state.ended = Some(reason);
+                drop(state);
                 let _ = worker_writer.try_send(WriteOp::Viewport);
                 wake();
             })?;
@@ -385,35 +407,50 @@ fn hidden(
     state.paused
 }
 
-/// Writes the rows above the screen of `lost` into the new `terminal`, and
-/// returns the row to show once the repaint ends, if a person had scrolled up.
-/// `waiting` is that row of `lost`, if its own repaint never ended. Rows that
-/// cannot be carried are lost, but not the connection.
-fn carry_history(
-    mut lost: Terminal,
-    waiting: Option<usize>,
-    terminal: &mut Terminal,
-) -> Option<usize> {
-    if let Some(row) = waiting {
-        lost.restore_scrolled_row(row);
+/// The engine of a stream that is about to send its screen.
+struct Grid {
+    terminal: Terminal,
+    /// The row to show once the repaint ends, if a person had scrolled up in
+    /// the engine before this one.
+    scrolled: Option<usize>,
+}
+
+impl Grid {
+    fn new(size: (u16, u16)) -> io::Result<Self> {
+        let terminal = Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
+        Ok(Self {
+            terminal,
+            scrolled: None,
+        })
     }
-    let history = lost.into_history().ok()?;
-    terminal.write_history(&history).ok()?
+
+    /// Puts `older` rows above the still empty screen. Rows that cannot be
+    /// written are lost, but not the connection.
+    fn write_history(&mut self, older: Option<History>) {
+        self.scrolled = older.and_then(|older| self.terminal.write_history(&older).ok().flatten());
+    }
+
+    /// Gives the engine up for the rows above its screen, none if they cannot
+    /// be read. A person whose repaint never ended is still where they were.
+    fn into_history(mut self) -> Option<History> {
+        if let Some(row) = self.scrolled {
+            self.terminal.restore_scrolled_row(row);
+        }
+        self.terminal.into_history().ok()
+    }
 }
 
 fn run(
     pending: Receiver<Work>,
+    grid: &mut Grid,
     mut size: (u16, u16),
     access: Access,
     state: &Mutex<State>,
     wake: &dyn Fn(),
 ) -> io::Result<String> {
-    let mut terminal = Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
     let mut repaint = true;
     // The first bytes of a repaint, until they are known to be a reset or not.
     let mut start = Some(Vec::new());
-    // The row to show once the repaint ends.
-    let mut scrolled = None;
     // Set when a repaint starts, and by [`hidden`] once its view is shown
     // again. A healthy live or paused view may be silent indefinitely.
     let mut repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
@@ -453,7 +490,7 @@ fn run(
             }
         }
         if dirty && !repaint && now >= last + interval {
-            publish(&mut terminal, size, access, state, wake)?;
+            publish(&mut grid.terminal, size, access, state, wake)?;
             dirty = false;
             last = now;
         }
@@ -487,28 +524,29 @@ fn run(
                         start = Some(begun);
                     } else {
                         let rest = begun.strip_prefix(RESET).unwrap_or(&begun);
-                        terminal.write_stream(rest);
+                        grid.terminal.write_stream(rest);
                     }
                 } else {
-                    terminal.write_stream(&bytes);
+                    grid.terminal.write_stream(&bytes);
                 }
                 dirty = true;
             }
             Work::Wire(Ok(Event::Resized(cols, rows))) => {
-                terminal.resize(cols, rows).map_err(io::Error::other)?;
+                grid.terminal.resize(cols, rows).map_err(io::Error::other)?;
                 if cols != size.0 {
                     // The rows wrap elsewhere now.
-                    scrolled = None;
+                    grid.scrolled = None;
                 }
                 size = (cols, rows);
                 dirty = true;
             }
             Work::Wire(Ok(Event::Dropped)) => {
-                let mut replacement =
-                    Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
-                replacement.invalidate_history_after(&terminal);
-                let lost = std::mem::replace(&mut terminal, replacement);
-                scrolled = carry_history(lost, scrolled, &mut terminal);
+                let mut replacement = Grid::new(size)?;
+                replacement
+                    .terminal
+                    .invalidate_history_after(&grid.terminal);
+                let lost = std::mem::replace(grid, replacement);
+                grid.write_history(lost.into_history());
                 start = Some(Vec::new());
                 if !repaint {
                     repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
@@ -517,10 +555,10 @@ fn run(
             }
             Work::Wire(Ok(Event::RepaintEnd)) => {
                 if let Some(begun) = start.take() {
-                    terminal.write_stream(&begun);
+                    grid.terminal.write_stream(&begun);
                 }
-                if let Some(row) = scrolled.take() {
-                    terminal.restore_scrolled_row(row);
+                if let Some(row) = grid.scrolled.take() {
+                    grid.terminal.restore_scrolled_row(row);
                 }
                 repaint = false;
                 refusing = false;
@@ -528,7 +566,7 @@ fn run(
             }
             Work::Wire(end) => {
                 if dirty && !repaint {
-                    publish(&mut terminal, size, access, state, wake)?;
+                    publish(&mut grid.terminal, size, access, state, wake)?;
                 }
                 return match end? {
                     Event::Ended(reason) => Ok(match reason.as_str() {
@@ -542,7 +580,8 @@ fn run(
             }
             Work::Rows(rows, reply) => {
                 let mut screen = Screen::default();
-                let result = terminal
+                let result = grid
+                    .terminal
                     .read_rows(rows, &mut screen)
                     .map(|()| screen)
                     .map_err(io::Error::other);
@@ -581,7 +620,7 @@ fn run(
                     // dirty on entry so even an encoder error cannot strand the
                     // published viewport in scrollback history.
                     dirty = true;
-                    terminal.encode_input(&input).map_err(io::Error::other)
+                    grid.terminal.encode_input(&input).map_err(io::Error::other)
                 };
                 let _ = reply.send(result);
             }
@@ -607,12 +646,12 @@ fn run(
                     }
                     continue;
                 } else if let Some(why) =
-                    crate::panes::paste_refused(placed, has_newline, &terminal)
+                    crate::panes::paste_refused(placed, has_newline, &grid.terminal)
                 {
                     Err(io::Error::other(why))
                 } else {
                     dirty = true;
-                    terminal
+                    grid.terminal
                         .prepare_paste(placed, has_newline)
                         .map_err(io::Error::other)
                 };
@@ -696,6 +735,9 @@ impl Backend for Remote {
     }
     fn is_finished(&self) -> bool {
         self.state.lock().unwrap().ended.is_some()
+    }
+    fn take_history(&self) -> Option<History> {
+        self.state.lock().unwrap().history.take()
     }
     fn take_windows_changed(&self) -> bool {
         false

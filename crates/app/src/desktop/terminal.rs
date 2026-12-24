@@ -1291,10 +1291,11 @@ impl LiveTerminal {
             let (stream, writer, close) = connection.open_terminal(agent)?;
             let (wake, updates) = mpsc::unbounded();
             let (size, access, at_home) = (stream.size, stream.access, stream.at_home);
-            let remote = Remote::start(stream, writer, close, move || {
+            let (carry, older) = std::sync::mpsc::channel();
+            let remote = Remote::start(stream, writer, close, older, move || {
                 let _ = wake.unbounded_send(());
             })?;
-            Ok::<_, std::io::Error>((remote, size, access, at_home, updates))
+            Ok::<_, std::io::Error>((remote, carry, size, access, at_home, updates))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -1302,7 +1303,16 @@ impl LiveTerminal {
                 terminal.connecting = false;
                 match result {
                     Ok(_) if terminal.another_agent().is_some() => terminal.refuse_another(cx),
-                    Ok((remote, size, access, at_home, updates)) => {
+                    Ok((remote, carry, size, access, at_home, updates)) => {
+                        // The roster may have listed a move while the session
+                        // before was still there.
+                        let over = std::mem::take(&mut terminal.session_over)
+                            || terminal.runs_elsewhere();
+                        // Before anything else here: the new terminal does no
+                        // work until it hears which lines stand above its
+                        // screen, or that none do.
+                        let lost = terminal.view.as_ref().filter(|_| !over);
+                        let _ = carry.send(lost.and_then(|lost| lost.read(cx).take_history()));
                         terminal.error = None;
                         terminal.error_is_end = false;
                         terminal.remote_retry = false;
@@ -1331,10 +1341,6 @@ impl LiveTerminal {
                         } else if terminal.window_hidden {
                             view.update(cx, |view, _| view.pause_for_window_hide());
                         }
-                        // The roster may have listed a move while the session
-                        // before was still there.
-                        let over = std::mem::take(&mut terminal.session_over)
-                            || terminal.runs_elsewhere();
                         // Its own comes once the whole of it has been sent.
                         if !over && let Some(lost) = &terminal.view {
                             view.update(cx, |view, cx| view.keep_last_screen(lost.read(cx)));

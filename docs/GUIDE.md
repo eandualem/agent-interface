@@ -997,7 +997,9 @@ agent to another machine, its open panes follow it there, and back, and show its
 last screen until then. What you type while a pane has no session is not sent, and
 the pane says so. After a dropped connection to an agent on another machine, the last
 screen stays until the new one has arrived, and what you type once the pane is
-connected again is sent then. If another agent has been registered under the name
+connected again is sent then. The lines above the screen stay as well, without what
+went by meanwhile, and if you had scrolled up, you go on reading where you were.
+If another agent has been registered under the name
 since, the pane says that instead of trying, and **Open again** opens that agent.
 When the pane shows a stopped Agent Interface Core agent, a card over its last
 output says how long ago it stopped.

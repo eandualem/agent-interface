@@ -125,7 +125,8 @@ Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
 Core repaints the screen alone, so the worker takes the newest 10,000 lines above
 it out of the old engine as terminal output and writes them into the new one before the
 repaint, whose leading reset it leaves out. A person who had scrolled up sees
-the same lines again, or the live end if the width changed. Lines that passed
+the same lines again, or the oldest one kept, or the live end if the width
+changed. Lines that passed
 during the loss are missing, and so are those that meanwhile scrolled off the
 pane's own screen or that a lower screen pushed up, up to one screen. Links and
 underline colours of older lines are lost.
@@ -135,12 +136,15 @@ pane again starts that time anew, except while typed input waits for the
 repaint, so that it never arrives long after it was typed.
 A stream that opens again sends its whole screen before anything else, which on
 a slow link takes seconds. The new view shows the last one's screen until then,
-at its size, and the terminal holds what is typed. That screen is not the
+at its size, and the terminal holds what is typed. The lines above the screen
+come along as after an overrun: the last worker leaves them behind when its stream
+ends, and the new one takes up nothing of its own before the pane has handed them
+over or said that there are none. The last screen is not the
 session's own: nothing selected in it is kept, and the first screen is reported
 only once the session has sent one. Once the last session is known to be over
 (its process exited, an open found none, or the agent stopped, restarted, moved
-or gave its name to another), the next one is another program: its view stays
-blank and refuses keys until its own screen is there.
+or gave its name to another), the next one is another program: its view gets no
+older lines, and stays blank and refuses keys until its own screen is there.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal, or an end that waits for a person, leaves the reason and an explicit
