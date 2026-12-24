@@ -334,6 +334,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 command('xdotool', 'key', 'ctrl+shift+w')
                 wait_for(lambda: {'Nothing', 'ESCAPEKEPT'} & {(word.get('text') or '').strip() for word in words()} == {'Nothing'},
                          'Close pane by its keys from a pressed page')
+                wait_for(lambda: focused() == window, 'keyboard back in the window of a closed page')
             command('xdotool', 'windowactivate', '--sync', window)
             command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
             assert app.wait(timeout=15) == 0, 'application quit failed'

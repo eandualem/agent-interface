@@ -359,6 +359,11 @@ impl Drop for LinuxXErrorTrap {
 impl Drop for NativeView {
     fn drop(&mut self) {
         let _trap = LinuxXErrorTrap::new("document_teardown_x_error");
+        // X hands the focus of a destroyed window up to its parent, here the page's
+        // container, and once that is destroyed too, to nobody.
+        if has_focus(self) {
+            let _ = self.focus_parent();
+        }
         drop(self.0.take());
         if !self.1.get() {
             LIVE_VIEWS.with(|count| count.set(count.get() - 1));

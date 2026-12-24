@@ -4638,7 +4638,9 @@ own on Escape without preventing the key, or a dialog or popover inside a
 shadow root, which the script does not see, also leaves the document at the same
 press. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
-until the pane is drawn again, and closing the document destroys it. Child placement uses
+until the pane is drawn again, and closing the document destroys it. A page destroyed
+while it has X's focus, as by Close pane or Detach, gives it to the window first: X
+would leave it with nobody. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
 scale versus GTK's integer scale and for WebKitGTK's own scaling by the screen's text
 resolution over 96 dpi (`Xft.dpi` without `GDK_SCALE`, as on i3). Teardown, queued GTK event dispatch and the
