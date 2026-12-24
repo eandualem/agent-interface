@@ -1,0 +1,298 @@
+//! A browser an agent holds, given to the person for a while and back: the
+//! open view of it, Waiting on You, and both ways it can end.
+//!
+//! Fixture: `crates/roster/src/profiles/browsers/fixtures/browser-default-held.json`
+
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+
+use super::{close_browser, open_bound_browser, route_default_core, wait_for_request, wait_until};
+use crate::desktop::{
+    quick::Quick,
+    tests::{FakeCore, FakeReply},
+};
+
+const HELD: &str =
+    include_str!("../../../../roster/src/profiles/browsers/fixtures/browser-default-held.json");
+const AGENTS: &str = include_str!("../../../../roster/src/profiles/access/fixtures/agents.json");
+/// The browser's ID in the fixture.
+const ID: &str = "signed-in-browser";
+const DETAIL: &str = "/api/browsers/signed-in-browser";
+const TAKE: &str = "/api/browsers/signed-in-browser/handover";
+const DONE: &str = "/api/browsers/signed-in-browser/handover/done";
+
+/// Where `selector` is drawn, once it is.
+#[track_caller]
+fn drawn(vcx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        vcx.run_until_parked();
+        vcx.refresh().expect("draw the window");
+        vcx.run_until_parked();
+        if let Some(bounds) = vcx.debug_bounds(selector) {
+            return bounds;
+        }
+        assert!(Instant::now() < deadline, "{selector} is not drawn");
+        thread::yield_now();
+    }
+}
+
+#[track_caller]
+fn press(vcx: &mut VisualTestContext, selector: &'static str) {
+    let button = drawn(vcx, selector);
+    vcx.simulate_click(button.center(), Modifiers::none());
+}
+
+/// The service with one agent, the worker, on this machine, which holds the
+/// signed-in browser there; and the hold's detail, as it runs.
+fn core_with_hold(label: &str) -> (FakeCore, Value) {
+    let core = FakeCore::start_listing(label, &["browser_handover_v1"]);
+    route_default_core(&core);
+    core.enable_peer_stream();
+    let machine = core.connection().identity().installation_id.clone();
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let mut worker = agents["items"][0].clone();
+    worker["name"] = json!("worker");
+    worker["machine"]["id"] = json!(machine);
+    agents["items"] = json!([worker]);
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    let mut held: Value = serde_json::from_str(HELD).expect("parse the held browser");
+    held["browser"]["machine"] = json!(machine);
+    held["browser"]["holder"]["agent"] = json!("worker");
+    held["holder"]["agent"] = json!("worker");
+    (core, held)
+}
+
+/// `held` with its handover in `state`, and its browser at `devtools`.
+fn hold(held: &Value, state: Option<&str>, devtools: Option<&str>) -> Value {
+    let mut held = held.clone();
+    let handover = state.map(|state| json!({ "state": state, "since": "2026-11-27T10:14:00Z" }));
+    if let Some(handover) = handover {
+        held["browser"]["holder"]["handover"] = handover.clone();
+        held["holder"]["handover"] = handover;
+        // Only the detail says why.
+        held["holder"]["handover_reason"] = json!("The site shows a robot check.");
+    }
+    held["devtools"] = json!(devtools);
+    held
+}
+
+/// Answer reads with `held` and `others`, holds elsewhere, from now on.
+fn route(core: &FakeCore, held: &Value, others: &[&Value]) {
+    let listed: Vec<&Value> = [&held["browser"]]
+        .into_iter()
+        .chain(others.iter().copied())
+        .collect();
+    core.route(
+        "GET",
+        "/api/browsers",
+        FakeReply::ok(json!({ "items": listed })),
+    );
+    core.route("GET", DETAIL, FakeReply::ok(held));
+}
+
+/// Tell the app that the hold changed.
+fn tell(core: &FakeCore, held: &Value) {
+    core.push_event(
+        "browser.changed",
+        &json!({
+            "id": ID,
+            "machine": held["browser"]["machine"],
+            "change": "holder",
+            "browser": held["browser"],
+        }),
+    );
+}
+
+/// The person takes the window of a browser its agent holds from the open
+/// view, and gives it back there. The view rests meanwhile, says who it waits
+/// for, and goes on by itself at the new endpoint once the agent does. When
+/// the agent lets the browser go instead, it ends as ever.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_view_waits_while_the_person_has_the_window_and_goes_on_after(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-view");
+    // Nothing listens there: a view made for one finds its browser gone.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free loopback port")
+        .port();
+    let [first, second] =
+        ["first", "second"].map(|token| format!("ws://127.0.0.1:{port}/devtools/browser/{token}"));
+    route(&core, &hold(&held, None, Some(&first)), &[]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    let key = format!("named-browser:{}/{ID}", core.profile_id());
+    let since = held["holder"]["since"].as_str().unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser(ID, since, None, None, window, cx);
+        })
+        .expect("open the held browser");
+    let at = |vcx: &mut VisualTestContext, endpoint: &str, ended: bool| {
+        wait_until(vcx, window, |browser, _| {
+            browser.watched_browsers.get(&key).is_some_and(|watched| {
+                (watched.endpoint.as_str(), watched.ended) == (endpoint, ended)
+            })
+        });
+    };
+    at(&mut vcx, &first, false);
+    let space = window
+        .read_with(&vcx, |browser, _| {
+            browser.layout.as_ref().unwrap().model().selected.clone()
+        })
+        .expect("the workspace");
+    let needs_you = |vcx: &mut VisualTestContext, needs: bool| {
+        wait_until(vcx, window, |browser, cx| {
+            browser.workspace_slot_needs_you_for_test(&space, cx) == needs
+        });
+    };
+    needs_you(&mut vcx, false);
+
+    // The agent asks, and the person takes the window.
+    let asked = hold(&held, Some("asked"), Some(&first));
+    route(&core, &asked, &[]);
+    tell(&core, &asked);
+    drawn(&mut vcx, "browser-take-window");
+    needs_you(&mut vcx, true);
+    let taken = hold(&held, Some("with_person"), None);
+    core.route("POST", TAKE, FakeReply::ok(&taken));
+    route(&core, &taken, &[]);
+    let cursor = core.request_cursor();
+    press(&mut vcx, "browser-take-window");
+    wait_for_request(&core, &mut vcx, cursor, "POST", TAKE);
+    drawn(&mut vcx, "browser-give-back");
+    needs_you(&mut vcx, true);
+
+    // Done: the browser runs again only once the agent goes on.
+    let given = hold(&held, None, None);
+    core.route("POST", DONE, FakeReply::ok(&given));
+    route(&core, &given, &[]);
+    let cursor = core.request_cursor();
+    press(&mut vcx, "browser-give-back");
+    wait_for_request(&core, &mut vcx, cursor, "POST", DONE);
+    drawn(&mut vcx, "browser-waits-for-agent");
+    assert!(vcx.debug_bounds("browser-give-back").is_none());
+    needs_you(&mut vcx, false);
+    at(&mut vcx, &first, false);
+
+    let again = hold(&held, None, Some(&second));
+    route(&core, &again, &[]);
+    tell(&core, &again);
+    at(&mut vcx, &second, false);
+    vcx.refresh().expect("draw the view");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("browser-waits-for-agent").is_none());
+
+    // Not asked, the header offers it, and says what is lost before the press
+    // that takes the window.
+    press(&mut vcx, "browser-offer-window");
+    drawn(&mut vcx, "browser-take-window");
+    let asked = core.requests();
+    let taken_times = asked
+        .iter()
+        .filter(|request| (request.method.as_str(), request.path.as_str()) == ("POST", TAKE))
+        .count();
+    assert_eq!(taken_times, 1, "the offer alone takes nothing");
+
+    // Taken elsewhere, as in another window; then the hold ends.
+    route(&core, &taken, &[]);
+    tell(&core, &taken);
+    drawn(&mut vcx, "browser-give-back");
+    let mut free = held.clone();
+    free["browser"]["holder"] = Value::Null;
+    free["holder"] = Value::Null;
+    route(&core, &free, &[]);
+    tell(&core, &free);
+    at(&mut vcx, &second, true);
+    vcx.refresh().expect("draw the view");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("browser-give-back").is_none());
+    needs_you(&mut vcx, false);
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// An agent that asks for the person's help with its browser waits on them:
+/// one here is answered there, a refusal is said where it was pressed, and one
+/// on another machine says where to answer it.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn an_agent_that_asks_for_the_person_waits_on_them(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-waiting");
+    let asked = hold(&held, Some("asked"), None);
+    let mut away = asked["browser"].clone();
+    away["id"] = json!("studio");
+    away["name"] = json!("Studio");
+    away["machine"] = json!("machine-elsewhere");
+    away["machine_name"] = json!("build-box");
+    route(&core, &asked, &[&away]);
+    let mut studio = asked.clone();
+    studio["browser"] = away.clone();
+    core.route("GET", "/api/browsers/studio", FakeReply::ok(&studio));
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_quick(Quick::Decisions, window, cx);
+        })
+        .expect("open Waiting on You");
+    drawn(&mut vcx, "handover-card-studio");
+    drawn(&mut vcx, "handover-take-signed-in-browser");
+    assert!(vcx.debug_bounds("handover-take-studio").is_none());
+    assert!(vcx.debug_bounds("waiting-none").is_none());
+
+    // Without a screen the machine refuses, and nothing changes.
+    core.enqueue(
+        "POST",
+        TAKE,
+        FakeReply::refused(409, "no_screen", "This machine has no screen."),
+    );
+    let cursor = core.request_cursor();
+    press(&mut vcx, "handover-take-signed-in-browser");
+    wait_for_request(&core, &mut vcx, cursor, "POST", TAKE);
+    drawn(&mut vcx, "handover-refused-signed-in-browser");
+
+    let taken = hold(&held, Some("with_person"), None);
+    core.route("POST", TAKE, FakeReply::ok(&taken));
+    route(&core, &taken, &[&away]);
+    press(&mut vcx, "handover-take-signed-in-browser");
+    drawn(&mut vcx, "handover-done-signed-in-browser");
+    assert!(
+        vcx.debug_bounds("handover-refused-signed-in-browser")
+            .is_none()
+    );
+    let given = hold(&held, None, None);
+    core.route("POST", DONE, FakeReply::ok(&given));
+    route(&core, &given, &[]);
+    press(&mut vcx, "handover-done-signed-in-browser");
+    drawn(&mut vcx, "waiting-none");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}

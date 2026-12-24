@@ -8,6 +8,7 @@
 
 mod access;
 mod core_terminals;
+mod handover;
 mod input_and_resize;
 mod moved_agents;
 #[cfg(target_os = "macos")]
