@@ -124,7 +124,7 @@ impl Pane {
                 card = card
                     .children(self.sign_in_card(detail, model, cx))
                     .children(self.waiting_part(detail, &now))
-                    .child(self.signed_in_to(detail, &now, cx))
+                    .child(self.signed_in_to(browser, detail, &now, cx))
                     .children(self.sites_part(detail, model, cx));
                 // A browser given site by site is never given whole.
                 if !site_by_site(detail) {
@@ -346,7 +346,7 @@ impl Pane {
                     .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
                 {
                     head = head.child(ending);
-                } else if holder.agent.is_some() || browser.state != State::SigningIn {
+                } else if holder.agent.is_some() || !signing_in(browser, detail) {
                     let (id, since) = (id.clone(), holder.since.clone());
                     let selector = format!("access-browser-take-back-{id}");
                     head = head.child(
@@ -384,7 +384,7 @@ impl Pane {
                 if let Some(n) = browser.waiting.filter(|n| *n > 0) {
                     head = head.child(format!("{n} waiting"));
                 }
-                if browser.state != State::SigningIn {
+                if !signing_in(browser, detail) {
                     head = head.child(
                         self.busy(
                             small(ui::icon_label_button_if(
@@ -832,6 +832,7 @@ impl Pane {
     /// signing in to another.
     fn signed_in_to(
         &self,
+        listed: &Browser,
         detail: &Detail,
         now: &DateTime<FixedOffset>,
         cx: &mut Context<Self>,
@@ -883,9 +884,9 @@ impl Pane {
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
             lines = lines.child(note_line(note));
         }
-        // Not while it is in use, as in the card's head, nor while a site's
-        // sign-in has the window.
-        if browser.holder.is_none() && detail.sign_in.is_none() {
+        // As the card's head offers it: by the list, which can be newer than
+        // the detail.
+        if listed.holder.is_none() && !signing_in(listed, Some(detail)) {
             let id = browser.id.clone();
             lines = lines.child(
                 self.busy(add_line(

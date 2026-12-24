@@ -1085,7 +1085,18 @@ impl Pane {
         if self.sending.is_some() {
             return;
         }
-        self.browsing.pending_take_back = Some((id.to_owned(), since.to_owned()));
+        // Core ends whatever hold the browser has by then, the next agent's
+        // too: nothing is sent unless this one is still listed and not
+        // ended already.
+        let hold = Some((id.to_owned(), since.to_owned()));
+        let listed = self.model.as_ref().is_some_and(|model| {
+            let mut items = model.browsers.items.iter();
+            items.any(|b| b.id == id && held_since(b).is_some_and(|held| held == since))
+        });
+        if !listed || self.browsing.taking_back == hold {
+            return;
+        }
+        self.browsing.pending_take_back = hold;
         self.send(
             "access-browser-take-back".into(),
             Change::Browser(BrowserChange::TakeBack(id.to_owned())),
@@ -1266,13 +1277,16 @@ pub(super) fn open_requests(requests: &[Request]) -> Vec<&Request> {
 /// is made, in place of a browser's ID.
 pub(super) const THIS_MACHINE: &str = "";
 
-/// Since when the browser's agent holds it; none while no agent does.
+/// Since when an agent or the person holds the browser; none while nobody
+/// does.
 pub(super) fn held_since(browser: &Browser) -> Option<&String> {
-    browser
-        .holder
-        .as_ref()
-        .filter(|holder| holder.agent.is_some())
-        .map(|holder| &holder.since)
+    browser.holder.as_ref().map(|holder| &holder.since)
+}
+
+/// Whether the person is signing in in its window, as the list or its own
+/// detail says: either can be the older one.
+pub(super) fn signing_in(browser: &Browser, detail: Option<&Detail>) -> bool {
+    browser.state == State::SigningIn || detail.is_some_and(|d| d.sign_in.is_some())
 }
 
 /// Whether agents are given the browser of `detail` site by site, as the
