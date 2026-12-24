@@ -1036,7 +1036,7 @@ mod tests {
         assert!(!hides_last(&open));
         // One that was folded away before opens for no program.
         let mut open = self::open(&text, &text.replace("line 10;", "ferry"), Mode::Changed);
-        open.select(HEIGHTS, end);
+        open.select(HEIGHTS, Selection::at(open.text().end()));
         arrive(&mut open, &text.replace("line 10;", "quay"));
         assert!(hides_last(&open));
     }
