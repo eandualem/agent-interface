@@ -201,8 +201,8 @@ impl Browser {
         let agents = self.active_agents().filter(|_| show)?;
         let (t, c) = (tokens(), colors());
         let states = self.agent_states()?;
-        // The browser each asks with. One of them can be offline, and is then
-        // none of `states`.
+        // The browser each asks with. One of them can be offline, or not in
+        // the roster yet, which is read apart; it is then none of `states`.
         let asking: HashMap<&str, &str> = self
             .asking_browsers(cx)
             .map(|held| (held.agent.as_str(), held.name.as_str()))
@@ -239,7 +239,8 @@ impl Browser {
             .pb(px(t.space.s8));
         for (name, state, says) in shown {
             let target = self.agent_target(&name);
-            let offline = agents.get(&name).state == AgentState::Offline;
+            // No session of it is known to go to.
+            let unlisted = !states.contains_key(&name);
             group = group.child(
                 rail_button(format!("rail-agent-{name}"), false)
                     .debug_selector(|| format!("rail-{name}-{}", state.word()))
@@ -247,7 +248,7 @@ impl Browser {
                     .tooltip(tip(says))
                     .on_click(
                         cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
-                            if offline {
+                            if unlisted {
                                 browser.open_agent_menu(&name, event.position(), window, cx);
                             } else if let Some(target) = &target {
                                 browser.go_to_agent_target(target, window, cx);

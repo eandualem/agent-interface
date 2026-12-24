@@ -897,7 +897,9 @@ fn the_agents_heading_counts_an_agent_that_asks_with_its_browser(cx: &mut TestAp
 
 /// An agent that asks for the person with its browser is in sight as one that
 /// needs them, whatever its own state: the panel keeps a row of one that is
-/// offline, and the rail marks both and counts only the others with `+`.
+/// offline, and the rail marks both and counts only the others with `+`. One
+/// that the roster doesn't know has no session to go to, so the rail opens its
+/// menu.
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn an_agent_that_asks_with_its_browser_is_in_sight(cx: &mut TestAppContext) {
@@ -924,11 +926,15 @@ fn an_agent_that_asks_with_its_browser_is_in_sight(cx: &mut TestAppContext) {
     other["id"] = json!("studio");
     other["name"] = json!("Studio");
     other["holder"]["agent"] = json!("gone");
-    route(&core, &asked, &[&other]);
+    let mut third = other.clone();
+    third["id"] = json!("archive");
+    third["name"] = json!("Archive");
+    third["holder"]["agent"] = json!("stranger");
+    route(&core, &asked, &[&other, &third]);
 
     let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, cx| {
-        browser.held_browsers(cx).len() == 2
+        browser.held_browsers(cx).len() == 3
     });
     drawn(&mut vcx, "agent-worker");
     let seen = |vcx: &mut VisualTestContext, all: &[&'static str]| -> Vec<&'static str> {
@@ -940,12 +946,32 @@ fn an_agent_that_asks_with_its_browser_is_in_sight(cx: &mut TestAppContext) {
     let rail = [
         "rail-worker-needs you",
         "rail-gone-needs you",
+        "rail-stranger-needs you",
         "rail-others-1",
     ];
     let in_panel = seen(&mut vcx, &panel);
     settings::set_sidebar_collapsed(true);
     let in_rail = seen(&mut vcx, &rail);
     assert_eq!((in_panel, in_rail), (panel.to_vec(), rail.to_vec()));
+
+    let tabs = |vcx: &mut VisualTestContext| {
+        super::wait_for_save(window, vcx);
+        window
+            .read_with(vcx, |browser, _| {
+                let model = browser.layout.as_ref().expect("a layout").model();
+                model.workspace().expect("a workspace").tabs.len()
+            })
+            .expect("read the tabs")
+    };
+    let before = tabs(&mut vcx);
+    press(&mut vcx, "rail-stranger-needs you");
+    let after = tabs(&mut vcx);
+    let menu = window
+        .read_with(&vcx, |browser, _| {
+            browser.agent_menu.as_ref().map(|menu| menu.name.clone())
+        })
+        .expect("read the menu");
+    assert_eq!((after, menu.as_deref()), (before, Some("stranger")));
 
     close_browser(window, &mut vcx);
     drop(core);
