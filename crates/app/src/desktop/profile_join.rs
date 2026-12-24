@@ -111,6 +111,8 @@ pub(super) struct Pane {
     /// The person gave the join up: every ask is the cancellation until it
     /// is answered.
     cancelling: bool,
+    /// A cancellation came back without an answer: Back leaves at once.
+    cancel_unanswered: bool,
     /// Leave once the cancellation is answered, as Back asked.
     leaving: bool,
     /// False once the join being followed ends or is left.
@@ -192,6 +194,7 @@ impl Pane {
             unanswered: false,
             changed: false,
             cancelling: false,
+            cancel_unanswered: false,
             leaving: false,
             following: Arc::new(AtomicBool::new(false)),
             retry: None,
@@ -455,7 +458,7 @@ impl Pane {
         // must not turn this one's first request into a cancel.
         self.retry = None;
         (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
-        self.unanswered = false;
+        (self.unanswered, self.cancel_unanswered) = (false, false);
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining { name };
         self.note = None;
@@ -602,9 +605,10 @@ impl Pane {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         // A join in progress is given up first; the page leaves once
-        // Agent Interface Core answers. Back again after a cancellation that got no
-        // answer leaves anyway, and closing keeps trying in the background.
-        if self.join_live() && !self.leaving {
+        // Agent Interface Core answers. After a cancellation that got no answer,
+        // and pressed again, it leaves anyway, and closing keeps trying in the
+        // background.
+        if self.join_live() && !self.leaving && !self.cancel_unanswered {
             self.leaving = true;
             self.cancel(cx);
         } else {
@@ -632,6 +636,11 @@ impl Pane {
                     }
                 };
                 self.unanswered = !answered;
+                // With a change to ask about, this was still the join's answer.
+                if self.cancelling && !answered && !self.changed {
+                    self.cancel_unanswered = true;
+                    self.note = self.note.take().map(|note| still_given_up(&note));
+                }
                 // A join still in progress that got no answer is asked
                 // again shortly, as a step the stream already showed won't
                 // show again.
@@ -713,6 +722,16 @@ impl Pane {
             _ => "the profile".into(),
         }
     }
+}
+
+/// `note` on a cancellation that got no answer, with the way out of the page.
+fn still_given_up(note: &str) -> SharedString {
+    let end = if note.ends_with(['.', '!', '?', '\u{2026}']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{note}{end} Back leaves this page; the join is given up in the background.").into()
 }
 
 /// Give `join` up for a page that closed: send the cancellation until it is

@@ -5898,7 +5898,9 @@ result of one the page has left changes nothing.
 Cancel, and Back while a join is in progress, record that the person gave the
 join up: every later ask is `cancel_join_profile` until it is answered, and
 Back leaves once it is, unless the join completed first, which the page then
-shows; Back again leaves at once. Esc goes
+shows; Back again leaves at once. After a cancellation that came back without an
+answer, however it was asked for, one Back leaves, and the note says so: the join
+is given up in the background, as for a page that closed. Esc goes
 back only once no join is in progress, and never closes Settings over one: nor
 does a press outside Settings, Close, or Settings moving to another window.
 A page closed with a join in progress, by Back again, another Settings tab,
