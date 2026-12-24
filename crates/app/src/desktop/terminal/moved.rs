@@ -47,8 +47,8 @@ impl LiveTerminal {
     /// Note whose session it shows, and on which machine, whatever state the
     /// roster gives the agent. The agent only once: a name that changes hands is
     /// not its agent's, and a person says when the pane goes on with the other.
-    /// The machine once more with the first read since the session opened, but
-    /// not while the screen is still the last session's.
+    /// The machine once more with the first read since the session opened. While
+    /// the screen is still the last session's, only one that names the same.
     pub(super) fn note_session(&mut self, agents: &LiveAgents, name: &str, cx: &gpui::App) {
         if !self.attached(cx) || self.placed_here(agents, name) != Some(true) {
             return;
@@ -56,17 +56,16 @@ impl LiveTerminal {
         if self.registration.is_none() {
             self.registration = agents.registration_id(name);
         }
+        let listed = agents.machine(name).map(|machine| machine.id);
+        let read = self.opened.zip(agents.observed_at());
+        let read_since = read.is_some_and(|(opened, read)| read > opened);
         let own = |view: &gpui::Entity<TerminalView>| !view.read(cx).shows_last_screen();
-        let read_since = self.view.as_ref().is_some_and(own)
-            && self
-                .opened
-                .zip(agents.observed_at())
-                .is_some_and(|(opened, read)| read > opened);
-        if read_since {
+        let placed = read_since && (listed == self.machine || self.view.as_ref().is_some_and(own));
+        if placed {
             self.opened = None;
         }
-        if read_since || self.machine.is_none() {
-            self.machine = agents.machine(name).map(|machine| machine.id);
+        if placed || self.machine.is_none() {
+            self.machine = listed;
         }
     }
 

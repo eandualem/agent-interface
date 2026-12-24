@@ -94,12 +94,15 @@ impl Silences {
                     .as_ref()
                     .filter(|on| unread && offline && local != Some(on.id.as_str()));
                 if let Some(on) = on {
-                    if !matches!(source, Some("default" | "stale"))
-                        || self.stopped.get(name) == Some(&on.id)
-                    {
-                        stopped.insert(name.clone(), on.id.clone());
-                    } else if source == Some("default") {
-                        of.insert(name.clone(), Silence::Unreported);
+                    match source {
+                        // Out of reach, it can have started the agent since.
+                        Some("stale") => {}
+                        Some("default") if self.stopped.get(name) != Some(&on.id) => {
+                            of.insert(name.clone(), Silence::Unreported);
+                        }
+                        _ => {
+                            stopped.insert(name.clone(), on.id.clone());
+                        }
                     }
                 }
                 continue;
