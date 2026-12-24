@@ -498,12 +498,11 @@
     return out;
   };
 
-  // The parts that hold the document's text. A `div` is one if it has words of its
-  // own: some documents are written in `div` alone, others draw bars with empty ones.
+  // The elements that have words of their own.
   const texts = () => {
     const says = (node) => node.nodeType === Node.TEXT_NODE && node.data.trim();
-    const parts = document.body?.querySelectorAll('h1, h2, h3, p, li, td, div') ?? [];
-    return [...parts].filter((part) => part.localName !== 'div' || [...part.childNodes].some(says));
+    const parts = document.body?.querySelectorAll(':not(script, style, noscript, svg, svg *)') ?? [];
+    return [...parts].filter((part) => [...part.childNodes].some(says));
   };
 
   // The elements that each hold the middle half of the document's text, the
@@ -532,36 +531,48 @@
       solid(document.documentElement, 'backgroundColor') ??
       (text > 0.6 ? BLACK : WHITE);
     const body = oklch(fill).l;
-    const isClose = (from) => Math.abs(text - from) < 0.2;
+    // What each part is read against, down to the page.
+    const grounds = new Map([[document.documentElement, fill]]);
+    const isClose = () => Math.abs(text - body) < 0.2;
     // A body whose text is close to its page leaves the colours to what is in
-    // it, so the text is asked where it stands.
-    if (isClose(body)) {
-      const drawn = solid(parts[Math.floor(parts.length / 4)], 'color');
-      if (drawn) text = oklch(drawn).l;
+    // it, so the text there is asked, if it lies on the same side of the body as
+    // of the fill it stands on.
+    if (isClose()) {
+      const part = parts[Math.floor(parts.length / 4)];
+      const drawn = solid(part, 'color');
+      const ground = part && behind(part, grounds);
+      if (drawn && ground) {
+        const { l } = oklch(drawn);
+        if (Math.sign(l - oklch(ground).l) === Math.sign(l - body)) text = l;
+      }
     }
-    // A sheet further from the text than the page behind it is what one reads
-    // on, so it takes the theme's page. Else it would be a raised card that
-    // fills the view. It lies on the same side of the text as the page, unless
-    // that is still close to the text and says nothing about which end is which.
-    const side = isClose(body) ? 0 : Math.sign(text - body);
-    let from = body;
+    const plain = !isClose()
+      ? { from: body, span: text - body }
+      : text > 0.5
+        ? { from: 0, span: 1 }
+        : { from: 1, span: -1 };
+    page = plain;
+    // A sheet beyond the page, seen from the text, would be a raised card that
+    // fills the view. It is what one reads on, so it takes the theme's page.
+    const at = (l) => (l - plain.from) / plain.span;
+    let { from } = plain;
     for (const element of holders(parts)) {
       const own = solid(element, 'backgroundColor');
-      const away = own ? text - oklch(own).l : 0;
-      const isSameSide = !side || Math.sign(away) === side;
-      if (isSameSide && Math.abs(away) > Math.abs(text - from)) from = text - away;
+      if (own && at(oklch(own).l) < at(from)) from = oklch(own).l;
     }
-    const spanned = (start) =>
-      isClose(start)
-        ? text > 0.5
-          ? { from: 0, span: 1 }
-          : { from: 1, span: -1 }
-        : { from: start, span: text - start };
-    page = spanned(from);
+    if (from === plain.from) return;
     // The body moves towards the text then. What stands on it, as a header
     // beside the sheet, has to stay readable, or the body stays the page.
-    const exposed = from === body ? null : parse(mapped({ ...fill, a: 1 }, true));
-    if (exposed && contrast(exposed, theme.text) < 4.5) page = spanned(body);
+    const reads = () =>
+      parts.map((part) => {
+        const drawn = solid(part, 'color');
+        const ground = behind(part, grounds);
+        if (!drawn || !ground) return 21;
+        return contrast(parse(mapped(drawn, false)), parse(mapped(ground, true)));
+      });
+    const before = reads();
+    page = { from, span: text - from };
+    if (reads().some((now, i) => now < Math.min(4.5, before[i] * 0.9))) page = plain;
   };
 
   const host = () => {
