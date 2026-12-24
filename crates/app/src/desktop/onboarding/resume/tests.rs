@@ -29,8 +29,9 @@ cd '{root}' || exit 9
 case "$1 $2" in
   'profiles list')
     [ -e running ] || exit 3
-    echo '{{"profiles":[]}}'
+    if [ -e shown ]; then printf '{{"profiles":[%s]}}' "$(cat shown)"; else echo '{{"profiles":[]}}'; fi
     ;;
+  'profiles show') cat shown 2>/dev/null || exit 1 ;;
   'setup --file')
     cat "$3" >> sent; echo >> sent
     id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
@@ -118,6 +119,26 @@ fn a_saved_profile_has_core_start_its_service_and_is_then_looked_up_by_its_id() 
             "schema_version": 4, "request_id": sent[0]["request_id"], "action": "start_service",
         })]
     );
+}
+
+#[test]
+fn a_failed_profiles_own_reason_goes_before_setups() {
+    let reason = "Its database was made by a newer version.";
+    let failed = json!({
+        "state": "failed", "protocol_version": 2, "profile_id": SAVED,
+        "display_name": "Work", "reason": reason,
+    });
+    // Setup stopped, or started a service that can't serve the profile.
+    for answer in [("failed", "setup_failed", "same_request"), RUNNING] {
+        let core = Fake::new();
+        std::fs::write(core.dir.path().join("shown"), failed.to_string()).unwrap();
+        core.answers("start_service", answer);
+        assert_eq!(
+            resume_profile(&core.probe, &mut Default::default(), SAVED),
+            Err(reason.into()),
+            "{answer:?}"
+        );
+    }
 }
 
 #[test]
