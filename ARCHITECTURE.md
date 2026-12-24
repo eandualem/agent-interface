@@ -3537,11 +3537,22 @@ the top. A column at its very top stays there, so that new rows are seen, and Al
 files begins at the top when it shows because nothing is changed any more.
 
 `Code::files_away` says that the person put the column away, for the pane and
-whatever is open in it, until the pane closes. `Code::shows_files` alone says
-whether it is drawn: with no file open there would be nothing to choose one from, so
-then it is there all the same. How far down it is belongs to `Opened`, so it comes
-back where it was, and steps to another file scroll it also while it is away. The
-bar names the open file meanwhile (`reader_bar::Reader::file`).
+whatever is open in it, until the pane closes. Under `list_slim` it does not count:
+there `Code::files_over` says that the column lies over the code
+(`desktop::views::code::narrow`), which keeps its bounds, so that no line is broken
+anew. It is off at the start, and goes with a chosen file, Escape, a press beside the
+column, the list, another section and a pane that gets wide. `Code::shows_files` alone
+says whether the column is drawn: with no file open there would be nothing to choose
+one from, so then it is there all the same, beside the code. Escape closes the menu of
+the bar, else the column (`Code::close_top`), and one of them only while it is held.
+How far down the column is belongs to `Opened`, so it comes back where it was, and
+steps to another file scroll it also while it is away. The bar names the worktree and
+the open file meanwhile (`reader_bar::Reader::names`, made in `code::bar::names`), and
+lists the worktrees under the first and the changed files under the second, of which
+it draws those in sight (`code::bar::menu`, one menu of the bar at a time). The rows
+are those of the column, but their words are plain (`code::files::Words`): the pane
+draws the bar before `Code` begins to count its selectable texts, and one more there
+would clear what is selected in the file.
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
 A thread finds the worktree and has it watched (`watch::Watch`). If another
@@ -3677,8 +3688,12 @@ in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
 
 In Markdown and plain text, which `File` tells by the language and the name,
-lines are broken to fit the view (`surface/wrap.rs`). Each frame first says how
-many columns the pane has, and all that is looked for in it goes by the screen
+lines are broken to fit the view (`surface/wrap.rs`), unless the person has said
+otherwise in the menu of the bar. There are two choices, one for prose and one for
+all other files, kept in `File` until the pane closes; `File::wraps` says for a new
+view which counts. `Surface::set_wrapped` changes a view that is there in place,
+with its text, the steps of Undo and what is read at its top. Each frame first says
+how many columns the pane has, and all that is looked for in it goes by the screen
 lines that gives. How wide the characters are that another font draws is
 measured in the background, in place of the longest line, and the first frame
 waits for that in the same way. After it the screen lines are counted, for the

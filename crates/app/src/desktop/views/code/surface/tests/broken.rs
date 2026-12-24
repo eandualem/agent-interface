@@ -1,6 +1,7 @@
 //! Lines that are broken to fit the view.
 
 use agent_interface_code_text::{
+    undo::{Kind, Typed},
     walk::sight::Shown,
     wraps::{self, Room, Widths},
 };
@@ -481,6 +482,75 @@ fn a_view_that_is_ready_but_for_the_widths_waits_for_them(cx: &mut TestAppContex
     assert!(holds(cx));
     cx.run_until_parked();
     assert!(!holds(cx));
+}
+
+/// In the middle of a long line that has changed, in a file with an edit that is
+/// not saved.
+#[gpui::test]
+fn lines_are_let_go_and_broken_again_where_they_are_read(cx: &mut TestAppContext) {
+    let short = |lines: Range<usize>| -> String { lines.map(|n| format!("line {n}\n")).collect() };
+    let saved = short(0..5) + &long_line() + "\n" + &short(6..90);
+    let base = Text::new(&saved.replace("w500", "other"));
+    let open = compared(base, Text::new(&saved), Mode::Whole);
+    let (surface, cx) = shown_wrapped(open, cx);
+    let typed = Typed {
+        edits: vec![(0..0, "new ".to_owned())],
+        selection: Selection::default(),
+        kind: Kind::Command,
+    };
+    surface.update(cx, |surface, cx| {
+        surface.change(cx, |open, heights| open.change(heights, &typed));
+    });
+    cx.run_until_parked();
+    wheel(0.0, 700.0, cx);
+    let there = top(&surface, cx);
+    assert!(!there.0.starts_with("w000 "), "{there:?}");
+    let set_wrapped = |wraps: bool, cx: &mut VisualTestContext| {
+        surface.update(cx, |surface, cx| surface.set_wrapped(wraps, cx));
+        cx.run_until_parked();
+    };
+
+    set_wrapped(false, cx);
+    let (words, _) = top(&surface, cx);
+    assert!(words.starts_with("w000 ") && words.contains("w999"));
+    wheel(3000.0, 0.0, cx);
+    let across = |cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| (surface.across, surface.last.across))
+    };
+    assert_eq!(across(cx).0, 3000.0);
+
+    set_wrapped(true, cx);
+    assert_eq!(top(&surface, cx), there);
+    assert_eq!(across(cx), (0.0, 0.0));
+    let text = |cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| {
+            let text = surface.open.text();
+            text.slice(0..text.end()).into_owned()
+        })
+    };
+    assert_eq!(text(cx), "new ".to_owned() + &saved);
+    surface.update(cx, |surface, cx| {
+        surface.change(cx, |open, heights| open.undo(heights).unwrap());
+    });
+    assert_eq!(text(cx), saved);
+}
+
+/// The longest line was still looked for when the lines were broken.
+#[gpui::test]
+fn a_late_answer_for_unbroken_lines_leaves_the_widths_to_be_measured(cx: &mut TestAppContext) {
+    let text = Text::new(&"👩‍💻 ".repeat(300));
+    let open = compared(text.clone(), text, Mode::Whole);
+    let (surface, cx) = shown_as(|cx| Surface::new(open, cx), cx);
+    surface.update(cx, |surface, cx| {
+        surface.set_wrapped(true, cx);
+        surface.take_widest(surface.open.text().version(), (900, 900), cx);
+    });
+    cx.run_until_parked();
+    surface.read_with(cx, |surface, _| {
+        assert!(surface.wrap.as_ref().unwrap().is_measured());
+    });
+    let (widest, room) = drawn_columns(&surface, cx);
+    assert!(widest <= room + 1e-3, "{widest} of {room}");
 }
 
 /// The view that is to replace another one of the same file, as when its base

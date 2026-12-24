@@ -2956,7 +2956,9 @@ swarm's worktree opens this way only if it was the last one open or the
 repository has no other. Click a worktree tag to open that worktree directly.
 Repositories with no readable worktrees stay plain. Inside an open repository,
 the top bar shows **Code** to return to the list (along with **Escape**), the
-repository name, and the active worktree. The files column switches between
+repository name, and the active worktree. In a pane narrower than 900 points it
+shows only one of the two: the active worktree, or the repository name if there is
+no other worktree or no file is open. The files column switches between
 **Changed** (flat list of modified, added, deleted and renamed files with `+`
 and `−` counts; dimmed when a worktree has no changes) and **All files** (folder
 tree with change dots and `M`/`A`/`D`/`R` badges). When a repository has more
@@ -2964,18 +2966,28 @@ than one worktree, **Worktrees** appears at the foot of the column (up to five
 rows visible before scrolling) so you can switch between worktrees while each
 remembers its mode, file, line, and open folders.
 
-**Hide the files**, the last button of the top bar, puts the files column away, so
+**Hide the files**, a button at the end of the top bar, puts the files column away, so
 that the code has the whole pane, and **Show the files** brings it back where it was.
 While it is away the bar names the open file; rest the pointer on the name for its
-whole path. It stays away for every repository you open in that pane, but is there as
-long as no file is open, so that you can choose one.
+whole path. Click it to go to another of the changed files. If the repository has other
+worktrees, the name of the open one is such a menu too. The column stays away for every
+repository you open in that pane, but is there as long as no file is open, so that you
+can choose one.
+
+In a pane narrower than 900 points the files column is away from the start. **Show the
+files** lays it over the code, which stays where it is, and it goes again when you
+choose a file, press **Escape**, click on the code beside it or use **Hide the
+files**. What you chose for a wide pane counts again once the pane is wide.
 
 Beside the files column, Code shows the chosen file, read-only and in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
 lines to open it. **All files** shows the whole file. The lines of Markdown and
 plain text wrap to the width of the pane; long lines of code go on past its
-edge.
+edge. **Wrap lines** in the **…** menu at the end of the top bar changes that for
+the open file and all others of its kind, either Markdown and plain text or
+everything else, until you close the pane. What you read stays at the top. Escape
+closes the menu.
 
 The two arrows in the top bar go to the change before and the next one, as
 **Shift+F7** and **F7** do, and past the first or the last one to the changed file
