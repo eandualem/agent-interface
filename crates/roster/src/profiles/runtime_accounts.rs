@@ -83,6 +83,10 @@ pub struct Pool {
     /// The account its agents follow unless pinned.
     #[serde(default)]
     pub default_account_id: Option<String>,
+    /// The account an agent that isn't pinned starts on now: `Some(None)`
+    /// where Core says there is none, and none from a Core that doesn't say.
+    #[serde(default, deserialize_with = "said")]
+    pub effective_default_account_id: Option<Option<String>>,
     /// What Core can do for this CLI.
     #[serde(default)]
     pub capabilities: Capabilities,
@@ -95,6 +99,12 @@ impl Pool {
     /// on another machine; remote sign-in follows Core's explicit capability.
     pub fn can_sign_in(&self, local: bool) -> bool {
         self.capabilities.sign_in && (local || self.capabilities.remote_sign_in == Some(true))
+    }
+
+    /// Whether Core says that this CLI has no account an agent could start
+    /// on. A Core that doesn't say is not taken to mean it.
+    pub fn without_account(&self) -> bool {
+        self.effective_default_account_id == Some(None)
     }
 
     /// Whether an existing account of this CLI can be renewed from the app.
@@ -163,6 +173,13 @@ pub struct Renew {
     pub supported: bool,
     /// Why not, such as `renew_unsupported`.
     pub reason: Option<String>,
+}
+
+/// Tells a field that is `null` from one that is missing.
+fn said<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 /// Core's `renew` is an object; serde's derive alone would also take an

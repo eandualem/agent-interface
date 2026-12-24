@@ -962,7 +962,7 @@ pub(super) fn sign_in_reason(pool: &Pool, name: &str, local: bool) -> Option<Str
 /// What the Add dialog says of a CLI it can't sign in to on a machine:
 /// Core's reason, or the CLI and the machine alone when a Core too old to
 /// give one is asked.
-pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
+pub(in crate::desktop) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
     sign_in_reason(pool, name, local)
         .unwrap_or_else(|| no_sign_in(Some(&pool.runtime), name, local))
 }
@@ -998,6 +998,11 @@ fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
             }
             _ => format!("The {cli} on {on} is too old for managed accounts."),
         },
+        // Core starts the program itself; a script in its place can't be
+        // checked or kept to one account.
+        "native_executable_required" => format!(
+            "The {cli} on {on} is a script that starts another program. Install {cli} with its own installer."
+        ),
         "platform_unsupported" => format!("{cli} accounts aren’t supported on {on} yet."),
         "confinement_unavailable" => format!(
             "{cli} accounts can’t be added on {on} because sandboxing isn’t available there."

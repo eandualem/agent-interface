@@ -46,7 +46,7 @@ use source::Source;
 
 mod access;
 mod accounts;
-pub(super) use accounts::Tab as UsageTab;
+pub(super) use accounts::{FirstSignIn, SignInEnded, Tab as UsageTab, sign_in_blocked};
 mod activity;
 mod additions;
 mod agent;

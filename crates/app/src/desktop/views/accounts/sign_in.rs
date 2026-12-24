@@ -889,7 +889,7 @@ impl Dialog {
         !self.busy && self.supported()
     }
 
-    fn continue_in_browser(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn continue_in_browser(&mut self, cx: &mut Context<Self>) {
         if self.stage != Stage::Choose || !self.can_continue() {
             return;
         }

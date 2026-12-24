@@ -126,6 +126,8 @@ fn said(event: &Event) -> Option<String> {
         "invalid_request" if !cancel && reason.is_some_and(|m| m.contains("unknown field `orchestrator`")) => return Some("This Agent Interface Core is too old to make an agent the orchestrator during setup: run agent-interface upgrade, or turn Orchestrator off under More options and start again.".into()),
         "agent_conflict" => "The name, its folder or its terminal isn't free, or the folder is missing or could not be made.",
         "runtime_missing" => "This tool isn't installed where the profile can use it, or setup doesn't start it: install it or choose another.",
+        "runtime_unusable" => "This tool can't be used as it is installed on the agent's computer: update it there or choose another.",
+        "directory_unusable" => "The agent can't work in this folder: choose another under More options.",
         "invalid_request" if cancel => "Setup refused the cancellation as it was sent.",
         "invalid_request" => "Setup refused the request as it was sent.",
         "service_unavailable" => "The profile's service, or the computer the agent runs on, did not answer. If the service isn't running, start it with agent-interface up --detach.",

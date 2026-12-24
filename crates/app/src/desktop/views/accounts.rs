@@ -26,13 +26,16 @@ use std::{
     time::Duration,
 };
 
+mod first;
 mod render;
 mod sign_in;
 #[cfg(test)]
 mod tests;
 mod words;
+pub(in crate::desktop) use first::{FirstSignIn, SignInEnded};
 pub(in crate::desktop) use render::{AccountTip, pane_choice};
 pub(super) use words::runtime_label;
+pub(in crate::desktop) use words::sign_in_blocked;
 
 /// How often the pane reads Core again while shown, besides each change
 /// the stream announces.
