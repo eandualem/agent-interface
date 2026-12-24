@@ -1,8 +1,10 @@
 use super::*;
+use agent_interface_roster::profiles::Change;
 use serde_json::json;
 
 const OTHER: &str = "other-machine";
 const ONLINE: &str = "online";
+const REGISTRATION: &str = "019a7b201f007a528b136c4d2e9f0a17";
 /// How the home lists an agent that its machine has not reported.
 const DEFAULT: (&str, &str) = ("offline", "default");
 
@@ -13,6 +15,8 @@ struct Home {
     every: Duration,
     /// The machine `worker` is on.
     machine: &'static str,
+    /// Whether the home lists `worker` as online, when it says.
+    online: Option<bool>,
     now: Instant,
 }
 
@@ -22,6 +26,7 @@ impl Home {
             silences: Silences::default(),
             every: Duration::from_secs(65),
             machine: OTHER,
+            online: None,
             now: Instant::now(),
         }
     }
@@ -32,7 +37,8 @@ impl Home {
     fn roster(&mut self, listed: (&str, &str), machine: Option<(&str, u8)>) -> Snapshot {
         let mut snapshot = Snapshot::default();
         let agents = json!({"items": [{
-            "name": "worker", "state": listed.0, "state_source": listed.1,
+            "name": "worker", "registration_id": REGISTRATION,
+            "state": listed.0, "state_source": listed.1, "online": self.online,
             "machine": {"id": self.machine, "name": "old name"},
         }]});
         snapshot.update(agents.to_string().as_bytes());
@@ -232,22 +238,53 @@ fn an_agent_at_the_home_or_here_is_as_the_home_lists_it() {
     assert_eq!(home.take(&snapshot), None);
 }
 
-/// Core can also list such an agent as not known, and as stopped only once its
-/// machine has reported it.
+/// Core can also list such an agent as not known and not online, and as stopped
+/// only once its machine has reported it.
 #[test]
 fn an_agent_that_the_home_does_not_know_waits_for_its_machines_report() {
-    const UNKNOWN: (&str, &str) = ("unknown", "default");
     let mut home = Home::with_a_stopped_worker();
-    for minute in 1..4 {
-        assert_eq!(home.read(UNKNOWN, (ONLINE, minute)), UNREPORTED);
+    home.online = Some(false);
+    for source in ["default", "pull"] {
+        let said = home.read(("unknown", source), (ONLINE, 1));
+        assert_eq!(said, UNREPORTED, "{source}");
     }
-    assert_eq!(home.read(("offline", "push"), (ONLINE, 4)), None);
-    // Its machine has reported it, and cannot say.
-    assert_eq!(home.read(("unknown", "push"), (ONLINE, 5)), None);
+    assert_eq!(home.read(("offline", "push"), (ONLINE, 2)), None);
 
     let mut home = Home::new();
-    let unread = home.roster(UNKNOWN, None);
+    home.online = Some(false);
+    let mut unread = home.roster(("unknown", "pull"), None);
     assert_eq!(home.take(&unread), UNREPORTED, "no machines were read");
+    // A state that is pushed comes of a report.
+    assert!(unread.apply(&Change::State {
+        agent: "worker".into(),
+        registration_id: REGISTRATION.into(),
+        state: "unknown".into(),
+        reason: None,
+        since: None,
+        issue: None,
+    }));
+    assert_eq!(home.take(&unread), None);
+}
+
+/// Its machine has reported a session and cannot tell what the agent does.
+#[test]
+fn an_unknown_agent_that_is_online_or_may_be_has_no_silent_machine() {
+    let mut home = Home::new();
+    for online in [Some(true), None] {
+        home.online = online;
+        for source in ["default", "push"] {
+            let said = home.read(("unknown", source), (ONLINE, 1));
+            assert_eq!(said, None, "{online:?} {source}");
+        }
+        let mut home = Home::new();
+        home.online = online;
+        let unread = home.roster(("unknown", "default"), None);
+        assert_eq!(
+            home.take(&unread),
+            None,
+            "{online:?}, no machines were read"
+        );
+    }
 }
 
 #[test]

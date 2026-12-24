@@ -840,7 +840,7 @@ mod tests {
         let agent = |name: &str, state: &str, source: &str| {
             json!({
                 "name": name, "runtime": "claude", "dir": "", "tags": [],
-                "state": state, "state_source": source,
+                "state": state, "state_source": source, "online": false,
                 "machine": { "id": "other-machine", "name": "laptop" }
             })
         };

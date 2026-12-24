@@ -1520,7 +1520,7 @@ mod tests {
             let mut snapshot = Snapshot::default();
             let items = json!({ "items": [{
                 "name": "keeper", "registration_id": "keeper",
-                "state": state, "state_source": source,
+                "state": state, "state_source": source, "online": false,
                 "machine": { "id": "other-machine", "name": "laptop" },
             }] });
             snapshot.update(items.to_string().as_bytes());

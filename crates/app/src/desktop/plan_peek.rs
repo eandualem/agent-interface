@@ -731,7 +731,7 @@ mod tests {
             let mut snapshot = Snapshot::default();
             let agents = json!({ "items": [{
                 "name": "builder", "registration_id": BUILDER,
-                "state": state, "state_source": source,
+                "state": state, "state_source": source, "online": false,
                 "machine": { "id": "other-machine", "name": "laptop" },
             }] });
             snapshot.update(agents.to_string().as_bytes());

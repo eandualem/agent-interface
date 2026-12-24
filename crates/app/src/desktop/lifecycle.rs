@@ -1861,7 +1861,7 @@ mod tests {
             ] {
                 let mut snapshot = Snapshot::default();
                 let agents = serde_json::json!({ "items": [{
-                    "name": "coder", "state": state, "state_source": source,
+                    "name": "coder", "state": state, "state_source": source, "online": false,
                     "machine": { "id": "other-machine", "name": "laptop" },
                 }] });
                 snapshot.update(agents.to_string().as_bytes());
