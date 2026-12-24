@@ -268,6 +268,7 @@ impl Browser {
                 };
                 let (target, destination) = (id.clone(), id.clone());
                 let mut element = slot(SharedString::from(format!("workspace-slot-{id}")))
+                    .debug_selector(move || format!("workspace-slot-{index}"))
                     .when(current, |el| el.bg(c.accent_soft))
                     .when(!current, |el| el.hover(|el| el.bg(ui::wash(false))))
                     .when(!self.save_failed, |el| {
@@ -356,7 +357,9 @@ impl Browser {
                                 return;
                             }
                             browser.close_menus();
-                            if let Some(focus) = &browser.navigation {
+                            if browser.profile_flow_here(cx) {
+                                browser.focus_selected(window, cx);
+                            } else if let Some(focus) = &browser.navigation {
                                 window.focus(focus, cx);
                             }
                             cx.notify();

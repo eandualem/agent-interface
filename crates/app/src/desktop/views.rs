@@ -216,7 +216,7 @@ pub(super) enum Grouping {
 pub(super) enum TeamAgentAction {
     Start { resume: bool },
     Stop,
-    Restart,
+    Restart { resume: bool },
 }
 
 impl TeamAgentAction {
@@ -226,7 +226,7 @@ impl TeamAgentAction {
             Self::Start { resume: true } => format!("Resuming {name}…"),
             Self::Start { resume: false } => format!("Starting {name}…"),
             Self::Stop => format!("Stopping {name}…"),
-            Self::Restart => format!("Restarting {name}…"),
+            Self::Restart { .. } => format!("Restarting {name}…"),
         }
     }
 
@@ -236,7 +236,7 @@ impl TeamAgentAction {
         match self {
             Self::Start { resume } => connection.start_agent(name, resume).roster_message(),
             Self::Stop => connection.stop_agent(name, registration).message(),
-            Self::Restart => connection.restart_agent(name, false).message(),
+            Self::Restart { resume } => connection.restart_agent(name, resume).message(),
         }
     }
 }

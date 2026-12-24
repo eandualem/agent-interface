@@ -246,6 +246,8 @@ pub(super) struct Dialog {
     /// A code picked up from the clipboard, waiting for the owner.
     picked: Option<String>,
     typing: Option<(Entity<NameField>, Subscription)>,
+    /// Whether that field has the keyboard, as last drawn.
+    typing_keyed: bool,
     /// A typed or confirmed clipboard code Core didn't take, to correct in the field.
     draft: Option<String>,
     /// The owner closed the code field: it opens again only on their asking.
@@ -580,6 +582,7 @@ impl Dialog {
             clipboard: None,
             picked: None,
             typing: None,
+            typing_keyed: false,
             draft: None,
             declined: false,
             keys: window.focused(cx),
@@ -1584,7 +1587,7 @@ impl Dialog {
         }
         let draft = self.draft.take().unwrap_or_default();
         self.declined = false;
-        let field = cx.new(|cx| NameField::new(&draft, window, cx).without_cancel_on_blur());
+        let field = cx.new(|cx| NameField::inline(&draft, window, cx).without_cancel_on_blur());
         let events = cx.subscribe(&field, |dialog, field, event, cx| match event {
             NameEvent::Save => {
                 let code = field.read(cx).value().trim().to_owned();
@@ -2109,6 +2112,10 @@ impl Render for Dialog {
         // A redraw can cross the deadline before the next poll.
         self.clear_inactive_field(cx);
         self.ask_for_code(window, cx);
+        self.typing_keyed = self
+            .typing
+            .as_ref()
+            .is_some_and(|(field, _)| field.read(cx).focus.is_focused(window));
         selection::blocks(self, cx, |cx| self.card(cx)).child(selection::events(cx))
     }
 }
@@ -2278,20 +2285,10 @@ impl Dialog {
         if let Some(why) = self.blocked() {
             let card = card.children(self.note.clone().map(|text| warning(self, cx, text)));
             return card.child(warning(self, cx, why)).child(
-                buttons()
-                    .child(
-                        ui::button("sign-in-cancel", "Cancel", Button::Quiet)
-                            .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
-                    )
-                    .child(
-                        ui::button_if(
-                            false,
-                            "sign-in-continue",
-                            "Continue in browser",
-                            Button::Primary,
-                        )
-                        .opacity(c.pane_dim),
-                    ),
+                buttons().child(
+                    ui::button("sign-in-cancel", "Cancel", Button::Quiet)
+                        .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
+                ),
             );
         }
         if !self.read {
@@ -2353,6 +2350,10 @@ impl Dialog {
             card = card.child(list);
         }
         let can = self.can_continue();
+        let any = self
+            .choices
+            .iter()
+            .any(|choice| choice.unavailable.is_none());
         card.children(runtime.map(|runtime| {
             line(
                 self,
@@ -2370,18 +2371,20 @@ impl Dialog {
                     ui::button("sign-in-cancel", "Cancel", Button::Quiet)
                         .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
                 )
-                .child(
+                // Not where no CLI listed can be signed in to: each row says why.
+                .children((!self.read || any).then(|| {
                     ui::button_if(
                         can,
                         "sign-in-continue",
                         "Continue in browser",
                         Button::Primary,
                     )
+                    .debug_selector(|| "sign-in-continue".into())
                     .when(!can, |el| el.opacity(c.pane_dim))
                     .when(can, |el| {
                         el.on_click(cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)))
-                    }),
-                ),
+                    })
+                })),
         )
     }
 
@@ -2820,15 +2823,20 @@ impl Dialog {
                 );
             } else if let Some((field, _)) = &self.typing {
                 let field = field.clone();
+                let hint = match self.action().and_then(|action| action.code_format) {
+                    Some(CodeFormat::CodeOrCallbackUrl) => "Code or address from the page",
+                    _ => "Code from the page",
+                };
                 card = card.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(t.space.s8))
                         .child(
-                            div()
-                                .flex_1()
-                                .child(ui::field_frame(true).child(field.clone())),
+                            div().flex_1().min_w_0().child(
+                                ui::field_frame(self.typing_keyed)
+                                    .child(super::super::connections::hinted(&field, hint, cx)),
+                            ),
                         )
                         .child(
                             ui::button_if(

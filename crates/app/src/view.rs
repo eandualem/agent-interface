@@ -64,6 +64,22 @@ pub struct Appearance {
     pub palette: [Rgba; 16],
 }
 
+impl Appearance {
+    /// The ground and the words of a message over the grid: the terminal's
+    /// own red, with whichever of its text and background colours reads
+    /// better on it, so a message shows in any theme.
+    fn alert(&self) -> (Rgba, Rgba) {
+        let red = self.palette[1];
+        let reads = |colour| crate::desktop::reads::contrast(colour, red);
+        let words = if reads(self.background) >= reads(self.foreground) {
+            self.background
+        } else {
+            self.foreground
+        };
+        (red, words)
+    }
+}
+
 /// The size of one terminal cell, in pixels.
 pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixels> {
     let font = terminal_font(text_system, &appearance.font_family);
@@ -1661,22 +1677,7 @@ impl Render for TerminalView {
         let input = self.input.filter(|_| !self.panes().is_finished());
         let selection_move = Rc::new(cx.listener(Self::selection_move));
         let background = self.grid.borrow().appearance.background;
-        // The terminal's own red, with whichever of its text and background
-        // colours reads better on it, so a message shows in any theme.
-        let (alert, alert_text) = {
-            let grid = self.grid.borrow();
-            let appearance = &grid.appearance;
-            let red = appearance.palette[1];
-            let distance = |colour: Rgba| {
-                (colour.r - red.r).powi(2) + (colour.g - red.g).powi(2) + (colour.b - red.b).powi(2)
-            };
-            let text = if distance(appearance.background) >= distance(appearance.foreground) {
-                appearance.background
-            } else {
-                appearance.foreground
-            };
-            (red, text)
-        };
+        let (alert, alert_text) = self.grid.borrow().appearance.alert();
         let embedded = self.embedded;
         let panes = self.panes.clone();
         let message = self.message();
@@ -1934,10 +1935,15 @@ impl Render for TerminalView {
                         .absolute()
                         .bottom(foot)
                         .left_0()
+                        .px(px(SIDE_INSET))
                         .bg(alert)
                         .text_color(alert_text)
                         .text_sm()
-                        .child(message),
+                        .child(
+                            div()
+                                .debug_selector(|| "terminal-message-words".into())
+                                .child(message),
+                        ),
                 )
             })
     }
@@ -4198,6 +4204,26 @@ mod tests {
             assert_eq!(f32::from(above), rows.round());
             assert!(clear + lift >= 62.0 - 1e-3, "{lift} {clear}");
             assert!(clear + lift - row < 62.0, "{lift} {clear}");
+        }
+
+        #[gpui::test]
+        fn a_message_over_the_grid_reads_and_stands_in_from_the_edge(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"ready"), cx);
+            view.update(vcx, |view, cx| {
+                view.input_rejection = Some("Click was not sent".into());
+                cx.notify();
+            });
+            vcx.refresh().unwrap();
+            let words = vcx.debug_bounds("terminal-message-words").unwrap();
+            assert_eq!(words.left(), px(SIDE_INSET));
+
+            // Dark's white is farther from its red than the ground is, yet
+            // has 3.7:1 on it, and the ground 4.7:1.
+            let mut dark = test_appearance();
+            dark.palette[1] = gpui::rgb(0xcc6666);
+            dark.background = gpui::rgb(0x18191d);
+            dark.foreground = gpui::rgb(0xffffff);
+            assert_eq!(dark.alert(), (dark.palette[1], dark.background));
         }
 
         #[gpui::test]

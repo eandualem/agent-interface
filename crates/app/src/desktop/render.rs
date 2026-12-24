@@ -1774,12 +1774,16 @@ impl Browser {
 
     /// Give the keys to the selected pane: its chooser or connected
     /// terminal, whose taking them it returns; else to the panel, which
-    /// passes them to a view.
+    /// passes them to a view. New profile across the workspace has them
+    /// before any pane under it.
     pub(super) fn focus_selected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
         if self.profile_flow_here(cx) {
+            if let Some((flow, _)) = &self.profile_flow {
+                window.focus(&flow.read(cx).focus_handle(cx), cx);
+            }
             return false;
         }
         let Some(leaf) = self.keyboard_pane() else {
@@ -1931,6 +1935,31 @@ mod tests {
                 browser.terminals[&pane_id].read(cx).is_shown()
             })
             .unwrap();
+        // Coming back to its workspace, by a key or its slot, gives it the
+        // keyboard again.
+        for slot in [false, true] {
+            harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    window.focus(browser.navigation.as_ref().unwrap(), cx);
+                    if !slot {
+                        browser.focus_selected(window, cx);
+                    }
+                })
+                .unwrap();
+            if slot {
+                let at = vcx.debug_bounds("workspace-slot-0").unwrap().center();
+                vcx.simulate_click(at, gpui::Modifiers::none());
+            }
+            let keyed = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let flow = browser.profile_flow.as_ref().unwrap().0.read(cx);
+                    flow.focus_handle(cx).is_focused(window)
+                })
+                .unwrap();
+            assert!(keyed, "by its slot: {slot}");
+        }
         // The flow knows whether it shows: a sign-in in it stops looking at
         // the clipboard behind another workspace.
         let shown = harness

@@ -48,7 +48,7 @@ mod profile_management;
 mod profile_picker;
 mod profile_shells;
 mod quick;
-mod reads;
+pub(crate) mod reads;
 mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
