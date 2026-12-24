@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod tests;
 
-/// How long it may take. The slowest measured, a PNG of a photo that fills a
-/// 2880x1800 page, came in 153 ms (ARCHITECTURE.md).
+/// How long it may take, and how long after a start without one the next is
+/// sent. The slowest measured, a PNG of a photo that fills a 2880x1800 page,
+/// came in 153 ms (ARCHITECTURE.md).
 const WAIT: Duration = Duration::from_secs(5);
 
 /// The wait, over all of a stream's connections.
@@ -16,8 +17,9 @@ const WAIT: Duration = Duration::from_secs(5);
 pub(super) struct Owed {
     /// Since when it counts; none while no picture is owed.
     since: Option<Instant>,
-    /// How many starts were sent.
+    /// How many starts were sent, and when the last one was.
     starts: u64,
+    last: Option<Instant>,
 }
 
 impl Owed {
@@ -25,6 +27,7 @@ impl Owed {
     /// other would put its end off for good.
     pub fn started(&mut self, now: Instant) {
         self.starts += 1;
+        self.last = Some(now);
         self.since.get_or_insert(now);
     }
 
@@ -59,5 +62,15 @@ impl Owed {
     pub fn overdue(&self, now: Instant) -> bool {
         self.since
             .is_some_and(|since| now.duration_since(since) >= WAIT)
+    }
+
+    /// Whether to start the screencast again: the picture is overdue, and the
+    /// last start had its time too. A page that can be drawn again but stands
+    /// still sends nothing by itself, only the answer to a start.
+    pub fn asks_again(&self, now: Instant) -> bool {
+        self.overdue(now)
+            && self
+                .last
+                .is_none_or(|last| now.duration_since(last) >= WAIT)
     }
 }

@@ -723,7 +723,7 @@ impl Stream {
     }
 
     /// Whether the page shows but sends no picture where Chrome owes one. The
-    /// client goes on waiting: the next one ends this.
+    /// client starts the screencast again until one comes, which ends this.
     pub fn silent(&self) -> bool {
         self.latest().silent
     }
@@ -1217,7 +1217,12 @@ fn watch(
         }
         let due = match cast.again {
             Some(at) => now >= at,
-            None => refresh.due(now) || wanted != cast.limit || cast.outdated(),
+            None => {
+                refresh.due(now)
+                    || wanted != cast.limit
+                    || cast.outdated()
+                    || lock(shared).owed.asks_again(now)
+            }
         };
         if due && !cast.restart(wanted, shared, |message| send(socket, message)) {
             return Ended::Lost;

@@ -15,6 +15,15 @@ fn starts_one_after_the_other_do_not_put_the_end_of_the_wait_off() {
         assert!(!owed.overdue(after(begin, second)));
     }
     assert!(owed.overdue(after(begin, 5)));
+    // The last of them has its time before the next is sent.
+    assert!(!owed.asks_again(after(begin, 8)));
+    assert!(owed.asks_again(after(begin, 9)));
+    owed.started(after(begin, 9));
+    assert!(!owed.asks_again(after(begin, 13)));
+    assert!(owed.asks_again(after(begin, 14)));
+    // Not while the page is hidden or its view does not paint.
+    owed.rest(after(begin, 14));
+    assert!(!owed.asks_again(after(begin, 18)));
 }
 
 #[test]

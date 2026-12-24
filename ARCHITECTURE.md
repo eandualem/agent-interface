@@ -4359,11 +4359,14 @@ lies in the slot because the view is not painting, the time does not count, and
 a page out of reach owes nothing until the next start. The view then says that
 the browser sends no picture, or, over the last one, **View only** and **Refresh
 failed**, and the client drops the person's input as on a hidden page, until the
-view draws a new frame. No request is sent for this: the client starts the
-screencast at a rest, at the input that ends it and at a new address anyway. A
-known limit: a page that rests on a good picture and then stops at the same
-address is found only by the next input or resize, so that first click is still
-sent; and a browser that answers with an old picture is not found at all.
+view draws a new frame. While it is silent the client starts the screencast
+again every five seconds, since a page that can be drawn again but stands still
+sends nothing by itself, and the input that would start it is dropped. Before
+that no request is sent for this: the client starts the screencast at a rest, at
+the input that ends it and at a new address anyway. A known limit: a page that
+rests on a good picture and then stops at the same address is found only by the
+next input or resize, so that first click is still sent; and a browser that
+answers with an old picture is not found at all.
 
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
