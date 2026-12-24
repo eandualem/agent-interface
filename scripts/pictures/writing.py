@@ -491,7 +491,14 @@ DECISIONS = [
 
 # The pictures of a decision, by the ID of each: what the provider answers for
 # it, its bytes or a refusal. One is never answered.
-SHOTS = {uid("shot wide"): png(960, 540, lambda x, y: sketch(x // 2, y // 2)),
+def marked(x, y):
+    """The sketch at 1280 by 720, a red bar at its left edge and a blue one at its right: cut, it shows."""
+    if x < 24 or x >= 1256:
+        return (200, 40, 40) if x < 24 else (40, 80, 200)
+    return sketch(x * 480 // 1280, y * 300 // 720)
+
+
+SHOTS = {uid("shot wide"): png(1280, 720, marked) if DECISIONS_MODE else PICTURE,
          uid("shot small"): PICTURE,
          uid("shot gone"): 404,
          uid("shot failed"): 503,
@@ -948,10 +955,18 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         ui.poll(lambda: ui.requested("/api/documents/3/media/", 0), 15)
         time.sleep(3)
         ui.shot("60-decision-pictures")
-        # The wide picture stands under the paragraph that names it.
+        # The wide picture stands under the paragraph that names it, in the
+        # smallest window below its foot until it is scrolled up.
         said = ui.find("built", max_y=H - 48)
+        for _ in range(8):
+            if said and said["top"] < H * 0.45:
+                break
+            ui.scroll(W // 2, H // 2, times=1)
+            time.sleep(1)
+            said = ui.find("built", max_y=H - 48)
         if said:
-            ui.click_at(said["left"], said["top"] + 160, settle=3)
+            ui.shot("60b-wide-picture")
+            ui.click_at(said["left"], said["top"] + 100, settle=3)
             ui.shot("61-large-picture")
             ui.key("Escape", settle=2)
             ui.shot("62-large-picture-closed")
