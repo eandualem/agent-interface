@@ -8,7 +8,8 @@ Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Then one agent moves to another machine
 and back, with keys typed at its pane in between, and the panel lists agents on
-other machines, at three widths. Panes of three of those follow: one open and
+other machines, at three widths, and with the pointer on one that is out of
+reach, at the narrowest too. Panes of three of those follow: one open and
 then without its connection, one refused, one that never opened. Then Settings,
 an owner's plan in it, its Import menu and its theme editor. Last, Pro in its
 last days, with a sign-in that waits for its one-time code.
@@ -156,6 +157,8 @@ exit 2
     moved = {}
     # Whether the roster lists only the agents on other machines.
     elsewhere = []
+    # Those of them whose state is old, as their machine is out of reach.
+    stale = set()
     # The open terminals of agents on other machines, and whose are lost.
     streams, lost = {}, set()
     presence = dict(state="dnd", set_at=iso(NOW - 1800))
@@ -206,7 +209,8 @@ exit 2
                 items = [agent_item(n, r, s, t) for n, (r, s, t, _) in AGENTS.items()]
                 items += [agent_item(n, r, s, 600) for n, (r, s) in MEMBERS.items()]
                 if elsewhere:
-                    items = [dict(agent_item(n, "claude", s, 600), machine=m, background=dict(running=r, queued=0))
+                    items = [dict(agent_item(n, "claude", s, 600), machine=m, background=dict(running=r, queued=0),
+                                  **(dict(state_source="stale") if n in stale else {}))
                              for n, (m, s, r) in ELSEWHERE.items()]
                 body = dict(items=items)
             elif path == "/api/status/services":
@@ -322,6 +326,14 @@ exit 2
 
             def close_popover():
                 ui.key("Escape", settle=1)
+
+            def drag_edge(before, width):
+                """Drag the panel's edge from the width `before` to `width`."""
+                ui.command("xdotool", "mousemove", "--window", ui.id, str(before), str(H // 2), "mousedown", "1")
+                for x in (before + (width - before) // 2, width):
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(H // 2))
+                    time.sleep(0.5)
+                ui.command("xdotool", "mouseup", "1")
 
             def new_workspace_button():
                 """The switcher strip's + (the slot after the one workspace's), from
@@ -455,17 +467,26 @@ exit 2
             elsewhere.append(True)
             ui.poll(lambda: ui.find("scout", max_x=PANEL), 20)
             ui.shot(f"machines-{PANEL}")
+            fern = ui.wait("fern", max_x=PANEL)
             tag = ui.poll(lambda: ui.find("linux-build-2", max_x=PANEL), 10)
             if tag:
                 ui.command("xdotool", "mousemove", "--window", ui.id, *map(str, ui.middle(tag)))
                 time.sleep(2)
                 ui.shot("machines-hover", rest=False)
+            # The options of a faded row, which keeps its place in the list.
+            if fern:
+                stale.add("fern")
+                time.sleep(5)
+                ui.hover_at(*ui.middle(fern))
+                ui.shot(f"agent-options-{PANEL}", rest=False)
+                drag_edge(PANEL, 140)
+                ui.hover_at(*ui.middle(fern))
+                ui.shot("agent-options-140", rest=False)
+                drag_edge(140, PANEL)
+                stale.clear()
+                time.sleep(5)
             for before, width in ((PANEL, 190), (190, 420)):
-                ui.command("xdotool", "mousemove", "--window", ui.id, str(before), str(H // 2), "mousedown", "1")
-                for x in (before + (width - before) // 2, width):
-                    ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(H // 2))
-                    time.sleep(0.5)
-                ui.command("xdotool", "mouseup", "1")
+                drag_edge(before, width)
                 ui.shot(f"machines-{width}")
             # Panes of those agents. A lost connection says nothing for a moment.
             panel, pane = dict(max_x=420), dict(min_x=420)
