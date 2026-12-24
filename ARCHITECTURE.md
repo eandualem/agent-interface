@@ -911,8 +911,12 @@ ID, decision notes with non-empty text plus pending decision batch replays
 (including option-only siblings), and live connection `Form::Revise` notes. All
 other fields—including setup briefs, secrets, tokens, codes, identities,
 `Form::Connect`, one-line inputs, terminals, and browser views—do not opt in
-and never reach disk. Drafts live beside desktop settings in one owner-only
-(`0600`) atomic file per `profile_id` inside a `0700` directory
+and never reach disk. A discussion about code is keyed by a hash of its worktree's
+Git directory and folder, as text is taken before Core has given it an ID, and its
+drafts lie in a file of their own (`drafts::code_store`), so that an app from before
+them still reads the others. Such a draft also keeps its place: the file's path in the
+worktree, the lines, their side and commit, never what stands there. Drafts live
+beside desktop settings in one owner-only (`0600`) atomic file per `profile_id` inside a `0700` directory
 (`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,
 storing only current text and minimal recovery metadata (monotonic per-profile
 `edit_gen`, original revision and anchor metadata, and basename-only
@@ -2085,6 +2089,13 @@ conversation, always the same one. That the profile's Core keeps such conversati
 says by `code_conversations_v1`. A joined machine cannot say it, so there the list of
 worktrees is asked for first, and a 404 means that it does not. A message names a file,
 or lines of it with the commit they are counted in, and never has text of a file.
+`conversation/code.rs` is the view's part. The worktree is registered when the panel
+is first open, and again every 5 seconds until Core answers. Until then, and while the
+worktree's folder is gone, nothing is sent, retried or redelivered (`is_held_back`), but
+the message box takes and keeps text. The place is that of the next message only, and
+comes back with one taken back to edit. An agent the person chose is kept by its ID and
+gets the message though another is responsible by then; once it takes part no more, the
+person chooses again.
 
 `roster::conversations::Client` owns a verified connection and one artifact's
 kind and ID; `roster::feedback::Client` owns a connection and the original

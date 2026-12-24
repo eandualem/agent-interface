@@ -153,9 +153,9 @@ impl Conversation {
             .filter(|status| registered && (status.state.working() || status.state.needs_you()))
     }
 
-    /// Whether nobody has been chosen to ask yet.
+    /// Whether there is nobody to name yet as the one who is asked.
     pub(super) fn unchosen(&self) -> bool {
-        self.needs_recipient() && self.recipient.is_none()
+        (self.needs_recipient() && self.recipient.is_none()) || self.has_nobody()
     }
 
     /// The Chat pill that opens and closes the conversation, which its
@@ -203,7 +203,7 @@ impl Conversation {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<crate::desktop::components::Scrolls> {
-        if !self.needs_recipient() {
+        if !self.needs_recipient() || self.has_nobody() {
             return None;
         }
         let t = tokens();
@@ -218,7 +218,7 @@ impl Conversation {
             .flex_wrap()
             .gap(px(t.space.s6));
         for name in self.askable() {
-            let chosen = self.recipient.as_deref() == Some(name.as_str());
+            let chosen = self.recipient.as_ref() == Some(&self.choice(&name));
             let label = self
                 .interaction_roles
                 .get(&name)
@@ -238,9 +238,7 @@ impl Conversation {
                         .border_color(colors().focus)
                 })
                 .on_click(cx.listener(move |conversation, _, _, cx| {
-                    conversation.recipient = Some(name.clone());
-                    conversation.persist_draft_metadata(cx);
-                    cx.notify();
+                    conversation.choose(&name, cx);
                 })),
             );
         }
@@ -248,8 +246,12 @@ impl Conversation {
     }
 
     /// The agent the header names: the conversation's responsible agent once
-    /// Core answers, else the record's author.
+    /// Core answers, else the record's author; about code the one the person chose,
+    /// also where another is responsible.
     pub(super) fn agent(&self) -> String {
+        if let Some(chosen) = self.chosen_for_code() {
+            return chosen;
+        }
         if self.needs_recipient() {
             return self
                 .recipient
@@ -553,7 +555,8 @@ impl Conversation {
                             latest: last_own == Some(at),
                             words: self.words(BodyKey::Stored(entry.id), text, true, cx),
                             look: look(&(
-                                *delivery == Some(stored::Delivery::Failed),
+                                (*delivery == Some(stored::Delivery::Failed))
+                                    .then(|| self.is_held_back()),
                                 redelivery.map(std::mem::discriminant),
                                 why,
                                 attachments.len(),
@@ -589,7 +592,7 @@ impl Conversation {
             }
         }
         let last = self.messages.iter().rposition(Message::is_shown);
-        let (retryable, editable) = (!self.sending_images(cx), self.takes_edit(cx));
+        let (retryable, editable) = (self.retryable(cx), self.takes_edit(cx));
         for (index, message) in self.messages.iter().enumerate() {
             if !message.is_shown() {
                 continue;
@@ -763,7 +766,7 @@ impl Conversation {
                                 Some(Redelivery::Note(why)) => format!("Not sent: {why}"),
                                 _ => "Not sent".to_owned(),
                             })
-                            .child(
+                            .children((!self.is_held_back()).then(|| {
                                 ui::link(
                                     div()
                                         .id(SharedString::from(format!(
@@ -775,8 +778,8 @@ impl Conversation {
                                             conversation.redeliver(id, cx)
                                         })),
                                 )
-                                .text_color(c.attention_text),
-                            )
+                                .text_color(c.attention_text)
+                            }))
                     } else {
                         self.actions(
                             &group,
@@ -956,8 +959,7 @@ impl Conversation {
     ) -> Option<gpui::Div> {
         let (t, c) = (tokens(), colors());
         let message = self.messages.get(index)?;
-        // A retry waits, like Send, while an earlier message's images go up.
-        let retryable = !self.sending_images(cx);
+        let retryable = self.retryable(cx);
         let time = row.time.map(|local| local.time()).unwrap_or_default();
         let group = BodyKey::Local(index).group();
         let action = |id: &str, label: &'static str| {
@@ -1336,6 +1338,7 @@ impl Conversation {
         let agent = self.agent();
         let chooser = self.chooser(cx);
         let reference = self.anchor.clone().map(ui::composer_reference);
+        let save_offer = self.save_offer(cx);
         let mut notices = Vec::new();
         if self.has_unresolved_refused() {
             notices.push(
@@ -1389,10 +1392,13 @@ impl Conversation {
                 .gap(px(t.space.s6))
                 .children(chooser)
                 .children(reference.map(|reference| div().flex().child(reference)))
+                .children(save_offer)
                 .children(pictures)
                 .scrolls_y()
         });
-        let placeholder = if self.unchosen() {
+        let placeholder = if self.has_nobody() {
+            "Write a message".to_owned()
+        } else if self.unchosen() {
             "Choose who to ask".to_owned()
         } else if self.has_thread() {
             format!("Reply to {agent}")
@@ -1415,7 +1421,7 @@ impl Conversation {
         } else if let Some(note) = self.image_note.clone() {
             Some(note)
         } else {
-            draft_notice
+            self.code_note().map(str::to_owned).or(draft_notice)
         };
         // What the chat says selects and copies as its messages do: drawn
         // again while a part that changed clears the selection.

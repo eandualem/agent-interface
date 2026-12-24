@@ -80,6 +80,11 @@ impl Worktree {
         })
     }
 
+    /// Its Git directory and its folder, which tell it from the others on a machine.
+    pub fn folders(&self) -> (&str, &str) {
+        (&self.common_dir, &self.path)
+    }
+
     /// Tell Core of this worktree. The ID of its conversation, which is always the
     /// same one, also after the worktree was removed; None where the profile's Core
     /// keeps no conversations about code. Runs on an I/O worker.

@@ -1580,6 +1580,7 @@ mod view_tests {
                     revision_label: Some("rev #1".into()),
                     recipient: None,
                     dropped_images: vec!["chart.png".into()],
+                    place: None,
                 }),
                 cx,
             );
@@ -5719,6 +5720,7 @@ mod view_tests {
                     revision_label: None,
                     recipient: None,
                     dropped_images: Vec::new(),
+                    place: None,
                 }),
                 cx,
             );
@@ -5975,6 +5977,7 @@ mod view_tests {
                     revision_label: Some("rev #42".into()),
                     recipient: None,
                     dropped_images: Vec::new(),
+                    place: None,
                 }),
                 cx,
             );
@@ -6166,6 +6169,7 @@ mod view_tests {
                     revision_label: Some("rev #42".into()),
                     recipient: None,
                     dropped_images: Vec::new(),
+                    place: None,
                 }),
                 cx,
             );
