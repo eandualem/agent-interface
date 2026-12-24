@@ -255,7 +255,12 @@ fn tells_a_link_that_gave_way_to_an_ignored_folder() {
     fs::remove_dir(&link).unwrap();
     told.assert_silent(&repo);
     make();
-    told.until_named(&["target"]);
+    if cfg!(target_os = "macos") {
+        // The system left the folder out, so another stream takes over.
+        told.until_named(&["target"]);
+    } else {
+        told.until_only(&["target"]);
+    }
 }
 
 #[test]
@@ -330,6 +335,7 @@ fn a_tracked_file_counts_though_its_folder_is_ignored() {
     told.until_named(&["target/kept/file"]);
     told.quiet();
     repo.write("target/other/file", "other\n");
+    told.assert_silent(&repo);
     repo.write("target/kept/file", "other\n");
     told.until_only(&["target/kept/file"]);
 }

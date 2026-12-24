@@ -50,7 +50,7 @@ pub(super) struct LeftOut {
 #[derive(Default)]
 pub(super) struct Noted {
     /// Nothing more is certain to be heard of the worktree.
-    root: bool,
+    pub(super) root: bool,
     lost: bool,
     git: Records,
     paths: BTreeMap<PathBuf, Kinds>,

@@ -122,19 +122,23 @@ impl Drop for Teller {
 
 fn serve(shared: &Shared, ear: &Ear, bell: &Bell) {
     loop {
-        let woken = bell.wait();
-        if matches!(woken, Woken::End) {
-            return;
-        }
+        let noted = match bell.wait() {
+            Woken::Take => Some(ear.take()),
+            Woken::Tell => None,
+            Woken::End => return,
+        };
+        let has_lost_root = match &noted {
+            Some(noted) => noted.root,
+            None => ear.has_lost_root(),
+        };
         // Before anything is told, as that would be of a worktree nobody hears.
         // Whatever else was heard, all of it is gone through anew.
-        if ear.has_lost_root() {
-            ear.take();
+        if has_lost_root {
             shared.cut();
             continue;
         }
-        if matches!(woken, Woken::Take) {
-            ear.take().lay_on(&mut shared.desk());
+        if let Some(noted) = noted {
+            noted.lay_on(&mut shared.desk());
             shared.nudge();
         }
         if let Some(at) = shared.tell() {

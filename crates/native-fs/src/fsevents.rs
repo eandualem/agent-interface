@@ -264,12 +264,13 @@ unsafe extern "C-unwind" fn callback(
     // the other end of its channel learns that nothing more will come.
     let whole = panic::catch_unwind(AssertUnwindSafe(move || {
         for (&path, &flags) in paths.iter().zip(flags) {
-            if ended.load(Ordering::Acquire) {
-                break;
-            }
             // SAFETY: one of the C strings above.
             let path = unsafe { CStr::from_ptr(path) };
             for folder in kinds(flags) {
+                // Before each call, so that one at most comes after the end.
+                if ended.load(Ordering::Acquire) {
+                    return told;
+                }
                 told(Event {
                     path: Path::new(OsStr::from_bytes(path.to_bytes())),
                     what: What::of(flags),

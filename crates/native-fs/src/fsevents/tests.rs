@@ -219,25 +219,20 @@ fn a_path_is_told_as_all_that_it_was() {
 }
 
 #[test]
-fn a_folder_is_told_as_one_also_when_it_is_gone() {
+fn a_folder_that_is_deleted_is_told_as_one() {
     let (_root, top) = folder();
     let gone = top.join("folder");
+    fs::create_dir(&gone).unwrap();
     let (tell, told) = mpsc::channel();
+    let path = gone.clone();
     let _stream = Stream::start(&[&top], &[], Duration::ZERO, move |event| {
-        let _ = tell.send((event.path.to_owned(), event.folder));
+        if event.path == path {
+            let _ = tell.send(event.folder);
+        }
     })
     .unwrap();
-    for _ in 0..2 {
-        fs::create_dir(&gone).unwrap();
-        fs::remove_dir(&gone).unwrap();
-    }
-    let end = Instant::now() + LONG;
-    loop {
-        let left = end.saturating_duration_since(Instant::now());
-        let (path, folder) = told.recv_timeout(left).expect("the folder is told");
-        if path == gone {
-            assert!(folder);
-            break;
-        }
-    }
+    // That it was made can still be told. Only the deletion is of interest.
+    while told.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    fs::remove_dir(&gone).unwrap();
+    assert_eq!(told.recv_timeout(LONG), Ok(true));
 }
