@@ -416,6 +416,14 @@ impl Lines {
             .collect()
     }
 
+    /// The words of the button that puts a change back.
+    pub(super) fn back(&self, pointed: bool, window: &Window) -> ShapedLine {
+        let (c, style) = (self.colours, &self.design.text.status);
+        let colour = if pointed { c.text } else { c.muted };
+        let font = self.plain(style.weight());
+        shape("Undo change".into(), &font, style, colour, window)
+    }
+
     /// The font of the app, not that of the code.
     fn plain(&self, weight: FontWeight) -> Font {
         let mut font = gpui::font(self.design.font.ui.clone());

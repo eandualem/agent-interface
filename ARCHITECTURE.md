@@ -3913,6 +3913,27 @@ goes on in the line after them. A click opens it. It is a click until the
 pointer has moved 4 pixels, and from then on a drag that selects, also if it
 comes back.
 
+While the pointer is over a line of a change, `surface/back.rs` draws **Undo
+change** at the first of its screen lines in sight. Two things are asked of the
+pointer: over which change it is, by its height alone, which shows the button,
+and whether it is on the button. On the button it is over the change that has
+it, whatever line lies below, so that one of which hardly a pixel is in sight
+keeps its button on the way there. A frame finds this in `Open::sight` like all
+else, and only looks once for a change whether its lines in the base are text:
+signs for broken bytes would not be the bytes there were. The button names its
+change by the lines and by the versions of both texts, and a release where
+either is another one does nothing. Whether it can be put back now is asked in
+one place by the frame that draws the button and by the click
+(`Surface::to_put_back`): not in the whole file, not in a new one, and not while
+the text or another base waits to be compared. The pointer only goes by where
+the button was drawn last. So a press on one that can do nothing any more is
+still a press on it, and none on the text below. The click goes the way of a
+letter, but for the caret: it claims the file, is one step of Undo
+(`diff::put_back`) and settles. The line that was put back then stands where the
+change stood. The next step, by F7 or the arrows, goes by the cursor, which
+stands there and is moved along by what an agent writes, until the reader
+scrolls or puts it elsewhere (`Stepped::Back`).
+
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
 view, and past the last or first one ask for another file (`NextFile`,
 `PreviousFile`). Going back from within a long change leads to its start first.
@@ -3949,7 +3970,8 @@ whether it did is found out from the file that gave way:
 
 1. The folder is opened below the worktree and the file in it, as for reading.
    Other bytes than those shown: nothing is written, and the new text comes back.
-2. A file with more than one name, or one that is read-only for us, is refused.
+2. Refused are a text larger than what `reading` gives back, as the file could not be
+   opened again, and a file with more than one name or one that is read-only for us.
 3. A new file is made in the same folder, for nobody but us. A folder can hand
    an access list on to the files in it. On Linux that one is taken off and lets
    in nobody before. On macOS it counts at once, so if the old file has another
@@ -4220,7 +4242,7 @@ base. Right after a save that answer can be older than the save, and the marks o
 what was just saved would go. So the text that was saved here is the base only once
 Git was asked after the end of that save (`holders::knows_last_save`). What Git says
 of a worktree or a file, as that it is deleted, does not stand in the place of
-something unsaved. An error of Git or of the tree says nothing of the file, so it
+something unsaved, nor that of a file which was saved since Git was asked. An error of Git or of the tree says nothing of the file, so it
 takes the place of no such view.
 
 Two texts of one version are the same, and two of different length are not. Only

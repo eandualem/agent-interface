@@ -223,9 +223,11 @@ impl Surface {
             _ => By::Line,
         };
         let button = self.button_at(event.position);
-        if button == Some(Button::Next) && event.click_count > 1 {
+        let is_back = matches!(button, Some(Button::Back(_)));
+        if (is_back || button == Some(Button::Next)) && event.click_count > 1 {
             // The first click of these has asked for the next file, and this
-            // may be the row in that one.
+            // may be the row in that one. Or it has put a change back, and the
+            // next one can have come under the pointer.
             return;
         }
         (self.drag, self.wanted) = (None, None);
@@ -234,8 +236,13 @@ impl Surface {
             if button.is_some() {
                 pressed.1.end = pressed.1.start;
             }
-            self.select(between(&self.open, &pressed, &pressed), cx);
-            self.open.set_side(side);
+            if is_back {
+                // It selects nothing, and what was selected stays until it acts.
+                self.mark(None);
+            } else {
+                self.select(between(&self.open, &pressed, &pressed), cx);
+                self.open.set_side(side);
+            }
             let is_text = by == By::Character && button.is_none();
             let is_text = is_text && self.is_text_at(event.position);
             self.drag = Some(Drag {
@@ -369,6 +376,7 @@ impl Surface {
         let heights = self.heights();
         self.open.select(heights, selection);
         self.removed = removed;
+        self.leave_put_back();
         self.mark(None);
     }
 

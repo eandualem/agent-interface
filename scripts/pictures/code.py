@@ -21,6 +21,8 @@ THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
 # "typing" draws a file that is typed in and its unsaved text, instead of the reading.
 TYPING = len(sys.argv) > 3 and sys.argv[3] == "typing"
+# "undo" draws the button that puts one change of the diff back.
+UNDO = len(sys.argv) > 3 and sys.argv[3] == "undo"
 OUT.mkdir(parents=True, exist_ok=True)
 for old in OUT.glob("*.png"):
     old.unlink()
@@ -758,24 +760,64 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 )
                 time.sleep(1.5)
 
+            def open_file(shot_name):
+                if not require_click(
+                    "harbor-router", shot_name, tries=10, min_x=PANEL + 260, min_y=80
+                ):
+                    return False
+                time.sleep(2.5)
+                ui.still()
+                column = dict(min_x=PANEL, max_x=PANEL + 280, min_y=80, max_y=H - 180)
+                found = require_click("window.rs", shot_name, tries=10, **column)
+                ui.still()
+                return found
+
+            def undo_shots():
+                """The button over a change: at the end of a line that goes on past
+                the pane, on a line that wraps, under the pointer, and after a click."""
+                part = dict(min_x=PANEL + 280, min_y=100)
+
+                def over(name, word, button_too=False):
+                    """The pointer on a line of a change, then on its button."""
+                    if not ui.hover(word, tries=10, **part):
+                        missed.append(f"{name}: could not find {word!r}")
+                        return
+                    ui.shot(name, rest=False)
+                    if not (button := ui.wait("Undo", tries=8, **part)):
+                        missed.append(f"{name}: no button")
+                    elif button_too:
+                        ui.hover_at(*ui.middle(button))
+                        ui.shot(f"{name}-pointed", rest=False)
+
+                if not open_file("30-code-undo"):
+                    return
+                over("30-code-undo", "ratio", button_too=True)
+                ui.click("Undo", tries=8, **part)
+                ui.still()
+                ui.shot("31-code-undone")
+                ui.key("ctrl+z")
+                ui.resize(980, 820)
+                ui.still()
+                part["min_x"] = PANEL
+                over("30-code-undo-slim", "ratio")
+                ui.resize(W, H)
+                ui.still()
+                part["min_x"] = PANEL + 280
+                column = dict(min_x=PANEL, max_x=PANEL + 280, min_y=80, max_y=H - 180)
+                if require_click("passage.md", "32-code-undo-wrapped", tries=10, **column):
+                    ui.still()
+                    over("32-code-undo-wrapped", "baker", button_too=True)
+                    ui.resize(980, 820)
+                    ui.still()
+                    part["min_x"] = PANEL
+                    over("32-code-undo-wrapped-slim", "baker")
+
             def typing_shots():
                 """A file with a caret, each thing the line below it can say, and
                 the list of what is not saved; wide and in a narrow window."""
                 file = root / "repos/harbor-router-stream/crates/router/src/queue/window.rs"
                 original = file.read_text()
                 text = (PANEL + 800, 300)
-
-                def open_file(shot_name):
-                    if not require_click(
-                        "harbor-router", shot_name, tries=10, min_x=PANEL + 260, min_y=80
-                    ):
-                        return False
-                    time.sleep(2.5)
-                    ui.still()
-                    column = dict(min_x=PANEL, max_x=PANEL + 280, min_y=80, max_y=H - 180)
-                    found = require_click("window.rs", shot_name, tries=10, **column)
-                    ui.still()
-                    return found
 
                 def write(words):
                     ui.click_at(*text)
@@ -846,14 +888,42 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ui.key("Escape")
                 ui.still()
                 column = dict(min_x=PANEL, max_x=PANEL + 260, min_y=60)
-                if require_click("saved", "27-code-not-saved-list", tries=8, **column):
-                    shots("27-code-not-saved-list")
+                if not require_click("saved", "27-code-not-saved-list", tries=8, **column):
+                    return
+                shots("27-code-not-saved-list")
 
-            if TYPING:
+                # In slim panes, and once a kept text could not be read.
+                # The window gets no narrower than this, so the panel is drawn wider.
+                def drag_panel(start, end):
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), "400", "mousedown", "1")
+                    for x in ((start + end) // 2, end):
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), "400")
+                        time.sleep(0.5)
+                    ui.command("xdotool", "mouseup", "1")
+                    ui.still()
+
+                def slim(name):
+                    ui.resize(640, 820)
+                    ui.still()
+                    ui.shot(f"{name}-slimmer")
+                    drag_panel(PANEL, PANEL + 70)
+                    ui.shot(f"{name}-slimmest")
+                    drag_panel(PANEL + 70, PANEL)
+                    ui.resize(W, H)
+                    ui.still()
+
+                slim("27-code-not-saved-list")
+                for kept in root.rglob("code-drafts/*.kept"):
+                    kept.chmod(0)
+                if require_click("Copy", "28-code-not-copied", tries=8, min_x=PANEL):
+                    shots("28-code-not-copied", "could")
+                    slim("28-code-not-copied")
+
+            if TYPING or UNDO:
                 wait_for(lambda: polls["n"] >= 1, "initial agents poll", 60)
                 time.sleep(5)
                 ui.still()
-                typing_shots()
+                typing_shots() if TYPING else undo_shots()
                 if missed:
                     raise RuntimeError("missed shots: " + "; ".join(missed))
                 print("done")

@@ -36,6 +36,10 @@ use crate::desktop::{
 /// What the choice is called.
 pub(in super::super) const NAME: &str = "Not saved";
 
+/// By how much sooner what is said of a text gives way in a slim row than the name of its
+/// file, by which one looks for it, and the worktree than that.
+const SOONER: f32 = 1000.0;
+
 /// What one pane shows of it.
 #[derive(Default)]
 pub(in super::super) struct NotSaved {
@@ -296,16 +300,21 @@ impl Code {
         let failed = failed.filter(|(of, _)| of == row);
         // Where it is, or what could not be done with it.
         let place = match failed {
-            Some((_, why)) => cut().text_color(c.attention_text).child(words(why)),
+            // As wide as its words: only what is left over would often be nothing.
+            Some((_, why)) => cut()
+                .flex_grow(1.)
+                .flex_shrink(SOONER)
+                .text_color(c.attention_text)
+                .child(words(why)),
             None => {
                 let folder = Path::new(path).parent().unwrap_or(Path::new(""));
                 let folder = folder.to_string_lossy();
-                cut().text_color(c.muted).child(words(&folder))
+                cut().flex_1().text_color(c.muted).child(words(&folder))
             }
         };
         let since = match row {
-            Row::Unsaved(_) => None,
-            Row::Kept(kept) => {
+            // Why something failed has the room of this.
+            Row::Kept(kept) if failed.is_none() => {
                 let whose = match kept.whose {
                     Whose::Mine => "Your text",
                     Whose::Theirs => "Another program's text",
@@ -314,6 +323,7 @@ impl Code {
                 let until = last_day(kept).map(|day| format!(", kept until {day}"));
                 Some(format!("{whose}{}", until.unwrap_or_default()))
             }
+            _ => None,
         };
         // Bytes that are no text cannot be copied, so the row says where they are.
         let bytes = match row {
@@ -336,10 +346,14 @@ impl Code {
                     .text_color(c.text)
                     .child(words(&row.file_name())),
             )
-            .child(place.flex_1())
-            .children(since.map(|since| cut().text_color(c.muted).child(words(&since))))
+            .child(place)
+            .children(since.map(|since| {
+                let since = words(&since);
+                cut().flex_shrink(SOONER).text_color(c.muted).child(since)
+            }))
             .child(
                 cut()
+                    .flex_shrink(SOONER * SOONER)
                     .max_w(px(t.size.list_who))
                     .text_color(c.text_2)
                     .child(words(&folder_fallback(worktree))),
@@ -369,6 +383,7 @@ impl Code {
         }
         let copy = match &bytes {
             Some(file) => cut()
+                .flex_shrink(SOONER)
                 .max_w(relative(0.4))
                 .text_color(c.muted)
                 .child(words(file))

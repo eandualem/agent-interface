@@ -117,6 +117,7 @@ impl Surface {
     /// to is not where the person is.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
         (self.wanted, self.switched) = (None, None);
+        self.leave_put_back();
         if let Some(caret) = &mut self.caret {
             caret.moved = true;
         }

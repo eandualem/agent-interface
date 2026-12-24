@@ -3109,6 +3109,12 @@ goes in above the line with the caret.
 
 A file that is empty says so. Click there or press **Enter** to type in it.
 
+To take one change back, rest the pointer on it under **Changed** and click **Undo
+change** at its right edge. The lines are then as they were before, and the file has
+unsaved changes: save it, or take this back with Cmd+Z (Ctrl+Z on Linux). **F7** goes
+on to the change that comes next. The button is not there in a new file, as nothing
+was there before.
+
 Save with Cmd+S (Ctrl+S on Linux). Nothing is written to the file before that. A file
 with unsaved changes has a dot beside it in the files column. You can open another
 file, close the pane or quit: what you typed is kept, and it is there again, with the
@@ -3123,7 +3129,8 @@ a line below the text asks what is to happen: **Keep mine** goes on with yours, 
 your next save puts it in the place of the other, while **Use the new text** shows the
 one on the disk and keeps yours for 30 days. If the file was deleted meanwhile you can
 copy your text or discard it. If a file cannot be saved, the line says why, and **Try
-again** saves it once the reason is gone.
+again** saves it once the reason is gone. A text over 16 MB is not saved, as Code could
+not open it again: the line says how much has to go.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
 this. It is there as long as something is in it. Click a file under **Unsaved
