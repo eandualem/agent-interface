@@ -277,6 +277,11 @@ impl Browsing {
         self.ordered(|change| matches!(change, BrowserChange::Show(shown) if shown == id))
     }
 
+    /// Whether the browser `id` is being signed out and deleted.
+    pub fn is_removing(&self, id: &str) -> bool {
+        self.ordered(|change| matches!(change, BrowserChange::Delete(gone) if gone == id))
+    }
+
     /// Whether Done or Cancel of the sign-in `id` is on its way.
     pub fn is_finishing(&self, id: &str) -> bool {
         self.ordered(|change| {

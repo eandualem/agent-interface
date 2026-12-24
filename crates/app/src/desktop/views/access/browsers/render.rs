@@ -470,9 +470,7 @@ impl Pane {
         }
         let keep_id = browser.id.clone();
         let delete_id = browser.id.clone();
-        let removing = self
-            .browsing
-            .ordered(|change| matches!(change, BrowserChange::Delete(id) if *id == browser.id));
+        let removing = self.browsing.is_removing(&browser.id);
         let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
         let error = self
             .browsing
@@ -1083,6 +1081,10 @@ impl Pane {
             .browsing
             .ordered(|change| matches!(change, BrowserChange::Create(_)));
         let saving = self.browsing.is_saving();
+        let discarding = new
+            .id
+            .as_deref()
+            .is_some_and(|id| self.browsing.is_removing(id));
         let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
         // A browser made elsewhere names its machine; the title names this
         // one, where a new browser is made.
@@ -1329,6 +1331,8 @@ impl Pane {
                 // cancel.
                 .child(if creating {
                     ui::text_action_if(false, "access-browser-cancel", "Cancel").opacity(c.pane_dim)
+                } else if discarding {
+                    ui::text_action_if(false, "access-browser-cancel", "Discarding…")
                 } else {
                     // Nothing is made yet that Cancel would have to end.
                     let ready = free || !made;
