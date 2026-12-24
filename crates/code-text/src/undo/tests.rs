@@ -64,6 +64,19 @@ fn delete_back(open: &mut Open) {
     open.change(HEIGHTS, &typed);
 }
 
+/// As an input method does it: a letter goes in, and then nothing in its place.
+fn compose_and_give_up(open: &mut Open) {
+    let at = open.selection().head;
+    for (bytes, letters) in [(at..at, "n"), (at..at + 1, "")] {
+        let typed = Typed {
+            selection: Selection::at(at + letters.len()),
+            edits: vec![(bytes, letters.to_owned())],
+            kind: Kind::Typing,
+        };
+        open.change(HEIGHTS, &typed);
+    }
+}
+
 #[test]
 fn a_word_is_one_step_and_a_blank_begins_the_next() {
     let mut open = open("");
@@ -124,6 +137,25 @@ fn a_step_ends_where_the_person_does_something_else() {
     type_in(&mut open, "c");
     assert_eq!(open.redo(HEIGHTS), Err(Unmade::NoStep));
     assert_eq!(undone(&mut open), "ab");
+}
+
+#[test]
+fn what_was_composed_and_given_up_costs_no_undo() {
+    let mut open = open("one two");
+    compose_and_give_up(&mut open);
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::NoStep));
+
+    let mut open = self::open("one two");
+    let version = open.text().version();
+    type_at(&mut open, 3, "s");
+    open.select(HEIGHTS, Selection::at(0));
+    compose_and_give_up(&mut open);
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "one| two");
+    assert_eq!(open.text().version(), version, "the very text of before");
+    open.redo(HEIGHTS).unwrap();
+    assert_eq!(now(&open), "ones| two");
+    assert_eq!(open.redo(HEIGHTS), Err(Unmade::NoStep));
 }
 
 #[test]

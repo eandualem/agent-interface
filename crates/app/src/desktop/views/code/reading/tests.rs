@@ -16,10 +16,14 @@ fn told(worktree: &Path, path: &str, base: &Base) -> Vec<String> {
         &Arc::default(),
         |answer| {
             told.push(match answer {
-                Answer::Text(text) => format!("text {:?}", text.slice(0..text.end())),
+                Answer::Text(read) => {
+                    let text = read.text();
+                    format!("text {:?}", text.slice(0..text.end()))
+                }
                 Answer::Base(Some(text)) => format!("base {:?}", text.slice(0..text.end())),
                 Answer::Base(None) => "no base".to_owned(),
-                Answer::Words(words) => words,
+                Answer::Words(words, _) => words,
+                Answer::Stored(_) => unreachable!("the store is asked elsewhere"),
             });
         },
     );
@@ -36,9 +40,10 @@ fn read_again(top: &Path, base: &Base, held: &Held) -> (Text, Text) {
         held,
         &Arc::default(),
         |answer| match answer {
-            Answer::Text(read) => text = Some(read),
+            Answer::Text(read) => text = Some(read.text().clone()),
             Answer::Base(read) => before = read,
-            Answer::Words(words) => panic!("{words}"),
+            Answer::Words(words, _) => panic!("{words}"),
+            Answer::Stored(_) => unreachable!("the store is asked elsewhere"),
         },
     );
     (text.unwrap(), before.unwrap())
@@ -63,7 +68,7 @@ fn a_text_with_the_same_bytes_keeps_its_version() {
     let (text, base) = read_again(&top, &first, &Held::default());
     assert_ne!(text.version(), base.version());
     let held = Held {
-        text: Some(text.clone()),
+        texts: vec![text.clone()],
         base: Some((first.clone(), base.clone())),
     };
     for from in [&first, &second] {
@@ -145,7 +150,7 @@ fn the_base_goes_along_when_the_endings_on_the_disk_change() {
         };
         assert_eq!(diff::compare(&before, &text), [edited], "{on_disk:?}");
         held = Held {
-            text: Some(text),
+            texts: vec![text],
             base: Some((base.clone(), before)),
         };
     }
@@ -182,7 +187,7 @@ fn what_git_says_of_the_endings_counts_anew_at_each_reading() {
         };
         assert_eq!(diff::compare(&before, &text), [changed], "{attributes:?}");
         held = Held {
-            text: Some(text),
+            texts: vec![text],
             base: Some((base.clone(), before)),
         };
     }
@@ -238,6 +243,34 @@ fn what_cannot_be_shown_is_said_in_words() {
         told(&gone, "a", &Base::Same),
         ["This worktree is no longer there"]
     );
+}
+
+/// Somebody who has typed in it is told so, and of all others that they cannot
+/// be read.
+#[test]
+fn only_a_file_that_is_not_there_is_gone() {
+    let (_folder, top) = folder();
+    fs::create_dir(top.join("inner")).unwrap();
+    fs::write(top.join("image"), b"\x89PNG\0\0").unwrap();
+    fs::write(top.join("latin"), b"caf\xe9\n").unwrap();
+    symlink("image", top.join("link")).unwrap();
+    for (path, is_gone) in [
+        ("gone", true),
+        ("image/below", true),
+        ("inner", false),
+        ("image", false),
+        ("latin", false),
+        ("link", false),
+    ] {
+        let mut said = None;
+        let (held, cancel) = (Held::default(), Arc::default());
+        read(&top, path, &Base::Same, &held, &cancel, |answer| {
+            if let Answer::Words(_, news) = answer {
+                said = Some(matches!(news, Err(Unread::Missing)));
+            }
+        });
+        assert_eq!(said, Some(is_gone), "{path}");
+    }
 }
 
 #[test]

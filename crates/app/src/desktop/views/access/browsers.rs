@@ -28,6 +28,9 @@ mod sites;
 pub(super) use render::{checked, why_unwatched};
 pub(super) use render::{last_used, letter_mark, row_note, sites, when};
 
+/// The control that signs in for an agent's request, before the request's ID.
+const SIGN_IN_REQUEST: &str = "access-request-sign-in-";
+
 /// The browsers view's own state.
 #[derive(Default)]
 pub(super) struct Browsing {
@@ -261,9 +264,11 @@ impl Browsing {
     }
 
     /// Whether the hold of the browser `id` begun at `since` is being taken
-    /// back.
+    /// back: from the press on, until it is refused or no longer shown.
     pub fn is_taking_back(&self, id: &str, since: &str) -> bool {
-        self.taking_back.get(id).is_some_and(|taken| taken == since)
+        let sent = self.pending_take_back.as_ref();
+        sent.is_some_and(|(taken, held)| taken == id && held == since)
+            || self.taking_back.get(id).is_some_and(|taken| taken == since)
     }
 
     /// Stop offering changes from the shown detail of the browser `id`, which
@@ -758,7 +763,7 @@ impl Pane {
             }
         }
         // A sign-in begun shows its card in its browser's, opened.
-        if key == "access-browser-sign-in" || key == "access-browser-add-site" {
+        if key.starts_with(SIGN_IN_REQUEST) || key == "access-browser-add-site" {
             if key == "access-browser-add-site" && pending_draft == Some(self.browsing.site_draft) {
                 self.browsing.adding_site = None;
                 self.site_field.update(cx, |field, cx| field.clear(cx));
@@ -824,7 +829,7 @@ impl Pane {
                 .map_or_else(|| id.to_owned(), |b| b.name.clone());
             return Some(Notice {
                 text: format!(
-                    "Nobody has {name} any more, but its machine hasn't confirmed that its \
+                    "The hold on {name} is over, but its machine hasn't confirmed that its \
                      Chrome stopped. Agent Interface Core keeps trying."
                 ),
                 refused: true,
@@ -859,7 +864,7 @@ impl Pane {
             return;
         }
         self.send(
-            "access-browser-sign-in".into(),
+            format!("{SIGN_IN_REQUEST}{id}"),
             Change::Browser(BrowserChange::SignIn(SignInTo::Request {
                 request_id: id.to_owned(),
             })),
@@ -1173,12 +1178,11 @@ impl Pane {
         let (id, since) = (id.to_owned(), since.to_owned());
         // Not of a hold being taken back, or taken back and still listed:
         // it is ended, whatever its endpoint still answers.
-        let hold = Some((id.clone(), since.clone()));
-        if self.browsing.pending_take_back == hold || self.browsing.is_taking_back(&id, &since) {
+        if self.browsing.is_taking_back(&id, &since) {
             return;
         }
         let connection = self.connection.clone();
-        self.browsing.watching = hold;
+        self.browsing.watching = Some((id.clone(), since.clone()));
         self.browsing.watch_asked += 1;
         let press = self.browsing.watch_asked;
         let asked = id.clone();

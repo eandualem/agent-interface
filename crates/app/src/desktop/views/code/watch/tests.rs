@@ -446,7 +446,9 @@ fn old_changes_are_read_again_only_where_not_every_change_is_told(cx: &mut TestA
     let mut pane = Pane::new(cx);
     pane.grow_old();
     pane.show_again(cx);
-    assert_eq!(pane.reads(), 0);
+    // On a Mac a file that is kept open is not told, so there it is read now.
+    let on_a_mac = usize::from(cfg!(target_os = "macos"));
+    assert_eq!(pane.reads(), on_a_mac);
 
     pane.by_hand(|hand| hand.complete = false);
     pane.show_again(cx);
@@ -972,7 +974,6 @@ fn commit_all_during(tree: &TestGate, pane: &mut Pane, cx: &mut TestAppContext) 
 }
 
 /// The one test with a real watch.
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn a_file_written_by_another_program_shows_by_itself(cx: &mut TestAppContext) {
     let mut pane = Pane::closed(cx);

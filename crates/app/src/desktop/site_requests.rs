@@ -8,7 +8,7 @@
 use super::{
     components as ui,
     design::{colors, tokens},
-    handover_requests::Handovers,
+    handover_requests::{CLOSING, Handovers, OPENING},
     held_browsers::{Held, held},
 };
 use agent_interface_roster::profiles::{
@@ -77,6 +77,18 @@ enum Answer {
     Cancel,
 }
 
+impl Answer {
+    /// Said while it is on its way; none for one that opens or closes no
+    /// window.
+    fn under_way(self) -> Option<&'static str> {
+        match self {
+            Self::SignIn => Some(OPENING),
+            Self::Done => Some(CLOSING),
+            Self::Decline | Self::Cancel => None,
+        }
+    }
+}
+
 pub(super) struct SiteRequests {
     /// The requests waiting for the owner or being signed in for, oldest
     /// first.
@@ -98,8 +110,8 @@ pub(super) struct SiteRequests {
     /// after a hold was seen elsewhere says whether that hold is still there.
     pub asked: u64,
     pub held_as_of: u64,
-    /// The requests with an answer on its way.
-    sending: HashSet<String>,
+    /// The answer on its way to each request, by request ID.
+    sending: HashMap<String, Answer>,
     /// The names of other machines asking, by ID.
     machines: Machines,
     /// Handing the held browsers over to the person and back.
@@ -187,7 +199,7 @@ impl SiteRequests {
             held_current: None,
             asked: 0,
             held_as_of: 0,
-            sending: HashSet::new(),
+            sending: HashMap::new(),
             machines: HashMap::new(),
             handovers: Handovers::default(),
             answered: 0,
@@ -299,19 +311,14 @@ impl SiteRequests {
         }));
     }
 
-    /// Whether an answer to `id` is on its way.
-    pub fn sending(&self, id: &str) -> bool {
-        self.sending.contains(id)
-    }
-
     fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) {
         let sign_in = self.sign_ins.get(id).map(|s| s.id.clone());
-        if self.sending.contains(id)
+        if self.sending.contains_key(id)
             || (matches!(answer, Answer::Done | Answer::Cancel) && sign_in.is_none())
         {
             return;
         }
-        self.sending.insert(id.to_owned());
+        self.sending.insert(id.to_owned(), answer);
         self.notes.remove(id);
         cx.notify();
         let (c, request) = (self.service.clone(), id.to_owned());
@@ -488,7 +495,8 @@ pub(super) fn headed_card(heading: String, asked: String) -> Div {
 pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -> Div {
     let (t, c) = (tokens(), colors());
     let requests = entity.read(cx);
-    let sending = requests.sending(&request.id);
+    let under_way = requests.sending.get(&request.id);
+    let sending = under_way.is_some();
     let answer = |answer: Answer| {
         let (entity, id) = (entity.clone(), request.id.clone());
         move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -604,6 +612,11 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
         .children(requests.notes.get(&request.id).map(|note| {
             ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
         }))
+        .children(
+            under_way
+                .and_then(|answer| answer.under_way())
+                .map(|words| meta(words.to_owned())),
+        )
         .children(answers)
 }
 
@@ -777,7 +790,9 @@ mod tests {
         );
         let cursor = core.request_cursor();
         entity.update(cx, |requests, cx| {
-            requests.answer(SIGNING, Answer::Done, cx)
+            requests.answer(SIGNING, Answer::Done, cx);
+            let done = requests.sending.get(SIGNING);
+            assert!(matches!(done, Some(Answer::Done)), "its card says so");
         });
         wait(cx, &entity, |r| r.notes.contains_key(SIGNING));
         assert_eq!(
@@ -786,7 +801,7 @@ mod tests {
         );
         entity.read_with(cx, |requests, _| {
             assert_eq!(requests.notes[SIGNING], "Finish signing in first.");
-            assert!(!requests.sending(SIGNING));
+            assert!(!requests.sending.contains_key(SIGNING));
         });
 
         let decline = format!("/api/browser-requests/{PENDING}");
@@ -795,7 +810,7 @@ mod tests {
         entity.update(cx, |requests, cx| {
             requests.answer(PENDING, Answer::Decline, cx)
         });
-        wait(cx, &entity, |r| !r.sending(PENDING));
+        wait(cx, &entity, |r| !r.sending.contains_key(PENDING));
         core.wait_for_request(cursor, "DELETE", &decline);
         entity.read_with(cx, |requests, _| {
             assert!(!requests.notes.contains_key(PENDING));

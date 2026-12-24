@@ -1695,7 +1695,10 @@ fn profile_filename(profile_id: &str) -> String {
 
 /// Write `payload` atomically to `path` with mode `0600` inside a `0700`
 /// directory using `tempfile::NamedTempFile`, or remove `path` when `None`.
-fn write_profile_file(path: &Path, payload: Option<&[u8]>) -> std::io::Result<()> {
+pub(in crate::desktop) fn write_profile_file(
+    path: &Path,
+    payload: Option<&[u8]>,
+) -> std::io::Result<()> {
     let Some(bytes) = payload else {
         return match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -1722,7 +1725,7 @@ fn write_profile_file(path: &Path, payload: Option<&[u8]>) -> std::io::Result<()
 
 /// Create `directory` if needed and make it private, through one handle that
 /// is never opened through a link.
-fn ensure_private_dir(directory: &Path) -> std::io::Result<std::fs::File> {
+pub(in crate::desktop) fn ensure_private_dir(directory: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
     std::fs::DirBuilder::new()
         .recursive(true)

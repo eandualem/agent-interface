@@ -15,6 +15,7 @@ mod save;
 mod tests;
 
 use std::{
+    any::Any,
     mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -47,11 +48,15 @@ pub struct OnDisk {
 
 impl OnDisk {
     /// Take a text as it was read. It is compared with `others`, for
-    /// [`Disk::weigh`]: the one the person has and [`Disk::shown`]. After a save
-    /// all three are the same, and that takes a look at every byte, so this
-    /// belongs in the background.
+    /// [`Disk::weigh`]: the one the person has, [`Disk::shown`] and any that the
+    /// caller goes by. The first of them with the same bytes is taken in its
+    /// place, so that its version says that nothing is new. After a save all are
+    /// the same, and that takes a look at every byte, so this belongs in the
+    /// background.
     pub fn new(working: &Working, others: &[&Text]) -> Self {
-        let text = Text::new(&working.text);
+        let read = Text::new(&working.text);
+        let same = others.iter().copied().find(|other| read.is_same(other));
+        let text = same.cloned().unwrap_or(read);
         let compared = others
             .iter()
             .map(|other| (other.version(), text.is_same(other)));
@@ -62,11 +67,33 @@ impl OnDisk {
         }
     }
 
+    /// What is shown of it.
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
+    /// Whether the file is not UTF-8, so that some signs stand for bytes that are
+    /// none.
+    pub fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+
     fn reads_like(&self, other: &Text) -> bool {
         let mut compared = self.compared.iter();
         match compared.find(|(version, _)| *version == other.version()) {
             Some((_, is_same)) => *is_same,
             None => self.text.is_same(other),
+        }
+    }
+}
+
+/// A text that was read whole and is UTF-8.
+impl From<Text> for OnDisk {
+    fn from(text: Text) -> Self {
+        Self {
+            text,
+            damaged: false,
+            compared: Vec::new(),
         }
     }
 }
@@ -140,7 +167,12 @@ impl Prepared {
 #[derive(Debug)]
 pub struct Disk {
     state: Arc<Mutex<State>>,
+    /// Not in the state: a [`Look`] shares that and would keep this.
+    companion: Option<Companion>,
 }
+
+/// See [`Disk::accompany`].
+type Companion = Arc<dyn Any + Send + Sync>;
 
 /// Locked only to move values, never while a text is read, written or compared:
 /// the next key would wait for that.
@@ -233,6 +265,17 @@ impl Disk {
                 failures: Vec::new(),
                 lates: Vec::new(),
             })),
+            companion: None,
+        }
+    }
+
+    /// Have something go along with this from now on, unless something does already:
+    /// into an [`Unsaved`] and back, and with each [`Save`] that begins, until that has
+    /// run. It is dropped after the last of them. So whoever puts it there learns when
+    /// the last [`Disk::look`] is due, and no way that a file is left can be forgotten.
+    pub fn accompany<T: Any + Send + Sync>(&mut self, with: impl FnOnce(&Self) -> Option<T>) {
+        if self.companion.is_none() {
+            self.companion = with(self).map(|it| Arc::new(it) as Companion);
         }
     }
 

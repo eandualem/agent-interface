@@ -4,26 +4,31 @@
 //! `agent-interface-code-text`, which knows nothing of how it looks. Here they
 //! are drawn, as one element, and the wheel moves them.
 
-use std::{ops::Range, sync::Arc, time::Instant};
+use std::{mem, ops::Range, sync::Arc, time::Instant};
 
 use agent_interface_code_text::{
     open::Open,
     place::Heights,
     rows::{Hunk, Mode},
+    text::Text,
+    unsaved::{Disk, Unsaved},
     walk::{Walk, sight::Sight},
 };
 use gpui::{
-    Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
-    IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*,
-    px,
+    App, Bounds, Context, CursorStyle, ElementInputHandler, EventEmitter, FocusHandle, Focusable,
+    HitboxBehavior, IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas,
+    div, prelude::*, px,
 };
 
-use crate::desktop::{Copy, SelectAll, design::tokens};
+use super::{file::Target, saving::Saving};
+use crate::desktop::{Copy, SelectAll, design::tokens, zoom};
 
 #[cfg(test)]
 mod bench;
+mod caret;
 mod element;
 mod fold;
+mod input;
 mod jobs;
 mod lines;
 mod next;
@@ -35,6 +40,7 @@ mod steps;
 mod switch;
 #[cfg(test)]
 mod tests;
+mod typing;
 mod wrap;
 
 pub(super) use next::Next;
@@ -56,6 +62,10 @@ pub(super) enum SurfaceEvent {
     /// The last change was in the view for a moment. Said only where the
     /// changes are shown, once for each text from the disk.
     Seen,
+    /// What was typed is kept elsewhere, and this view is over.
+    GivenUp,
+    /// The same, as another pane has what was typed. This view is empty.
+    GaveUp,
 }
 
 /// Where to begin in a file that was just opened.
@@ -72,12 +82,16 @@ enum Wanted {
     /// A line of the current text, and the byte of it that the view is to start
     /// at where the line is broken.
     Line(usize, usize),
+    /// Where somebody has typed last.
+    Cursor,
 }
 
 /// One open file as it is shown.
 pub(super) struct Surface {
     /// Only [`Surface::change`] and the wheel change it.
     open: Open,
+    /// What the disk has beside that.
+    pub(super) saving: Saving,
     /// The columns of the longest line of both texts, once the background has
     /// found it.
     widest: usize,
@@ -93,6 +107,8 @@ pub(super) struct Surface {
     /// What is selected in the base text, of lines taken out. A selection in
     /// the current text is kept by `open`.
     removed: Option<Range<usize>>,
+    /// `None` for a reader.
+    caret: Option<caret::Caret>,
     drag: Option<select::Drag>,
     /// The file after this one.
     next: Option<Next>,
@@ -130,12 +146,15 @@ struct Frame {
     across: f64,
     /// What a click at the pointer would have done.
     pointed: Option<fold::Button>,
+    /// Where the next letter goes, or what is composed begins, if that is in sight.
+    typed_at: Option<Bounds<Pixels>>,
 }
 
 impl Surface {
     /// What was not yet found out about the file is left to the background.
     pub(super) fn new(open: Open, cx: &mut Context<Self>) -> Self {
         let mut surface = Self {
+            saving: Saving::new(open.text().clone()),
             open,
             widest: 0,
             jobs: jobs::Jobs::default(),
@@ -144,6 +163,7 @@ impl Surface {
             lines: None,
             last: Frame::default(),
             removed: None,
+            caret: None,
             drag: None,
             next: None,
             past_edge: None,
@@ -168,6 +188,35 @@ impl Surface {
         self
     }
 
+    /// Say which file this is, so that what is typed can be saved.
+    pub(super) fn of(mut self, target: Target) -> Self {
+        self.saving.set_target(target);
+        self
+    }
+
+    /// Go on with what was left unsaved in this file, which `open` is made from. For
+    /// a new view that knows its file.
+    pub(super) fn resumed(mut self, disk: Disk, cx: &mut Context<Self>) -> Self {
+        self.saving.resume(disk, cx);
+        self.settle(cx);
+        self
+    }
+
+    /// Take out what is unsaved, for whoever shows the file next. Nothing is left
+    /// here: this is as a view before its first frame, and is never drawn again.
+    pub(super) fn give_up(&mut self, cx: &mut App) -> Option<Unsaved> {
+        let nothing = Text::new("");
+        let empty = Open::new(None, nothing.clone(), nothing.clone(), Mode::Whole);
+        let open = mem::replace(&mut self.open, empty);
+        let saving = mem::replace(&mut self.saving, Saving::new(nothing));
+        // What still runs for it is of no use to anybody.
+        self.jobs = jobs::Jobs::default();
+        (self.lines, self.last) = (None, Frame::default());
+        (self.caret, self.drag, self.removed) = (None, None, None);
+        (self.wanted, self.stepped, self.switched) = (None, None, None);
+        saving.leave(open, cx)
+    }
+
     /// Edit the file, take what the background made for it or go somewhere in
     /// it. All but the wheel goes through here, so that no line is drawn as it
     /// was before.
@@ -176,9 +225,21 @@ impl Surface {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Open, Heights) -> R,
     ) -> R {
+        self.change_by_disk(cx, |open, _, heights| change(open, heights))
+    }
+
+    /// The same where what is known of the disk decides on the change.
+    fn change_by_disk<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Open, &mut Disk, Heights) -> R,
+    ) -> R {
         let (heights, version) = (self.heights(), self.open.text().version());
-        let answer = change(&mut self.open, heights);
+        let answer = change(&mut self.open, &mut self.saving.disk, heights);
         self.follow_drag(version);
+        if version != self.open.text().version() {
+            self.mark(None);
+        }
         if let Some(lines) = &mut self.lines {
             lines.forget();
         }
@@ -222,6 +283,18 @@ impl Surface {
         }
     }
 
+    /// The text the person has, and the one of the disk that it was made from.
+    pub(super) fn texts(&self) -> [Text; 2] {
+        [self.open.text().clone(), self.saving.disk.shown()]
+    }
+
+    /// The text the changes are counted from.
+    #[cfg(test)]
+    pub(super) fn base(&self) -> String {
+        let base = self.open.base();
+        base.slice(0..base.end()).into_owned()
+    }
+
     /// How far sideways the last frame was drawn.
     #[cfg(test)]
     pub(super) fn drawn_across(&self) -> Option<f64> {
@@ -249,10 +322,16 @@ impl Surface {
         }
     }
 
-    /// Whether there is not one row to draw: the text is empty, and no line
-    /// taken out of it is shown.
+    /// Whether there is nothing to draw: the text is empty, no line taken out of
+    /// it is shown, and nobody types in it or did.
     pub(super) fn is_blank(&self) -> bool {
-        self.open.rows().count_rows() == 0
+        self.open.rows().count_rows() == 0 && !self.stays()
+    }
+
+    /// Whether no other view may take the place of this one as long as the file is
+    /// open. Somebody types in it: their steps, or the caret, would go with it.
+    pub(super) fn stays(&self) -> bool {
+        self.has_caret() || self.saving.is_typed()
     }
 
     /// The screen lines of the file as this view has them.
@@ -327,6 +406,13 @@ impl Render for Surface {
                         });
                         if pointed.is_some() {
                             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                        }
+                        let typing = surface.read(cx);
+                        if typing.has_caret() {
+                            let focus = typing.focus.clone();
+                            let input = ElementInputHandler::new(bounds, surface.clone());
+                            // A key that is held writes its letter again.
+                            window.handle_input(&focus, zoom::repeating_input(input), cx);
                         }
                         select::follow_pointer(&surface, &hitbox, window);
                     },
