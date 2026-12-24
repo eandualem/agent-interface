@@ -1,12 +1,20 @@
 use std::{collections::HashSet, sync::Mutex};
 
 use agent_interface_roster::videos::{Authors, Error, Page, Query};
-use gpui::{TestAppContext, WindowHandle};
+use gpui::{Entity, TestAppContext, WindowHandle};
 
 use super::*;
+use crate::desktop::{
+    tests::HeldReply,
+    views::{
+        Section,
+        test_core::{BoundViewHarness, FakeReply},
+    },
+};
 
-/// Files that are looked for until they are let go, by the video's title:
-/// then their machine is offline.
+/// Files and versions that are looked for until they are let go, by the
+/// video's title: then the file's machine is offline, and the version is
+/// there, but for those titled `gone` and `away`.
 #[derive(Default)]
 struct Files {
     /// What was looked for, and whether it still is wanted.
@@ -28,21 +36,44 @@ impl Source for Files {
         Err(Error::Missing)
     }
 
-    fn file(&self, record: &Record, cancel: &StreamCancel) -> Result<media::Blocks, media::Error> {
-        let title = &record.title;
-        let mut asked = self.asked.lock().unwrap();
-        asked.push((title.clone(), cancel.clone()));
-        drop(asked);
-        // It answers all the same when stopped, as one on its way does.
-        while !self.let_go.lock().unwrap().contains(title) {
-            std::thread::sleep(Duration::from_millis(1));
+    fn version(&self, title: &str, _: Option<u64>, cancel: &StreamCancel) -> Result<Record, Error> {
+        self.look(title, cancel);
+        match title {
+            "gone" => Err(Error::Missing),
+            "away" => Err(Error::Refused(503)),
+            _ => Ok((*record(title, "video/mp4")).clone()),
         }
-        self.answered.lock().unwrap().insert(title.clone());
+    }
+
+    fn file(&self, record: &Record, cancel: &StreamCancel) -> Result<media::Blocks, media::Error> {
+        self.look(&record.title, cancel);
         Err(media::Error::Offline)
     }
 }
 
 impl Files {
+    fn look(&self, title: &str, cancel: &StreamCancel) {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push((title.into(), cancel.clone()));
+        drop(asked);
+        // It answers all the same when stopped, as one on its way does.
+        while !self.let_go.lock().unwrap().contains(title) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.answered.lock().unwrap().insert(title.into());
+    }
+
+    /// Let the answer for `title` come and be heard.
+    fn answer(&self, cx: &mut TestAppContext, title: &str) {
+        self.let_go.lock().unwrap().insert(title.into());
+        until(cx, "its answer", |_| {
+            self.answered.lock().unwrap().contains(title)
+        });
+        // The thread tells right after it has the answer.
+        std::thread::sleep(Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+
     /// Whether the file of `title` was looked for, and is wanted still.
     fn wanted(&self, title: &str) -> Option<bool> {
         let asked = self.asked.lock().unwrap();
@@ -106,6 +137,8 @@ fn until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppC
 #[derive(Debug, PartialEq, Eq)]
 enum Shown {
     List,
+    /// Its title once it was found.
+    Sought(Option<String>),
     Player,
     Words(SharedString),
 }
@@ -113,10 +146,15 @@ enum Shown {
 fn shown(cx: &mut TestAppContext, videos: WindowHandle<Videos>) -> Shown {
     videos
         .read_with(cx, |videos, _| {
-            match videos.open.as_ref().map(|open| &open.state) {
-                None => Shown::List,
-                Some(State::Plays(_)) => Shown::Player,
-                Some(State::Refused(why)) => Shown::Words(why.clone()),
+            let Some(open) = &videos.open else {
+                return Shown::List;
+            };
+            match &open.state {
+                State::Sought(_) => {
+                    Shown::Sought(open.record.as_ref().map(|record| record.title.clone()))
+                }
+                State::Plays(_) => Shown::Player,
+                State::Refused(why) => Shown::Words(why.clone()),
             }
         })
         .unwrap()
@@ -127,15 +165,7 @@ fn one_video_plays_in_the_app_and_a_late_answer_to_another_ends_nothing(cx: &mut
     cx.executor().allow_parking();
     let files = Arc::new(Files::default());
     let (here, there) = (window(cx, &files, true), window(cx, &files, true));
-    let late = |cx: &mut TestAppContext, title: &str| {
-        files.let_go.lock().unwrap().insert(title.into());
-        until(cx, "its answer", |_| {
-            files.answered.lock().unwrap().contains(title)
-        });
-        // The thread tells right after it has the answer.
-        std::thread::sleep(Duration::from_millis(20));
-        cx.run_until_parked();
-    };
+    let late = |cx: &mut TestAppContext, title: &str| files.answer(cx, title);
 
     open(cx, here, "boats");
     until(cx, "boats", |_| files.wanted("boats") == Some(true));
@@ -245,4 +275,162 @@ fn what_cannot_be_played_is_refused_before_anything_is_asked(cx: &mut TestAppCon
     assert_eq!(shown(cx, without), Shown::Words("It lacks a player".into()));
     assert_eq!(files.wanted("a kite"), None);
     assert_eq!(files.wanted("boats"), None);
+}
+
+#[gpui::test]
+fn a_version_nobody_waits_for_any_more_opens_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let files = Arc::new(Files::default());
+    let (here, there) = (window(cx, &files, true), window(cx, &files, true));
+    let seek = |cx: &mut TestAppContext, title: &'static str| {
+        here.update(cx, |videos, window, cx| {
+            videos.seek(title, Some(1), window, cx)
+        })
+        .unwrap();
+        until(cx, title, |_| files.wanted(title) == Some(true));
+        assert_eq!(shown(cx, here), Shown::Sought(None));
+    };
+    let back = |cx: &mut TestAppContext| {
+        here.update(cx, |videos, window, cx| videos.back(window, cx))
+            .unwrap();
+        assert_eq!(shown(cx, here), Shown::List);
+    };
+
+    // What plays in another pane ends at the press.
+    open(cx, there, "river");
+    seek(cx, "boats");
+    assert_eq!(shown(cx, there), Shown::List);
+    // The late answer to the first is not taken for the second.
+    seek(cx, "bridge");
+    assert_eq!(files.wanted("boats"), Some(false));
+    files.answer(cx, "boats");
+    assert_eq!(shown(cx, here), Shown::Sought(None));
+    files.answer(cx, "bridge");
+    assert_eq!(shown(cx, here), Shown::Sought(Some("bridge".into())));
+
+    seek(cx, "kite");
+    back(cx);
+    assert_eq!(files.wanted("kite"), Some(false));
+    files.answer(cx, "kite");
+    assert_eq!(shown(cx, here), Shown::List);
+    // One opened in another pane meanwhile is not stopped by the answer.
+    seek(cx, "pebbles");
+    open(cx, there, "lake");
+    assert_eq!(files.wanted("pebbles"), Some(false));
+    files.answer(cx, "pebbles");
+    assert_eq!(shown(cx, here), Shown::List);
+    assert_eq!(shown(cx, there), Shown::Player);
+
+    for (title, why) in [
+        ("gone", "This video is no longer there"),
+        ("away", "This video can't be reached right now"),
+    ] {
+        seek(cx, title);
+        files.answer(cx, title);
+        assert_eq!(shown(cx, here), Shown::Words(why.into()));
+        back(cx);
+    }
+    for title in ["river", "lake"] {
+        files.answer(cx, title);
+    }
+}
+
+const BOATS: &str = "019b4a10c2f07d138e5a6b7c8d9e2b01";
+
+/// A pane on Documents is asked for version 7 of a video, by that number or as
+/// its latest without one, and then the person types in a field. The answers to
+/// the reads of its record and its file are held back; without its file no page
+/// is made.
+fn asked_for_a_version(
+    label: &str,
+    revision: Option<u64>,
+    cx: &mut TestAppContext,
+) -> (BoundViewHarness, Entity<Videos>, HeldReply, HeldReply) {
+    let version = Record {
+        id: 7,
+        video_id: BOATS.into(),
+        sha256: "a".repeat(64),
+        ..(*record("boats", "video/mp4")).clone()
+    };
+    let video = format!("/api/videos/{BOATS}");
+    let (path, reply) = match revision {
+        Some(_) => {
+            let page = Page {
+                items: vec![version],
+                ..Page::default()
+            };
+            let path = format!("{video}/revisions?limit=1&before_id=8");
+            (path, serde_json::to_value(page))
+        }
+        None => (video.clone(), serde_json::to_value(version)),
+    };
+    let mut pane = BoundViewHarness::open_section(label, Section::Documents, |_| (), cx);
+    let reply = FakeReply::ok(reply.unwrap());
+    let answer = pane.core.enqueue_held("GET", &path, reply);
+    let none = FakeReply::ok(serde_json::json!({}));
+    let file = pane
+        .core
+        .enqueue_held("HEAD", &format!("{video}/revisions/7/file"), none);
+    let videos = pane.update(|pane, window, cx| {
+        pane.show_video(BOATS, revision, window, cx);
+        assert_eq!(pane.view.feed, Some(Section::Videos));
+        let videos = pane.videos.clone().unwrap();
+        videos.update(cx, |videos, cx| {
+            // The same on every system.
+            videos.lacks = None;
+            assert!(videos.focus.is_focused(window));
+            window.focus(&videos.search.read(cx).focus.clone(), cx);
+        });
+        videos
+    });
+    answer.wait_arrived();
+    pane.draw();
+    assert!(pane.visual.debug_bounds("reader-back").is_some());
+    (pane, videos, answer, file)
+}
+
+fn starts(pane: &BoundViewHarness, videos: &Entity<Videos>) -> Option<bool> {
+    pane.read(|_, cx| Some(videos.read(cx).player()?.starts.get()))
+}
+
+#[gpui::test]
+fn a_version_opens_as_a_card_does_and_leaves_the_keyboard_where_it_is(cx: &mut TestAppContext) {
+    opens_as_a_card_does("videos-version", Some(7), cx);
+}
+
+#[gpui::test]
+fn without_a_version_the_latest_one_opens(cx: &mut TestAppContext) {
+    opens_as_a_card_does("videos-latest", None, cx);
+}
+
+fn opens_as_a_card_does(label: &str, revision: Option<u64>, cx: &mut TestAppContext) {
+    let (mut pane, videos, answer, _file) = asked_for_a_version(label, revision, cx);
+    answer.release();
+    pane.wait_until(|pane, cx| pane.open_video_title(cx).as_deref() == Some("boats"));
+    pane.draw();
+    assert_eq!(starts(&pane, &videos), Some(true));
+    pane.update(|_, window, cx| {
+        let search = &videos.read(cx).search;
+        assert!(search.read(cx).focus.is_focused(window));
+    });
+    drop(videos);
+    pane.finish();
+}
+
+#[gpui::test]
+fn a_version_found_while_its_pane_is_away_waits_and_stands_there_paused(cx: &mut TestAppContext) {
+    let (mut pane, videos, answer, _file) = asked_for_a_version("videos-version-away", Some(7), cx);
+    pane.update(|pane, _, cx| pane.set_visible(false, true, cx));
+    answer.release();
+    pane.wait_until(|pane, cx| pane.open_video_title(cx).as_deref() == Some("boats"));
+    pane.draw();
+    assert_eq!(starts(&pane, &videos), None);
+    pane.update(|pane, _, cx| {
+        pane.set_visible(true, false, cx);
+        pane.wake(cx);
+    });
+    pane.draw();
+    assert_eq!(starts(&pane, &videos), Some(false));
+    drop(videos);
+    pane.finish();
 }

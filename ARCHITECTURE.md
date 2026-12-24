@@ -3429,7 +3429,11 @@ built for a very large number:
 
 A card opens its video in the list's place, and a card in a Document in the
 Document's. Only the list starts it and gives it the keyboard. A pane has one `Videos` for both, which reads
-no list until that is first drawn. `videos::player` holds the video:
+no list until that is first drawn. `ViewPane::show_video` opens one version of a
+video by its two IDs, or its latest, as a card of the list does. It has the
+player and the keyboard from the press on, while its record is read
+(`videos::Source::version`); found while its pane is away, it waits there, paused.
+`videos::player` holds the video:
 
 - At most one video plays in the whole app, over all panes and windows. Opening
   one claims that place before Core is asked for anything and ends the one

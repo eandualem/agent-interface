@@ -471,6 +471,7 @@ impl Videos {
     }
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        self.play_sought(window, cx);
         if let Some(open) = self.draw_open() {
             return open;
         }

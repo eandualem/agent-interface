@@ -2102,6 +2102,25 @@ impl ViewPane {
         cx.notify();
     }
 
+    /// Show Videos with the version `revision_id` of `video_id` open, or
+    /// without one its latest.
+    #[cfg_attr(not(test), expect(dead_code, reason = "a link to a video will use it"))]
+    fn show_video(
+        &mut self,
+        video_id: &str,
+        revision_id: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(videos) = self.videos(window, cx) else {
+            return;
+        };
+        self.show_videos(window, cx);
+        videos.update(cx, |videos, cx| {
+            videos.seek(video_id, revision_id, window, cx)
+        });
+    }
+
     /// Tell the Videos list that it is on screen, unless the pane cannot be
     /// seen: then [`Self::wake`] does once it can.
     fn list_videos(&self, cx: &mut Context<Self>) {

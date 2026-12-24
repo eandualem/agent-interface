@@ -16,7 +16,7 @@ use std::{
 
 use agent_interface_roster::{
     StreamCancel, media,
-    videos::{Record, Source},
+    videos::{Error, Record, Source},
 };
 use futures::{
     StreamExt as _,
@@ -24,7 +24,7 @@ use futures::{
 };
 use gpui::{Context, SharedString, Task, WeakEntity, Window, div, prelude::*};
 
-use super::{Placing, Videos, listing};
+use super::{Placing, Videos, apart, listing};
 
 mod page;
 pub(super) use page::lacks;
@@ -43,16 +43,26 @@ impl gpui::EventEmitter<Pressed> for Videos {}
 
 /// The video opened in the list's place.
 pub(super) struct Open {
-    record: Arc<Record>,
+    /// None while it is sought, and when it was not found.
+    record: Option<Arc<Record>>,
     /// Whether the list opened it, not a Document.
     listed: bool,
     state: State,
 }
 
 enum State {
+    /// Its record is read, or there and not seen by anybody yet.
+    Sought(Sought),
     Plays(Player),
     /// Why it isn't shown.
     Refused(SharedString),
+}
+
+struct Sought {
+    /// Whether it starts by itself: not when it was put away before.
+    starts: Cell<bool>,
+    _reads: Reads,
+    _hears: Task<()>,
 }
 
 struct Player {
@@ -171,6 +181,94 @@ impl Videos {
         if listed {
             window.focus(&self.focus, cx);
         }
+        self.begin(record, listed, listed, window, cx);
+    }
+
+    /// Open the version `revision_id` of `video_id`, or without one its
+    /// latest, as its card in the list does, once its record is read. It has
+    /// the player and the keyboard from now on: by the time of the answer the
+    /// person may type or watch something elsewhere.
+    pub(in crate::desktop::views) fn seek(
+        &mut self,
+        video_id: &str,
+        revision_id: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.end(None, cx);
+        Self::claim(cx);
+        let cancel = StreamCancel::new();
+        let read = apart({
+            let (source, cancel) = (self.source.clone(), cancel.clone());
+            let video_id = video_id.to_owned();
+            move || source.version(&video_id, revision_id, &cancel)
+        });
+        let hears = cx.spawn(async move |videos, cx| {
+            let read = read.await.unwrap_or(Err(Error::Unavailable));
+            let _ = videos.update(cx, |videos, cx| videos.sought(read, cx));
+        });
+        self.open = Some(Open {
+            record: None,
+            listed: true,
+            state: State::Sought(Sought {
+                starts: Cell::new(true),
+                _reads: Reads(cancel),
+                _hears: hears,
+            }),
+        });
+        cx.notify();
+    }
+
+    fn sought(&mut self, read: Result<Record, Error>, cx: &mut Context<Self>) {
+        let why = match read {
+            Ok(record) => {
+                if let Some(open) = &mut self.open {
+                    open.record = Some(Arc::new(record));
+                }
+                return cx.notify();
+            }
+            Err(Error::Missing) => unread(media::Error::Missing),
+            // 503 is a joined machine that can't reach the profile's home.
+            Err(Error::Unavailable | Error::Refused(503)) => {
+                "This video can't be reached right now"
+            }
+            Err(_) => "The video could not be read",
+        };
+        self.end(Some(why), cx);
+    }
+
+    /// Play what was sought and found, now that it is drawn; in a pane that
+    /// is not on screen it waits until that is.
+    pub(super) fn play_sought(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let found = self
+            .open
+            .as_ref()
+            .is_some_and(|open| matches!(open.state, State::Sought(_)) && open.record.is_some());
+        if !found || self.news.get_mut().is_none() {
+            return;
+        }
+        cx.defer_in(window, |videos, window, cx| {
+            if let Some(Open {
+                record: Some(record),
+                state: State::Sought(sought),
+                ..
+            }) = &videos.open
+            {
+                let (record, starts) = (record.clone(), sought.starts.get());
+                videos.begin(record, true, starts, window, cx);
+            }
+        });
+    }
+
+    fn begin(
+        &mut self,
+        record: Arc<Record>,
+        listed: bool,
+        starts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.new.remove(&record.video_id);
         self.end(None, cx);
         let state = if let Some(lacks) = &self.lacks {
@@ -178,14 +276,30 @@ impl Videos {
         } else if record.media_type != "video/mp4" {
             State::Refused("Only MP4 videos can be played here".into())
         } else {
-            State::Plays(self.play(&record, listed, window, cx))
+            State::Plays(self.play(&record, starts, window, cx))
         };
         self.open = Some(Open {
-            record,
+            record: Some(record),
             listed,
             state,
         });
         cx.notify();
+    }
+
+    /// Take the one player of the app from the pane that has it, whose video
+    /// ends. Why one could not be shown stays there.
+    fn claim(cx: &mut Context<Self>) {
+        let me = cx.entity();
+        let before = cx.default_global::<Playing>().0.replace(me.downgrade());
+        let before = before.and_then(|before| before.upgrade());
+        if let Some(before) = before.filter(|before| *before != me) {
+            before.update(cx, |videos, cx| {
+                let state = videos.open.as_ref().map(|open| &open.state);
+                if !matches!(state, Some(State::Refused(_))) {
+                    videos.end(None, cx);
+                }
+            });
+        }
     }
 
     fn play(
@@ -195,16 +309,7 @@ impl Videos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Player {
-        let me = cx.entity();
-        let before = cx.default_global::<Playing>().0.replace(me.downgrade());
-        let before = before.and_then(|before| before.upgrade());
-        if let Some(before) = before.filter(|before| *before != me) {
-            before.update(cx, |videos, cx| {
-                if videos.player().is_some() {
-                    videos.end(None, cx);
-                }
-            });
-        }
+        Self::claim(cx);
         let (tell, told) = unbounded();
         let (ask, asks) = mpsc::channel();
         Player {
@@ -294,9 +399,8 @@ impl Videos {
     /// WebKitGTK takes some files to be shorter than they are: these can't be
     /// moved through, and stop on the way without a word.
     fn fits(&self, seconds: f64) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|open| (seconds - open.record.duration_ms as f64 / 1_000.).abs() <= 1.)
+        let record = self.open.as_ref().and_then(|open| open.record.as_ref());
+        record.is_some_and(|record| (seconds - record.duration_ms as f64 / 1_000.).abs() <= 1.)
     }
 
     /// Once the page is back in its place, draw all that stands around it.
@@ -323,21 +427,26 @@ impl Videos {
     fn player(&self) -> Option<&Player> {
         match &self.open.as_ref()?.state {
             State::Plays(player) => Some(player),
-            State::Refused(_) => None,
+            State::Sought(_) | State::Refused(_) => None,
         }
     }
 
     fn player_mut(&mut self) -> Option<&mut Player> {
         match &mut self.open.as_mut()?.state {
             State::Plays(player) => Some(player),
-            State::Refused(_) => None,
+            State::Sought(_) | State::Refused(_) => None,
         }
     }
 
-    /// The title and the author of the video open here, for the pane's bar.
+    /// The title and the author of the video open here, for the pane's bar;
+    /// both empty while they are not known.
     pub(in crate::desktop::views) fn opened(&self) -> Option<(String, String)> {
-        let record = &self.open.as_ref()?.record;
-        Some((record.title.clone(), record.author().to_owned()))
+        let record = self.open.as_ref()?.record.as_ref();
+        Some(
+            record
+                .map(|record| (record.title.clone(), record.author().to_owned()))
+                .unwrap_or_default(),
+        )
     }
 
     /// The pane cannot be seen any more: it is `gone` from the layout, as in
@@ -348,6 +457,9 @@ impl Videos {
     /// no change until it is on screen again.
     pub(in crate::desktop::views) fn hidden(&self, gone: bool) {
         self.news.take();
+        if let Some(State::Sought(sought)) = self.open.as_ref().map(|open| &open.state) {
+            sought.starts.set(false);
+        }
         let Some(player) = self.player() else {
             return;
         };
@@ -394,10 +506,7 @@ impl Videos {
     pub(super) fn draw_open(&self) -> Option<gpui::Div> {
         let inside = match &self.open.as_ref()?.state {
             State::Refused(why) => listing::nothing(why.clone()).into_any_element(),
-            State::Plays(player) if !player.found => {
-                listing::nothing("Opening video…").into_any_element()
-            }
-            State::Plays(player) => {
+            State::Plays(player) if player.found => {
                 let (page, placing) = (player.page.clone(), self.placing.clone());
                 gpui::canvas(
                     |_, _, _| (),
@@ -407,6 +516,9 @@ impl Videos {
                 )
                 .size_full()
                 .into_any_element()
+            }
+            State::Sought(_) | State::Plays(_) => {
+                listing::nothing("Opening video…").into_any_element()
             }
         };
         Some(div().size_full().bg(listing::page_ground()).child(inside))

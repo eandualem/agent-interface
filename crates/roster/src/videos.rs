@@ -242,6 +242,10 @@ pub trait Source: Send + Sync {
     fn newest(&self, _: &str, _: &dyn Fn() -> bool) -> Result<(Record, Option<Vec<u8>>), Error> {
         Err(Error::Missing)
     }
+    /// The version `revision_id` of `video_id`, or without one its latest.
+    fn version(&self, _: &str, _: Option<u64>, _: &StreamCancel) -> Result<Record, Error> {
+        Err(Error::Missing)
+    }
     /// The file of the version `record`, to be read by ranges. A source of
     /// invented videos has none.
     fn file(&self, _: &Record, _: &StreamCancel) -> Result<media::Blocks, media::Error> {
@@ -409,6 +413,32 @@ impl Source for Client {
         let record = self.video(video_id, &cancel, live)?;
         let still = self.picture(&record, &cancel, live).ok();
         Ok((record, still))
+    }
+
+    fn version(
+        &self,
+        video_id: &str,
+        revision_id: Option<u64>,
+        cancel: &StreamCancel,
+    ) -> Result<Record, Error> {
+        let Some(id) = revision_id else {
+            return self.video(video_id, cancel, &|| true);
+        };
+        if !(1..i64::MAX as u64).contains(&id) {
+            return Err(Error::Invalid);
+        }
+        // Core has no read of one version. It is the first of the video's
+        // that come before the next number, if it is there at all.
+        let next = id + 1;
+        let path = format!(
+            "{}/revisions?limit=1&before_id={next}",
+            video_path(video_id)?
+        );
+        let page = checked(self.read(&path, cancel, &|| true)?, Some(next), 1)?;
+        let first = page.items.into_iter().next();
+        first
+            .filter(|record| record.id == id && record.video_id == video_id)
+            .ok_or(Error::Missing)
     }
 
     fn file(&self, record: &Record, cancel: &StreamCancel) -> Result<media::Blocks, media::Error> {
