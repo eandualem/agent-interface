@@ -2653,6 +2653,82 @@ exit 2
         }
     }
 
+    /// Where it was opened, New profile stays until its profile has a
+    /// workspace, also when it can't connect: the reason and Try again are
+    /// there. Then it goes on in the new one.
+    #[gpui::test]
+    fn new_profile_stays_where_it_was_opened_until_its_profile_has_a_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = crate::desktop::tests::FakeCore::start("flow-made");
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let mut entry = server.identity_json();
+        entry["state"] = "serving".into();
+        entry["socket"] = serde_json::json!(tmux.parent().unwrap().join("api.sock"));
+        entry["tmux_socket"] = serde_json::json!(tmux);
+        entry["credential_reference"] = serde_json::json!({"type": "socket"});
+        entry["accounts"] = "own".into();
+        let failed = serde_json::json!({
+            "state": "failed",
+            "profile_id": server.profile_id(),
+            "display_name": "Staging",
+            "code": "start_failed",
+            "reason": "The profile's folder cannot be read."
+        });
+        let client = flow_cli(&root, &failed, Some(&entry));
+
+        let (harness, mut vcx) = crate::desktop::tests::BrowserHarness::start(
+            Some("flow-stays"),
+            true,
+            Default::default(),
+            cx,
+        );
+        let flow = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                window.activate_window();
+                browser.profile_client = Some(Ok(client));
+                browser.open_profile_flow(String::new(), window, cx);
+                browser.profile_flow.as_ref().unwrap().0.clone()
+            })
+            .unwrap();
+        settle(&mut vcx);
+        // Whatever Git says on the computer that runs this.
+        flow.update(&mut vcx, |flow, _| {
+            flow.git.computer = Some(Default::default());
+        });
+        vcx.simulate_input("Staging");
+        vcx.simulate_keystrokes("enter");
+        settle(&mut vcx);
+        flow.read_with(&vcx, |flow, _| {
+            assert_eq!(flow.profile_id(), Some(server.profile_id()));
+            assert!(matches!(flow.stalled, Some(Stalled::NotStarted)));
+            assert!(flow.error.is_some());
+            assert!(flow.shown.get(), "its reason is not drawn");
+        });
+
+        std::fs::write(root.join("show.json"), entry.to_string()).unwrap();
+        vcx.simulate_keystrokes("enter");
+        settle(&mut vcx);
+        harness.wait_for_save(&mut vcx);
+        settle(&mut vcx);
+        assert!(flow.read_with(&vcx, |flow, _| flow.screen == Screen::Guide));
+        let shown_in = |vcx: &gpui::VisualTestContext| {
+            let shown = flow.read_with(vcx, |flow, _| flow.shown.get());
+            let model = harness.window.read_with(vcx, |browser, _| {
+                browser.layout.as_ref().unwrap().model().clone()
+            });
+            let space = model.unwrap().workspace().unwrap().profile_id.clone();
+            (space.as_deref() == Some(server.profile_id()), shown)
+        };
+        assert_eq!(shown_in(&vcx), (true, true));
+        press_workspace(1, &mut vcx);
+        assert_eq!(shown_in(&vcx), (false, false));
+        harness.close(&mut vcx);
+    }
+
     #[gpui::test]
     fn new_profile_has_the_keys_again_once_its_workspace_is_back(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
