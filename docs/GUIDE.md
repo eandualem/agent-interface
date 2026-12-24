@@ -1389,6 +1389,20 @@ the picture may be out of date. The app keeps trying and clears the warning
 when a new picture arrives. When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
 
+### An agent's preview browser
+
+A sandboxed agent can open a preview browser through Agent Interface Core, to
+look at pages it serves itself. It has none of your sign-ins, reads none of
+your files and opens no other website. While it is open and the agent runs on
+this computer, the agent lists its pages as it does a clean browser's, and you
+watch and use them the same way. A page without a title is named by its site and
+port, such as `127.0.0.1:42010`; until the pages are known, or while there is
+none, the row says **Preview browser**. An empty pane's chooser lists it too.
+
+An agent can have a clean and a preview browser at once. The clean one's rows
+come first, each opens in a view of its own, and closing one leaves the other
+open.
+
 ### A signed-in browser an agent holds
 
 While an agent on this computer holds one of your signed-in browsers (the
@@ -1406,6 +1420,11 @@ and use the page as above; the view doesn't resize it and has no **Open in
 Chrome**. A page you chose stays the page you watch, as with a clean browser.
 The browser's row in the chooser, and **Watch** below, show the page the
 agent is using, or the page you chose from a row while it is open.
+
+An agent that holds a signed-in browser on another machine has one row for
+it: the browser's name, then **on** and the machine's name. The row
+opens nothing here; watch the browser in Agent Interface on that machine. It
+goes when the hold ends, like the others.
 
 **Access**, **Browsers** offers the same view: a browser an agent is using on
 this computer has **Watch** on its card, whether or not the card is open. The
@@ -2927,13 +2946,15 @@ remembers its mode, file, line, and open folders.
 Beside the files column, Code shows the chosen file, read-only and in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
-lines to open it. **All files** shows the whole file. **F7** and **Shift+F7**
+lines to open it. **All files** shows the whole file. The lines of Markdown and
+plain text wrap to the width of the pane; long lines of code go on past its
+edge. **F7** and **Shift+F7**
 go to the next change and the one before, and past the last or the first one to
 the next changed file or the one before. Under **Changed** they also lead on from
 a file whose changes were taken back while you read it, and a row below the last
 change names the next file; click it to go there. After a click on a file the
 keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
-scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
+scroll, the left and right arrows along a long line of code, and Cmd+A and Cmd+C (Ctrl
 on Linux) select all of it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. On Linux it follows the

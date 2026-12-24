@@ -1,0 +1,15 @@
+{
+  "agent": "web.builder",
+  "session": "_preview_web_builder",
+  "open": true,
+  "window": false,
+  "port_range": {"start": 42010, "end": 42019},
+  "started_at": "2026-12-24T10:12:00Z",
+  "tabs": 2,
+  "pages": [
+    {"id": "8E2C1F0B7A94D3E56C0B1A2F3E4D5C6B", "url": "http://127.0.0.1:42010/", "title": "Example app"}
+  ],
+  "devtools": "ws://127.0.0.1:53188/devtools/browser/9b3e07c1d4a25f8e6071c3b9a2d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
+  "launch_scale": 2,
+  "target": "8E2C1F0B7A94D3E56C0B1A2F3E4D5C6B"
+}

@@ -1,6 +1,6 @@
 [package]
 name = "agent-interface-webview-host"
-description = "Native window-handle adapter for embedded document views"
+description = "Native window handles and WebKit calls for embedded document views"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,14 @@ workspace = true
 
 [dependencies]
 raw-window-handle.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Configure, round and picture the system's web view
+# (objc2-web-kit: Zlib OR Apache-2.0 OR MIT; the others: MIT).
+block2.workspace = true
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSData", "NSGeometry", "objc2-core-foundation"] }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "WKWebViewConfiguration", "WKPreferences", "WKWebsiteDataStore"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 glib = "=0.18.5"

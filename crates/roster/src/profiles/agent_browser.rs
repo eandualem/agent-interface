@@ -64,7 +64,7 @@ pub struct BrowserPage {
     pub title: String,
 }
 
-fn decode(body: &[u8]) -> Result<AgentBrowser, Error> {
+pub(super) fn decode(body: &[u8]) -> Result<AgentBrowser, Error> {
     let browser: AgentBrowser = serde_json::from_slice(body).map_err(|_| Error::Invalid)?;
     if browser.session.is_empty() {
         return Err(Error::Invalid);
