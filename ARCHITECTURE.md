@@ -1880,8 +1880,10 @@ active window, so a report from a page in a window not in use never takes
 another window's keyboard. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
 and it takes the keys from a quick view. Settings takes the native keyboard
-back from the page as it opens (`focus_native`) and as it is left
-(`release_native`). So does every press the window hears, since one in a page
+back from the page as it opens (`focus_native`), and as it asks about those edits,
+whatever wanted it closed, and as it is left (`release_native`). The last two
+happen by themselves too, once a setup is done: the window does not come forward
+for them. Every press the window hears takes it back as well, since one in a page
 reaches the page alone; it is heard on the window, as Settings and a quick view
 keep presses from the elements under them.
 The panel is drawn in the lifted colours: a `Lifted` element sets a
