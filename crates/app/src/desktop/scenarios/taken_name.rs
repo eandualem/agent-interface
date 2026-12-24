@@ -320,27 +320,54 @@ fn refused_once_stopped(
     (dir, window, vcx, pane, read)
 }
 
-/// Let `change` happen, and wait until `pane` is drawn anew because of it. Nothing
-/// here asks the window to refresh, as that draws everything.
+/// Draw what asked for it, and run what waits for the next frame. A refresh would
+/// draw everything, and so hide that nothing asked for it.
+fn frame(vcx: &mut VisualTestContext) {
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    vcx.run_until_parked();
+}
+
+/// Draw what is still due until `pane` comes to rest, and give its terminal: a later
+/// draw is then due to what happens next.
+fn settle(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+) -> gpui::EntityId {
+    let terminal = window
+        .read_with(vcx, |browser, _| browser.terminals[pane].entity_id())
+        .unwrap();
+    let end = Instant::now() + SCENARIO_TIMEOUT;
+    let (mut before, mut quiet) = (draws(terminal), Instant::now());
+    while quiet.elapsed().as_millis() < 300 {
+        assert!(Instant::now() < end, "the pane never came to rest");
+        frame(vcx);
+        let now = draws(terminal);
+        if now != before {
+            (before, quiet) = (now, Instant::now());
+        }
+        std::thread::yield_now();
+    }
+    terminal
+}
+
+/// Let `change` happen, and wait until `pane` is drawn anew because of it.
 fn wait_for_a_draw(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
     pane: &str,
     change: impl FnOnce(),
 ) {
-    vcx.run_until_parked();
-    let terminal = window
-        .read_with(vcx, |browser, _| browser.terminals[pane].entity_id())
-        .unwrap();
+    let terminal = settle(window, vcx, pane);
     let before = draws(terminal);
     change();
     let end = Instant::now() + SCENARIO_TIMEOUT;
     while draws(terminal) == before {
         assert!(Instant::now() < end, "the pane shows what it showed before");
-        vcx.run_until_parked();
-        vcx.update(|window, cx| {
-            window.simulate_next_frame(cx);
-        });
+        frame(vcx);
         std::thread::yield_now();
     }
 }
@@ -401,8 +428,26 @@ fn a_pane_says_why_open_again_failed_until_a_newer_roster_lists_its_agent(cx: &m
     assert!(drawn("reopen-remote", window, &mut vcx, &pane).0);
     let said = pane_error(window, &vcx, &pane);
     assert_eq!(said.as_deref(), Some("The agent has no running session."));
-    wait_for_a_draw(window, &mut vcx, &pane, || next.release());
-    assert!(drawn("stopped-card", window, &mut vcx, &pane).0);
+
+    // The next one lists it just the same, so nothing but the pane asks for a draw.
+    let read_at = |vcx: &VisualTestContext| {
+        let read = window.read_with(vcx, |browser, _| {
+            browser.active_agents().unwrap().observed_at()
+        });
+        read.unwrap()
+    };
+    let terminal = settle(window, &mut vcx, &pane);
+    let (before, earlier) = (draws(terminal), read_at(&vcx));
+    next.release();
+    let end = Instant::now() + SCENARIO_TIMEOUT;
+    while read_at(&vcx) == earlier {
+        assert!(Instant::now() < end, "the next read never came");
+        frame(&mut vcx);
+        std::thread::yield_now();
+    }
+    frame(&mut vcx);
+    assert!(draws(terminal) > before, "not drawn since that read");
+    assert!(drawn("stopped-card", window, &mut vcx, &pane).0, "no card");
     close_browser(window, &mut vcx);
 }
 
