@@ -1130,7 +1130,7 @@ fn remote_run_refuses_typing_and_never_opens_an_expired_view() {
     let connection = core.connection();
     let refused = || {
         connection
-            .open_terminal(&session, None)
+            .open_terminal(&session, None, None)
             .err()
             .expect("must refuse")
     };

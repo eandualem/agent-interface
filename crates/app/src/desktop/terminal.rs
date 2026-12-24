@@ -378,6 +378,9 @@ pub(super) struct LiveTerminal {
     /// When a session opened over the last one's screen, until a roster read since
     /// then has said on which machine it runs.
     opened: Option<Instant>,
+    /// The registration that Core refused an open for, as its name is another
+    /// agent's or nobody's now. A roster read before may still list it.
+    refused: Option<String>,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
@@ -619,6 +622,7 @@ impl LiveTerminal {
         } else if agents.registered(&name) == Some(true) {
             self.unlisted = false;
         }
+        self.hear_who_has_the_name(&agents, &name);
         self.note_session(&agents, &name, cx);
         // No roster lists a run view. Its end, or its next open, says it is over.
         let lost = !self.attached(cx) && !self.target.is_run_view();
@@ -933,6 +937,7 @@ impl LiveTerminal {
             registration: None,
             machine: None,
             opened: None,
+            refused: None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,
@@ -991,7 +996,7 @@ impl LiveTerminal {
             self.remote_restarting,
             &self.restarts,
         );
-        tasks.reconnect &= self.another_agent().is_none();
+        tasks.reconnect &= !self.lost_its_name();
         tasks
     }
 
@@ -1345,6 +1350,8 @@ impl LiveTerminal {
         self.connecting = true;
         self.restarts.attempting(false);
         let target = self.target.clone();
+        let registration = self.registration.clone();
+        let expected = registration.clone();
         self.refresh_on_reopen = false;
         // The last error's kind stays until this open ends, so a pane that
         // restarts keeps saying so meanwhile.
@@ -1356,7 +1363,7 @@ impl LiveTerminal {
                 .filter(|c| c.identity().profile_id == profile)
                 .ok_or_else(|| std::io::Error::other(format!("This terminal belongs to profile {profile}. Open it in a workspace bound to that profile.")))?;
             let agent = &target.leaf.attachment.as_ref().unwrap().session;
-            let (stream, writer, close) = connection.open_terminal(agent, size)?;
+            let (stream, writer, close) = connection.open_terminal(agent, expected.as_deref(), size)?;
             let (wake, updates) = mpsc::unbounded();
             let (size, access, at_home) = (stream.size, stream.access, stream.at_home);
             let (carry, older) = std::sync::mpsc::channel();
@@ -1459,10 +1466,11 @@ impl LiveTerminal {
                         let seen = terminal.target.is_run_view() && terminal.view.is_some();
                         terminal.remote_retry = terminal.failures.retries(&error, seen)
                             || retries_after_open(&error, terminal.awaited);
-                        let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
-                            == Some("not_found");
+                        let code = agent_interface_roster::profiles::terminal::refusal_code(&error);
+                        let missing = code == Some("not_found");
+                        let changed = code == Some("registration_changed");
                         terminal.remote_restarting = missing && !terminal.target.is_run_view();
-                        terminal.session_over |= missing;
+                        terminal.session_over |= missing || changed;
                         terminal.awaited &= terminal.remote_retry;
                         if !terminal.awaited {
                             terminal.lose_session();
@@ -1472,6 +1480,8 @@ impl LiveTerminal {
                         }
                         terminal.error = Some(if missing && terminal.target.is_run_view() {
                             "This run's view is unavailable. Check that both machines support remote run views.".into()
+                        } else if changed {
+                            terminal.lose_the_name(registration)
                         } else {
                             error.to_string()
                         });
@@ -1714,6 +1724,7 @@ impl LiveTerminal {
             registration: None,
             machine: None,
             opened: None,
+            refused: None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,
@@ -1956,7 +1967,10 @@ impl Render for LiveTerminal {
                             }),
                         )
                         .when(!remote || quiet || view_ended || renamed, |el| {
-                            el.child(line(ended.message, c.muted))
+                            let message = line(ended.message, c.muted);
+                            el.child(message.when(renamed, |el| {
+                                el.debug_selector(|| "name-is-anothers".into())
+                            }))
                         })
                         // Shown whole, wrapping, as the service wrote it.
                         .children(ended.reason.map(|reason| line(reason, c.muted))),

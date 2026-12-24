@@ -267,6 +267,9 @@ impl Stream {
 #[derive(Serialize)]
 struct Open<'a> {
     agent: &'a str,
+    /// Only for a service that checks it, which takes no null.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_registration_id: Option<&'a str>,
     cols: u16,
     rows: u16,
 }
@@ -282,11 +285,18 @@ impl Connection {
     /// after a read that the home has just answered, whoever wants it. That
     /// makes it unlikely to meet a home that is stopping, not impossible.
     ///
+    /// The name may be another agent's by now. So a service that lists
+    /// `terminal_registration_v1` right before this open is told the
+    /// `registration` that the caller expects, if it knows one, and refuses any
+    /// other with `registration_changed` before it opens anything. No other
+    /// service checks it, and the name of a run's view is never given again.
+    ///
     /// A typing grant gives the session `size`, in columns and rows. Without
     /// one that a terminal can have, it is 80 x 24.
     pub fn open_terminal(
         &self,
         agent: &str,
+        registration: Option<&str>,
         size: Option<(u16, u16)>,
     ) -> io::Result<(Stream, Writer, Close)> {
         if !crate::valid_agent(agent) {
@@ -296,7 +306,9 @@ impl Connection {
             self.handshake(None)
                 .map_err(|error| verify_error(error, socket_rejected(&self.socket)))
         };
-        let at_home = verify()?.home;
+        let service = verify()?;
+        let at_home = service.home;
+        let checked = service.terminal_registration_listed && !super::runs::is_view(agent);
         // Saved panes can outlive a run's retained output. Recheck the
         // exact view before every upgrade, including after a lost stream.
         if let Some(id) = super::runs::view_id(agent) {
@@ -316,8 +328,14 @@ impl Connection {
         let (cols, rows) = size
             .filter(|(cols, rows)| valid_dimensions(*cols, *rows))
             .unwrap_or((80, 24));
-        let (mut stream, writer, close) =
-            open(&self.socket, &self.identity.profile_id, agent, cols, rows).map_err(|error| {
+        let asked = Open {
+            agent,
+            expected_registration_id: registration.filter(|_| checked),
+            cols,
+            rows,
+        };
+        let (mut stream, writer, close) = open(&self.socket, &self.identity.profile_id, &asked)
+            .map_err(|error| {
                 // Nobody removes the home, and nobody else removes a machine. So
                 // it is the agent's machine that is stopping.
                 if refusal_code(&error) == Some("machine_removed")
@@ -443,10 +461,9 @@ fn socket_missing(socket: &std::path::Path) -> bool {
 fn open(
     socket: &std::path::Path,
     profile: &str,
-    agent: &str,
-    cols: u16,
-    rows: u16,
+    asked: &Open,
 ) -> io::Result<(Stream, Writer, Close)> {
+    let agent = asked.agent;
     // A missing socket is a restarting service; a rejected one is a refusal.
     let uid = local::owned(socket).map_err(|_| {
         let kind = if socket_missing(socket) {
@@ -481,11 +498,7 @@ fn open(
                 .header("Connection", "Upgrade")
                 .header("Upgrade", CARRIER)
                 .header("Content-Type", "application/json")
-                .body(Full::new(Bytes::from(serde_json::to_vec(&Open {
-                    agent,
-                    cols,
-                    rows,
-                })?)))
+                .body(Full::new(Bytes::from(serde_json::to_vec(asked)?)))
                 .map_err(io::Error::other)?;
             let mut response = sender.send_request(request).await.map_err(transport)?;
             let status = response.status();

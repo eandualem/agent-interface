@@ -40,6 +40,7 @@ fn request(socket: &mut UnixStream, expected: &str) {
 
 /// What a service answers, each list with its status.
 struct Answers {
+    capabilities: &'static [&'static str],
     /// What its profile says of `home`, if anything.
     home: Option<serde_json::Value>,
     agents: (u16, serde_json::Value),
@@ -51,6 +52,7 @@ struct Answers {
 impl Default for Answers {
     fn default() -> Self {
         Self {
+            capabilities: &[],
             home: None,
             agents: (200, serde_json::json!({"items": []})),
             machines: (200, serde_json::json!({"machines": []})),
@@ -62,6 +64,18 @@ impl Default for Answers {
 /// What a service that `answers` so is asked for, in order, when `agent`'s
 /// terminal is opened, and the kind of error that comes of it.
 fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<io::ErrorKind>) {
+    let (asked, error) = opened_as(agent, None, answers);
+    let routes = asked.into_iter().map(|(route, _)| route).collect();
+    (routes, error.map(|error| error.kind()))
+}
+
+/// [`asked_to_open`] of a caller that expects `registration`, with what each
+/// request says and the whole error.
+fn opened_as(
+    agent: &'static str,
+    registration: Option<&str>,
+    answers: Answers,
+) -> (Vec<(String, Vec<u8>)>, Option<io::Error>) {
     use agent_interface_test_support::unix_http;
     let (directory, connection, listener) = crate::transport::tests::served_connection();
     listener.set_nonblocking(false).unwrap();
@@ -69,6 +83,7 @@ fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<
         "protocol_version": 2, "profile_id": "0a1b2c3d4e5f",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38"},
+        "capabilities": answers.capabilities,
     });
     if let Some(home) = answers.home {
         profile["home"] = home;
@@ -82,15 +97,17 @@ fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<
                 return asked;
             };
             let lower = headers.to_ascii_lowercase();
-            unix_http::read_body(&mut socket, &lower, FRAME).unwrap();
+            let said = unix_http::read_body(&mut socket, &lower, FRAME).unwrap();
             let route = headers.split(" HTTP/1.1").next().unwrap().to_owned();
             let (status, body) = match route.as_str() {
                 "GET /api/profile" => (200, profile.to_string()),
                 "GET /api/agents" => (answers.agents.0, answers.agents.1.to_string()),
                 "GET /api/status/services" => (answers.machines.0, answers.machines.1.to_string()),
                 "POST /api/terminals/open" if answers.refusal.is_some() => {
+                    let changed = answers.refusal == Some("registration_changed");
                     let detail = serde_json::json!({"code": answers.refusal, "message": "No."});
-                    (403, serde_json::json!({"detail": detail}).to_string())
+                    let detail = serde_json::json!({"detail": detail}).to_string();
+                    (if changed { 409 } else { 403 }, detail)
                 }
                 "POST /api/terminals/open" => {
                     write!(
@@ -98,7 +115,7 @@ fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<
                         "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: {CARRIER}\r\n\r\n{{\"type\":\"opened\",\"agent\":\"{agent}\",\"access\":\"watch\",\"cols\":80,\"rows\":24}}\n"
                     )
                     .unwrap();
-                    asked.push(route);
+                    asked.push((route, said));
                     continue;
                 }
                 _ => {
@@ -107,12 +124,64 @@ fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<
                 }
             };
             unix_http::write_response(&mut socket, status, &body).unwrap();
-            asked.push(route);
+            asked.push((route, said));
         }
     });
-    let error = connection.open_terminal(agent, None).err();
+    let error = connection.open_terminal(agent, registration, None).err();
     drop(UnixStream::connect(directory.path().join("api.sock")).unwrap());
-    (service.join().unwrap(), error.map(|error| error.kind()))
+    (service.join().unwrap(), error)
+}
+
+/// Only a service that checks a registration is told one, and only one that the
+/// caller knows: it takes no null, and none for a run's view.
+#[test]
+fn an_open_names_a_registration_only_to_a_service_that_checks_it() {
+    use serde_json::{Value, json};
+    const CHECKS: &[&str] = &["terminal_registration_v1"];
+    const OTHER: &[&str] = &["terminal_registration_v2"];
+    const RUN: &str = "run-0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
+    let own = "0123456789abcdef0123456789abcdef";
+    for (agent, known, capabilities, sent) in [
+        ("worker", Some(own), CHECKS, true),
+        ("worker", None, CHECKS, false),
+        ("worker", Some(own), OTHER, false),
+        (RUN, Some(own), CHECKS, false),
+    ] {
+        let answers = Answers {
+            capabilities,
+            ..Answers::default()
+        };
+        let (asked, error) = opened_as(agent, known, answers);
+        assert!(error.is_none(), "{agent}: {error:?}");
+        let opens = asked
+            .iter()
+            .find(|(route, _)| route == "POST /api/terminals/open");
+        let said: Value = serde_json::from_slice(&opens.unwrap().1).unwrap();
+        let mut wanted = json!({"agent": agent, "cols": 80, "rows": 24});
+        if sent {
+            wanted["expected_registration_id"] = json!(own);
+        }
+        assert_eq!(said, wanted, "{agent}, {known:?}, {capabilities:?}");
+    }
+}
+
+/// It is no lost connection, and is asked for no second time.
+#[test]
+fn a_changed_registration_is_a_refusal_that_keeps_its_code() {
+    let answers = Answers {
+        capabilities: &["terminal_registration_v1"],
+        refusal: Some("registration_changed"),
+        ..Answers::default()
+    };
+    let own = "0123456789abcdef0123456789abcdef";
+    let (asked, error) = opened_as("worker", Some(own), answers);
+    let error = error.expect("a refusal");
+    assert_eq!(refusal_code(&error), Some("registration_changed"));
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    let opens = asked
+        .iter()
+        .filter(|(route, _)| route == "POST /api/terminals/open");
+    assert_eq!(opens.count(), 1);
 }
 
 /// A home that is stopping refuses the opening of a terminal as if the machine
@@ -232,6 +301,15 @@ fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
     assert_eq!(error, Some(io::ErrorKind::Other), "a run's view");
 }
 
+fn worker(cols: u16, rows: u16) -> Open<'static> {
+    Open {
+        agent: "worker",
+        expected_registration_id: None,
+        cols,
+        rows,
+    }
+}
+
 /// The kind of error that comes of an open the service answers with `wire`.
 fn refused_with(wire: String) -> io::ErrorKind {
     use agent_interface_test_support::unix_http;
@@ -242,7 +320,7 @@ fn refused_with(wire: String) -> io::ErrorKind {
         unix_http::read_body(&mut socket, &headers.to_ascii_lowercase(), FRAME).unwrap();
         socket.write_all(wire.as_bytes()).unwrap();
     });
-    let opened = open(Path::new(&path), "0a1b2c3d4e5f", "worker", 80, 24);
+    let opened = open(Path::new(&path), "0a1b2c3d4e5f", &worker(80, 24));
     service.join().unwrap();
     opened.err().expect("no terminal").kind()
 }
@@ -306,7 +384,7 @@ fn service_wire_examples_over_private_sockets() {
             }
         });
         let (cols, rows) = if watch { (120, 40) } else { (80, 24) };
-        let opened = open(Path::new(&path), "0a1b2c3d4e5f", "worker", cols, rows);
+        let opened = open(Path::new(&path), "0a1b2c3d4e5f", &worker(cols, rows));
         if let Some(code) = name.strip_prefix("refused_") {
             let error = opened.err().expect("refusal");
             let reason = error.to_string();

@@ -55,7 +55,8 @@ impl LiveTerminal {
             return;
         }
         if self.registration.is_none() {
-            self.registration = agents.registration_id(name);
+            let listed = agents.registration_id(name);
+            self.registration = listed.filter(|listed| !self.is_refused(listed));
         }
         let listed = agents.machine(name).map(|machine| machine.id);
         let read = self.opened.zip(agents.observed_at());
@@ -82,12 +83,47 @@ impl LiveTerminal {
     }
 
     /// The name of this pane's agent while the roster lists another agent under
-    /// it, or did when it was last read. The pane then opens nothing by itself:
-    /// an open goes by the name.
+    /// it, or did when it was last read, as the pane then says.
     pub(super) fn another_agent(&self) -> Option<&str> {
         let name = self.target.leaf.attachment.as_ref()?.session.as_str();
         let agents = self.roster.as_ref()?;
         (!self.is_own(agents, name)).then_some(name)
+    }
+
+    /// Whether its agent has the name no more, by the roster or by Core, which
+    /// knows it first. The pane then opens nothing by itself.
+    pub(super) fn lost_its_name(&self) -> bool {
+        self.another_agent().is_some() || self.own_is_refused()
+    }
+
+    fn own_is_refused(&self) -> bool {
+        self.registration
+            .as_ref()
+            .is_some_and(|own| self.is_refused(own))
+    }
+
+    fn is_refused(&self, registration: &str) -> bool {
+        self.refused.as_deref() == Some(registration)
+    }
+
+    /// Core opened nothing, as the name is no longer that of the agent registered
+    /// as `sent`. What the pane says then: Core does not tell who has the name
+    /// now, or whether anybody has.
+    pub(super) fn lose_the_name(&mut self, sent: Option<String>) -> String {
+        self.refused = sent;
+        let attachment = self.target.leaf.attachment.as_ref();
+        let name = attachment.map_or("", |attachment| attachment.session.as_str());
+        format!("This pane's agent is no longer registered as {name}.")
+    }
+
+    /// The first roster that no longer lists the agent Core refused is newer than
+    /// the refusal, and so is each one after it. An agent can be given its earlier
+    /// name again.
+    pub(super) fn hear_who_has_the_name(&mut self, agents: &LiveAgents, name: &str) {
+        let listed = agents.registration_id(name);
+        if agents.absent(name) || listed.is_some_and(|listed| !self.is_refused(&listed)) {
+            self.refused = None;
+        }
     }
 
     /// Whether a session opened by the name now may be another agent's: one is
@@ -122,19 +158,21 @@ impl LiveTerminal {
     /// A person opens or starts whichever agent has the pane's name now.
     pub(super) fn choose_listed(&mut self, cx: &mut Context<Self>) {
         self.target.wait_no_more(cx);
-        self.registration = self.listed_registration();
+        let listed = self.listed_registration();
+        self.registration = listed.filter(|listed| !self.is_refused(listed));
         self.renamed = false;
     }
 
     /// The registration listed under the pane's name now, else the one the pane
-    /// knows. None while nobody is listed: a person takes what is there.
+    /// knows, unless another was listed last. None while nobody is listed: a
+    /// person takes what is there.
     fn listed_registration(&self) -> Option<String> {
         if self.nobody_listed() {
             return None;
         }
         let name = &self.target.leaf.attachment.as_ref()?.session;
         let listed = self.roster.as_ref()?.registration_id(name);
-        listed.or_else(|| self.registration.clone())
+        listed.or_else(|| self.registration.clone().filter(|_| !self.renamed))
     }
 
     /// An open by the name brought another agent's session, which is dropped.
@@ -150,7 +188,7 @@ impl LiveTerminal {
     /// session it still shows is never taken away; the first roster read after
     /// its end decides. An open under way holds none yet.
     pub fn may_move(&self, agents: &LiveAgents, name: &str, cx: &gpui::App) -> bool {
-        !self.attached(cx) && self.is_own(agents, name)
+        !self.attached(cx) && self.is_own(agents, name) && !self.own_is_refused()
     }
 
     /// Its remote session ended, or an open found none: only a later roster
@@ -180,7 +218,8 @@ impl LiveTerminal {
         }
         let running = seen.running_since(self.gone)
             && self.placed_here(agents, name) != Some(false)
-            && self.is_own(agents, name);
+            && self.is_own(agents, name)
+            && !self.own_is_refused();
         if running == self.running {
             return;
         }
@@ -227,7 +266,7 @@ impl LiveTerminal {
             self.restarts.disconnected();
         }
         // Drawn late, it may find the name another agent's by now.
-        if self.another_agent().is_none() {
+        if !self.lost_its_name() {
             self.start(cx);
         }
         self.sync_maintenance(cx);

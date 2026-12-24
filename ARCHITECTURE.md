@@ -206,6 +206,18 @@ the name, no pane, local or remote, opens by itself: it says so, and only a
 person's **Open again** goes to the agent that has the name now. While it lists
 nobody under the name, a session found under it may be that of an agent not listed
 yet, so a pane that knows its registration leaves that one to a person too.
+The roster may be older than the open. So a remote open also carries the
+registration that its pane knows (`expected_registration_id`), if the service listed
+`terminal_registration_v1` in the read of the profile right before it. Core then
+opens nothing for another agent, nor when nobody has the name, and answers 409
+`registration_changed`. The pane says that its agent is no longer registered under
+the name, opens nothing by itself, and names another agent only once a roster
+lists one. A roster read before the refusal still lists the pane's own agent, so the
+pane remembers the registration refused (`LiveTerminal::refused`) until a roster
+lists someone else or nobody. A person's **Open again** meanwhile goes by the name
+alone. The pane never does so by itself, whatever Core refused. An older service is
+not told the registration, and there only the check after the open stands between
+the pane and the other agent.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
