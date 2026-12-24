@@ -64,6 +64,11 @@ impl Jobs {
         }
     }
 
+    /// Whether another base waits until the text is compared with it.
+    pub(super) fn is_rebasing(&self) -> bool {
+        self.rebasing.is_some()
+    }
+
     /// How the file is to be shown once it is compared with another base, if that
     /// waits.
     pub(super) fn mode_to_come(&mut self) -> Option<&mut Mode> {

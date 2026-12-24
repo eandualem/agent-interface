@@ -9,7 +9,7 @@ use std::{mem, ops::Range, sync::Arc, time::Instant};
 use agent_interface_code_text::{
     open::Open,
     place::Heights,
-    rows::{Hunk, Mode},
+    rows::Mode,
     text::Text,
     unsaved::{Disk, Unsaved},
     walk::{Walk, sight::Sight},
@@ -23,6 +23,7 @@ use gpui::{
 use super::{file::Target, saving::Saving};
 use crate::desktop::{Copy, SelectAll, design::tokens, zoom};
 
+mod back;
 #[cfg(test)]
 mod bench;
 mod caret;
@@ -122,11 +123,11 @@ pub(super) struct Surface {
     /// The line and the byte that the view starts at which this one is to
     /// replace.
     beside: Option<(usize, usize)>,
-    /// The change last gone to, until the reader scrolls. They are at it even
-    /// where another starts nearer to where they read: at the end of a file a
-    /// change cannot be put there, and in the whole file several can share a
-    /// row. Not its number, which another change above it moves.
-    stepped: Option<Hunk>,
+    /// What the reader was led to last, until they scroll.
+    stepped: Option<steps::Stepped>,
+    /// Whether the lines of a change in the base text are what they were, for the one
+    /// that the pointer was over last.
+    has_whole_base: Option<(back::Named, bool)>,
     /// Until the reader scrolls, takes a step or opens a fold.
     switched: Option<switch::Switched>,
     /// The change the reader was last said to be at, and of how many.
@@ -146,6 +147,9 @@ struct Frame {
     across: f64,
     /// What a click at the pointer would have done.
     pointed: Option<fold::Button>,
+    /// The change that the pointer was over, and where its button was, if it had one.
+    over: Option<back::Named>,
+    back: Option<back::Place>,
     /// Where the next letter goes, or what is composed begins, if that is in sight.
     typed_at: Option<Bounds<Pixels>>,
 }
@@ -171,6 +175,7 @@ impl Surface {
             wanted: None,
             beside: None,
             stepped: None,
+            has_whole_base: None,
             switched: None,
             told: None,
             seen: seen::Seen::default(),
