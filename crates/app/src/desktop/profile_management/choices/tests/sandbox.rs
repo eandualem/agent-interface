@@ -196,7 +196,7 @@ fn a_core_without_the_check_gives_commands_that_run_from_any_terminal(
     assert!(!guide.shows("sandbox-help"));
     assert_eq!(guide.enter()[0], "setup --file");
     guide.form.update(guide.cx, |form, cx| {
-        form.help = Some(Help::Fix);
+        form.sandbox.help = Some(Help::Fix);
         cx.notify();
     });
     let core = guide.root.join("agent-interface");
@@ -238,7 +238,8 @@ fn a_start_refused_on_a_ready_computer_offers_the_restart_once(cx: &mut gpui::Te
 fn a_restart_asks_first_where_agents_run(cx: &mut gpui::TestAppContext) {
     let mut guide = Guide::open("sandbox-agents", Some(ready()), cx);
     guide.agents(json!([
-        {"name": "worker", "state": "busy"}, {"name": "resting", "state": "offline"}
+        {"name": "worker", "state": "busy", "online": true},
+        {"name": "resting", "state": "offline", "online": false}
     ]));
     guide.enter();
     assert_eq!(guide.enter(), [""; 0], "it asks before it restarts");
@@ -265,8 +266,25 @@ fn a_restart_that_failed_says_so_and_is_offered_again(cx: &mut gpui::TestAppCont
     guide.enter();
     assert_eq!(guide.enter(), ["service restart"]);
     assert!(guide.shows("sandbox-restart-failed"));
+    assert_eq!(guide.enter(), ["service restart"]);
     std::fs::remove_file(guide.root.join("restart_fails")).unwrap();
     assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
+}
+
+#[gpui::test]
+fn a_service_the_app_cannot_restart_can_be_restarted_by_hand(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-restart-by-hand", Some(ready()), cx);
+    std::fs::write(guide.root.join("restart_fails"), "").unwrap();
+    guide.enter();
+    guide.enter();
+    let core = guide.root.join("agent-interface");
+    let core = core.to_str().unwrap();
+    assert_eq!(
+        guide.copies("sandbox-copy-1"),
+        Some(format!("{core} down && {core} up --detach"))
+    );
+    guide.click("sandbox-restarted");
+    assert_eq!(guide.enter()[0], "setup --file");
 }
 
 #[gpui::test]

@@ -43,10 +43,18 @@ in for you, the agent starts and asks in its terminal. When no agent can start
 in a tool on this computer, for example because it is too old, the step says
 why under the tools. Put that right, then choose **Check again**.
 
-The agent starts in a sandbox. If this computer can't make one, the step says
-so and no agent is added. **How to fix it** lists the commands to run in a
-terminal, and **Details** shows Agent Interface Core's reason. Fix it, then
-choose **Try again**.
+The agent starts in a sandbox. If this computer can't make one yet, the step
+says what is missing and why, with one command that adds it. Choose **Copy**, run
+the command in a terminal, then choose **Check again**. Agent Interface never
+runs it for you. If the step then offers **Restart the service**, choose it: only
+then does Agent Interface Core notice the change. It asks first when agents are
+running. If the step says to restart the computer, do that and open Agent
+Interface again.
+
+An older Agent Interface Core can't say what is missing. The start then stops and
+no agent is added. **How to fix it** lists the commands to run in a terminal,
+and **Details** shows Agent Interface Core's reason. Fix it, then choose **Try
+again**.
 
 With an Agent Interface Core that supports it, the step then also offers
 **Run without a sandbox**. Such an agent runs as you: it can reach every file

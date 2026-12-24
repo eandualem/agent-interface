@@ -784,6 +784,20 @@ pane's bounds. Skip for now on either step continues to the workspace without st
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
+
+What the computer lacks for the sandbox is Core's to say: `agent-interface
+sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
+off the main thread by the app's module of that name. `choices/sandbox.rs` asks
+as the step loads, on Check again, after a start refused for want of a sandbox,
+and after a restart; only the latest answer counts. No answer, or a Core without
+the command, claims nothing and the start goes ahead. The app shows the answer's
+command and never runs it. The answer looks at the machine, while the running
+service looked only as it started, so "the service has to restart" is kept apart
+from it (`Sandbox::due`): set by `then: restart_service`, or by a ready computer
+that refused a start, and cleared by a restart that worked or that the person
+says they did. Until then the main button runs `agent-interface service
+restart` instead of a start, after asking where `Client::agents_running` finds
+agents on this computer in any profile, or can't tell.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from

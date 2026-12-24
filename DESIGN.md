@@ -814,14 +814,21 @@ ring and dot for the current step and empty rings for later steps. The
 opposite end holds Quit or Skip for now. New profile tracks just Profile
 and Orchestrator with Cancel or Skip for now.
 
-Errors are `meta` in `attention_text` under the button. An orchestrator this
-computer can't sandbox is one sentence there, with Try again as the button and
-How to fix it and Details as text actions under the sentence. One of them opens
-at a time, as `meta` on `field`: the commands to run, each with Copy, or the
-reason in the mono font. Where Agent Interface Core takes that choice, the switch
-Run without a sandbox comes last, always off at first, with what it allows under
-it; while it is on, the button says Start NAME without a sandbox. It holds for
-that one start. Changing any choice clears the refusal and the switch. When
+Errors are `meta` in `attention_text` under the button. What this computer lacks
+for the sandbox shows there as the step loads: one sentence, then on `field` the
+title and reason of each thing in Agent Interface Core's own words, its one
+command in the mono font with Copy, wrapped and never shortened, and what to do
+after it. The button is Check again. When only the service has to restart, the
+button is Restart the service; where agents run, the sentence says so first and
+the button is Restart now, with Not now as a text action. A Core that doesn't
+say what is missing leaves the refused start: one sentence, with Try again as the
+button and How to fix it and Details as text actions under the sentence. One of
+them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
+or the reason in the mono font. Where Agent Interface Core takes that choice, the
+switch Run without a sandbox comes last in all of these, always off at first,
+with what it allows under it; while it is on, the button says Start NAME without
+a sandbox. It holds for that one start. Changing any choice clears the refusal
+and the switch. When
 something needs the person, the same shape holds the screen for it: under
 "Install tmux to continue" (or Git, or both) one button, Install tmux (Try
 again after a failed install), with Check again and, where terminals still work, Continue

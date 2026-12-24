@@ -1,4 +1,4 @@
-use super::*;
+use super::{sandbox::Help, *};
 use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -1556,7 +1556,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
             assert!(view.can_start(cx));
             let ticket = view.ticket.0.clone();
             view.submit(&ticket, cx);
-            assert_eq!(view.help, None);
+            assert_eq!(view.sandbox.help, None);
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -1566,7 +1566,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
                 refused["message"].as_str()
             );
             assert!(!view.changed);
-            view.help = Some(Help::Fix);
+            view.sandbox.help = Some(Help::Fix);
             // This Core doesn't list the choice: not offered, nor ever sent.
             assert!(!view.offers_unsandboxed(cx));
             view.without_sandbox = true;
@@ -1778,8 +1778,7 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.help = Some(Help::Fix);
-            form.copied = Some(SANDBOX_FIX[0].1);
+            form.sandbox.help = Some(Help::Fix);
         });
     }
 
@@ -1790,7 +1789,7 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.help = Some(Help::Details);
+            form.sandbox.help = Some(Help::Details);
         });
     }
 }

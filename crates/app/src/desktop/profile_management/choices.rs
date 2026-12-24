@@ -39,6 +39,7 @@ use std::{
 };
 
 mod render;
+mod sandbox;
 
 pub(super) enum Event {
     Back,
@@ -61,14 +62,6 @@ enum State {
         pending: usize,
     },
     Failed,
-}
-/// What is open under a start the computer couldn't sandbox, one at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Help {
-    /// The commands that find and lift what stops the sandbox.
-    Fix,
-    /// Setup's own reason.
-    Details,
 }
 /// What another machine's tools are.
 enum Elsewhere {
@@ -165,13 +158,11 @@ pub(super) struct Form {
     /// Something was changed since the start stopped, so Try again sends the
     /// new choices rather than the same request.
     changed: bool,
-    /// What is open under a refused sandbox.
-    help: Option<Help>,
-    /// The person switched on Run without a sandbox under a refusal. It holds
-    /// for one request, and only as [`Self::mode`] reads it.
+    /// What this computer lacks for the sandbox, and what was done about it.
+    sandbox: sandbox::Sandbox,
+    /// The person switched on Run without a sandbox. It holds for one
+    /// request, and only as [`Self::mode`] reads it.
     without_sandbox: bool,
-    /// The command under How to fix it that was copied last.
-    copied: Option<&'static str>,
     /// The person picked a tool. Unlike `changed`, a start never clears it,
     /// so a later account read never swaps it for a signed-in one.
     picked: bool,
@@ -193,7 +184,7 @@ impl Form {
         let place = cx.new(|cx| NameField::bare("", window, cx));
         let typed = cx.subscribe(&place, |form: &mut Self, _, event: &NameEvent, cx| {
             if let NameEvent::Changed(_) = event {
-                form.changed = true;
+                form.change();
                 let typed = form.place.read(cx).value().to_owned();
                 form.name_from(place_name(&typed), named_from(&typed), cx);
                 cx.notify()
@@ -205,7 +196,7 @@ impl Form {
                 // Only an edit changes the request; a click or caret move doesn't.
                 cx.subscribe(field, |form: &mut Self, _, event: &NameEvent, cx| {
                     if let NameEvent::Changed(_) = event {
-                        form.changed = true;
+                        form.change();
                         cx.notify()
                     }
                 })
@@ -255,9 +246,8 @@ impl Form {
             start: None,
             refreshed: None,
             changed: false,
-            help: None,
+            sandbox: Default::default(),
             without_sandbox: false,
-            copied: None,
             picked: false,
             focus: cx.focus_handle(),
         };
@@ -299,7 +289,7 @@ impl Form {
                     form.runtime = form
                         .catalog()
                         .and_then(|catalog| first_choice(catalog, false));
-                    form.changed = true;
+                    form.change();
                     form.forget_accounts();
                     form.read_accounts(cx);
                 }
@@ -343,7 +333,7 @@ impl Form {
         {
             return;
         }
-        self.changed = true;
+        self.change();
         self.picked = false;
         self.runtime = None;
         self.model = None;
@@ -486,7 +476,7 @@ impl Form {
                             if form.start.is_some()
                                 && (&form.runtime, &form.model) != (&before.0, &before.1)
                             {
-                                form.changed = true;
+                                form.change();
                             }
                         }
                         form.state = state;
@@ -540,11 +530,12 @@ impl Form {
         self.connection = connection;
         // Read again as a guide's: its start is saved before it runs.
         self.load(false, cx);
+        self.check_sandbox(false, cx);
         self.name = cx.new(|cx| NameField::bare(GUIDE, window, cx));
         self._fields.push(
             cx.subscribe(&self.name, |form: &mut Self, _, event: &NameEvent, cx| {
                 if let NameEvent::Changed(_) = event {
-                    form.changed = true;
+                    form.change();
                     cx.notify()
                 }
             }),
@@ -695,14 +686,20 @@ impl Form {
             .map(|r| (r.id.clone(), r.display_name.clone()))
     }
 
-    /// The guide's main button, and Enter: sign in to the tool chosen where
-    /// it needs that first, else start.
+    /// The guide's main button, and Enter: see to a sandbox this computer
+    /// lacks, sign in to the tool chosen where it needs that first, else start.
     fn go_on(
         &mut self,
         expected: &Arc<std::sync::atomic::AtomicBool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.sandbox_button(cx).is_some() {
+            if self.ticket.accepts(expected) {
+                self.mend_sandbox(cx);
+            }
+            return;
+        }
         let Some((runtime, _)) = self.sign_in_first(cx) else {
             self.submit(expected, cx);
             return;
@@ -803,7 +800,7 @@ impl Form {
             None => 0,
         };
         if choose_tool(&mut self.runtime, &mut self.model, &ready[next]) {
-            self.changed = true;
+            self.change();
         }
         self.picked = true;
         cx.notify();
@@ -851,7 +848,7 @@ impl Form {
                     install::Outcome::Done | install::Outcome::Opened => {
                         form.installing.remove(&runtime);
                         form.select = Some(runtime);
-                        form.changed = true;
+                        form.change();
                         form.picked = true;
                         form.load(true, cx);
                     }
@@ -903,6 +900,9 @@ impl Form {
                 if read_again(form.refreshed, settled) {
                     form.refreshed = settled;
                     form.load(true, cx);
+                    if form.sandbox_refused(cx).is_some() {
+                        form.check_sandbox(true, cx);
+                    }
                 }
                 cx.notify()
             }),
@@ -910,53 +910,10 @@ impl Form {
         self.refreshed = None;
         self.start = Some((pane, subscriptions));
         self.changed = false;
-        self.help = None;
+        self.sandbox.forget_help();
         self.without_sandbox = false;
-        self.copied = None;
         self.error = None;
         cx.notify();
-    }
-
-    /// Setup's reason the last start was refused, when this computer can't
-    /// sandbox the agent.
-    fn sandbox_refused(&self, cx: &gpui::App) -> Option<String> {
-        self.start.as_ref()?.0.read(cx).sandbox_refused()
-    }
-
-    /// [`Self::sandbox_refused`] while it speaks for what the screen shows.
-    /// Its request is closed, so once a choice changed, Start is an ordinary
-    /// new start again.
-    fn shown_refusal(&self, cx: &gpui::App) -> Option<String> {
-        self.sandbox_refused(cx).filter(|_| !self.changed)
-    }
-
-    /// Whether a refused sandbox may be answered with a start without one:
-    /// only where Core takes that choice.
-    fn offers_unsandboxed(&self, cx: &gpui::App) -> bool {
-        self.shown_refusal(cx).is_some()
-            && self
-                .connection
-                .as_ref()
-                .is_some_and(Connection::setup_agent_mode_listed)
-    }
-
-    /// Turn Run without a sandbox on or off. A click that lands once the
-    /// refusal it was shown under is gone says nothing about the next one.
-    fn switch_sandbox(&mut self, cx: &mut Context<Self>) {
-        if self.offers_unsandboxed(cx) {
-            self.without_sandbox = !self.without_sandbox;
-            cx.notify();
-        }
-    }
-
-    /// How the next start asks for the agent: in a sandbox, unless the person
-    /// chose otherwise under the refusal the screen still shows.
-    fn mode(&self, cx: &gpui::App) -> Mode {
-        if self.without_sandbox && self.offers_unsandboxed(cx) {
-            Mode::Unsandboxed
-        } else {
-            Mode::Sandboxed
-        }
     }
 
     /// Where the agent works, and whether setup makes that folder: the one
@@ -1083,6 +1040,13 @@ impl Form {
         })
     }
 
+    /// A choice changed: Start is another request, and a yes to no sandbox
+    /// was for the last one.
+    fn change(&mut self) {
+        self.changed = true;
+        self.without_sandbox = false;
+    }
+
     /// Whether Start can send what the screen shows.
     fn can_start(&self, cx: &Context<Self>) -> bool {
         let saved_open = self
@@ -1090,7 +1054,8 @@ impl Form {
             .as_ref()
             .and_then(|(pane, _)| pane.read(cx).saved_open());
         let held = self.guide
-            && (matches!(self.state, State::Ready { pending, .. } if pending > 0)
+            && (self.sandbox_button(cx).is_some()
+                || matches!(self.state, State::Ready { pending, .. } if pending > 0)
                 || self.accounts_due
                 || self.needed().is_some());
         may_start(saved_open, held, || {
@@ -1123,7 +1088,7 @@ impl Form {
                         && matches!(form.state, State::Ready { .. })
                     {
                         form.project = paths.into_iter().next().filter(|p| p.is_absolute());
-                        form.changed = true;
+                        form.change();
                         let name = form.project.as_deref().and_then(folder_name);
                         form.name_from(name, FROM_FOLDER, cx);
                         cx.notify();
@@ -1519,27 +1484,6 @@ fn eligible(runtime: &Runtime, setup: bool) -> bool {
     }
     runtime.id != "shell" && runtime.available && runtime.launch_supported
 }
-/// What finds and lifts the reason a computer can't sandbox an agent: when
-/// to run each command, and the command. The app only shows them.
-const SANDBOX_FIX: &[(&str, &str)] = if cfg!(target_os = "linux") {
-    &[
-        ("See what blocks it", "agent-interface doctor"),
-        (
-            "1 means AppArmor does",
-            "sysctl kernel.apparmor_restrict_unprivileged_userns",
-        ),
-        (
-            "What the sandbox needs",
-            "agent-interface docs getting-started",
-        ),
-        ("Once it is fixed", "agent-interface service restart"),
-    ]
-} else {
-    &[
-        ("See what blocks it", "agent-interface doctor"),
-        ("Once it is fixed", "agent-interface service restart"),
-    ]
-};
 /// The tools setup starts a first agent in.
 const SETUP_RUNTIMES: [&str; 3] = ["claude", "codex", "antigravity"];
 /// What a tool's card says about it: whether the agent can start signed in.
