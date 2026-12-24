@@ -1081,7 +1081,9 @@ fn an_agents_options_lie_over_nothing_of_its_machine(cx: &mut gpui::TestAppConte
         "{words:?} is cut by the panel's edge"
     );
     let row = vcx.debug_bounds("agent-reviewer").unwrap();
-    let mark = vcx.debug_bounds("agent-state-agent-reviewer").unwrap();
+    let mark = vcx
+        .debug_bounds("agent-state-agent-reviewer-needs you")
+        .unwrap();
     assert_eq!(mark.size.width, px(size.agent_symbol));
     assert!(row.contains(&mark.origin) && row.contains(&mark.bottom_right()));
     vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
@@ -1089,7 +1091,10 @@ fn an_agents_options_lie_over_nothing_of_its_machine(cx: &mut gpui::TestAppConte
     let line = vcx.debug_bounds("agent-line-agent-reviewer").unwrap();
     let options = vcx.debug_bounds("agent-options-agent-reviewer").unwrap();
     assert!(line.right() <= options.left(), "its options are there");
-    assert_eq!(vcx.debug_bounds("agent-state-agent-reviewer"), Some(mark));
+    assert_eq!(
+        vcx.debug_bounds("agent-state-agent-reviewer-needs you"),
+        Some(mark)
+    );
     harness.close(&mut vcx);
 }
 

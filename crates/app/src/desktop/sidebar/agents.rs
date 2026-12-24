@@ -483,7 +483,7 @@ impl Browser {
             };
             let symbol = symbol
                 .id(SharedString::from(format!("agent-state-{id}")))
-                .debug_selector(|| format!("agent-state-{id}"))
+                .debug_selector(|| format!("agent-state-{id}-{}", shown.word()))
                 .when_some(runs, |symbol, counts| {
                     symbol.tooltip(move |_, cx| {
                         let label = format!("{} running, {} queued", counts.running, counts.queued);

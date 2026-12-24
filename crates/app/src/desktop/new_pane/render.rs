@@ -553,6 +553,14 @@ impl NewPane {
                 .map(|machine| ui::machine_tag(&machine.name, machine.presence.attention()))
         };
         let fill = || div().flex_1().min_w_0();
+        // The state an agent's row shows, and its mark. A stale state is not
+        // shown as current, as the panel does.
+        let mark = |name: &str, state| {
+            let shown = ui::shown_state(state, self.agents.get(name).stale);
+            let symbol = ui::agent_symbol(shown)
+                .debug_selector(|| format!("new-pane-state-{name}-{}", shown.word()));
+            (shown, symbol)
+        };
         // A review's, browser's or swarm's symbol and label, as the panel's.
         let (symbol, label) = ui::tree_line(line).unzip();
         // A label that takes the room left.
@@ -574,7 +582,6 @@ impl NewPane {
                 expanded,
             } => {
                 let member = member(name);
-                let status = self.agents.get(name);
                 let toggled = name.clone();
                 let open = *expanded;
                 // A filter shows what matches and never folds: there the
@@ -601,7 +608,7 @@ impl NewPane {
                         ),
                     )
                 });
-                let shown = ui::shown_state(*state, status.stale);
+                let (shown, symbol) = mark(name, *state);
                 let color = if shown.needs_you() {
                     c.attention_text
                 } else if shown.working() {
@@ -619,7 +626,7 @@ impl NewPane {
                 entry_row(
                     id,
                     selected,
-                    ui::agent_symbol(shown).into_any_element(),
+                    symbol.into_any_element(),
                     (
                         marked(name.clone(), &self.query_lower),
                         Some((shown.word(), color)),
@@ -639,11 +646,7 @@ impl NewPane {
                 machine,
                 ..
             } => child()
-                // A stale state is not shown as current, as the panel does.
-                .child(ui::agent_symbol(ui::shown_state(
-                    *state,
-                    self.agents.get(name).stale,
-                )))
+                .child(mark(name, *state).1)
                 .child(
                     ui::mono_with(marked(short.clone(), &self.query_lower))
                         .flex_shrink_0()
