@@ -1852,9 +1852,13 @@ spanning them, which can hide page between them) is cut out of it
 `Surface::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
 a `hitTest:` override on macOS, an X11 bounding and input shape on Linux), so
 the rest of the page stays live and the panel or menu shows and takes the
-pointer where it lies over the page. Opening a bar menu releases the page's
-focus (`Surface::release_focus`) so Escape and reader keys stay with the menu,
-and a press on the visible page (`ViewEvent::Focus`) closes any open bar menu.
+pointer where it lies over the page. A tooltip is cut out of the pages it
+reaches in the frame that draws it: every tooltip's card is made with
+`components::over_pages`, which notes where it lies as GPUI lays it out, and
+the window hands that to its pages (`Surface::cut_tip`) as it paints. Opening
+a bar menu releases the page's focus (`Surface::release_focus`) so Escape and
+reader keys stay with the menu, and a press on the visible page
+(`ViewEvent::Focus`) closes any open bar menu.
 In a document pane narrower than `conversation_width + conversation_page_min`,
 an open conversation covers the pane on `surface` without a resize handle and
 uses the same per-frame cutout (`Room::chat` united with `Room::menu` in
@@ -2205,7 +2209,11 @@ gone until it is read again, so `Repositories::is_worktree_gone` keeps what the 
 of the worktree itself have found. The place is that of the next message only, and
 comes back with one taken back to edit. An agent the person chose is kept by its ID and
 gets the message though another is responsible by then; once it takes part no more, the
-person chooses again.
+person chooses again. The choice lies in the draft, so after a restart it holds for text that
+was not sent. The agents to choose from are shown while nobody is responsible, or once the
+name in the header is pressed and as long as there is another one (`is_choosing`). Then
+Escape puts them away first, wherever the keys are in the conversation, and the
+conversation only with a second press, not while the key is held.
 
 Once Git has a worktree no more, Core is told that as well
 (`DELETE /api/code/worktrees/{id}`), for each one whose conversation the pane still has,
@@ -3106,6 +3114,10 @@ build-time advisory exception are described below.
 - **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
   GPUI already brings. `code-text` estimates with it where the pieces of a long
   line stand before they are shaped, and breaks lines by it.
+- **`unicode-linebreak` 0.1.5:** Apache-2.0, on Linux only, pinned exactly to the
+  version `cosmic-text` brings. The code view cuts a line into words with it as
+  `cosmic-text` does, to add up their widths. With two versions the cuts could
+  differ, so `cargo deny` allows only one.
 - **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
   line ends than a line feed. Holds the text of the file open in `code-text`:
   an edit, a line and a UTF-16 offset are found without walking the file, and
@@ -3980,8 +3992,25 @@ text and colours. So an edit
 has the lines in sight read again but shapes only those that look different, and
 a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
-stands, so only those in sight are shaped. In other text the shaped pieces
-before it say so, for the first 8 of a line, and an estimate past those.
+stands, so only those in sight are shaped. In other text the widths of the
+pieces before it say so, for the first 8 of a line, and an estimate past those.
+Those with only Chinese, Japanese, Korean and ASCII characters are not shaped for
+that while they are out of sight. On Linux they are cut into words as
+`cosmic-text` does, which shapes each by itself, so every word is measured once
+(`surface/widths.rs`) and a piece is as wide as its words together. macOS shapes a
+line as a whole, and a character can come from the font of one before it there: a
+sign is narrower behind a Korean syllable than alone. So each character is
+measured instead, and a piece adds up only if all in it but ASCII come from the
+same font alone. If not, it is still shaped, and so is one with Japanese kana
+there. So are all with other characters.
+A jump down far to the right, in lines of 1,500 different Chinese characters and
+with 351 font faces, took 52 ms in the middle, and 112 ms when all those pieces
+were shaped: in one process, on one of GitHub's Linux machines. That is no bound,
+as over four runs there the same jump took 36 to 52 ms in the middle. In two of
+those runs a jump sideways took 5 to 8 percent longer than it did then.
+The font of the code has kerning off, so on Linux each character keeps its full
+width: other fonts may move letters closer together that this one lacks, such as
+Japanese kana. On macOS kana stand closer together all the same.
 The changed words of a change in sight are found once and kept until the file
 changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts, and `surface/pictures.rs` draws pictures to look at

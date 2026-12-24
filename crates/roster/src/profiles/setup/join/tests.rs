@@ -134,6 +134,7 @@ fn reads_cores_result_fixtures() {
             include_str!("../fixtures/setup-event-joined.json"),
             Outcome::Joined {
                 served: Some(("1a2b3c4d5e6f".into(), "Team".into())),
+                already: false,
             },
         ),
         (
@@ -217,6 +218,24 @@ fn reads_cores_result_fixtures() {
             reason: "home_unreachable".into(),
         }
     );
+}
+
+/// `already_joined` ends a join as `joined` does, with the same data; no
+/// cancellation is answered so.
+#[test]
+fn a_profile_served_before_the_request_is_joined_already() {
+    let request = by_code();
+    let mut answer = value(include_bytes!("../fixtures/setup-event-joined.json"));
+    answer["code"] = "already_joined".into();
+    assert_eq!(
+        outcome(&request, Action::Join, &line(&answer.to_string())).unwrap(),
+        Outcome::Joined {
+            served: Some(("1a2b3c4d5e6f".into(), "Team".into())),
+            already: true,
+        }
+    );
+    answer["retry"] = "same_request".into();
+    assert!(outcome(&request, Action::Join, &line(&answer.to_string())).is_err());
 }
 
 #[test]
