@@ -4615,11 +4615,11 @@ press is heard in GTK: the page's own notice comes late from a busy page, and
 its scripts can send one without a press. The notice, which chooses the page's
 pane, counts only while the page has the keys by a press. A window that comes
 back in front gets X's focus for itself, so its pressed page is given it again
-(`Browser::refocus_page`), as long as its pane is the chosen one: the app also
-brings a window forward to focus something else in it. While a page has X's focus
-GPUI knows no active window: the platform wrapper then names the page's
-(`window_of_focused_page`), so Close pane, Close tab, Detach session, Close window and
-Settings act on it. A pressed page has Escape too. WebKit
+(`Browser::refocus_page`), as long as its pane is the chosen one and no question
+is open: the app also brings a window forward to focus something else in it.
+While a page has X's focus GPUI knows no active window: the platform wrapper then
+names the page's (`window_of_focused_page`), so Close pane, Close tab, Detach
+session, Close window and Settings act on it. A pressed page has Escape too. WebKit
 passes a key its page did not use on to the view's parent widget, where
 `on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
 since it may close the page. WebKit also calls the Escape unused that closes a

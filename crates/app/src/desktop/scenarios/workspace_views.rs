@@ -1625,6 +1625,56 @@ fn the_chat_beside_a_document_keeps_its_spaces(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+/// The app brings its window forward for a pane or a question too. A page pressed
+/// before then leaves them the keys: it goes on with them in the chosen pane alone.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_pressed_page_goes_on_with_the_keys_in_the_chosen_pane_alone(cx: &mut TestAppContext) {
+    let core = FakeCore::start("pressed-page");
+    route_default_core(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let documents = View {
+        feed: Some(Section::Documents),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, documents, window, cx));
+            pane
+        })
+        .expect("open Documents");
+    wait_for_save(window, &mut vcx);
+    let right = agent_interface_model::Direction::Right;
+    let other = super::split_current_pane(window, &mut vcx, right, true);
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            let view = browser.views[&pane].0.clone();
+            view.read(cx).focus_page_for_test();
+            let choose = |browser: &mut super::Browser, pane: &str| {
+                let layout = browser.layout.as_mut().unwrap();
+                assert!(layout.navigate_mut(|model| model.choose_pane(pane)));
+            };
+            choose(browser, &other);
+            let page = browser.page_to_refocus(window, cx);
+            assert!(page.is_none(), "a page took the keys from the chosen pane");
+            choose(browser, &pane);
+            let page = browser.page_to_refocus(window, cx);
+            assert!(
+                page == Some(&view),
+                "the pressed page was left without keys"
+            );
+            // GPUI draws the question itself, as it does where X11 has none.
+            cx.set_prompt_builder(gpui::fallback_prompt_renderer);
+            let _answer = window.prompt(gpui::PromptLevel::Warning, "Sure?", None, &["Yes"], cx);
+            let page = browser.page_to_refocus(window, cx);
+            assert!(page.is_none(), "a page took the keys from a question");
+        })
+        .expect("ask which page goes on with the keys");
+    close_browser(window, &mut vcx);
+}
+
 /// Connections takes the keys at every press, and leaves its view at Escape.
 /// After a double click on its header, Escape brings the other panes back.
 #[cfg(debug_assertions)]

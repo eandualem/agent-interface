@@ -1873,11 +1873,10 @@ impl Browser {
     }
 
     /// Its window came back in front, and X gave the focus to the window alone:
-    /// a page pressed before goes on with the keys, unless the app brought the
-    /// window forward for another pane. Only after a moment: a press that brought
-    /// it back is heard after the focus is, and where it lands decides. A focus
-    /// given meanwhile would be newer to X than the press, which drops the
-    /// focus that press asks for.
+    /// a page pressed before goes on with the keys. Only after a moment: a press
+    /// that brought the window back is heard after the focus is, and where it
+    /// lands decides. A focus given meanwhile would be newer to X than the press,
+    /// which drops the focus that press asks for.
     #[cfg(target_os = "linux")]
     fn refocus_page(window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |browser, cx| {
@@ -1885,16 +1884,28 @@ impl Browser {
                 .timer(std::time::Duration::from_millis(50))
                 .await;
             let _ = browser.update_in(cx, |browser, window, cx| {
-                if window.is_window_active()
-                    && !browser.quick.keyed()
-                    && let Some(pane) = browser.keyboard_pane()
-                    && let Some((view, _)) = browser.views.get(&pane.id)
-                {
+                if let Some(view) = browser.page_to_refocus(window, cx) {
                     view.read(cx).refocus_native();
                 }
             });
         })
         .detach();
+    }
+
+    /// The view whose pressed page goes on with the keys in this window. None
+    /// when the app brought the window forward for something else in it: another
+    /// pane, a quick view or a question.
+    #[cfg(target_os = "linux")]
+    pub(super) fn page_to_refocus(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<&gpui::Entity<views::ViewPane>> {
+        if !window.is_window_active() || window.has_active_prompt() || self.quick.keyed() {
+            return None;
+        }
+        let (view, _) = self.views.get(&self.keyboard_pane()?.id)?;
+        view.read(cx).page_pressed().then_some(view)
     }
 
     /// Put the keyboard where it belongs once something moved it: in an
