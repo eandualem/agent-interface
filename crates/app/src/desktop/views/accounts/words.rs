@@ -967,6 +967,24 @@ pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
         .unwrap_or_else(|| no_sign_in(Some(&pool.runtime), name, local))
 }
 
+/// Why no agent can start in a CLI on this machine: Core's reason, or that
+/// the machine hasn't reported the CLI yet, which is all `runtime_unsupported`
+/// says.
+pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
+    let (cli, on) = (runtime_label(&pool.runtime), on_machine("", true));
+    let caps = &pool.capabilities;
+    match (caps.reason.as_deref(), caps.minimum_version.as_deref()) {
+        (None | Some("runtime_unsupported"), _) => {
+            format!("{cli} hasn’t been checked on {on} yet. Check again in a minute.")
+        }
+        (Some("unsupported_version"), Some(minimum)) => {
+            let installed = caps.installed_version.as_deref().unwrap_or("too old");
+            format!("{cli} on {on} is {installed}. An agent needs {minimum} or later.")
+        }
+        (Some(code), _) => reason_words(code, pool, &on),
+    }
+}
+
 /// An account of `runtime`, or of any CLI, can't be added on a machine,
 /// and Core gives no reason.
 pub(super) fn no_sign_in(runtime: Option<&str>, name: &str, local: bool) -> String {
@@ -998,6 +1016,11 @@ fn reason_words(code: &str, pool: &Pool, on: &str) -> String {
             }
             _ => format!("The {cli} on {on} is too old for managed accounts."),
         },
+        // Core starts the program itself; a script in its place can't be
+        // checked or kept to one account.
+        "native_executable_required" => format!(
+            "The {cli} on {on} is a script that starts another program. Install {cli} with its own installer."
+        ),
         "platform_unsupported" => format!("{cli} accounts aren’t supported on {on} yet."),
         "confinement_unavailable" => format!(
             "{cli} accounts can’t be added on {on} because sandboxing isn’t available there."
@@ -1552,8 +1575,9 @@ pub(super) const RESTART_CHANGED: &str =
 /// Why an agent's row has no Restart now while a change of its mode waits,
 /// and what applies both.
 pub(super) fn mode_holds_restart(agent: &str) -> String {
+    let restart = crate::desktop::components::RESTART_NEW;
     format!(
-        "A mode change is waiting too. Choose Restart in {agent}'s own menu to apply both, or \
+        "A mode change is waiting too. Choose {restart} in {agent}'s own menu to apply both, or \
          undo the mode change."
     )
 }

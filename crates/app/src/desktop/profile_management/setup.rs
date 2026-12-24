@@ -95,53 +95,46 @@ fn started(s: &Snapshot) -> bool {
         .as_ref()
         .is_some_and(|event| event.ready_agent.is_some())
 }
-/// What the latest result means for the person, with its code: what came
-/// of it, then what to do next.
-fn outcome(s: &Snapshot) -> Option<(String, String)> {
+/// What the latest result means for the person: what came of it, then what
+/// to do next.
+fn outcome(s: &Snapshot) -> Option<String> {
     let cancel_view = s.phase == Phase::CancelPending;
     let event = if cancel_view {
         s.cancellation_result.as_ref()
     } else {
         s.first_result.as_ref()
     }?;
-    let code = event.code.clone()?;
-    Some((format!("{} {}", said(event)?, next(s, cancel_view)), code))
+    Some(format!("{} {}", said(event)?, next(s, cancel_view)))
 }
-/// What came of a result: the app's own words where it can point to a
-/// remedy, else setup's message; none for the agent started or the
-/// cancellation confirmed.
+/// What came of a result: setup's own reason, which one code gives for many
+/// causes, and the app's words where it gave none or a remedy is certain;
+/// none for the agent started or the cancellation confirmed.
 fn said(event: &Event) -> Option<String> {
     let cancel = event.action == Action::CancelFirstAgent;
-    Some(match event.code.as_deref()? {
+    let reason = event.message.as_deref().filter(|m| !m.trim().is_empty());
+    let own = match event.code.as_deref()? {
         "agent_ready" if event.ready_agent.is_some() => return None,
         "request_cancelled" if event.cancelled => return None,
-        "cancellation_unsafe" => "Setup had already begun to change things, so it wasn't cancelled: a cancellation is not a rollback. Look at the agent first.".into(),
-        "agent_conflict" => "The name, its folder or its terminal isn't free, or the folder is missing or could not be made: change the name or folder.".into(),
-        "runtime_missing" => "This tool isn't installed where the profile can use it, or setup doesn't start it: install it or choose another.".into(),
+        "cancellation_unsafe" => return Some("Setup had already begun to change things, so it wasn't cancelled: a cancellation is not a rollback. Look at the agent first.".into()),
         // Setup's message says which tool and why the machine can't sandbox it.
-        "sandbox_unavailable" => match event.message.as_deref().map(|m| m.trim_end_matches('.')) {
-            Some(why) if !why.is_empty() => format!("Setup refused the request: {why}. Fix that on the agent's machine first."),
-            _ => "Setup refused the request: the agent's machine can't run this tool in a sandbox. Fix that on that machine first.".into(),
-        },
-        "invalid_request" if cancel => "Setup refused the cancellation as it was sent.".into(),
+        "sandbox_unavailable" => return Some(match reason {
+            Some(why) => format!("Setup refused the request: {}. Fix that on the agent's machine first.", why.trim_end_matches('.')),
+            None => "Setup refused the request: the agent's machine can't run this tool in a sandbox. Fix that on that machine first.".into(),
+        }),
         // A Core from before the choice refuses the field it doesn't know.
         // It stays because a refusal saved by an earlier setup is shown again from the journal.
-        "invalid_request" if event.message.as_deref().is_some_and(|m| m.contains("unknown field `orchestrator`")) => "This Agent Interface Core is too old to make an agent the orchestrator during setup: run agent-interface upgrade, or turn Orchestrator off under More options and start again.".into(),
-        "invalid_request" => "Setup refused the request as it was sent: change the agent's name, folder, model or instructions.".into(),
-        "service_unavailable" => "The profile's service, or the computer the agent runs on, did not answer. If the service isn't running, start it with agent-interface up --detach.".into(),
-        // Setup's message carries the machine's own reason when it has one.
-        "launch_failed" => event
-            .message
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-            .map_or_else(|| "The agent's CLI didn't start.".into(), sentence),
-        _ => event
-            .message
-            .as_deref()
-            .filter(|m| !m.trim().is_empty())
-            .map(sentence)
-            .unwrap_or_else(|| "Setup said nothing more.".into()),
-    })
+        "invalid_request" if !cancel && reason.is_some_and(|m| m.contains("unknown field `orchestrator`")) => return Some("This Agent Interface Core is too old to make an agent the orchestrator during setup: run agent-interface upgrade, or turn Orchestrator off under More options and start again.".into()),
+        "agent_conflict" => "The name, its folder or its terminal isn't free, or the folder is missing or could not be made.",
+        "runtime_missing" => "This tool isn't installed where the profile can use it, or setup doesn't start it: install it or choose another.",
+        "runtime_unusable" => "This tool can't be used as it is installed on the agent's computer: update it there or choose another.",
+        "directory_unusable" => "The agent can't work in this folder: choose another under More options.",
+        "invalid_request" if cancel => "Setup refused the cancellation as it was sent.",
+        "invalid_request" => "Setup refused the request as it was sent.",
+        "service_unavailable" => "The profile's service, or the computer the agent runs on, did not answer. If the service isn't running, start it with agent-interface up --detach.",
+        "launch_failed" => "The agent's CLI didn't start.",
+        _ => "Setup said nothing more.",
+    };
+    Some(reason.map_or_else(|| own.into(), sentence))
 }
 /// Setup's own message as a sentence: capitalised, ending in a stop unless
 /// setup already cut it short with an ellipsis.
@@ -182,7 +175,7 @@ fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
     } else if !s.closed() {
         "What may follow isn't one this app knows, so it is kept open and not sent again. Look at the workspace, or forget it."
     } else if event.and_then(|e| e.retry.as_deref()) == Some("new_request") {
-        "Only a new request can follow: change what you need and start again."
+        "Change what's needed, then start again."
     } else if event.and_then(|e| e.code.as_deref()) == Some("launch_failed") {
         // Agent Interface Core forgets the agent it could not start; where that
         // failed too, its message says how to forget it.
@@ -205,7 +198,7 @@ impl Then {
     fn label(self) -> Option<&'static str> {
         match self {
             Self::Replay => Some("Try again"),
-            Self::Fresh => Some("Start a new request"),
+            Self::Fresh => Some("Start again"),
             Self::Wait => None,
         }
     }
@@ -948,7 +941,6 @@ impl Pane {
         snapshot
             .as_deref()
             .and_then(outcome)
-            .map(|(text, code)| format!("{text} ({code})"))
             .or(self.error.map(|error| message(error).to_owned()))
             .or_else(|| Some("It stopped before it was ready. Try again.".to_owned()))
     }
@@ -1257,10 +1249,8 @@ impl Render for Pane {
                             .child(div().text_color(c.text).child(s.agent_name.clone()))
                             .child(div().text_color(c.muted).child(status(s))),
                     );
-                    if let Some((text, code)) = outcome(s) {
-                        body = body
-                            .child(ui::group_note(text))
-                            .child(ui::text(div().text_color(c.muted), &t.text.meta).child(code));
+                    if let Some(text) = outcome(s) {
+                        body = body.child(ui::group_note(text));
                     }
                     if !self.busy && started(s) {
                         body = body.child(ui::group_note(

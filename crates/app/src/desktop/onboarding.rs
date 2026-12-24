@@ -442,6 +442,30 @@ impl Onboarding {
         self.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
     }
 
+    /// What takes the keys once nothing is over it any more; `None` while
+    /// the profile's screen has them.
+    pub(super) fn wants_keys(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        let Some((flow, _)) = self.flow.as_ref().filter(|_| self.stage == Stage::Profile) else {
+            return Some(self.focus.clone());
+        };
+        let flow = flow.read(cx);
+        (!flow.has_keys(window, cx)).then(|| flow.focus_handle(cx))
+    }
+
+    /// First run past its checks, on the screens of the profile it makes.
+    #[cfg(test)]
+    pub(super) fn ready_for_test(
+        &mut self,
+        client: Client,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Flow> {
+        self.service = Service::Ready;
+        self.make_flow(client, window, cx);
+        cx.notify();
+        self.flow.as_ref().unwrap().0.clone()
+    }
+
     /// How far the layer has faded, while it is leaving.
     pub fn reveal(&self) -> Option<f32> {
         self.leaving.map(|since| {

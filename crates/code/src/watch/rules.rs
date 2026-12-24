@@ -2,6 +2,7 @@
 //! the names its rules leave out.
 
 use std::{
+    cell::OnceCell,
     collections::HashSet,
     ffi::OsStr,
     os::unix::ffi::OsStrExt,
@@ -27,6 +28,8 @@ pub(super) struct Rules {
     top: PathBuf,
     /// Where the person's own rules are, unless the repository names others.
     config: Vec<(String, String)>,
+    /// Listed when first needed, and right until the index changes.
+    tracked: OnceCell<Tracked>,
 }
 
 impl Rules {
@@ -36,7 +39,13 @@ impl Rules {
         Ok(Self {
             top: top.to_path_buf(),
             config: git::ls_excludes_config(own, global.as_deref()),
+            tracked: OnceCell::new(),
         })
+    }
+
+    /// The index changed: other files may be tracked now.
+    pub(super) fn forget_tracked(&mut self) {
+        self.tracked = OnceCell::new();
     }
 
     /// Every folder in or below `folders` that holds, at any depth, a file that
@@ -126,18 +135,21 @@ impl Rules {
             .map(|name| path(name).to_path_buf())
             .collect();
         if !ignored.is_empty() {
-            let args = ["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached"];
-            let tracked = self.ask(&args, None, until)?;
-            for name in tracked.split(|&byte| byte == 0) {
-                ignored.remove(path(name));
-            }
-            let mut seen = HashSet::new();
-            each_folder(&tracked, |folder| {
-                ignored.remove(folder);
-                seen.insert(folder.to_path_buf())
-            });
+            let tracked = self.tracked(until)?;
+            ignored.retain(|name| !tracked.has(name));
         }
         Ok(ignored)
+    }
+
+    fn tracked(&self, until: &Until) -> Result<&Tracked, ReadError> {
+        if let Some(tracked) = self.tracked.get() {
+            return Ok(tracked);
+        }
+        let args = ["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached"];
+        let listed = self.ask(&args, None, until)?;
+        // Without the room that was left for reading more.
+        let tracked = Tracked(listed.into_boxed_slice());
+        Ok(self.tracked.get_or_init(|| tracked))
     }
 
     fn ask(
@@ -163,6 +175,44 @@ impl Rules {
             Some(1) if asks_rules => Ok(answer.stdout),
             _ => Err(ReadError::Unchanged),
         }
+    }
+}
+
+/// The names of all tracked files as Git lists them: in the order of their
+/// bytes, with a NUL behind each.
+struct Tracked(Box<[u8]>);
+
+impl Tracked {
+    /// Whether `name` is a tracked file or a folder that holds one.
+    fn has(&self, name: &Path) -> bool {
+        let name = name.as_os_str().as_bytes();
+        let name = name.strip_suffix(b"/").unwrap_or(name);
+        // Looked for by itself, as `a.b` stands between `a` and `a/b`.
+        let below = [name, b"/"].concat();
+        self.first_from(name) == name || self.first_from(&below).starts_with(&below)
+    }
+
+    /// The first name that does not stand before `name`. Empty if there is none.
+    fn first_from(&self, name: &[u8]) -> &[u8] {
+        let (mut from, mut to) = (0, self.0.len());
+        while from < to {
+            let middle = from + (to - from) / 2;
+            let before = self.0[from..middle].iter().rposition(|&byte| byte == 0);
+            let start = before.map_or(from, |end| from + end + 1);
+            let found = self.at(start);
+            if found < name {
+                from = start + found.len() + 1;
+            } else {
+                to = start;
+            }
+        }
+        self.at(from)
+    }
+
+    /// The name that begins at `start`.
+    fn at(&self, start: usize) -> &[u8] {
+        let rest = self.0.get(start..).unwrap_or_default();
+        rest.split(|&byte| byte == 0).next().unwrap_or_default()
     }
 }
 

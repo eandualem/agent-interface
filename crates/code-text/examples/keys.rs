@@ -1,7 +1,7 @@
 //! What each kind of key takes in a file of 200,000 lines, from the key until
 //! every row is right again: `cargo run --release --example keys`.
 
-use std::{sync::atomic::AtomicBool, time::Instant};
+use std::{fs, path::Path, sync::atomic::AtomicBool, time::Instant};
 
 use agent_interface_code_text::{
     colour::Language,
@@ -9,10 +9,12 @@ use agent_interface_code_text::{
     motion::Motion,
     open::{Arrived, Open},
     place::Heights,
+    reading,
     rows::Mode,
     text::{Selection, Text},
     typing::{self, Reach},
     undo::{Typed, Unmade},
+    unsaved::{Disk, OnDisk, Question, Stand},
 };
 
 const HEIGHTS: Heights = Heights {
@@ -345,11 +347,63 @@ fn past_steps_that_stay(open: &mut Open) {
     show("Undo past 1,000 steps that stay", passed);
 }
 
+/// A text as it comes from the disk.
+fn on_disk(folder: &Path, text: &str, others: &[&Text]) -> OnDisk {
+    fs::write(folder.join("quay.rs"), text).unwrap();
+    let working = reading::read(folder, Path::new("quay.rs"), &AtomicBool::new(false));
+    OnDisk::new(&working.unwrap(), others)
+}
+
+/// From a key until it is known whether anything is unsaved. A letter was taken
+/// out at the very end before, so the text is as long as the one on the disk and
+/// differs from it only there: each look goes over the whole file.
+fn weighed(open: &mut Open, what: &str, disk: &mut Disk, is_right: impl Fn(&Stand) -> bool) {
+    let mut times = Vec::new();
+    for _ in 0..1000 {
+        at_end(open, LINES - 1);
+        press(open, |open| {
+            let (text, selection) = (open.text(), open.selection());
+            open.pairs().delete_back(text, selection, Reach::Character)
+        });
+        let mut stand = None;
+        times.push(time(|| {
+            press(open, |open| letters(open, "x"));
+            stand = Some(disk.weigh(open.text()));
+        }));
+        assert!(stand.is_some_and(|stand| is_right(&stand)));
+        while open.undo(HEIGHTS).is_ok() {}
+    }
+    show(what, times);
+}
+
+fn unsaved(open: &mut Open) {
+    let folder = tempfile::tempdir().unwrap();
+    let text: String = open.text().chunks().collect();
+    let mut disk = Disk::new(on_disk(folder.path(), &text, &[]));
+    weighed(open, "a letter at the end, weighed", &mut disk, |stand| {
+        matches!(stand, Stand::Unsaved)
+    });
+    // An agent has changed the same letter.
+    let end = open.text().line(LINES - 1).end;
+    let mut other = text;
+    other.replace_range(end - 1..end, "y");
+    let reading = disk.reading();
+    let news = on_disk(folder.path(), &other, &[open.text(), &disk.shown()]);
+    assert!(disk.news(reading, Ok(news)));
+    weighed(
+        open,
+        "the same while another text waits",
+        &mut disk,
+        |stand| matches!(stand, Stand::Ask(Question::Changed(..))),
+    );
+}
+
 fn main() {
     let (base, new) = (text(0), text(200));
     print!("{LINES} lines, ");
     let mut open = opened(&base, &new);
     keys(&mut open);
+    unsaved(&mut open);
     past_steps_that_stay(&mut open);
     past_an_agent(&mut open, "an agent's line", LINES);
     past_an_agent(&mut open, "20,000 lines of an agent", 10);
@@ -357,6 +411,13 @@ fn main() {
     past_lines_taken_out(&mut open, 10_000);
     past_lines_put_back(&mut open, 1_000);
     past_lines_put_back(&mut open, 10_000);
+
+    // Many small changes become one in each function, and come apart again.
+    print!("the same with a third of the lines changed, ");
+    let mut open = opened(&base, &text(2));
+    let most = |open: &mut Open, n| select_lines(open, function(n), 50_000);
+    let comment = |open: &Open| lines::comment(open.text(), open.syntax(), open.selection());
+    key(&mut open, "50,000 lines made comments", 5, most, comment);
 
     // As many lines as a function has, so that all others stay where they are.
     let long = |n| {

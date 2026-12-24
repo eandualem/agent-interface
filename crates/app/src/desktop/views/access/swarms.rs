@@ -60,7 +60,7 @@ pub(super) fn summary(access: &AgentAccess) -> Said {
     let parts: Vec<String> = [
         setting
             .development_access
-            .then(|| "Development tools".to_owned()),
+            .then(|| "Development Access".to_owned()),
         counted(folders, "folder", "folders"),
         counted(repositories, "repository", "repositories"),
         counted(unknown, "unknown grant", "unknown grants"),
@@ -173,9 +173,9 @@ impl Pane {
                     .child(selection::text(
                         self,
                         &format!(
-                            "When {name} starts a new swarm, each member begins with this. \
-                             {name} itself gets nothing by it, and swarms already running keep \
-                             what they have."
+                            "For each member of the swarms {name} starts from now on, even if \
+                             {name} runs unsandboxed. The agent itself gets nothing by it, and \
+                             swarms already running keep what they have."
                         ),
                         cx,
                     )),
@@ -183,7 +183,7 @@ impl Pane {
             .child(
                 line(false)
                     .pr(px(t.space.s12))
-                    .child(div().text_color(c.text).child("Development tools"))
+                    .child(div().text_color(c.text).child("Development Access"))
                     .child(div().flex_1())
                     .child(if writable {
                         let to = setting.clone().with_development_access(!on);
@@ -305,14 +305,19 @@ impl Pane {
             Grant::Repository { repo, access } => {
                 let segment = |choice: RepositoryAccess, label: &'static str| {
                     let id = format!("{key}-{label}");
-                    let segment =
-                        ui::segment(SharedString::from(id.clone()), label, *access == choice)
-                            .debug_selector(move || id);
-                    if writable && *access != choice {
+                    let sets = writable && *access != choice;
+                    let segment = ui::segment_if(
+                        sets && self.sending.is_none(),
+                        SharedString::from(id.clone()),
+                        label,
+                        *access == choice,
+                    )
+                    .debug_selector(move || id);
+                    if sets {
                         let to = setting.clone().with_repository_access(index, choice);
                         segment.on_click(set(key.clone(), &agent.name, to, cx))
                     } else {
-                        segment.cursor_default()
+                        segment
                     }
                 };
                 let level = known.then(|| {
@@ -345,7 +350,7 @@ impl Pane {
         let to = setting.clone().without_grant(index);
         row.child(
             self.busy(
-                ui::icon_button(SharedString::from(id.clone()), "x")
+                ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
                     .debug_selector(move || id)
                     .on_click(set(key, &agent.name, to, cx)),
             ),

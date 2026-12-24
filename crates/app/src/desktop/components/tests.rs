@@ -3,16 +3,19 @@ use gpui::{
     VisualTestContext, Window, div, prelude::*,
 };
 
-use super::{Button, button_if, menu_item_if};
+use super::{Button, button_if, icon_button_if, menu_item_if, segment_if, text_action_if};
 
 /// What can be `ready` or not, by name.
-fn parts(ready: bool) -> [(&'static str, Stateful<Div>); 5] {
+fn parts(ready: bool) -> [(&'static str, Stateful<Div>); 8] {
     let button = |name: &'static str, kind| (name, button_if(ready, name, "Apply", kind));
     [
         (
             "menu item",
             menu_item_if(ready, "item", None, "Rename", None),
         ),
+        ("icon button", icon_button_if(ready, "icon", "x")),
+        ("segment", segment_if(ready, "segment", "Write", false)),
+        ("text action", text_action_if(ready, "action", "Retry")),
         button("primary", Button::Primary),
         button("secondary", Button::Secondary),
         button("quiet", Button::Quiet),

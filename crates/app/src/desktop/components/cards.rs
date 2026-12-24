@@ -880,6 +880,15 @@ pub fn setup_field(focused: bool) -> Div {
 /// A quiet action: a few muted words that take the text colour and a hover
 /// fill under the pointer, such as Change, More options or Skip.
 pub fn text_action(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+    text_action_if(true, id, label)
+}
+
+/// A [`text_action`] that is `ready` or not, as [`button_if`].
+pub fn text_action_if(
+    ready: bool,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -891,9 +900,18 @@ pub fn text_action(id: impl Into<SharedString>, label: impl Into<SharedString>) 
             .h(px(t.size.revision_step))
             .px(px(t.space.s6))
             .rounded(px(t.radius.icon_button))
-            .cursor_pointer()
+            .when(ready, |el| el.cursor_pointer())
+            .when(!ready, |el| el.cursor_default())
             .text_color(c.muted)
-            .hover(|el| el.bg(colors().hover).text_color(colors().text)),
+            // As in `choice_pill`: always registered, so the hover stays
+            // tracked.
+            .hover(|el| {
+                if ready {
+                    el.bg(colors().hover).text_color(colors().text)
+                } else {
+                    el
+                }
+            }),
         &t.text.meta,
     )
     .child(label.into())

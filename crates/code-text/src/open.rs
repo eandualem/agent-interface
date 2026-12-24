@@ -165,6 +165,21 @@ impl Open {
         }
     }
 
+    /// Leave the file: what stays of it, for [`Open::resume`].
+    pub(crate) fn leave(self) -> (Text, Steps, Selection) {
+        (self.text, self.steps, self.selection)
+    }
+
+    /// Go on where a file was left that had this text.
+    pub(crate) fn resume(self, steps: Steps, selection: Selection) -> Self {
+        Self {
+            steps,
+            selection,
+            placed: true,
+            ..self
+        }
+    }
+
     /// The text the changes are counted from.
     pub fn base(&self) -> &Text {
         &self.base
@@ -355,6 +370,17 @@ impl Open {
         Ok(())
     }
 
+    /// End the step that letters typed now would become part of, as the person
+    /// has said something about the text in between.
+    pub(crate) fn end_step(&mut self) {
+        self.steps.end();
+    }
+
+    /// Nothing that was done until now can be taken back or done again.
+    pub(crate) fn forget_steps(&mut self) {
+        self.steps = Steps::default();
+    }
+
     /// Edit the text for the person, as [`Text::edit`] does, and put the
     /// cursor where they are then. No step comes of this: what they do goes
     /// through [`Open::change`].
@@ -397,8 +423,9 @@ impl Open {
         self.left.as_ref().map_or(&self.text, |left| &left.text)
     }
 
-    /// Show a new text from the disk, in the place of one that holds nothing
-    /// unsaved. The person stays where they are. Returns `false` if they have
+    /// Show a new text from the disk in the place of the one there is, with all
+    /// that is unsaved in it: [`Disk`](crate::unsaved::Disk) says whether it may
+    /// go in. The person stays where they are. Returns `false` if they have
     /// moved to another text since [`Open::left`] was asked.
     ///
     /// One with the bytes of that text is the same one again and keeps its

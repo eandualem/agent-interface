@@ -744,6 +744,16 @@ pub fn segment(
     label: impl Into<SharedString>,
     on: bool,
 ) -> Stateful<Div> {
+    segment_if(true, id, label, on)
+}
+
+/// A [`segment`] that is `ready` or not, as [`super::button_if`].
+pub fn segment_if(
+    ready: bool,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -754,7 +764,8 @@ pub fn segment(
             .px(px(t.space.s10))
             .rounded(px(t.radius.icon_button))
             .whitespace_nowrap()
-            .cursor_pointer(),
+            .when(ready, |el| el.cursor_pointer())
+            .when(!ready, |el| el.cursor_default()),
         &t.text.status,
     )
     .when(on, |el| {
@@ -764,7 +775,7 @@ pub fn segment(
     })
     .when(!on, |el| el.text_color(c.muted))
     // As in `choice_pill`: always registered, so the hover stays tracked.
-    .hover(move |el| if on { el } else { el.bg(wash(false)) })
+    .hover(move |el| if on || !ready { el } else { el.bg(wash(false)) })
     .child(label.into())
 }
 

@@ -119,6 +119,20 @@ impl Render for Browser {
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);
+        // A menu was dismissed: what a press focused meanwhile keeps the keys,
+        // else the panel still has them and gives them on.
+        let dismissed = std::mem::take(&mut self.menu_dismissed)
+            && self
+                .navigation
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window));
+        // New profile's workspace is shown again, however it was chosen.
+        let returned = self.profile_flow_here(cx)
+            && self
+                .profile_flow
+                .as_ref()
+                .is_some_and(|(flow, _)| !flow.read(cx).shown.get());
+        self.reset_focus |= dismissed || returned;
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
@@ -529,9 +543,7 @@ impl Render for Browser {
                     Some(_) => Some(false),
                     None => roster.and_then(|r| r.registered(&attachment.session)),
                 };
-                let stopped = roster.is_some_and(|r| {
-                    r.get(&attachment.session).state == components::AgentState::Offline
-                });
+                let stopped = roster.is_some_and(|r| r.stopped(&attachment.session));
                 Some((stopped.then(|| attachment.session.clone()), registered))
             });
             if let Some(terminal) = self.terminals.get(&leaf.id) {
@@ -1305,16 +1317,8 @@ impl Render for Browser {
                             return;
                         }
                     }
-                    if (browser.tab_menu.is_some()
-                        || browser.agent_menu.is_some()
-                        || browser.peer_menu.is_some()
-                        || browser.account_menu.is_some()
-                        || browser.presence_menu.is_some()
-                        || browser.workspace_menu
-                        || browser.icon_picker)
-                        && key.key == "escape"
-                    {
-                        browser.close_menus();
+                    if browser.menu_open() && key.key == "escape" {
+                        browser.dismiss_menus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -1776,13 +1780,20 @@ impl Browser {
 
     /// Give the keys to the selected pane: its chooser or connected
     /// terminal, whose taking them it returns; else to the panel, which
-    /// passes them to a view.
+    /// passes them to a view. New profile's screen over the panes takes
+    /// them itself, and keeps them in the field that has them.
     pub(super) fn focus_selected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.profile_flow_here(cx)
+            && let Some((flow, _)) = &self.profile_flow
+        {
+            let flow = flow.read(cx);
+            if !flow.has_keys(window, cx) {
+                window.focus(&flow.focus_handle(cx), cx);
+            }
+            return false;
+        }
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
-        }
-        if self.profile_flow_here(cx) {
-            return false;
         }
         let Some(leaf) = self.keyboard_pane() else {
             return false;
@@ -1805,15 +1816,24 @@ impl Browser {
             })
     }
 
+    /// Whether the field for a one-time code in Pro's banner has the keys.
+    fn code_has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.pro_code
+            .as_ref()
+            .is_some_and(|code| code.read(cx).focus.is_focused(window))
+    }
+
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
-    /// pane is still selected and it is still drawn; else the panel.
+    /// pane is still selected and it is still drawn; else New profile's
+    /// screen where it is shown; else the panel.
     pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_pane_id();
         let closed = (self.settings.is_none() && !self.quick.keyed())
             .then(|| self.focus_before_overlay.take())
             .flatten();
+        let closing = closed.is_some();
         let waiting = closed
             .as_ref()
             .filter(|_| !self.profile_flow_here(cx))
@@ -1823,7 +1843,9 @@ impl Browser {
             .cloned();
         let previous = closed
             .filter(|(_, pane)| waiting.is_none() && *pane == selected)
-            .and_then(|(focus, _)| focus.upgrade());
+            .and_then(|(focus, _)| focus.upgrade())
+            // Beside New profile's screen the panel only held them for a menu.
+            .filter(|focus| !self.profile_flow_here(cx) || self.navigation.as_ref() != Some(focus));
         if let Some((settings, _)) = &self.settings {
             let focus = settings.read(cx).focus_handle();
             if !focus.contains_focused(window, cx) {
@@ -1836,19 +1858,28 @@ impl Browser {
             if !focus.contains_focused(window, cx) {
                 window.focus(&focus, cx);
             }
-        } else if self
+        } else if let Some((onboarding, _)) = self
             .onboarding
             .as_ref()
-            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
+            .filter(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
         {
             // First run covers the window and keeps the focus it placed,
-            // until it starts to fade.
+            // until it starts to fade. Settings over it gives it back.
+            if let Some(focus) = previous {
+                window.focus(&focus, cx);
+            }
+            if closing && let Some(focus) = onboarding.read(cx).wants_keys(window, cx) {
+                window.focus(&focus, cx);
+            }
         } else if self
             .editing
             .as_ref()
             .is_some_and(|edit| edit.field.read(cx).focus.is_focused(window))
         {
             // A name being typed keeps the keys: losing them cancels it.
+        } else if self.code_has_keys(window, cx) {
+            // So does the one-time code in Pro's banner, also just after its
+            // sign-in ended and the field went: nothing else may be given it.
         } else if let Some(terminal) = waiting {
             // The panel holds the keyboard until the terminal can.
             if let Some(focus) = &self.navigation {
@@ -1872,9 +1903,16 @@ impl Browser {
                     .is_some_and(|navigation| navigation.contains_focused(window, cx))
             });
             if !restored {
-                if self.terminal_to_focus.is_some() && self.terminal_to_focus == selected {
+                let takes = if self.profile_flow_here(cx) {
+                    // Its screen does, unless a quick view or a menu over it
+                    // has the keys, which reach those through the panel.
+                    !self.quick.keyed() && !self.menu_open()
+                } else {
                     // Left selected by a pane that closed: it has the keys
                     // at once when connected, else as it connects.
+                    self.terminal_to_focus.is_some() && self.terminal_to_focus == selected
+                };
+                if takes {
                     if self.focus_selected(window, cx) {
                         self.terminal_to_focus = None;
                     }
@@ -1933,6 +1971,21 @@ mod tests {
                 browser.terminals[&pane_id].read(cx).is_shown()
             })
             .unwrap();
+        // The flow knows whether it shows: a sign-in in it stops looking at
+        // the clipboard behind another workspace.
+        let shown = harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                let flow = browser.profile_flow.as_ref().unwrap().0.clone();
+                assert!(flow.read(cx).shown.get());
+                flow.update(cx, |flow, _| flow.home = Some("another workspace".into()));
+                cx.notify();
+                flow.read(cx).shown.clone()
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        assert!(!shown.get());
         harness.close(&mut vcx);
 
         assert!(

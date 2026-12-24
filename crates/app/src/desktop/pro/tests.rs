@@ -381,14 +381,56 @@ fn the_banner_follows_pro_through_its_end_and_back(cx: &mut TestAppContext) {
     );
 }
 
+/// The button beside `plan` in `state`, while Pro can be bought or not, or
+/// from an Agent Interface Core that doesn't say.
+fn beside(plan: &str, state: &str, billing: Option<bool>) -> Option<&'static str> {
+    let mut status: serde_json::Value = serde_json::from_str(TRIAL).unwrap();
+    status["plan"] = plan.into();
+    status["state"] = state.into();
+    status["billing_open"] = billing.into();
+    renew_label(&serde_json::from_value(status).unwrap())
+}
+
 #[test]
-fn a_founding_trial_in_force_offers_to_keep_pro() {
-    let trial = TRIAL.replace(
-        r#""founding_member":true"#,
-        r#""founding_member":true,"offer":{"kind":"founding","closes_on":"2026-12-31","days_left":31,"trial_days":30}"#,
+fn pro_that_is_on_offers_to_keep_it_only_while_it_can_be_bought() {
+    for state in ["active", "expiring"] {
+        assert_eq!(beside("pro_trial", state, Some(true)), Some("Keep Pro"));
+        assert_eq!(beside("pro_trial", state, Some(false)), None);
+        assert_eq!(beside("pro_trial", state, None), None);
+    }
+    assert_eq!(beside("pro", "active", Some(true)), None);
+    assert_eq!(beside("owner", "active", Some(true)), None);
+}
+
+#[test]
+fn pro_that_ended_offers_a_sign_in_while_it_cannot_be_bought() {
+    assert_eq!(
+        beside("pro_trial", "expired", Some(true)),
+        Some("Renew Pro")
     );
-    let status: Status = serde_json::from_str(&trial).unwrap();
-    assert_eq!(start_label(Some(&status)), "Keep Pro");
+    assert_eq!(beside("pro_trial", "expired", Some(false)), Some("Sign in"));
+    assert_eq!(beside("pro_trial", "expired", None), Some("Sign in"));
+}
+
+/// What a sign-in says when it ends with `plan`.
+fn welcome(plan: &str, founding: bool) -> (&'static str, String) {
+    let mut status: serde_json::Value = serde_json::from_str(TRIAL).unwrap();
+    status["plan"] = plan.into();
+    status["founding_member"] = founding.into();
+    status["expires_at"] = "2027-01-09T14:00:00Z".into();
+    copy::welcome(&serde_json::from_value(status).unwrap())
+}
+
+/// A sign-in on another machine finds a plan that has long been running.
+#[test]
+fn a_sign_in_names_the_plan_and_never_says_that_a_trial_started() {
+    let until = format!("Free until {}.", copy::day("2027-01-09T14:00:00Z"));
+    assert_eq!(welcome("pro_trial", false), ("Pro Trial is on", until));
+    for founding in [false, true] {
+        assert_eq!(welcome("pro", founding), ("Pro is on", String::new()));
+        assert_eq!(welcome("owner", founding), ("Pro is on", String::new()));
+    }
+    assert_eq!(welcome("pro_trial", true).0, "Welcome, Founding Member");
 }
 
 #[gpui::test]

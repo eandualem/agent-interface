@@ -2790,13 +2790,18 @@ impl Pane {
                     .py(px(t.space.s2))
                     .child(super::selection::text(self, &cleanup_words(notice), cx)),
             )
-            .child(self.busy(
-                ui::icon_button(gpui::SharedString::from(key.clone()), "x").on_click(cx.listener(
-                    move |pane, _, _, cx| {
+            .child(
+                self.busy(
+                    ui::icon_button_if(
+                        self.sending.is_none(),
+                        gpui::SharedString::from(key.clone()),
+                        "x",
+                    )
+                    .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.send(key.clone(), Change::DismissCleanup(id.clone()), cx);
-                    },
-                )),
-            ))
+                    })),
+                ),
+            )
         });
         // Many machines' notices scroll, leaving the agents their room.
         Some(
@@ -2899,8 +2904,9 @@ fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
 }
 
 /// A digest of the labels the pane draws from the time now: a browser's
-/// last use and a session's "today" or "yesterday". A poll that changes no
-/// record still draws when one of them changed.
+/// last use, a session's "today" or "yesterday", and the day of a check, a
+/// hold, a wait or a request. A poll that changes no record still draws when
+/// one of them changed.
 fn age_digest(
     model: Option<&model::Model>,
     browsing: &browsers::Browsing,
@@ -2908,6 +2914,29 @@ fn age_digest(
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut digest = std::hash::DefaultHasher::new();
+    let mut moment = |at: &str| {
+        model::time(at, now)
+            .map(|at| crate::desktop::site_requests::moment(&at, now))
+            .hash(&mut digest);
+    };
+    if let Some(model) = model {
+        for browser in &model.browsers.items {
+            browser
+                .holder
+                .iter()
+                .for_each(|holder| moment(&holder.since));
+        }
+        for request in model.requests.iter().flatten() {
+            moment(&request.created_at);
+        }
+    }
+    if let Some(detail) = &browsing.detail {
+        detail.browser.checked_at.iter().for_each(|at| moment(at));
+        detail
+            .waiters
+            .iter()
+            .for_each(|waiter| moment(&waiter.since));
+    }
     if let Some(model) = model {
         for session in model.newest.values() {
             browsers::last_used(session, now).hash(&mut digest);

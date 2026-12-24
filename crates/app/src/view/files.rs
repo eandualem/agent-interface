@@ -1,10 +1,19 @@
 //! Terminal file input. The live terminal identifies the destination. The
 //! background worker never chooses another pane or follows a new connection.
 
-use super::{Input, PaneId, TerminalView, clipboard};
-use agent_interface_roster::profiles::{AddError, Connection, Error, files::LIMIT};
+use super::{Input, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard, unsent_in};
+use agent_interface_roster::profiles::{
+    AddError, Connection, Error,
+    files::{Bytes, LIMIT},
+};
 use gpui::{App, ClipboardEntry, ClipboardItem, Context, ExternalPaths};
-use std::{io::Read, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::Arc};
+use std::{
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 pub(super) type Destination = Box<dyn Fn(&App) -> Route>;
 
@@ -112,6 +121,11 @@ fn refusal(error: AddError) -> String {
     }
 }
 
+/// Whether the session the files were dropped on is still there.
+fn live(backend: &Weak<dyn Backend>) -> bool {
+    backend.upgrade().is_some_and(|backend| !backend.closed())
+}
+
 impl TerminalView {
     pub(crate) fn route_files(&mut self, route: impl Fn(&App) -> Route + 'static) {
         self.file_route = Some(Box::new(route));
@@ -212,12 +226,18 @@ impl TerminalView {
         self.input_rejection = None;
         let (connection, agent) = (connection.clone(), agent.clone());
         let backend = Arc::downgrade(self.panes.as_ref().unwrap());
-        let work = cx.background_executor().spawn(async move {
-            let live = || backend.upgrade().is_some_and(|b| !b.closed());
+        cx.spawn(async move |this, cx| {
             let mut paths = ExternalPaths(Default::default());
             let mut errors = Vec::new();
+            // Each goes by the agent's name, which can change hands meanwhile.
+            let same = |cx: &mut gpui::AsyncApp| {
+                live(&backend)
+                    && this
+                        .update(cx, |view, cx| route.same_upload(&view.destination(cx)))
+                        .unwrap_or(false)
+            };
             for file in files {
-                if !live() {
+                if !same(cx) {
                     break;
                 }
                 let name = file.name();
@@ -225,42 +245,69 @@ impl TerminalView {
                     Source::Image(image) => image.format.mime_type(),
                     Source::Path(_) => media_type(&name),
                 };
-                let answer = file.read().and_then(|bytes| {
-                    connection
-                        .drop_file(
-                            &agent,
-                            &name,
-                            bytes,
-                            mime,
-                            &uuid::Uuid::now_v7().simple().to_string(),
-                            live,
-                        )
-                        .map_err(refusal)
-                });
+                let read = cx.background_executor().spawn(async move { file.read() });
+                let bytes = match read.await {
+                    Ok(bytes) => Bytes::from(bytes),
+                    Err(reason) => {
+                        errors.push(format!("{name}: {reason}"));
+                        continue;
+                    }
+                };
+                // To read it can take long.
+                if !same(cx) {
+                    break;
+                }
+                let id = uuid::Uuid::now_v7().simple().to_string();
+                let executor = cx.background_executor().clone();
+                let send = || {
+                    let (connection, agent) = (connection.clone(), agent.clone());
+                    let (name, bytes, id) = (name.clone(), bytes.clone(), id.clone());
+                    let backend = backend.clone();
+                    executor.spawn(async move {
+                        // It may start some time after it was asked for.
+                        if !live(&backend) {
+                            return Err(Error::Unavailable.into());
+                        }
+                        connection.drop_file(&agent, &name, bytes, mime, &id)
+                    })
+                };
+                let mut answer = send().await;
+                if answer.as_ref().is_err_and(|failed| failed.again) {
+                    let pause = async { std::thread::sleep(Duration::from_millis(250)) };
+                    executor.spawn(pause).await;
+                    // Core can have been busy with it for long.
+                    if same(cx) {
+                        answer = send().await;
+                    }
+                }
                 match answer {
                     Ok(path) => paths.0.push(path.into()),
-                    Err(reason) => errors.push(format!("{name}: {reason}")),
+                    Err(failed) => errors.push(format!("{name}: {}", refusal(failed.reason))),
                 }
             }
-            (paths, errors)
-        });
-        cx.spawn(async move |this, cx| {
-            let (paths, mut errors) = work.await;
             let _ = this.update(cx, |view, cx| {
                 view.transferring = false;
+                // What the view itself said of typed input stays, as of a key
+                // refused meanwhile. What the session answered is not kept: that
+                // is said beside this only until its next answer.
+                let mut typed = unsent_in(view.input_rejection.as_deref());
                 view.take_update();
                 if view.ended()
                     || !view.grid.borrow().screens.contains_key(&pane)
                     || !route.same_upload(&view.destination(cx))
                 {
-                    errors.push("The agent or pane changed. No paths were pasted.".into());
+                    errors.push(NOT_PASTED.into());
                 } else if let Some(text) = clipboard::paths(&paths)
                     && !view.send_input(pane, Input::Paste(text), cx)
-                    && let Some(error) = view.input_rejection.take()
                 {
-                    errors.push(error);
+                    // Refused as a key is, or there was no room for it.
+                    match unsent_in(view.input_rejection.as_deref()) {
+                        Some(refused) => typed = Some(refused),
+                        None => errors.extend(view.input_rejection.take()),
+                    }
                 }
-                view.input_rejection = (!errors.is_empty()).then(|| errors.join(" · "));
+                let files = (!errors.is_empty()).then(|| errors.join(" · "));
+                view.say_undelivered(typed, files.as_deref());
                 cx.notify();
             });
         })

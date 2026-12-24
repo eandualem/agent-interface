@@ -3,19 +3,25 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     fmt,
     fs::{self, File, Metadata},
     io::{self, Read},
-    path::{Component, Path, PathBuf},
+    os::fd::{AsFd, BorrowedFd},
+    path::{Component, Path},
     sync::Mutex,
     time::{Duration, UNIX_EPOCH},
 };
 
+use rustix::{
+    fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, statat},
+    io::Errno,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Until,
-    git::{self, ReadError, RunOptions},
+    git::{self, OwnConfig, ReadError, RunOptions, WorktreeConfig},
     repository::{Repository, Worktree},
 };
 
@@ -104,8 +110,10 @@ pub enum ChangesError {
     Cancelled,
     /// A command exceeded its deadline.
     TimedOut,
-    /// Reading `filter.*` config failed; diff was refused for safety.
+    /// The repository's configuration could not be read, so there is no diff.
     ConfigFailed,
+    /// The folder with the diff's own configuration could not be made.
+    FolderFailed,
     /// `git merge-base` exited with a real Git error (e.g. 128).
     MergeBaseFailed,
     /// Another Git command failed.
@@ -119,6 +127,7 @@ impl fmt::Display for ChangesError {
             Self::Cancelled => write!(f, "Cancelled"),
             Self::TimedOut => write!(f, "Git timed out"),
             Self::ConfigFailed => write!(f, "Could not read repository Git configuration"),
+            Self::FolderFailed => write!(f, "Could not make a private folder for Git"),
             Self::MergeBaseFailed => write!(f, "Could not find merge base"),
             Self::GitFailed => write!(f, "Git failed to read changes"),
         }
@@ -178,10 +187,9 @@ pub enum SafePathError {
     Io(io::Error),
 }
 
-/// Validate `rel` as a safe worktree-relative path and check every component
-/// from `top` with `symlink_metadata`, refusing symlinks in ANY path component
-/// and refusing `.git`.
-fn resolve_no_symlinks(top: &Path, rel: &str) -> Result<(PathBuf, Metadata), SafePathError> {
+/// The names in `rel`, a worktree-relative path that leads neither out of the
+/// worktree nor into `.git`.
+fn safe_names(rel: &str) -> Result<Vec<&OsStr>, SafePathError> {
     if rel.is_empty() || rel.contains('\0') {
         return Err(SafePathError::InvalidPath);
     }
@@ -200,7 +208,13 @@ fn resolve_no_symlinks(top: &Path, rel: &str) -> Result<(PathBuf, Metadata), Saf
     if parts.is_empty() {
         return Err(SafePathError::InvalidPath);
     }
+    Ok(parts)
+}
 
+/// Inspect `rel` inside canonical `top` with `symlink_metadata`, refusing any
+/// symlink in any intermediate or final component.
+pub fn lstat_inside_worktree(top: &Path, rel: &str) -> Result<Metadata, SafePathError> {
+    let parts = safe_names(rel)?;
     let mut cur = top.to_path_buf();
     for (idx, seg) in parts.iter().enumerate() {
         cur.push(seg);
@@ -220,48 +234,61 @@ fn resolve_no_symlinks(top: &Path, rel: &str) -> Result<(PathBuf, Metadata), Saf
                 return Err(SafePathError::NotRegular);
             }
         } else {
-            return Ok((cur, meta));
+            return Ok(meta);
         }
     }
     Err(SafePathError::InvalidPath)
 }
 
-/// Inspect `rel` inside canonical `top` with `symlink_metadata`, refusing any
-/// symlink in any intermediate or final component.
-pub fn lstat_inside_worktree(top: &Path, rel: &str) -> Result<Metadata, SafePathError> {
-    let (_, meta) = resolve_no_symlinks(top, rel)?;
-    Ok(meta)
-}
-
 /// Open a regular file at `rel` inside canonical `top`, refusing symlinks in
-/// any component, non-regular files, `.git`, and any path escaping `top`.
+/// any component, non-regular files, `.git`, and any path escaping `top`. Each
+/// folder is opened in the one above it, so one that another program replaces
+/// meanwhile leads nowhere else.
 pub fn open_inside_worktree(top: &Path, rel: &str) -> Result<(File, Metadata), SafePathError> {
-    let (path, meta) = resolve_no_symlinks(top, rel)?;
+    let mut names = safe_names(rel)?;
+    let name = names.pop().ok_or(SafePathError::InvalidPath)?;
+    // Going through a folder takes less than the right to list it.
+    #[cfg(target_os = "linux")]
+    let through = OFlags::PATH;
+    #[cfg(not(target_os = "linux"))]
+    let through = OFlags::RDONLY;
+    let folder = through | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = openat(CWD, top, folder, Mode::empty())
+        .map_err(|error| refused(CWD, top.as_os_str(), error))?;
+    for name in names {
+        parent = openat(&parent, name, folder, Mode::empty())
+            .map_err(|error| refused(parent.as_fd(), name, error))?;
+    }
+    // A pipe without a writer would otherwise hold the open for good.
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = openat(&parent, name, flags, Mode::empty())
+        .map_err(|error| refused(parent.as_fd(), name, error))?;
+    let file = File::from(file);
+    let meta = file.metadata().map_err(SafePathError::Io)?;
     if !meta.is_file() {
         return Err(SafePathError::NotRegular);
     }
-    let canonical = fs::canonicalize(&path).map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            SafePathError::NotFound
-        } else {
-            SafePathError::Io(err)
-        }
-    })?;
-    if !canonical.starts_with(top) {
-        return Err(SafePathError::Symlink);
+    Ok((file, meta))
+}
+
+/// Say what stood in the way at `name`. Systems differ in the error they give
+/// for a link, so look at what is there.
+fn refused(parent: BorrowedFd<'_>, name: &OsStr, error: Errno) -> SafePathError {
+    if error == Errno::NOENT {
+        return SafePathError::NotFound;
     }
-    let file = File::open(&canonical).map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            SafePathError::NotFound
-        } else {
-            SafePathError::Io(err)
-        }
-    })?;
-    let fmeta = file.metadata().map_err(SafePathError::Io)?;
-    if !fmeta.is_file() {
-        return Err(SafePathError::NotRegular);
+    match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Symlink => SafePathError::Symlink,
+            // Where a folder of the path should be.
+            FileType::RegularFile if error == Errno::NOTDIR => SafePathError::NotRegular,
+            FileType::RegularFile | FileType::Directory => SafePathError::Io(error.into()),
+            _ => SafePathError::NotRegular,
+        },
+        Err(Errno::NOENT) => SafePathError::NotFound,
+        Err(_) => SafePathError::Io(error.into()),
     }
-    Ok((file, fmeta))
 }
 
 /// Read all changes in `worktree` of `repo` using [`TIMEOUT`] per Git command.
@@ -297,8 +324,8 @@ pub fn read_with_timeout(
     let (diff_target, base_commit, no_common_ancestor) =
         resolve_base(repo, worktree, cache, timeout, until)?;
 
-    // 2. Read filter.* names and repo core.excludesFile right before diffing in
-    //    THIS worktree (never cached). If this fails, refuse to diff.
+    // 2. Read what the diff has to know of THIS worktree's configuration right
+    //    before it (never cached). If this fails, refuse to diff.
     let wt_cfg = git::worktree_config(&worktree.top, timeout, until).map_err(|err| {
         if until.is_cancelled() {
             ChangesError::Cancelled
@@ -310,19 +337,8 @@ pub fn read_with_timeout(
     })?;
 
     // 3. Tracked diff from base to working tree in one process, unbounded output.
-    let diff_args = diff_command_args(&diff_target);
-    let diff_opts = RunOptions {
-        limit: None,
-        timeout,
-        work_tree: Some(&worktree.top),
-        config: &wt_cfg.filter_overrides,
-    };
-    let diff_out = git::run_status(&worktree.top, &diff_args, &diff_opts, until)
-        .map_err(|err| map_git_err(err, until, ChangesError::GitFailed))?;
-    if !diff_out.success() {
-        return Err(ChangesError::GitFailed);
-    }
-    let mut files = parse_raw_numstat(&diff_out.stdout)?;
+    let diff = diff_tracked(repo, &worktree.top, &diff_target, &wt_cfg, timeout, until)?;
+    let mut files = parse_raw_numstat(&diff)?;
 
     // 4. Untracked files in one process. Preserve personal core.excludesFile
     //    only when the repository/worktree does not set its own (repo wins).
@@ -381,13 +397,7 @@ pub fn read_with_timeout(
     }
 
     if !to_hash.is_empty()
-        && let Some(hashed) = hash_worktree_files(
-            &worktree.top,
-            &to_hash,
-            &wt_cfg.filter_overrides,
-            timeout,
-            until,
-        )?
+        && let Some(hashed) = hash_worktree_files(&worktree.top, &to_hash, timeout, until)?
     {
         for ((slot, _path, old_oid), disk_oid) in to_hash.iter().zip(hashed.iter()) {
             if disk_oid.eq_ignore_ascii_case(old_oid) {
@@ -472,6 +482,35 @@ pub fn read_with_timeout(
         total_removed,
         last_work,
     })
+}
+
+/// What Git says of the tracked files at `top` against `target`, with no more
+/// of the repository's configuration than `config`.
+fn diff_tracked(
+    repo: &Repository,
+    top: &Path,
+    target: &str,
+    config: &WorktreeConfig,
+    timeout: Duration,
+    until: &Until,
+) -> Result<Vec<u8>, ChangesError> {
+    let options = RunOptions {
+        limit: None,
+        timeout,
+        work_tree: Some(top),
+        config: &config.settings,
+    };
+    let own = OwnConfig::new(&repo.common, config).map_err(|error| match error.kind() {
+        io::ErrorKind::InvalidData => ChangesError::ConfigFailed,
+        _ => ChangesError::FolderFailed,
+    })?;
+    let output = own
+        .run_status(top, &diff_command_args(target), &options, until)
+        .map_err(|err| map_git_err(err, until, ChangesError::GitFailed))?;
+    if !output.success() {
+        return Err(ChangesError::GitFailed);
+    }
+    Ok(output.stdout)
 }
 
 fn diff_command_args(diff_target: &str) -> [&str; 16] {
@@ -798,7 +837,6 @@ fn count_untracked_file(top: &Path, rel: &str) -> (Option<u64>, bool, Option<i64
 fn hash_worktree_files(
     top: &Path,
     candidates: &[(usize, String, String)],
-    filter_overrides: &[(String, String)],
     timeout: Duration,
     until: &Until,
 ) -> Result<Option<Vec<String>>, ChangesError> {
@@ -810,7 +848,7 @@ fn hash_worktree_files(
         limit: None,
         timeout,
         work_tree: Some(top),
-        config: filter_overrides,
+        config: &[],
     };
     let output = match git::run_status_with_input(
         top,
@@ -903,7 +941,13 @@ fn nearest_parent_mtime(top: &Path, rel: &str) -> Option<i64> {
 mod tests {
     use super::*;
     use crate::{git::fixtures::git as run_git, place, repository};
-    use std::{os::unix::fs::PermissionsExt, time::Instant};
+    use std::path::PathBuf;
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::Instant,
+    };
 
     fn later() -> Until {
         Until::new(Instant::now() + Duration::from_secs(20))
@@ -947,7 +991,7 @@ mod tests {
         run_git(&dir, &["config", "filter.demo.required", "true"]);
         fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
 
-        // Control: raw git diff WITHOUT our filter overrides DOES run clean.
+        // Control: raw git diff with the repository's configuration DOES run clean.
         let control = std::process::Command::new("git")
             .args(["-C", dir.to_str().unwrap(), "diff", "HEAD"])
             .output()
@@ -1247,6 +1291,170 @@ mod tests {
         assert_eq!(second.files.len(), 1);
     }
 
+    /// The configuration is read by one Git process and the diff made by the
+    /// next. Whoever can write it can do so between the two.
+    #[test]
+    fn a_filter_set_after_the_configuration_was_read_never_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dir = root.join("repo");
+        init_repo(&dir);
+        fs::write(dir.join(".gitattributes"), "*.txt filter=late\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "attrs"]);
+        run_git(&dir, &["config", "extensions.worktreeConfig", "true"]);
+        let linked = root.join("linked");
+        run_git(&dir, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+        let head = run_git(&dir, &["rev-parse", "HEAD"]);
+        let repo = repository::read(&place::find(&dir).unwrap(), &later()).unwrap();
+        let marker = root.join("ran");
+        let script = write_marker_script(&root, "late.sh", &marker);
+        let script = script.to_str().unwrap();
+
+        // In the configuration all worktrees share, then in the one's own.
+        for (top, place) in [(&dir, "--local"), (&linked, "--worktree")] {
+            fs::write(top.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+            let config = git::worktree_config(top, TIMEOUT, &later()).unwrap();
+            run_git(top, &["config", place, "filter.late.clean", script]);
+            run_git(top, &["diff", "HEAD"]);
+            assert!(marker.exists(), "{place}: Git itself runs the filter");
+            fs::remove_file(&marker).unwrap();
+
+            let diff = diff_tracked(&repo, top, head.trim(), &config, TIMEOUT, &later()).unwrap();
+            assert!(!marker.exists(), "{place}: the filter ran");
+            let files = parse_raw_numstat(&diff).unwrap();
+            assert_eq!(files.len(), 1, "{place}");
+            assert_eq!(files[0].file.path, "a.txt");
+            run_git(top, &["config", place, "--unset", "filter.late.clean"]);
+        }
+    }
+
+    /// The diff takes its configuration from a folder of our own. What a
+    /// repository says about its files still counts, as in Git's own diff.
+    #[test]
+    fn what_a_repository_sets_about_its_files_counts_in_the_diff() {
+        type Settings = &'static [(&'static str, &'static str)];
+        type Case = (&'static str, fn(&Path), Settings);
+        let set = |top: &Path, key: &str, value: &str| {
+            run_git(top, &["config", key, value]);
+        };
+        // The files as they are on disk, then the setting that says what this means.
+        let cases: [Case; 7] = [
+            (
+                "line ends",
+                |top| fs::write(top.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap(),
+                &[("core.autocrlf", "true")],
+            ),
+            (
+                "the executable bit",
+                |top| {
+                    let mode = fs::Permissions::from_mode(0o755);
+                    fs::set_permissions(top.join("a.txt"), mode).unwrap();
+                },
+                &[("core.fileMode", "false")],
+            ),
+            (
+                "links as files",
+                |top| {
+                    fs::remove_file(top.join("link")).unwrap();
+                    fs::write(top.join("link"), "a.txt").unwrap();
+                },
+                &[("core.symlinks", "false")],
+            ),
+            (
+                "a file that was only written anew",
+                |top| {
+                    let (file, copy) = (top.join("a.txt"), top.join("copy"));
+                    fs::copy(&file, &copy).unwrap();
+                    let time = fs::metadata(&file).unwrap().modified().unwrap();
+                    let written = fs::File::options().write(true).open(&copy).unwrap();
+                    written.set_modified(time).unwrap();
+                    fs::rename(copy, file).unwrap();
+                },
+                &[("core.checkStat", "minimal")],
+            ),
+            (
+                "a driver's kind of file",
+                |top| fs::write(top.join("b.own"), "changed\n").unwrap(),
+                &[("diff.Own.binary", "true")],
+            ),
+            (
+                "the most renames that are looked for",
+                |top| {
+                    for name in ["m1", "m2"] {
+                        let text = fs::read_to_string(top.join(name)).unwrap();
+                        fs::write(top.join(format!("{name}.new")), text + "end\n").unwrap();
+                        fs::remove_file(top.join(name)).unwrap();
+                    }
+                    run_git(top, &["add", "-A"]);
+                },
+                &[("diff.renameLimit", "1")],
+            ),
+            (
+                "folders that are left out",
+                |top| {
+                    // Left out, then there again with another text.
+                    fs::write(top.join(".git/info/sparse-checkout"), "/*\n!/*/\n").unwrap();
+                    let sparse = "core.sparseCheckout=true";
+                    let cone = "core.sparseCheckoutCone=true";
+                    let args = ["-c", sparse, "-c", cone, "read-tree", "-mu", "HEAD"];
+                    run_git(top, &args);
+                    fs::create_dir_all(top.join("far")).unwrap();
+                    fs::write(top.join("far/f"), "changed\n").unwrap();
+                },
+                &[
+                    ("core.sparseCheckout", "true"),
+                    ("core.sparseCheckoutCone", "true"),
+                ],
+            ),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        for (n, (what, change, settings)) in cases.into_iter().enumerate() {
+            let top = root.join(format!("repo-{n}"));
+            init_repo(&top);
+            fs::write(top.join(".gitattributes"), "*.own diff=Own\n").unwrap();
+            fs::write(top.join("b.own"), "text\n").unwrap();
+            for name in ["m1", "m2"] {
+                let lines: String = (0..40).map(|line| format!("{name} {line}\n")).collect();
+                fs::write(top.join(name), lines).unwrap();
+            }
+            symlink("a.txt", top.join("link")).unwrap();
+            fs::create_dir(top.join("far")).unwrap();
+            fs::write(top.join("far/f"), "far\n").unwrap();
+            run_git(&top, &["add", "-A"]);
+            run_git(&top, &["commit", "-qm", "files"]);
+            let head = run_git(&top, &["rev-parse", "HEAD"]);
+            let head = head.trim();
+            let repo = repository::read(&place::find(&top).unwrap(), &later()).unwrap();
+            let ours = || {
+                let config = git::worktree_config(&top, TIMEOUT, &later()).unwrap();
+                diff_tracked(&repo, &top, head, &config, TIMEOUT, &later()).unwrap()
+            };
+            let gits = || {
+                let options = RunOptions {
+                    limit: None,
+                    work_tree: Some(&top),
+                    ..RunOptions::default()
+                };
+                let args = diff_command_args(head);
+                git::run_status(&top, &args, &options, &later())
+                    .unwrap()
+                    .stdout
+            };
+
+            change(&top);
+            let before = ours();
+            assert_eq!(before, gits(), "{what}, not set");
+            for (key, value) in settings {
+                set(&top, key, value);
+            }
+            let after = ours();
+            assert_eq!(after, gits(), "{what}");
+            assert_ne!(after, before, "{what}: the setting changes the answer");
+        }
+    }
+
     #[test]
     fn refuses_symlink_in_any_path_component_and_corrupt_config_refuses_diff() {
         let root = tempfile::tempdir().unwrap();
@@ -1284,12 +1492,62 @@ mod tests {
             }
         }
 
-        // Corrupt repo config makes filter_overrides fail -> read must return ConfigFailed.
+        // Corrupt repo config makes worktree_config fail -> read must return ConfigFailed.
         fs::write(dir.join(".git/config"), "[broken\n").unwrap();
         assert_eq!(
             read(&repo, &repo.worktrees[0], None, &later()),
             Err(ChangesError::ConfigFailed)
         );
+    }
+
+    #[test]
+    fn a_folder_that_gives_way_to_a_link_while_a_file_is_opened_leads_nowhere_else() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (dir, outside, aside) = (root.join("repo"), root.join("outside"), root.join("aside"));
+        let folder = dir.join("folder");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("file"), "own").unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), "secret").unwrap();
+
+        let done = AtomicBool::new(false);
+        let read: HashSet<String> = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    fs::rename(&folder, &aside).unwrap();
+                    symlink(&outside, &folder).unwrap();
+                    fs::remove_file(&folder).unwrap();
+                    fs::rename(&aside, &folder).unwrap();
+                }
+            });
+            let opened = (0..20_000).filter_map(|_| {
+                let (mut file, _) = open_inside_worktree(&dir, "folder/file").ok()?;
+                let mut text = String::new();
+                file.read_to_string(&mut text).ok()?;
+                Some(text)
+            });
+            let read = opened.collect();
+            done.store(true, Ordering::Relaxed);
+            read
+        });
+        assert_eq!(read, HashSet::from(["own".to_owned()]));
+    }
+
+    /// The right to list a folder is not needed to open what is in it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_in_a_folder_that_cannot_be_listed_is_opened() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("file"), "text").unwrap();
+        let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o100);
+        let opened = open_inside_worktree(dir.path(), "folder/file");
+        allow(0o700);
+        assert!(opened.is_ok());
     }
 
     #[test]

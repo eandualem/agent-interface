@@ -27,11 +27,22 @@ fn line(icon: &'static str, text: impl Into<String>, tone: Tone) -> StateLine {
     }
 }
 
-/// A service timestamp as local HH:MM, or as sent when it does not parse.
+/// A service timestamp as local time, with its day when that is not today
+/// ("10:12", "yesterday 10:12", "16 Dec 10:12"), or as sent when it does not
+/// parse.
 pub(in crate::desktop) fn clock(stamp: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(stamp)
-        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
-        .unwrap_or_else(|_| stamp.to_owned())
+    clock_at(stamp, &chrono::Local::now())
+}
+
+/// [`clock`], as it reads at `now`.
+fn clock_at<Tz: chrono::TimeZone>(stamp: &str, now: &chrono::DateTime<Tz>) -> String {
+    chrono::DateTime::parse_from_rfc3339(stamp).map_or_else(
+        |_| stamp.to_owned(),
+        |at| {
+            let at = at.with_timezone(&now.timezone()).fixed_offset();
+            crate::desktop::site_requests::moment(&at, &now.fixed_offset())
+        },
+    )
 }
 
 /// When a request expires, from its service timestamp: the local date,
@@ -637,7 +648,7 @@ mod tests {
             )
             .unwrap()
         };
-        let next = clock("2026-11-21T12:00:30Z");
+        let next = when_short("2026-11-21T12:00:30Z", today).unwrap();
 
         let refused = retrying("unauthorized", "2026-11-21T12:00:30Z");
         assert!(refused.refused && !refused.sending);
@@ -659,6 +670,18 @@ mod tests {
             None
         );
         assert_eq!(underway(&sent(serde_json::Value::Null), now, today), None);
+    }
+
+    #[test]
+    fn a_time_of_another_day_says_which() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-24T00:20:00+01:00").unwrap();
+        let read = |stamp| clock_at(stamp, &now);
+        assert_eq!(read("2026-12-23T23:05:00Z"), "00:05");
+        assert_eq!(read("2026-12-23T22:55:00Z"), "yesterday 23:55");
+        assert_eq!(read("2026-12-16T09:12:00Z"), "16 Dec 10:12");
+        // A retry or a join code can fall into tomorrow.
+        assert_eq!(read("2026-12-24T23:05:00Z"), "25 Dec 00:05");
+        assert_eq!(read("not a time"), "not a time");
     }
 
     #[test]

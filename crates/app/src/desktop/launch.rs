@@ -26,6 +26,9 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     let has_folder_step = !matches!(earlier, Ok(None));
     let preferences = settings::load();
     preferences.apply();
+    if let Some(settings) = settings::path() {
+        agent_interface_code::git::keep_own_config_in(settings.with_file_name("git"));
+    }
     // On Linux the log and data roots can coincide. Reserve neither destination
     // while the person is deciding what to do with the earlier folders.
     let logging = Rc::new(RefCell::new(if has_folder_step {

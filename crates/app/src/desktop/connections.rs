@@ -349,6 +349,64 @@ impl Browser {
         cx.notify();
     }
 
+    /// Show the workspace of `profile`, one made for it now and named `name`
+    /// if there is none: without a tab, it offers what to open first. One
+    /// that could not reach the profile, as after it was left, tries again.
+    pub(super) fn open_profile_workspace(
+        &mut self,
+        profile: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(update) = self
+            .library
+            .as_ref()
+            .and_then(crate::library::Library::take_update)
+        {
+            self.apply(update);
+        }
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        let of = |space: &&agent_interface_model::Workspace| {
+            space.profile_id.as_deref() == Some(profile)
+        };
+        let model = layout.model();
+        let existing = model
+            .workspace()
+            .filter(of)
+            .or_else(|| model.workspaces.iter().find(of))
+            .cloned();
+        if existing.is_none() && (self.saving || self.save_failed) {
+            self.save_notice = Some(format!(
+                "{name} is joined, but its workspace can't be made while another change is being saved. Add it with New workspace."
+            ));
+            cx.notify();
+            return;
+        }
+        self.draft = None;
+        match existing {
+            Some(space) => {
+                layout.model_mut().choose_workspace(&space.id);
+                if self.workspace_profiles.failure(&space).is_some() {
+                    self.workspace_profiles.retry(&space);
+                }
+            }
+            None => {
+                if self
+                    .create_profile_workspace(profile, name, None, cx)
+                    .is_none()
+                {
+                    return;
+                }
+            }
+        }
+        window.activate_window();
+        self.reset_focus = true;
+        cx.notify();
+    }
+
     /// Make a workspace for `profile`, named `name`, showing `kind` in its
     /// pane (with none, it has no tab yet), and save it. Starts no agent.
     /// Returns its ID once the save has started.

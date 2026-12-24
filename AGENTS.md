@@ -14,6 +14,7 @@ Native desktop app in Rust reimplementing [tmux-workspaces](https://github.com/e
 
 - **Zero Python in app/packages:** The only Python is tooling under `scripts/`.
 - **Native UI & rendering:** Navigation panel, menus, and settings are native UI with real icons. Terminal panes are drawn natively (never a web view). Targets: bulk output equal to Ghostty running tmux; typing latency and frame pacing equal to plain Ghostty. Measure every speed claim and record method + numbers.
+- **Scope:** Documents are essential. The code view is a fast, light way to read code and ask agents about it, not an editor that competes with VS Code. Video is smooth MP4, which agents can produce, not a player for every format.
 - **tmux-only process layer:** Client only—runs no daemon of its own.
 - **Platforms & storage:** macOS first, Linux from the same code (Windows optional). App storage is `layouts.db` (schema v2) with its shell server and conflict rules. Integrates directly with Agent Interface Core for the agents roster while keeping core functionality useful without it.
 

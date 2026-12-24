@@ -871,10 +871,11 @@ impl Card {
                         .filter(|_| self.removal == Removal::None),
                     |header, agent| {
                         let agent_state = state(agent);
+                        let ready = !self.action_in_flight;
                         if agent_state == AgentState::Offline {
                             header
                                 .child(
-                                    ui::segment("bound-agent-resume", "Resume", false)
+                                    ui::segment_if(ready, "bound-agent-resume", "Resume", false)
                                         .when(self.action_in_flight, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.run_lifecycle(
@@ -884,7 +885,7 @@ impl Card {
                                         })),
                                 )
                                 .child(
-                                    ui::segment("bound-agent-start", "Start", false)
+                                    ui::segment_if(ready, "bound-agent-start", "Start", false)
                                         .when(self.action_in_flight, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.run_lifecycle(
@@ -895,10 +896,16 @@ impl Card {
                                 )
                         } else {
                             let header = header.child(
-                                ui::segment("bound-agent-restart", "Restart", false)
+                                ui::segment_if(ready, "bound-agent-restart", "Restart", false)
                                     .when(self.action_in_flight, |el| el.opacity(0.4))
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| ui::Tip::new("Starts a new session")).into()
+                                    })
                                     .on_click(cx.listener(|card, _, _, cx| {
-                                        card.run_lifecycle(super::TeamAgentAction::Restart, cx);
+                                        card.run_lifecycle(
+                                            super::TeamAgentAction::Restart { resume: false },
+                                            cx,
+                                        );
                                     })),
                             );
                             // Stop asks for a confirm in its place.
@@ -930,7 +937,7 @@ impl Card {
                                     )
                             } else {
                                 header.child(
-                                    ui::segment("bound-agent-stop", "Stop", false)
+                                    ui::segment_if(ready, "bound-agent-stop", "Stop", false)
                                         .debug_selector(|| "bound-agent-stop".into())
                                         .when(self.action_in_flight, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {

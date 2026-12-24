@@ -88,9 +88,21 @@ fn open(
 
 fn refresh(file: &Entity<File>, base: Base, cx: &mut VisualTestContext) -> Reader {
     file.update(cx, |file, cx| {
-        file.refresh(base, cx);
+        file.refresh(base, Instant::now(), cx);
         file.by_hand.as_ref().unwrap().last().unwrap().0.clone()
     })
+}
+
+/// The reader of the read begun last.
+fn newest(file: &Entity<File>, cx: &mut VisualTestContext) -> Reader {
+    file.read_with(cx, |file, _| {
+        file.by_hand.as_ref().unwrap().last().unwrap().0.clone()
+    })
+}
+
+/// How many reads were begun.
+fn reads(file: &Entity<File>, cx: &mut VisualTestContext) -> usize {
+    file.read_with(cx, |file, _| file.by_hand.as_ref().unwrap().len())
 }
 
 fn tell(reader: &Reader, answers: impl IntoIterator<Item = Answer>, cx: &mut VisualTestContext) {
@@ -517,6 +529,92 @@ fn words_in_place_of_a_text_keep_the_line_and_let_a_step_through(cx: &mut TestAp
     tell(&reader, both(&text, &base), cx);
     assert_eq!(message(&file, cx), None);
     assert_eq!(position(&file, cx), 98);
+}
+
+#[gpui::test]
+fn a_file_that_is_written_all_the_time_is_shown_and_then_read_once_more(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let base = lines("a", |_| false);
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&lines("a", many), &base), cx);
+    let view = surface(&file, cx);
+    go_to_line(98, &file, cx);
+
+    let reader = refresh(&file, commit("one"), cx);
+    for _ in 0..3 {
+        refresh(&file, commit("one"), cx);
+    }
+    assert_eq!(reads(&file, cx), 2, "the one that runs goes to its end");
+    let second = lines("a", |line| line % 5 == 1);
+    tell(&reader, both(&second, &base), cx);
+    let text = |cx: &mut VisualTestContext| file.read_with(cx, |file, _| file.text());
+    assert_eq!(text(cx), Some(whole(&second)));
+    assert_eq!(reads(&file, cx), 3, "once for all that came meanwhile");
+
+    let third = lines("a", |line| line % 5 == 2);
+    let reader = newest(&file, cx);
+    tell(&reader, both(&third, &base), cx);
+    assert_eq!(text(cx), Some(whole(&third)));
+    assert_eq!(reads(&file, cx), 3);
+    assert!(file.read_with(cx, |file, _| file.is_idle()));
+    assert_eq!((surface(&file, cx), position(&file, cx)), (view, 98));
+}
+
+#[gpui::test]
+fn a_text_stays_when_its_read_fails_while_it_is_written(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let (text, base) = (lines("a", many), lines("a", |_| false));
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &base), cx);
+    go_to_line(98, &file, cx);
+
+    let gone = || [Answer::Words("This file is no longer there".to_owned())];
+    for is_written_on in [true, false] {
+        let (view, before) = (surface(&file, cx), reads(&file, cx));
+        let reader = refresh(&file, commit("one"), cx);
+        refresh(&file, commit("one"), cx);
+        tell(&reader, gone(), cx);
+        assert_eq!(message(&file, cx), None);
+        assert_eq!(surface(&file, cx), view);
+        assert_eq!(reads(&file, cx), before + 2);
+
+        // The second time in a row it is told, however much is written.
+        let reader = newest(&file, cx);
+        if is_written_on {
+            refresh(&file, commit("one"), cx);
+        }
+        tell(&reader, gone(), cx);
+        assert_eq!(
+            message(&file, cx).as_deref(),
+            Some("This file is no longer there")
+        );
+        assert_eq!(reads(&file, cx), before + 2 + usize::from(is_written_on));
+
+        // The reads go on, and a text that is good again comes back.
+        if !is_written_on {
+            refresh(&file, commit("one"), cx);
+        }
+        let reader = newest(&file, cx);
+        tell(&reader, both(&text, &base), cx);
+        assert_eq!((message(&file, cx), position(&file, cx)), (None, 98));
+    }
+}
+
+#[gpui::test]
+fn a_reader_that_breaks_down_does_not_hold_up_the_next(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
+    file.update(cx, |file, _| file.by_hand = Some(Vec::new()));
+    drop(reader);
+    cx.run_until_parked();
+    assert_eq!(
+        message(&file, cx).as_deref(),
+        Some("Could not read this file")
+    );
+    let text = lines("a", many);
+    let reader = refresh(&file, commit("one"), cx);
+    tell(&reader, both(&text, &lines("a", |_| false)), cx);
+    assert_eq!(message(&file, cx), None);
 }
 
 /// F7 pressed twice, or held, where a deleted file is among the changed ones.

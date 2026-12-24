@@ -48,7 +48,7 @@ mod profile_management;
 mod profile_picker;
 mod profile_shells;
 mod quick;
-mod reads;
+pub(crate) mod reads;
 mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
@@ -58,6 +58,7 @@ mod settings_profiles;
 mod settings_window;
 mod shortcuts;
 mod sidebar;
+mod silence;
 mod site_requests;
 mod split_resize;
 mod status;
@@ -621,6 +622,9 @@ struct Browser {
     /// name: done once the save ends.
     profile_usage: Option<(String, String, views::UsageTab)>,
     reset_focus: bool,
+    /// A menu or the profile picker closed with nothing chosen in it since the
+    /// window was drawn.
+    menu_dismissed: bool,
     painted_pane_focus: Option<String>,
     navigation: Option<gpui::FocusHandle>,
     updates: Option<Task<()>>,

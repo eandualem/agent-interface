@@ -1,6 +1,6 @@
 //! The two threads that read an open worktree: one its changes, and its
-//! repository first if that has moved on, the other its tree. They only read,
-//! and send what they found to the pane that began them.
+//! repository first if that has moved on, the other its tree. A third has it
+//! watched. They only read, and send what they found to the pane that began them.
 
 #[cfg(test)]
 use std::path::Path;
@@ -20,6 +20,7 @@ use agent_interface_code::{
     place,
     repository::{self, RepoStamp, Repository},
     tree::{self, FileTree},
+    watch::{Touched, Watch},
 };
 use futures::channel::mpsc;
 
@@ -50,6 +51,7 @@ pub(super) enum ReadOutcome {
         read_seq: u64,
         repo: Arc<Repository>,
         read: Arc<WorktreeRead>,
+        /// The changes hold everything from before this.
         read_at: Instant,
     },
     WorktreeError {
@@ -73,6 +75,16 @@ pub(super) enum TreeAnswer {
 pub(super) enum OpenEvent {
     Read(ReadAnswer),
     Tree(TreeAnswer),
+    Watching {
+        token: u64,
+        watch: Watch,
+    },
+    /// The watch told of a change, at this time.
+    Touched {
+        token: u64,
+        touched: Touched,
+        at: Instant,
+    },
 }
 
 #[cfg(test)]
@@ -80,6 +92,7 @@ pub(super) type ReadGate = Arc<dyn Fn(&Path) + Send + Sync>;
 #[cfg(test)]
 pub(super) type TreeHook = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
+/// Says whether the thread is there. If not, no answer comes.
 pub(super) fn spawn_read_worker(
     token: u64,
     common: PathBuf,
@@ -88,13 +101,15 @@ pub(super) fn spawn_read_worker(
     cancel: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<OpenEvent>,
     #[cfg(test)] gate: Option<ReadGate>,
-) {
-    let _ = std::thread::Builder::new()
+) -> bool {
+    let thread = std::thread::Builder::new()
         .name(format!("code-read-{token}"))
         .spawn(move || {
             if cancel.load(Ordering::Acquire) {
                 return;
             }
+            // Not later: the changes are read against what the repository was now.
+            let read_at = Instant::now();
             let repo_seq = ctx.read_seq.fetch_add(1, Ordering::SeqCst);
             let Some(place) = place::find(&top).filter(|p| p.common == common && p.top == top)
             else {
@@ -168,7 +183,6 @@ pub(super) fn spawn_read_worker(
             };
 
             let read_seq = ctx.read_seq.fetch_add(1, Ordering::SeqCst);
-            let read_at = Instant::now();
             #[cfg(test)]
             if let Some(gate) = &gate {
                 gate(&top);
@@ -176,7 +190,7 @@ pub(super) fn spawn_read_worker(
             if cancel.load(Ordering::Acquire) {
                 return;
             }
-            let until = Until::with_cancel(read_at + changes::TIMEOUT, Arc::clone(&cancel));
+            let until = Until::with_cancel(Instant::now() + changes::TIMEOUT, Arc::clone(&cancel));
             match changes::read(&repo, wt, Some(&ctx.merge_base_cache), &until) {
                 Ok(ch) => {
                     if cancel.load(Ordering::Acquire) {
@@ -216,8 +230,41 @@ pub(super) fn spawn_read_worker(
                 }
             }
         });
+    thread.is_ok()
 }
 
+/// Have a worktree watched. Finding it touches the disk, so that takes a thread.
+/// Where it is not found any more everything counts as changed, so that a read
+/// says what became of it, also if the last one was a moment ago.
+pub(super) fn spawn_watch_worker(
+    token: u64,
+    common: PathBuf,
+    top: PathBuf,
+    tx: mpsc::UnboundedSender<OpenEvent>,
+) {
+    let _ = std::thread::Builder::new()
+        .name(format!("code-watch-{token}"))
+        .spawn(move || {
+            let Some(place) = place::find(&top).filter(|p| p.common == common && p.top == top)
+            else {
+                let touched = Touched {
+                    all: true,
+                    ..Touched::default()
+                };
+                let at = Instant::now();
+                let _ = tx.unbounded_send(OpenEvent::Touched { token, touched, at });
+                return;
+            };
+            let tell = tx.clone();
+            let watch = Watch::start(&place, move |touched| {
+                let at = Instant::now();
+                let _ = tell.unbounded_send(OpenEvent::Touched { token, touched, at });
+            });
+            let _ = tx.unbounded_send(OpenEvent::Watching { token, watch });
+        });
+}
+
+/// Says whether the thread is there. If not, no answer comes.
 pub(super) fn spawn_tree_worker(
     token: u64,
     top: PathBuf,
@@ -226,8 +273,8 @@ pub(super) fn spawn_tree_worker(
     cancel: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<OpenEvent>,
     #[cfg(test)] hook: Option<TreeHook>,
-) {
-    let _ = std::thread::Builder::new()
+) -> bool {
+    let thread = std::thread::Builder::new()
         .name(format!("code-tree-{token}"))
         .spawn(move || {
             if cancel.load(Ordering::Acquire) {
@@ -278,4 +325,5 @@ pub(super) fn spawn_tree_worker(
             }
             let _ = tx.unbounded_send(OpenEvent::Tree(TreeAnswer::Ready { token, tree }));
         });
+    thread.is_ok()
 }

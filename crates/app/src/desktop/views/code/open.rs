@@ -9,11 +9,14 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use agent_interface_code::{
     changes::{ChangeStatus, ChangedFile, WorktreeChanges},
     tree::FileTree,
+    turn::Turn,
+    watch::Touched,
 };
 use agent_interface_code_text::rows::Mode;
 use gpui::{App, Context, ScrollHandle, point, px};
@@ -21,6 +24,7 @@ use gpui::{App, Context, ScrollHandle, point, px};
 use super::{
     file::{Begin, Target},
     reading::Base,
+    watch::Watched,
     *,
 };
 
@@ -98,6 +102,8 @@ struct TreeJob {
     of: Arc<WorktreeRead>,
     dirs_rev: u64,
     snapshot_dirs: BTreeSet<String>,
+    /// What was told since it began and has nothing else read the tree again.
+    touched: Touched,
     _cancel: CancelOnDrop,
 }
 
@@ -106,17 +112,29 @@ pub(super) struct TreeStanding {
     pub(super) tree: FileTree,
 }
 
+impl TreeStanding {
+    /// Mark the files as newer changes do, if those name the same ones. With
+    /// others, one that was put back as deleted could stand there as if it lived.
+    fn count_as(&mut self, newest: &Arc<WorktreeRead>) {
+        if !WorktreeRead::same_changes(&self.of, newest)
+            && WorktreeRead::same_files(&self.of, newest)
+        {
+            self.tree.apply_changes(&newest.changes.files);
+            self.of = Arc::clone(newest);
+        }
+    }
+}
+
 pub(super) struct Opened {
     pub(super) common: PathBuf,
     pub(super) top: PathBuf,
     pub(super) mode: FilesMode,
     pub(super) file: Option<String>,
     first_line: usize,
-    pub(super) file_gone: bool,
     /// Set when a refused read finds that the store no longer lists this worktree.
     pub(super) worktree_gone: bool,
-    /// Kept until the first tree is applied (through errors and replaced jobs),
-    /// then resolved and cleared.
+    /// Kept until the first tree is applied (through errors), then resolved and
+    /// cleared.
     pending_intent: Option<OpenIntent>,
     /// True once the user explicitly picked a mode or file.
     user_picked_mode: bool,
@@ -126,13 +144,15 @@ pub(super) struct Opened {
     user_touched: bool,
     /// Current changes/rows/renamed snapshot taken from the store.
     pub(super) read: Option<Arc<WorktreeRead>>,
-    /// Standing file tree and the `WorktreeRead` it was built for.
+    /// Standing file tree and the `WorktreeRead` whose marks it has.
     pub(super) tree: Option<TreeStanding>,
-    /// Changes snapshot for which the last tree job failed (prevents retrying
-    /// on store notifies until `wake`).
+    /// Changes snapshot for which the last tree job failed, shown or not
+    /// (prevents retrying on store notifies until `wake`).
     pub(super) failed_tree_of: Option<Arc<WorktreeRead>>,
     /// Active read job (repository if needed + worktree changes).
     read_job: Option<ReadJob>,
+    /// What tells of changes, and when they are to be read.
+    pub(super) watched: Watched,
     /// Active tree job (`ls-files` + tree build).
     tree_job: Option<TreeJob>,
     /// Tree's own error; cleared when a tree arrives.
@@ -167,6 +187,68 @@ impl Opened {
         record_ancestor_dirs(path, &mut self.open_dirs);
         self.dirs_rev = self.dirs_rev.wrapping_add(1);
         Some((row, tree.visible_len()))
+    }
+
+    /// Whether a read of the changes runs.
+    pub(super) fn is_reading(&self) -> bool {
+        self.read_job.is_some()
+    }
+
+    /// Whether the changes name the open file as deleted.
+    fn is_deleted(&self) -> bool {
+        let mut changes = self.read.iter().flat_map(|read| &read.changes.files);
+        changes.any(|file| {
+            file.status == ChangeStatus::Deleted && self.file.as_deref() == Some(&*file.path)
+        })
+    }
+
+    /// Whether the tree could have this file or folder. Nobody knows yet what
+    /// one finds that is being read.
+    pub(super) fn may_have(&self, path: &str) -> bool {
+        let standing = self.tree.as_ref();
+        self.tree_job.is_some()
+            || standing.is_some_and(|standing| standing.tree.find_path(path).is_some())
+    }
+
+    /// Whether the tree there lacks a new file that was `touched` and that the
+    /// changes name. The file was away while Git listed what is there. Not asked
+    /// while a tree is read, as that one can have it.
+    pub(super) fn lacks_new_file(&self, touched: &Touched) -> bool {
+        let (Some(read), Some(standing), None) = (&self.read, &self.tree, &self.tree_job) else {
+            return false;
+        };
+        read.changes.files.iter().any(|file| {
+            file.status == ChangeStatus::Untracked
+                && touched.has(Path::new(&file.path))
+                && standing.tree.find_file(&file.path).is_none()
+        })
+    }
+
+    /// Have the tree that is being read, if one is, looked at for the new files
+    /// that were `touched` meanwhile, once it is there.
+    pub(super) fn look_in_tree_for(&mut self, touched: &Touched) {
+        if let Some(job) = &mut self.tree_job {
+            job.touched.merge(touched.clone());
+        }
+    }
+
+    /// Whether the tree that is being read, or else the one there, has the files
+    /// that these changes name. One that failed is tried again for any new ones.
+    pub(super) fn has_tree_of(&self, newest: &Arc<WorktreeRead>) -> bool {
+        if let Some(job) = &self.tree_job {
+            WorktreeRead::same_files(&job.of, newest)
+        } else if let Some(failed) = &self.failed_tree_of {
+            WorktreeRead::same_changes(failed, newest)
+        } else {
+            let standing = self.tree.as_ref();
+            standing.is_some_and(|standing| WorktreeRead::same_files(&standing.of, newest))
+        }
+    }
+
+    /// The worktree is gone. If it comes back, its tree is read anew.
+    fn forget_tree(&mut self) {
+        (self.tree, self.tree_job, self.failed_tree_of) = (None, None, None);
+        self.watched.tree_turn = Turn::with_git();
     }
 
     #[cfg(test)]
@@ -219,7 +301,7 @@ fn resolve_open_selection(
     intent: OpenIntent,
     changes: &WorktreeChanges,
     tree: &FileTree,
-) -> (FilesMode, Option<String>, usize, bool) {
+) -> (FilesMode, Option<String>, usize) {
     let has_changes = !changes.files.is_empty();
     match intent {
         OpenIntent::Keep {
@@ -232,13 +314,10 @@ fn resolve_open_selection(
             } else {
                 FilesMode::AllFiles
             };
-            let file_gone = file
-                .as_deref()
-                .is_some_and(|path| tree.find_file(path).is_none());
             if file.is_none() && mode == FilesMode::Changed && has_changes {
                 file = changes.files.first().map(|f| f.path.clone());
             }
-            (mode, file, first_line, file_gone)
+            (mode, file, first_line)
         }
         OpenIntent::FirstVisit { carry } => {
             if !has_changes {
@@ -246,19 +325,19 @@ fn resolve_open_selection(
                     Some((path, line)) if tree.has_live_file(&path) => (Some(path), line),
                     _ => (None, 0),
                 };
-                (FilesMode::AllFiles, file, line, false)
+                (FilesMode::AllFiles, file, line)
             } else {
                 let carried = carry.and_then(|(path, line)| {
-                    let changed_and_live = tree.has_live_file(&path)
-                        && changes
-                            .files
-                            .iter()
-                            .any(|f| f.path == path && f.status != ChangeStatus::Deleted);
+                    // Not asked of the tree, which can be older than the changes.
+                    let changed_and_live = changes
+                        .files
+                        .iter()
+                        .any(|f| f.path == path && f.status != ChangeStatus::Deleted);
                     changed_and_live.then_some((Some(path), line))
                 });
                 let (file, line) =
                     carried.unwrap_or_else(|| (changes.files.first().map(|f| f.path.clone()), 0));
-                (FilesMode::Changed, file, line, false)
+                (FilesMode::Changed, file, line)
             }
         }
     }
@@ -343,7 +422,7 @@ impl Code {
             .worktree_memory
             .get(&(common.clone(), top.clone()))
             .cloned();
-        let (store_read, store_fresh, store_error, known_clean) = {
+        let (store_read, store_error, known_clean) = {
             let repos = self.repos.read(cx);
             let known_clean = repos
                 .repo_state(&common)
@@ -351,7 +430,6 @@ impl Code {
                 .is_some_and(|wt| wt.counts_known && wt.changed_files == 0);
             (
                 repos.worktree_read(&common, &top),
-                repos.worktree_is_fresh(&common, &top),
                 repos.open_worktree_error(&common, &top).map(str::to_owned),
                 known_clean,
             )
@@ -397,13 +475,13 @@ impl Code {
         }
 
         self.last_worktree.insert(common.clone(), top.clone());
+        let watched = Watched::new(self.alloc_token());
         self.open = Some(Opened {
             common,
             top,
             mode,
             file,
             first_line,
-            file_gone: false,
             worktree_gone: false,
             pending_intent: Some(intent),
             user_picked_mode: false,
@@ -413,6 +491,7 @@ impl Code {
             tree: None,
             failed_tree_of: None,
             read_job: None,
+            watched,
             tree_job: None,
             error: None,
             store_error,
@@ -425,11 +504,12 @@ impl Code {
             scroll_open_worktree: Rc::new(Cell::new(true)),
             worktree_order,
         });
-        if !store_fresh {
+        self.start_watch();
+        if self.changes_due(cx).is_some() {
             self.start_read_job(cx);
         }
         self.sync_from_repos(cx);
-        self.sync_file(false, cx);
+        self.sync_file(None, cx);
         self.text_selection.borrow_mut().forget();
         cx.notify();
     }
@@ -484,8 +564,8 @@ impl Code {
 
     /// Synchronize [`File`] with the currently opened worktree, file, and
     /// error/empty states without disturbing unrelated worktree reads. A file
-    /// that is open already is only read again if `again` says so.
-    fn sync_file(&mut self, again: bool, cx: &mut Context<Self>) {
+    /// that is open already is only read again if it may have `changed`.
+    pub(super) fn sync_file(&mut self, changed: Option<Instant>, cx: &mut Context<Self>) {
         self.capture_open_line(cx);
         let Some(open) = self.open.as_ref() else {
             self.file.update(cx, File::clear);
@@ -502,25 +582,10 @@ impl Code {
             return;
         }
         if let Some(path) = open.file.as_deref() {
-            let is_deleted = open.read.as_ref().is_some_and(|read| {
-                read.changes
-                    .files
-                    .iter()
-                    .any(|f| f.path == path && f.status == ChangeStatus::Deleted)
-            });
-            if is_deleted {
+            if open.is_deleted() {
                 self.file.update(cx, |file, cx| {
                     file.show_message("Deleted in this worktree", cx);
                 });
-                return;
-            }
-            if open.file_gone {
-                let msg = if path.contains('\u{FFFD}') {
-                    "This file's name cannot be read"
-                } else {
-                    "This file is no longer there"
-                };
-                self.file.update(cx, |file, cx| file.show_message(msg, cx));
                 return;
             }
             let base = Base::of(path, open.read.as_ref().map(|read| &read.changes));
@@ -532,8 +597,8 @@ impl Code {
             self.file.update(cx, |file, cx| {
                 if file.is_showing(&open.top, path) {
                     file.set_mode(mode, cx);
-                    if again {
-                        file.refresh(base, cx);
+                    if let Some(changed) = changed {
+                        file.refresh(base, changed, cx);
                     }
                 } else {
                     let target = Target {
@@ -556,20 +621,24 @@ impl Code {
     }
 
     /// Select a file in the open worktree without cancelling any worktree read
-    /// or tree job. Clicking the already-open file quietly rereads it in place.
+    /// or tree job. Clicking the already-open file quietly rereads it in place, or
+    /// the changes if they say that it is deleted, as it can be back.
     pub(super) fn select_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        let same_file = open.file.as_deref() == Some(path.as_str()) && !open.file_gone;
+        let same_file = open.file.as_deref() == Some(path.as_str());
         open.file = Some(path);
         if !same_file {
             open.first_line = 0;
         }
-        open.file_gone = false;
         open.user_picked_file = true;
         open.user_touched = true;
-        self.sync_file(same_file, cx);
+        if same_file && open.is_deleted() {
+            open.watched.turn.changed(Instant::now());
+            self.start_read_if_stale(cx);
+        }
+        self.sync_file(same_file.then(Instant::now), cx);
         self.save_open_memory(cx);
         cx.notify();
     }
@@ -606,7 +675,7 @@ impl Code {
                 open.scroll_file_row.set(None);
             }
         }
-        self.sync_file(false, cx);
+        self.sync_file(None, cx);
         self.save_open_memory(cx);
         cx.notify();
     }
@@ -637,22 +706,25 @@ impl Code {
     }
 
     /// Start a dedicated Read job (repository if needed + worktree changes) for
-    /// the currently open worktree when the pane is shown/visible, the store's
-    /// read is not fresh, and no read job is already running.
+    /// the currently open worktree when the pane is shown/visible, the changes
+    /// are due, and no read job is already running. If they are due later, ask
+    /// again then.
     pub(super) fn start_read_if_stale(&mut self, cx: &mut Context<Self>) {
         if !self.shown || !self.visible.get() {
             return;
         }
-        let Some((common, top)) = self.open.as_ref().and_then(|open| {
-            open.read_job
-                .is_none()
-                .then(|| (open.common.clone(), open.top.clone()))
-        }) else {
+        let is_reading = self.open.as_ref().is_some_and(Opened::is_reading);
+        let Some(due) = self.changes_due(cx).filter(|_| !is_reading) else {
             return;
         };
-        let fresh = self.repos.read(cx).worktree_is_fresh(&common, &top);
-        if !fresh {
+        let wait = due.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
             self.start_read_job(cx);
+        } else if let Some(open) = self.open.as_mut() {
+            open.watched._next_read = Some(cx.spawn(async move |code, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = code.update(cx, Self::start_read_if_stale);
+            }));
         }
     }
 
@@ -667,7 +739,9 @@ impl Code {
         let ctx = self.repos.read(cx).open_read_context(&common);
         let token = self.alloc_token();
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        spawn_read_worker(
+        // Before the thread looks at anything, so that no later change is missed.
+        let began = Instant::now();
+        let is_started = spawn_read_worker(
             token,
             common,
             top,
@@ -677,7 +751,11 @@ impl Code {
             #[cfg(test)]
             self.read_gate.clone(),
         );
-        if let Some(open) = self.open.as_mut() {
+        // Without a thread the next change or the next look tries again.
+        if let Some(open) = self.open.as_mut()
+            && is_started
+            && open.watched.turn.begin(began)
+        {
             open.read_job = Some(ReadJob {
                 token,
                 _cancel: CancelOnDrop(cancel_flag),
@@ -696,11 +774,22 @@ impl Code {
         }) else {
             return;
         };
-        if let Some(open) = self.open.as_mut() {
-            open.read_job = None;
-        }
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        open.read_job = None;
+        open.watched.turn.end(Instant::now());
+        let is_behind = open.watched.turn.is_behind();
+        let failed = matches!(
+            answer.outcome,
+            ReadOutcome::RepoError { .. } | ReadOutcome::WorktreeError { .. }
+        );
+        // What was written meanwhile may be why it failed. Then the next read
+        // decides, unless that fails as well.
+        let failed_before = std::mem::replace(&mut open.watched.read_failed, failed);
+        let is_kept_back = failed && is_behind && !failed_before;
 
-        let (accepted, listed, fresh, has_error) = self.repos.update(cx, |repos, cx| {
+        let (accepted, listed, has_error) = self.repos.update(cx, |repos, cx| {
             let (changed, accepted) = match answer.outcome {
                 ReadOutcome::FolderGone { read_seq, repo } => {
                     let ok = repos.apply_worktree_error(
@@ -713,6 +802,7 @@ impl Code {
                     );
                     (ok, ok)
                 }
+                ReadOutcome::RepoError { .. } if is_kept_back => (false, true),
                 ReadOutcome::RepoError {
                     repo_seq,
                     name,
@@ -767,16 +857,17 @@ impl Code {
                     if let Some((repo_seq, r, stamp)) = repo_update {
                         changed |= repos.apply_repo_read(None, repo_seq, r, stamp);
                     }
-                    let ok = repos.apply_worktree_error(
-                        None,
-                        read_seq,
-                        &common,
-                        top.clone(),
-                        Some(&repo),
-                        error,
-                    );
+                    let ok = !is_kept_back
+                        && repos.apply_worktree_error(
+                            None,
+                            read_seq,
+                            &common,
+                            top.clone(),
+                            Some(&repo),
+                            error,
+                        );
                     changed |= ok;
-                    (changed, ok)
+                    (changed, ok || is_kept_back)
                 }
             };
             if changed {
@@ -784,20 +875,17 @@ impl Code {
                 cx.notify();
             }
             let listed = repos.has_worktree(&common, &top);
-            let fresh = repos.worktree_is_fresh(&common, &top);
             let has_error = repos.open_worktree_error(&common, &top).is_some();
-            (accepted, listed, fresh, has_error)
+            (accepted, listed, has_error)
         });
 
-        if !accepted {
-            if !listed {
-                if let Some(open) = self.open.as_mut() {
-                    open.worktree_gone = true;
-                    open.tree_job = None;
-                }
-            } else if !fresh && !has_error && self.shown && self.visible.get() {
-                self.start_read_job(cx);
+        if !accepted && !listed {
+            if let Some(open) = self.open.as_mut() {
+                open.worktree_gone = true;
+                open.forget_tree();
             }
+        } else if is_behind || (!accepted && !has_error) {
+            self.start_read_if_stale(cx);
         }
         self.sync_from_repos(cx);
         cx.notify();
@@ -844,74 +932,77 @@ impl Code {
                 (None, Some(_)) => true,
                 (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
             };
+            if read_advanced && let Some(new) = &store_read {
+                open.keep_row_of_changes(new);
+            }
             open.read = store_read.clone();
+            if read_advanced {
+                open.watched.read_failed = false;
+            }
             open.store_error = store_error.clone();
             open.worktree_gone = !listed;
-            let start =
-                if open.worktree_gone {
-                    open.tree = None;
-                    open.tree_job = None;
-                    None
-                } else if store_error.is_some() || (!store_fresh && open.read_job.is_some()) {
-                    None
-                } else if let Some(target_read) = store_read {
-                    let already_building = if let Some(job) = open.tree_job.as_ref() {
-                        if WorktreeRead::same_changes(&job.of, &target_read) {
-                            true
-                        } else {
-                            open.tree_job = None;
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    if already_building {
-                        None
-                    } else if open.tree.as_ref().is_some_and(|standing| {
-                        WorktreeRead::same_changes(&standing.of, &target_read)
-                    }) {
-                        open.error = None;
-                        open.failed_tree_of = None;
-                        None
-                    } else if open
-                        .failed_tree_of
-                        .as_ref()
-                        .is_some_and(|failed| WorktreeRead::same_changes(failed, &target_read))
-                    {
-                        None
-                    } else {
-                        Some((target_read, open.open_dirs.clone(), open.dirs_rev))
-                    }
-                } else {
-                    None
-                };
+            let mut start = None;
+            if open.worktree_gone {
+                open.forget_tree();
+            } else if let Some(newest) = store_read {
+                if let Some(standing) = open.tree.as_mut() {
+                    standing.count_as(&newest);
+                }
+                let due = open.tree_due(&newest);
+                // The answer of a read that runs comes here again. Only the first
+                // tree does not wait for it, if another read brought the changes.
+                let is_read_first =
+                    open.read_job.is_some() && (open.tree.is_some() || !store_fresh);
+                start = due
+                    .filter(|_| store_error.is_none() && !is_read_first)
+                    .map(|due| (due, newest));
+            }
             (read_advanced, start)
         };
 
-        if let Some((target_read, snapshot_dirs, dirs_rev)) = start_for {
-            let token = self.alloc_token();
-            let cancel_flag = Arc::new(AtomicBool::new(false));
-            spawn_tree_worker(
-                token,
-                top,
-                Arc::clone(&target_read),
-                snapshot_dirs.clone(),
-                Arc::clone(&cancel_flag),
-                self.open_tx.clone(),
-                #[cfg(test)]
-                self.tree_hook.clone(),
-            );
-            if let Some(open) = self.open.as_mut() {
-                open.tree_job = Some(TreeJob {
-                    token,
-                    of: target_read,
-                    dirs_rev,
-                    snapshot_dirs,
-                    _cancel: CancelOnDrop(cancel_flag),
-                });
+        if let Some((due, newest)) = start_for {
+            let wait = due.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                self.start_tree_job(top, newest);
+            } else if let Some(open) = self.open.as_mut() {
+                open.watched._next_tree = Some(cx.spawn(async move |code, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = code.update(cx, Self::sync_from_repos);
+                }));
             }
         }
-        self.sync_file(read_advanced, cx);
+        self.sync_file(read_advanced.then(Instant::now), cx);
+    }
+
+    fn start_tree_job(&mut self, top: PathBuf, of: Arc<WorktreeRead>) {
+        let token = self.alloc_token();
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        // Before the thread looks at anything, so that no later change is missed.
+        let began = Instant::now();
+        let is_started = spawn_tree_worker(
+            token,
+            top,
+            Arc::clone(&of),
+            open.open_dirs.clone(),
+            Arc::clone(&cancel_flag),
+            self.open_tx.clone(),
+            #[cfg(test)]
+            self.tree_hook.clone(),
+        );
+        // Without a thread the next change or the next look tries again.
+        if is_started && open.watched.tree_turn.begin(began) {
+            open.tree_job = Some(TreeJob {
+                token,
+                of,
+                dirs_rev: open.dirs_rev,
+                snapshot_dirs: open.open_dirs.clone(),
+                touched: Touched::default(),
+                _cancel: CancelOnDrop(cancel_flag),
+            });
+        }
     }
 
     pub(super) fn apply_tree_answer(&mut self, answer: TreeAnswer, cx: &mut Context<Self>) {
@@ -931,26 +1022,22 @@ impl Code {
             job
         };
 
-        let still_current = {
-            let Some(open) = self.open.as_ref() else {
+        // The marks on a tree are those of the changes it was read for. What is
+        // decided beside it goes by the newest ones.
+        let (newest, has_store_error) = {
+            let Some(open) = self.open.as_mut() else {
                 return;
             };
+            open.watched.tree_turn.end(Instant::now());
             let repos = self.repos.read(cx);
-            repos.open_worktree_error(&open.common, &open.top).is_none()
-                && repos
-                    .worktree_read(&open.common, &open.top)
-                    .as_ref()
-                    .is_some_and(|cur| WorktreeRead::same_changes(cur, &job.of))
+            let has_error = repos.open_worktree_error(&open.common, &open.top).is_some();
+            let newest = repos.worktree_read(&open.common, &open.top);
+            (newest.unwrap_or_else(|| Arc::clone(&job.of)), has_error)
         };
-        if !still_current {
-            self.sync_from_repos(cx);
-            cx.notify();
-            return;
-        }
 
         match answer {
             TreeAnswer::Ready { mut tree, .. } => {
-                let resolved_line_for_same_file = {
+                let (resolved_line_for_same_file, old_tree) = {
                     let Some(open) = self.open.as_mut() else {
                         return;
                     };
@@ -969,23 +1056,22 @@ impl Code {
                             tree.expand_dir(dir);
                         }
                     }
+                    // Under Changed nothing is left to be shown.
+                    if open.mode == FilesMode::Changed && newest.changes.files.is_empty() {
+                        open.mode = FilesMode::AllFiles;
+                        open.files_scroll.set_offset(point(px(0.0), px(0.0)));
+                    }
                     let mut resolved_intent = false;
                     if let Some(intent) = open.pending_intent.take() {
                         resolved_intent = true;
-                        let (mode, file, first_line, file_gone) =
-                            resolve_open_selection(intent, &job.of.changes, &tree);
-                        if !open.user_picked_mode || job.of.changes.files.is_empty() {
+                        let (mode, file, first_line) =
+                            resolve_open_selection(intent, &newest.changes, &tree);
+                        if !open.user_picked_mode {
                             open.mode = mode;
                         }
-                        if open.user_picked_file {
-                            open.file_gone = open
-                                .file
-                                .as_deref()
-                                .is_some_and(|path| tree.find_file(path).is_none());
-                        } else {
+                        if !open.user_picked_file {
                             open.file = file;
                             open.first_line = first_line;
-                            open.file_gone = file_gone;
                         }
                         if let Some(path) = open.file.clone()
                             && let Some(row_idx) = tree.reveal(&path)
@@ -1005,40 +1091,48 @@ impl Code {
                             }
                         }
                     } else {
-                        if job.of.changes.files.is_empty() {
-                            open.mode = FilesMode::AllFiles;
-                        }
-                        open.file_gone = open
-                            .file
-                            .as_deref()
-                            .is_some_and(|path| tree.find_file(path).is_none());
+                        open.keep_row_of_tree(&tree);
                     }
-                    open.tree = Some(TreeStanding { of: job.of, tree });
+                    let old_tree = open.tree.replace(TreeStanding { of: job.of, tree });
+                    if open.lacks_new_file(&job.touched) {
+                        open.watched.tree_turn.changed(Instant::now());
+                    }
                     open.failed_tree_of = None;
                     open.error = None;
-                    (resolved_intent
-                        && open.file == prev_file
-                        && open.first_line != prev_line
-                        && !open.file_gone)
-                        .then_some(open.first_line)
+                    let has_moved =
+                        resolved_intent && open.file == prev_file && open.first_line != prev_line;
+                    (has_moved.then_some(open.first_line), old_tree)
                 };
+                // One with many files takes a while to go.
+                cx.background_executor()
+                    .spawn(async move { drop(old_tree) })
+                    .detach();
                 if let Some(line) = resolved_line_for_same_file {
                     self.file.update(cx, |file, cx| file.go_to_line(line, cx));
                 }
-                self.sync_file(false, cx);
                 self.save_open_memory(cx);
-                cx.notify();
             }
             TreeAnswer::Error { message, .. } => {
                 let Some(open) = self.open.as_mut() else {
                     return;
                 };
-                open.failed_tree_of = Some(job.of);
-                open.error = Some(message);
-                self.sync_file(false, cx);
-                cx.notify();
+                if has_store_error {
+                    // The next good read of the changes brings it.
+                    open.watched.tree_turn.changed(Instant::now());
+                } else {
+                    let failed_before = open.failed_tree_of.replace(job.of).is_some();
+                    // What came meanwhile may be why it failed. Then the next one
+                    // decides, unless that fails as well.
+                    if open.tree_due(&newest).is_none() || failed_before {
+                        open.error = Some(message);
+                    }
+                }
             }
         }
+        // Newer counts go on it, or the next one begins, and the file follows.
+        // Where nobody looks, all of that waits for `wake`.
+        self.sync_from_repos(cx);
+        cx.notify();
     }
 }
 

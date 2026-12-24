@@ -17,7 +17,7 @@ use std::{
 };
 
 use ropey::Rope;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
 use unicode_width::UnicodeWidthChar;
 
 /// The text of one file. A copy costs nothing and stays as it is, so work in
@@ -31,7 +31,8 @@ pub struct Text {
 /// What some files start with, to say how they are written.
 const MARK: char = '\u{feff}';
 
-/// The bytes on each side of a place that tell where characters start.
+/// The bytes after a place that tell where the character there ends. For one
+/// that is longer, with all its marks, twice as many are looked at, and so on.
 const AROUND: usize = 128;
 
 /// Edits with no more than so many bytes between two, about a line or two, are
@@ -243,21 +244,54 @@ impl Text {
         if byte >= line.end {
             return line.end;
         }
-        // No character is longer than what is looked at on both sides.
-        let start = self.whole(byte.saturating_sub(AROUND).max(line.start));
-        let text = self.slice(start..self.whole((byte + AROUND).min(line.end)));
-        let mut stops = text.grapheme_indices(true).map(|(at, _)| start + at);
-        let stop = stops.rfind(|stop| *stop <= byte).unwrap_or(byte);
+        let byte = self.whole(byte);
+        // What makes one character of several parts can stand far before them, as
+        // in a row of flags, so the pieces before this one are looked at as well,
+        // but only where it matters.
+        let (mut piece, mut start, ..) = self.rope.chunk_at_byte(byte);
+        let mut cursor = GraphemeCursor::new(byte, self.rope.len_bytes(), true);
+        let look_before = |cursor: &mut GraphemeCursor, end: usize| {
+            let (piece, start, ..) = self.rope.chunk_at_byte(end - 1);
+            cursor.provide_context(piece, start);
+        };
+        let is_stop = loop {
+            match cursor.is_boundary(piece, start) {
+                Ok(is_stop) => break is_stop,
+                Err(GraphemeIncomplete::PreContext(end)) => look_before(&mut cursor, end),
+                Err(_) => break true,
+            }
+        };
+        if is_stop {
+            return byte.max(self.first());
+        }
+        let stop = loop {
+            match cursor.prev_boundary(piece, start) {
+                Ok(stop) => break stop.unwrap_or(line.start),
+                Err(GraphemeIncomplete::PrevChunk) => {
+                    (piece, start, ..) = self.rope.chunk_at_byte(start - 1);
+                }
+                Err(GraphemeIncomplete::PreContext(end)) => look_before(&mut cursor, end),
+                Err(_) => break byte,
+            }
+        };
         stop.max(self.first())
     }
 
     /// Where the character ends that starts at a byte. A line ending is none:
     /// this gives the same byte there.
     pub(crate) fn past(&self, byte: usize) -> usize {
-        // Not all of a long line.
         let end = self.line(self.line_of(byte)).end;
-        let text = self.slice(byte..self.whole((byte + AROUND).min(end)));
-        byte + text.graphemes(true).next().map_or(0, str::len)
+        // Not all of a long line.
+        let mut around = AROUND;
+        loop {
+            let seen = self.whole((byte + around).min(end));
+            let text = self.slice(byte..seen);
+            let past = byte + text.graphemes(true).next().map_or(0, str::len);
+            if past < seen || seen == end {
+                return past;
+            }
+            around *= 2;
+        }
     }
 
     /// The word at a place, or the one that ends there. Where there is none:
@@ -649,6 +683,32 @@ mod tests {
         assert_eq!(text.word(line.len() - 2).len(), 0, "the end of the line");
         assert_eq!(text.word(line.len()).len(), 0, "the end of the text");
         assert_eq!(Text::new("").word(0), 0..0);
+    }
+
+    /// Two letters make a flag, so where one starts depends on all before it.
+    #[test]
+    fn a_long_row_of_flags_is_cut_only_between_two() {
+        let flag = "\u{1f1eb}\u{1f1f7}";
+        for flags in [1, 17, 40, 300] {
+            let text = Text::new(&format!("a{}", flag.repeat(flags)));
+            for byte in 1..text.end() {
+                let start = 1 + (byte - 1) / flag.len() * flag.len();
+                assert_eq!(text.stop(byte), start, "{flags} flags, from {byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_letter_with_any_number_of_marks_is_one_character() {
+        for marks in [1, 62, 63, 64, 80, 400] {
+            let line = format!("ba{}c", "\u{301}".repeat(marks));
+            let (text, end) = (Text::new(&line), line.len() - 1);
+            assert_eq!(text.past(1), end, "{marks} marks");
+            for byte in [1, 2, end / 2, end - 1] {
+                assert_eq!(text.stop(byte), 1, "{marks} marks, from {byte}");
+            }
+            assert_eq!(text.stop(end), end, "{marks} marks");
+        }
     }
 
     #[test]

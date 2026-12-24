@@ -64,6 +64,22 @@ pub struct Appearance {
     pub palette: [Rgba; 16],
 }
 
+impl Appearance {
+    /// The ground and the words of a message over the grid: the terminal's
+    /// own red, with whichever of its text and background colours reads
+    /// better on it, so a message shows in any theme.
+    fn alert(&self) -> (Rgba, Rgba) {
+        let red = self.palette[1];
+        let reads = |colour| crate::desktop::reads::contrast(colour, red);
+        let words = if reads(self.background) >= reads(self.foreground) {
+            self.background
+        } else {
+            self.foreground
+        };
+        (red, words)
+    }
+}
+
 /// The size of one terminal cell, in pixels.
 pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixels> {
     let font = terminal_font(text_system, &appearance.font_family);
@@ -77,6 +93,29 @@ pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixe
     let ascent = f32::from(text_system.ascent(font_id, font_size));
     let descent = f32::from(text_system.descent(font_id, font_size)).abs();
     size(width, px((ascent + descent).ceil()))
+}
+
+/// The whole cells of `cell`'s size that fit in `area`.
+fn cells_in(area: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
+    let count = |length: Pixels, cell: Pixels| {
+        (f32::from(length) / f32::from(cell))
+            .floor()
+            .clamp(1.0, f32::from(u16::MAX)) as u16
+    };
+    (
+        count(area.width, cell.width),
+        count(area.height, cell.height),
+    )
+}
+
+/// The size an embedded view as large as `area` declares to its session.
+pub(crate) fn embedded_cells(
+    area: Size<Pixels>,
+    text_system: &TextSystem,
+    appearance: &Appearance,
+) -> (u16, u16) {
+    let grid = size(area.width - px(2.0 * SIDE_INSET), area.height);
+    cells_in(grid, cell_size(text_system, appearance))
 }
 
 /// Returns the font for terminal text: `family`, or the font that stands in
@@ -208,15 +247,21 @@ pub struct TerminalView {
     transferring: bool,
     input_error: Option<String>,
     input_rejection: Option<String>,
+    /// Whether it refused typing after its session ended, or goes on for a
+    /// view that did and has no screen of its own yet.
+    refused_typing: bool,
     /// Whether an ended session's message is left unpainted, while its
     /// agent restarts into a new one.
     quiet_end: bool,
     closed_reported: bool,
+    settled_reported: bool,
     first_screen_reported: bool,
     wheel: Option<(PaneId, f32)>,
     program_press: Option<(PaneId, Button, Pointer)>,
     pointer_subscriptions: Vec<gpui::Subscription>,
     wheel_gesture: WheelGesture,
+    /// The last click, while it can still be the first half of a double click.
+    click: Option<gpui::Task<()>>,
     /// Where a selection is being dragged, and whether the pane is scrolling
     /// because the drag is past its top or bottom.
     drag: Option<gpui::Point<Pixels>>,
@@ -228,15 +273,27 @@ pub struct TerminalView {
 
 pub(crate) struct Disconnected(pub Option<String>);
 
+/// How long after a click a second one still makes it a double click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Apply a published pane update to `grid`. Screen-cache pruning and selection
 /// clearing run only when `update.layout` differs from `grid.layout`; every
 /// incoming screen still validates selection bounds and recycles its displaced
 /// buffer.
 fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
     grid.text_rows = None;
+    // Another session numbers its history anew, so a selection in the last
+    // one's would be on other rows of this.
+    if std::mem::take(&mut grid.last_screen) {
+        grid.selection = None;
+    }
     if grid.layout != update.layout {
         grid.selection = None;
+        let size = grid.session_size();
         grid.layout = update.layout;
+        if grid.session_size() != size {
+            grid.asked_back = None;
+        }
         if grid.layout.len() <= 8 {
             grid.screens
                 .retain(|id, _| grid.layout.iter().any(|pane| pane.id == *id));
@@ -321,6 +378,11 @@ impl gpui::EventEmitter<Focus> for TerminalView {}
 pub(crate) struct FirstScreen;
 impl gpui::EventEmitter<FirstScreen> for TerminalView {}
 
+/// An embedded view's session has ended, and it says what became of all that
+/// was typed into it: another view can take its place. Follows [`Disconnected`].
+pub(crate) struct Settled;
+impl gpui::EventEmitter<Settled> for TerminalView {}
+
 /// Frame-level parameters that invalidate cached per-row shaped lines and
 /// background runs when changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,6 +445,9 @@ impl GridPaintCache {
 struct Grid {
     layout: Vec<PaneLayout>,
     screens: HashMap<PaneId, Screen>,
+    /// Whether these are still those of the view this one took the place of;
+    /// see [`TerminalView::keep_last_screen`].
+    last_screen: bool,
     appearance: Appearance,
     appearance_gen: u64,
     cell: Size<Pixels>,
@@ -398,6 +463,9 @@ struct Grid {
     /// The size last declared to tmux for an embedded view, in cells.
     requested: Option<(u16, u16)>,
     contributes_size: bool,
+    /// When [`TerminalView::take_size_back`] last asked for the size the
+    /// session has now to change.
+    asked_back: Option<std::time::Instant>,
     /// While set, an embedded view keeps the size it last declared and scales
     /// to its bounds instead: its pane is moving, not resizing.
     hold_size: bool,
@@ -482,10 +550,12 @@ impl TerminalView {
             while let Some(error) = statuses.next().await {
                 if this
                     .update(cx, |view, cx| {
+                        view.input_queue.answered();
                         if view.input_error != error {
                             view.input_error = error;
                             cx.notify();
                         }
+                        view.report_settled(cx);
                     })
                     .is_err()
                 {
@@ -504,8 +574,9 @@ impl TerminalView {
                     if view.embedded {
                         if !view.first_screen_reported {
                             view.take_update();
-                            if !view.grid.borrow().screens.is_empty() {
+                            if view.has_own_screen() {
                                 view.first_screen_reported = true;
+                                view.refused_typing &= view.ended();
                                 cx.emit(FirstScreen);
                             }
                         }
@@ -522,6 +593,7 @@ impl TerminalView {
                         }
                         if outcome.emit_disconnected {
                             cx.emit(Disconnected(panes.failure()));
+                            view.report_settled(cx);
                         }
                         if outcome.notify {
                             cx.notify();
@@ -552,6 +624,7 @@ impl TerminalView {
             grid: Rc::new(RefCell::new(Grid {
                 layout,
                 screens: HashMap::new(),
+                last_screen: false,
                 original_font_size: appearance.font_size,
                 appearance,
                 appearance_gen: 1,
@@ -563,6 +636,7 @@ impl TerminalView {
                 selection: None,
                 requested: None,
                 contributes_size: false,
+                asked_back: None,
                 hold_size: false,
                 ended: false,
                 clear_foot: px(0.),
@@ -579,15 +653,18 @@ impl TerminalView {
             input_queue,
             input_error: None,
             input_rejection: None,
+            refused_typing: false,
             file_route: None,
             transferring: false,
             quiet_end: false,
             closed_reported: false,
+            settled_reported: false,
             first_screen_reported: false,
             wheel: None,
             program_press: None,
             pointer_subscriptions: Vec::new(),
             wheel_gesture: WheelGesture::default(),
+            click: None,
             drag: None,
             autoscrolling: false,
             hidden: std::cell::Cell::new(false),
@@ -607,12 +684,100 @@ impl TerminalView {
         }
     }
 
+    /// The message painted over the terminal, if any.
+    pub(crate) fn message(&self) -> Option<String> {
+        painted(
+            self.input_rejection
+                .as_deref()
+                .or(self.transferring.then_some("Sending files to the agent…")),
+            self.input_error.as_deref(),
+            self.quiet_end,
+            || self.panes().is_finished(),
+            || self.panes().closed(),
+            || self.panes().failure(),
+        )
+    }
+
     /// Take the place of the `lost` view of the same pane: the keys stay in it,
     /// and it goes on saying what the lost one said of input that was not
-    /// sent, or only in part, until the terminal is clicked.
+    /// sent, or only in part, and that files were not pasted, also of those
+    /// still on their way, until the terminal is clicked.
     pub(crate) fn replace(&mut self, lost: &Self) {
         self.focus = lost.focus.clone();
-        self.input_rejection = lost.unsent().map(until_clicked);
+        self.refused_typing = lost.leaves_a_gap();
+        let files = lost.transferring.then_some(NOT_PASTED);
+        self.say_undelivered(lost.unsent(), files.or_else(|| lost.unpasted()));
+    }
+
+    /// Say what did not reach the program, `typed` input or `files` or both,
+    /// until the terminal is clicked.
+    fn say_undelivered(&mut self, typed: Option<&str>, files: Option<&str>) {
+        let said = typed.into_iter().chain(files).collect::<Vec<_>>().join(" ");
+        self.input_rejection = (!said.is_empty()).then(|| until_clicked(&said));
+    }
+
+    /// Say that typed input was not sent, beside what is said of files.
+    fn refuse_typed(&mut self, cx: &mut Context<Self>) {
+        let typed = self.unsent().unwrap_or(remote::NOT_SENT);
+        self.say_undelivered(Some(typed), self.unpasted());
+        cx.notify();
+    }
+
+    /// Show the screen of the `lost` view, at its size, until this session has
+    /// sent its own, as a remote one does some time after it opens. What is
+    /// typed meanwhile waits in the backend for that screen. Only a lone pane
+    /// of the same ID: another's screen would take the keys of this one's.
+    pub(crate) fn keep_last_screen(&mut self, lost: &Self) {
+        let lost = lost.grid.borrow();
+        if let [pane] = lost.layout.as_slice()
+            && pane.id == self.initial_input
+            && let Some(screen) = lost.screens.get(&pane.id)
+        {
+            let mut grid = self.grid.borrow_mut();
+            grid.screens.insert(pane.id, screen.clone());
+            grid.layout = lost.layout.clone();
+            grid.last_screen = true;
+        }
+    }
+
+    /// The size of its session in cells, as its panes cover it. It can differ
+    /// from the size this view declared, where another client decides it.
+    pub(crate) fn session_size(&self) -> (u16, u16) {
+        let grid = self.grid.borrow();
+        grid.layout.iter().fold((0, 0), |(cols, rows), pane| {
+            (
+                cols.max(pane.left.saturating_add(pane.cols)),
+                rows.max(pane.top.saturating_add(pane.rows)),
+            )
+        })
+    }
+
+    /// The rows above its screen once its session has ended, for the next view
+    /// of the same session. Given out once.
+    pub(crate) fn take_history(&self) -> Option<agent_interface_term::history::History> {
+        self.panes().take_history()
+    }
+
+    /// Whether what was typed last did not arrive, so that the program would
+    /// get what is typed next without it.
+    fn leaves_a_gap(&self) -> bool {
+        self.refused_typing || unsent_in(self.input_error.as_deref()).is_some()
+    }
+
+    /// Whether it still shows the lost view's screen.
+    pub(crate) fn shows_last_screen(&self) -> bool {
+        self.grid.borrow().last_screen
+    }
+
+    /// Whether it holds a screen: its session's own or the lost view's.
+    pub(crate) fn has_screen(&self) -> bool {
+        !self.grid.borrow().screens.is_empty()
+    }
+
+    /// Whether its session has sent a screen.
+    fn has_own_screen(&self) -> bool {
+        let grid = self.grid.borrow();
+        !grid.screens.is_empty() && !grid.last_screen
     }
 
     /// What it says of typed input that was not sent, or only in part.
@@ -623,9 +788,14 @@ impl TerminalView {
                 .flatten()
                 .any(|shown| shown.starts_with(*said))
         };
-        [remote::SENT_IN_PART, remote::NOT_SENT]
-            .into_iter()
-            .find(shown)
+        UNSENT.into_iter().find(shown)
+    }
+
+    /// What it says of files that were not pasted.
+    fn unpasted(&self) -> Option<&'static str> {
+        let said = self.input_rejection.as_ref();
+        said.is_some_and(|said| said.contains(NOT_PASTED))
+            .then_some(NOT_PASTED)
     }
 
     /// Use another font or colours. A new font size changes the cell size, so
@@ -760,6 +930,12 @@ impl TerminalView {
             .or_else(|| self.input_error.clone())
     }
 
+    /// Whether every input it took has been sent or refused.
+    #[cfg(test)]
+    pub(crate) fn input_answered(&self) -> bool {
+        self.input_queue.is_idle()
+    }
+
     #[cfg(test)]
     pub(crate) fn grid_bounds_and_cell(&self) -> Option<(Bounds<Pixels>, Size<Pixels>)> {
         let grid = self.grid.borrow();
@@ -797,7 +973,7 @@ impl TerminalView {
 
     pub(crate) fn suspend_input(&mut self) {
         self.input = None;
-        self.release_mouse();
+        self.leave();
         // Retained output can still receive mouse events while reconnecting.
         // Only the replacement view may accept new terminal input.
         // Keep the drain acknowledgment for the view's shutdown handler.
@@ -813,7 +989,17 @@ impl TerminalView {
             if self.embedded && !self.closed_reported {
                 self.closed_reported = true;
                 cx.emit(Disconnected(self.panes().failure()));
+                self.report_settled(cx);
             }
+        }
+    }
+
+    /// Say once that its session's end has been said and no input is still on
+    /// its way.
+    fn report_settled(&mut self, cx: &mut Context<Self>) {
+        if self.closed_reported && !self.settled_reported && self.input_queue.is_idle() {
+            self.settled_reported = true;
+            cx.emit(Settled);
         }
     }
 
@@ -829,6 +1015,51 @@ impl TerminalView {
         let mut grid = self.grid.borrow_mut();
         if grid.hold_size != hold {
             grid.hold_size = hold;
+            cx.notify();
+        }
+    }
+
+    /// The person uses this view. Another client of its session, in another
+    /// window or on another machine, may have sized it since: declare this
+    /// view's size again, as a terminal's tmux client takes the size back with
+    /// the first key. Asked at most once a second for a size the session
+    /// keeps, as with `window-size manual`, and not while text is selected,
+    /// which a new size clears.
+    fn take_size_back(&self, cx: &mut Context<Self>) {
+        let mut grid = self.grid.borrow_mut();
+        if grid.contributes_size
+            && grid
+                .asked_back
+                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1))
+            && !grid.selecting()
+            && grid
+                .requested
+                .is_some_and(|size| size != grid.session_size())
+        {
+            grid.asked_back = Some(std::time::Instant::now());
+            grid.requested = None;
+            cx.notify();
+        }
+    }
+
+    /// As [`Self::take_size_back`], once a click is no longer the first half of
+    /// a double click, whose word the new size would clear. The next press, or
+    /// the keys or the window going elsewhere, calls it off.
+    fn take_size_back_after_click(&mut self, cx: &mut Context<Self>) {
+        let wait = cx.background_executor().timer(DOUBLE_CLICK);
+        self.click = Some(cx.spawn(async move |view, cx| {
+            wait.await;
+            let _ = view.update(cx, |view, cx| view.take_size_back(cx));
+        }));
+    }
+
+    /// The window has come to the front with the keys here. While it was
+    /// hidden no new layout arrived, so the size held for the session may be
+    /// an old one: declare this view's without going by it.
+    fn declare_size_again(&self, cx: &mut Context<Self>) {
+        let mut grid = self.grid.borrow_mut();
+        if grid.contributes_size && !grid.selecting() && grid.requested.take().is_some() {
+            grid.asked_back = Some(std::time::Instant::now());
             cx.notify();
         }
     }
@@ -959,9 +1190,8 @@ impl TerminalView {
             // that takes no typing has nothing to say of it.
             let typed = paste || (!scrolls && input_key(key, event.is_held).is_some());
             if typed && !self.panes().read_only() {
-                let said = self.unsent().unwrap_or(remote::NOT_SENT);
-                self.input_rejection = Some(until_clicked(said));
-                cx.notify();
+                self.refuse_typed(cx);
+                self.refused_typing |= self.ended();
             }
             return;
         };
@@ -1044,17 +1274,30 @@ impl TerminalView {
     }
 
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
+        // It may be the rest of a line whose beginning was refused. How far the
+        // session has come cannot be known here: none goes to it before its
+        // screen is seen.
+        let typed = matches!(operation, Input::Key(_) | Input::Paste(_) | Input::Place(_));
+        if typed && self.refused_typing && !self.has_own_screen() {
+            self.refuse_typed(cx);
+            return false;
+        }
         // Scrolling keeps the selection: it follows its rows.
         let scroll = matches!(operation, Input::Scroll(_));
         // Both keyboard pastes and drops use the same ordered, bounded queue.
         if self.input_queue.try_send((input, operation)).is_err() {
-            self.input_rejection = Some("Input was not sent: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
-            cx.notify();
+            // A scroll that is not taken is no loss worth a word, least of all
+            // over what is said of typed input.
+            if !scroll {
+                self.input_rejection = Some("Input was not sent: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
+                cx.notify();
+            }
             false
         } else {
             if !scroll {
                 self.clear_selection(cx);
             }
+            self.take_size_back(cx);
             true
         }
     }
@@ -1224,6 +1467,13 @@ impl TerminalView {
         }
         drop(grid);
         cx.notify();
+    }
+
+    /// The keys or the window go elsewhere: a held button is let go, and the
+    /// last click asks for nothing any more.
+    fn leave(&mut self) {
+        self.click = None;
+        self.release_mouse();
     }
 
     fn release_mouse(&mut self) {
@@ -1411,11 +1661,13 @@ impl Render for TerminalView {
         }
         if self.pointer_subscriptions.is_empty() {
             self.pointer_subscriptions
-                .push(cx.on_blur(&self.focus, window, |view, _, _| view.release_mouse()));
+                .push(cx.on_blur(&self.focus, window, |view, _, _| view.leave()));
             self.pointer_subscriptions
-                .push(cx.observe_window_activation(window, |view, window, _| {
+                .push(cx.observe_window_activation(window, |view, window, cx| {
                     if !window.is_window_active() {
-                        view.release_mouse();
+                        view.leave();
+                    } else if view.focus.is_focused(window) {
+                        view.declare_size_again(cx);
                     }
                 }));
         }
@@ -1425,34 +1677,10 @@ impl Render for TerminalView {
         let input = self.input.filter(|_| !self.panes().is_finished());
         let selection_move = Rc::new(cx.listener(Self::selection_move));
         let background = self.grid.borrow().appearance.background;
-        // The terminal's own red, with whichever of its text and background
-        // colours reads better on it, so a message shows in any theme.
-        let (alert, alert_text) = {
-            let grid = self.grid.borrow();
-            let appearance = &grid.appearance;
-            let red = appearance.palette[1];
-            let distance = |colour: Rgba| {
-                (colour.r - red.r).powi(2) + (colour.g - red.g).powi(2) + (colour.b - red.b).powi(2)
-            };
-            let text = if distance(appearance.background) >= distance(appearance.foreground) {
-                appearance.background
-            } else {
-                appearance.foreground
-            };
-            (red, text)
-        };
+        let (alert, alert_text) = self.grid.borrow().appearance.alert();
         let embedded = self.embedded;
         let panes = self.panes.clone();
-        let message = painted(
-            self.input_rejection
-                .as_deref()
-                .or(self.transferring.then_some("Sending files to the agent…")),
-            self.input_error.as_deref(),
-            self.quiet_end,
-            || self.panes().is_finished(),
-            || self.panes().closed(),
-            || self.panes().failure(),
-        );
+        let message = self.message();
         // Above a card over the last output, as the screen is.
         let foot = self.grid.borrow().clear_foot;
         div()
@@ -1469,71 +1697,94 @@ impl Render for TerminalView {
                     .role(gpui::Role::Terminal)
                     .aria_label("Terminal input")
                     .a11y_synthetic_children(move |builder| {
-                        accessibility::terminal(builder, &mut accessible_grid.borrow_mut(), pane, display_scale, embedded);
+                        accessibility::terminal(
+                            builder,
+                            &mut accessible_grid.borrow_mut(),
+                            pane,
+                            display_scale,
+                            embedded,
+                        );
                     })
             })
             .on_key_down(cx.listener(Self::key_down))
+            .capture_any_mouse_down(cx.listener(|view, _, _, _| view.click = None))
+            .capture_any_mouse_up(cx.listener(|view, _, _, cx| view.take_size_back_after_click(cx)))
             .on_action(cx.listener(|view, _: &crate::desktop::Copy, _, cx| view.copy(cx)))
             .on_drop(cx.listener(Self::drop_files))
             .on_mouse_move(cx.listener(Self::hover_mouse))
-            .on_scroll_wheel(cx.listener(|view, event: &gpui::ScrollWheelEvent, window, cx| {
-                let previous_gesture = view.wheel_gesture.id();
-                let gesture = matches!(event.delta, gpui::ScrollDelta::Pixels(_))
-                    .then(|| view.wheel_gesture.update(event.touch_phase, std::time::Instant::now()));
-                if gesture.is_some_and(|id| id != previous_gesture) { view.wheel = None; }
-                let grid = view.grid.borrow();
-                let Some(pane) = grid.bounds.and_then(|bounds| {
-                    hit_pane(
-                        &grid.layout,
-                        &grid.screens,
-                        grid.cell,
-                        bounds,
-                        event.position,
-                    )
-                }) else {
-                    view.wheel = None;
-                    return;
-                };
-                if gesture.is_some() && !view.wheel_gesture.accepts(pane) {
-                    cx.stop_propagation();
-                    return;
-                }
-                let Some(mut pointer) = pointer_at(&grid, pane, event.position, window.scale_factor(), event.modifiers) else { return; };
-                pointer.gesture = gesture;
-                if gesture.is_some() {
-                    pointer.shift = view.wheel_gesture.keep_local(pointer.shift || !grid.screens[&pane].mouse_input());
-                }
-                let delta = match event.delta {
-                    gpui::ScrollDelta::Pixels(delta) => {
-                        f32::from(delta.y) / f32::from(grid.cell.height).max(1.0)
+            .on_scroll_wheel(
+                cx.listener(|view, event: &gpui::ScrollWheelEvent, window, cx| {
+                    view.take_size_back(cx);
+                    let previous_gesture = view.wheel_gesture.id();
+                    let gesture = matches!(event.delta, gpui::ScrollDelta::Pixels(_)).then(|| {
+                        view.wheel_gesture
+                            .update(event.touch_phase, std::time::Instant::now())
+                    });
+                    if gesture.is_some_and(|id| id != previous_gesture) {
+                        view.wheel = None;
                     }
-                    gpui::ScrollDelta::Lines(delta) => delta.y,
-                };
-                // Scrolling history keeps the selection on its rows; a wheel
-                // the program receives may redraw them.
-                let local = pointer.shift || !grid.screens[&pane].mouse_input();
-                drop(grid);
-                if !local {
-                    view.clear_selection(cx);
-                }
-                let previous = view
-                    .wheel
-                    .filter(|(id, _)| *id == pane)
-                    .map_or(0.0, |(_, rows)| rows);
-                let accumulated = previous - delta;
-                let rows = accumulated.trunc() as isize;
-                view.wheel = Some((pane, accumulated - rows as f32));
-                if (rows != 0 || pointer.gesture.is_some())
-                    && view
-                        .input_queue
-                        .try_send((pane, Input::Wheel(pointer, rows)))
-                        .is_err()
-                {
-                    view.input_rejection = Some("Scroll was not applied: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }))
+                    let grid = view.grid.borrow();
+                    let Some(pane) = grid.bounds.and_then(|bounds| {
+                        hit_pane(
+                            &grid.layout,
+                            &grid.screens,
+                            grid.cell,
+                            bounds,
+                            event.position,
+                        )
+                    }) else {
+                        view.wheel = None;
+                        return;
+                    };
+                    if gesture.is_some() && !view.wheel_gesture.accepts(pane) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let Some(mut pointer) = pointer_at(
+                        &grid,
+                        pane,
+                        event.position,
+                        window.scale_factor(),
+                        event.modifiers,
+                    ) else {
+                        return;
+                    };
+                    pointer.gesture = gesture;
+                    if gesture.is_some() {
+                        pointer.shift = view
+                            .wheel_gesture
+                            .keep_local(pointer.shift || !grid.screens[&pane].mouse_input());
+                    }
+                    let delta = match event.delta {
+                        gpui::ScrollDelta::Pixels(delta) => {
+                            f32::from(delta.y) / f32::from(grid.cell.height).max(1.0)
+                        }
+                        gpui::ScrollDelta::Lines(delta) => delta.y,
+                    };
+                    // Scrolling history keeps the selection on its rows; a wheel
+                    // the program receives may redraw them.
+                    let local = pointer.shift || !grid.screens[&pane].mouse_input();
+                    drop(grid);
+                    if !local {
+                        view.clear_selection(cx);
+                    }
+                    let previous = view
+                        .wheel
+                        .filter(|(id, _)| *id == pane)
+                        .map_or(0.0, |(_, rows)| rows);
+                    let accumulated = previous - delta;
+                    let rows = accumulated.trunc() as isize;
+                    view.wheel = Some((pane, accumulated - rows as f32));
+                    if rows != 0 || pointer.gesture.is_some() {
+                        // One that is not taken says nothing, as in `send_input`,
+                        // and its rows are not saved up for a later jump.
+                        let _ = view
+                            .input_queue
+                            .try_send((pane, Input::Wheel(pointer, rows)));
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(Self::secondary_down))
             .on_mouse_down(gpui::MouseButton::Middle, cx.listener(Self::secondary_down))
@@ -1543,7 +1794,11 @@ impl Render for TerminalView {
             .on_mouse_up_out(gpui::MouseButton::Middle, cx.listener(Self::secondary_up))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::selection_up))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::selection_up))
-            .on_mouse_down_out(cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| { if event.button == gpui::MouseButton::Left { view.clear_selection(cx); } }))
+            .on_mouse_down_out(cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    view.clear_selection(cx);
+                }
+            }))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
@@ -1560,32 +1815,62 @@ impl Render for TerminalView {
                             event.position,
                         )
                     });
-                    if view.program_press.is_some() { return; }
+                    if view.program_press.is_some() {
+                        return;
+                    }
                     view.input_rejection = None;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
                     if let Some(pane) = hit {
-                        let (row, cell) = selection_point(&grid, pane, event.position, false).unwrap();
+                        let (row, cell) =
+                            selection_point(&grid, pane, event.position, false).unwrap();
                         let screen = &grid.screens[&pane];
-                        let current = grid.selection.as_ref().filter(|selection| selection.pane == pane && !selection.is_empty());
+                        let current = grid
+                            .selection
+                            .as_ref()
+                            .filter(|selection| selection.pane == pane && !selection.is_empty());
                         // Shift-click extends the selection, also after scrolling.
-                        let extend = event.modifiers.shift && event.click_count == 1 && current.is_some();
-                        let keep = event.click_count == 1 && current.is_some_and(|selection| selection.contains(screen, row, cell));
+                        let extend =
+                            event.modifiers.shift && event.click_count == 1 && current.is_some();
+                        let keep = event.click_count == 1
+                            && current
+                                .is_some_and(|selection| selection.contains(screen, row, cell));
                         if extend {
                             grid.selection.as_mut().unwrap().dragging = true;
                             grid.drag_selection_to(event.position);
-                        } else if grid.screens[&pane].mouse_input() && !event.modifiers.shift && !keep {
+                        } else if grid.screens[&pane].mouse_input()
+                            && !event.modifiers.shift
+                            && !keep
+                        {
                             grid.selection = None;
-                            program_pointer = pointer_at(&grid, pane, event.position, window.scale_factor(), event.modifiers);
+                            program_pointer = pointer_at(
+                                &grid,
+                                pane,
+                                event.position,
+                                window.scale_factor(),
+                                event.modifiers,
+                            );
                         } else if keep {
                             grid.selection.as_mut().unwrap().dragging = false;
                         } else {
-                            let (row, col) = selection_point(&grid, pane, event.position, event.click_count < 2).unwrap();
+                            let (row, col) =
+                                selection_point(&grid, pane, event.position, event.click_count < 2)
+                                    .unwrap();
                             let screen = &grid.screens[&pane];
-                            let selection = grid.selection.as_ref()
-                                .filter(|selection| event.click_count >= 2 && selection.pane == pane && !selection.is_empty())
-                                .map(|selection| selection.reselect(screen, row, col, event.click_count))
-                                .unwrap_or_else(|| Selection::new(pane, screen, row, col, event.click_count));
+                            let selection = grid
+                                .selection
+                                .as_ref()
+                                .filter(|selection| {
+                                    event.click_count >= 2
+                                        && selection.pane == pane
+                                        && !selection.is_empty()
+                                })
+                                .map(|selection| {
+                                    selection.reselect(screen, row, col, event.click_count)
+                                })
+                                .unwrap_or_else(|| {
+                                    Selection::new(pane, screen, row, col, event.click_count)
+                                });
                             grid.selection = Some(selection);
                         }
                         window.focus(&view.focus, cx);
@@ -1609,7 +1894,7 @@ impl Render for TerminalView {
                             // Size the session to this leaf as a terminal of
                             // these bounds would, then scale only until tmux
                             // reports the new layout.
-                            let size = grid.cells_in(bounds);
+                            let size = cells_in(bounds.size, grid.original_cell);
                             if !grid.hold_size
                                 && grid.requested != Some(size)
                                 && let Some(panes) = &panes
@@ -1633,9 +1918,13 @@ impl Render for TerminalView {
                         // outside its bounds. Register during paint for the
                         // whole window and clamp to the selected pane instead.
                         let listener = Rc::clone(&selection_move);
-                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
-                            if phase == gpui::DispatchPhase::Capture { listener(event, window, cx); }
-                        });
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    listener(event, window, cx);
+                                }
+                            },
+                        );
                     },
                 )
                 .size_full(),
@@ -1646,18 +1935,37 @@ impl Render for TerminalView {
                         .absolute()
                         .bottom(foot)
                         .left_0()
+                        // Where the grid begins.
+                        .when(embedded, |el| el.px(px(SIDE_INSET)))
                         .bg(alert)
                         .text_color(alert_text)
                         .text_sm()
-                        .child(message),
+                        .child(
+                            div()
+                                .debug_selector(|| "terminal-message-words".into())
+                                .child(message),
+                        ),
                 )
             })
     }
 }
 
-/// A message that stays until the terminal is clicked.
+/// What is said of typed input that was not sent, or only in part.
+const UNSENT: [&str; 2] = [remote::SENT_IN_PART, remote::NOT_SENT];
+
+/// The sentence of [`UNSENT`] that `message` begins with.
+fn unsent_in(message: Option<&str>) -> Option<&'static str> {
+    let message = message?;
+    UNSENT.into_iter().find(|said| message.starts_with(said))
+}
+
+/// What a transfer that outlived its session says of its files (`files.rs`).
+const NOT_PASTED: &str = "The agent or pane changed. No paths were pasted.";
+
+/// A message that stays until the terminal is clicked. It may say so already.
 fn until_clicked(said: &str) -> String {
-    format!("{said} Click the terminal to dismiss.")
+    const CLICK: &str = " Click the terminal to dismiss.";
+    format!("{}{CLICK}", said.strip_suffix(CLICK).unwrap_or(said))
 }
 
 /// The message painted over a terminal, if any. `finished` is whether its
@@ -1665,8 +1973,9 @@ fn until_clicked(said: &str) -> String {
 /// client has exited, and `failure` why; each is read only when needed,
 /// so a live terminal's frame reads the session's state once. While
 /// `quiet`, as when its agent restarts, an ended session's failure is no
-/// error, nor is input that failed because of it; a rejection of input is
-/// still shown.
+/// error, nor is input that failed because of it. That typed input was not
+/// sent, or only in part, is still said, and so is a rejection of input, the
+/// two together. A rejection hides any other error of input.
 fn painted(
     rejection: Option<&str>,
     input_error: Option<&str>,
@@ -1675,11 +1984,15 @@ fn painted(
     closed: impl Fn() -> bool,
     failure: impl Fn() -> Option<String>,
 ) -> Option<String> {
+    let unsent = unsent_in(input_error);
     if let Some(rejection) = rejection {
-        return Some(rejection.into());
+        return Some(match unsent {
+            Some(unsent) if !rejection.starts_with(unsent) => format!("{unsent} {rejection}"),
+            _ => rejection.into(),
+        });
     }
     if let Some(error) = input_error
-        && !(quiet && (finished() || closed() || failure().is_some()))
+        && (unsent.is_some() || !(quiet && (finished() || closed() || failure().is_some())))
     {
         return Some(error.into());
     }
@@ -1690,11 +2003,18 @@ pub(crate) struct InputQueue {
     sender: Option<std::sync::mpsc::Sender<(PaneId, Input, Arc<InputReservation>)>>,
     drained: Option<std::sync::mpsc::Receiver<()>>,
     budget: Arc<InputBudget>,
+    /// How many inputs were taken whose result has not been [`Self::answered`].
+    unanswered: std::cell::Cell<usize>,
 }
 
 /// The least an ended session's text is scaled to fit a narrower view.
 const ENDED_SCALE: f32 = 0.8;
 
+// Queued + in-flight inputs per view, and how many of them may be scrolls: a
+// trackpad sends more than a slow terminal takes, and a key, a click or a paste
+// must still find room behind it.
+const INPUT_SLOTS: usize = 64;
+const SCROLL_SLOTS: usize = INPUT_SLOTS / 2;
 // Normal queued + in-flight byte budget per view.
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
 // Pastes and dropped notes larger than this use a single separate oversized
@@ -1704,6 +2024,7 @@ const OVERSIZED_PASTE_THRESHOLD: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 struct BudgetState {
     count: usize,
+    scrolls: usize,
     bytes: usize,
     oversized: bool,
 }
@@ -1723,6 +2044,7 @@ pub(crate) struct InputReservation {
     budget: Arc<InputBudget>,
     bytes: usize,
     oversized: bool,
+    scroll: bool,
 }
 
 impl Drop for InputReservation {
@@ -1735,6 +2057,7 @@ impl Drop for InputReservation {
             state.bytes -= self.bytes;
         }
         state.count -= 1;
+        state.scrolls -= usize::from(self.scroll);
     }
 }
 
@@ -1747,15 +2070,16 @@ impl InputQueue {
     pub(crate) fn try_send(&self, event: (PaneId, Input)) -> Result<(), ()> {
         let sender = self.sender.as_ref().ok_or(())?;
         // A view owns at most one outstanding press. Its release must fit even
-        // when ordinary input has filled all 64 slots.
+        // when ordinary input has filled every slot.
         let release = matches!(event.1, Input::Mouse(_, MouseAction::Release(_)));
-        let limit = if release { 65 } else { 64 };
+        let limit = INPUT_SLOTS + usize::from(release);
+        let scroll = matches!(event.1, Input::Scroll(_) | Input::Wheel(..));
         let bytes = event.1.size();
         let is_paste = matches!(event.1, Input::Paste(_) | Input::Place(_));
         let byte_limit = INPUT_BYTES + if release { 64 } else { 0 };
         let oversized = {
             let mut state = self.budget.lock();
-            if state.count >= limit {
+            if state.count >= limit || (scroll && state.scrolls >= SCROLL_SLOTS) {
                 return Err(());
             }
             if is_paste && bytes > OVERSIZED_PASTE_THRESHOLD {
@@ -1772,6 +2096,7 @@ impl InputQueue {
                 };
                 state.bytes = total;
                 state.count += 1;
+                state.scrolls += usize::from(scroll);
                 false
             }
         };
@@ -1779,8 +2104,23 @@ impl InputQueue {
             budget: Arc::clone(&self.budget),
             bytes: if oversized { 0 } else { bytes },
             oversized,
+            scroll,
         });
-        sender.send((event.0, event.1, reservation)).map_err(|_| ())
+        sender
+            .send((event.0, event.1, reservation))
+            .map_err(|_| ())?;
+        self.unanswered.set(self.unanswered.get() + 1);
+        Ok(())
+    }
+
+    /// The result of the oldest input has been reported.
+    fn answered(&self) {
+        self.unanswered.set(self.unanswered.get() - 1);
+    }
+
+    /// Whether the result of every input it took has been [`Self::answered`].
+    fn is_idle(&self) -> bool {
+        self.unanswered.get() == 0
     }
 }
 
@@ -1794,12 +2134,19 @@ pub(crate) fn input_queue<B: Backend + ?Sized + 'static>(
     std::thread::spawn(move || {
         while let Ok((pane, input, reservation)) = pending.recv() {
             // A retired pane is a local rejection, not a failed connection.
-            report(
-                panes
-                    .send_reserved_input(pane, input, Some(Arc::clone(&reservation)))
-                    .err()
-                    .map(|e| e.to_string()),
-            );
+            let failed = panes
+                .send_reserved_input(pane, input, Some(Arc::clone(&reservation)))
+                .err();
+            let kind = failed.as_ref().map(std::io::Error::kind);
+            let said = failed.map(|e| e.to_string());
+            report(said.clone());
+            // What waited behind it may be the rest of a line, and the session
+            // may take input again by now.
+            if kind == Some(std::io::ErrorKind::NotConnected) {
+                while pending.try_recv().is_ok() {
+                    report(said.clone());
+                }
+            }
         }
         let _ = finished.send(());
     });
@@ -1807,6 +2154,7 @@ pub(crate) fn input_queue<B: Backend + ?Sized + 'static>(
         sender: Some(sender),
         drained: Some(drained),
         budget,
+        unanswered: Default::default(),
     }
 }
 
@@ -1990,41 +2338,33 @@ impl Grid {
         }
     }
 
-    /// The whole cells of the unscaled font that fit in `bounds`.
-    fn cells_in(&self, bounds: Bounds<Pixels>) -> (u16, u16) {
-        let count = |length: Pixels, cell: Pixels| {
-            (f32::from(length) / f32::from(cell))
-                .floor()
-                .clamp(1.0, f32::from(u16::MAX)) as u16
-        };
-        (
-            count(bounds.size.width, self.original_cell.width),
-            count(bounds.size.height, self.original_cell.height),
-        )
+    /// Whether text is selected, or a press may be about to select some: a
+    /// new size clears it.
+    fn selecting(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging || !selection.is_empty())
+    }
+
+    /// The size of the session's window, in cells, as its panes cover it.
+    fn session_size(&self) -> (u16, u16) {
+        self.layout.iter().fold((1, 1), |(cols, rows), pane| {
+            (
+                cols.max(pane.left.saturating_add(pane.cols)),
+                rows.max(pane.top.saturating_add(pane.rows)),
+            )
+        })
     }
 
     /// Scale the grid into `bounds`. A live session is about to take its new
     /// size, so all of it shows until then. An ended one never does: its text
     /// stays readable, cut at the right, with its last lines in sight.
     fn fit(&mut self, bounds: Bounds<Pixels>) {
-        let cols = self
-            .layout
-            .iter()
-            .map(|p| u32::from(p.left) + u32::from(p.cols))
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let rows = self
-            .layout
-            .iter()
-            .map(|p| u32::from(p.top) + u32::from(p.rows))
-            .max()
-            .unwrap_or(1)
-            .max(1);
+        let (cols, rows) = self.session_size();
         let across =
-            f32::from(bounds.size.width) / (f32::from(self.original_cell.width) * cols as f32);
-        let down =
-            f32::from(bounds.size.height) / (f32::from(self.original_cell.height) * rows as f32);
+            f32::from(bounds.size.width) / (f32::from(self.original_cell.width) * f32::from(cols));
+        let down = f32::from(bounds.size.height)
+            / (f32::from(self.original_cell.height) * f32::from(rows));
         let scale = if self.ended {
             across.clamp(ENDED_SCALE, 1.0)
         } else {
@@ -2609,6 +2949,7 @@ mod tests {
             sender: Some(sender),
             drained: None,
             budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
         };
         let pane = PaneId(1);
         for _ in 0..2 {
@@ -2646,6 +2987,7 @@ mod tests {
             sender: Some(sender),
             drained: None,
             budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
         };
         let pane = PaneId(1);
         let key = |ch: &str| {
@@ -2720,6 +3062,43 @@ mod tests {
     }
 
     #[test]
+    fn scrolls_leave_room_for_a_key_a_click_and_a_paste() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let queue = InputQueue {
+            sender: Some(sender),
+            drained: None,
+            budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
+        };
+        let pane = PaneId(1);
+        let scroll = |turn: usize| {
+            let input = if turn.is_multiple_of(2) {
+                Input::Wheel(Pointer::default(), -1)
+            } else {
+                Input::Scroll(Scroll::Lines(-1))
+            };
+            queue.try_send((pane, input))
+        };
+        let taken = (0..64).filter(|turn| scroll(*turn).is_ok()).count();
+        for input in [
+            Input::Key(KeyPress {
+                key: "a".into(),
+                ..Default::default()
+            }),
+            Input::Mouse(Pointer::default(), MouseAction::Press(Button::Left)),
+            Input::Paste("text".into()),
+        ] {
+            let said = format!("no room behind {taken} scrolls for {input:?}");
+            queue.try_send((pane, input)).expect(&said);
+        }
+        assert_eq!(taken, 32);
+        // One that was applied makes room for one more.
+        drop(receiver.recv().unwrap());
+        assert!(scroll(0).is_ok());
+        assert!(scroll(1).is_err());
+    }
+
+    #[test]
     fn keys_become_the_bytes_a_terminal_sends() {
         let key = |text: &str| Keystroke::parse(text).unwrap();
         let typed = |text: &str, char: &str| Keystroke {
@@ -2759,6 +3138,8 @@ mod tests {
             pending: Mutex<Option<Update>>,
             sent: Mutex<Vec<(PaneId, Input)>>,
             sent_cv: Condvar,
+            /// What the next input waits for before it is refused.
+            refuses: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
             visible: Mutex<Vec<bool>>,
             sizes: Mutex<Vec<(u16, u16)>>,
             ignore_size_calls: AtomicUsize,
@@ -2787,6 +3168,7 @@ mod tests {
                     })),
                     sent: Mutex::new(Vec::new()),
                     sent_cv: Condvar::new(),
+                    refuses: Mutex::new(None),
                     visible: Mutex::new(Vec::new()),
                     sizes: Mutex::new(Vec::new()),
                     ignore_size_calls: AtomicUsize::new(0),
@@ -2827,6 +3209,13 @@ mod tests {
                 input: Input,
                 _reservation: Option<Arc<InputReservation>>,
             ) -> io::Result<()> {
+                if let Some(released) = self.refuses.lock().unwrap().take() {
+                    let _ = released.recv();
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        remote::NOT_SENT,
+                    ));
+                }
                 let mut guard = self.sent.lock().unwrap();
                 guard.push((pane, input));
                 self.sent_cv.notify_all();
@@ -2954,6 +3343,61 @@ mod tests {
         }
 
         #[gpui::test]
+        fn a_view_keeps_the_lost_ones_screen_until_its_own_first_one(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let (lost, vcx) = mount_terminal(TestBackend::with_text(pane, b"old text"), cx);
+            let backend = TestBackend::with_text(pane, b"new text");
+            let own = backend.take_update().unwrap();
+            let (wake, woken) = futures::channel::mpsc::unbounded();
+            let panes = Arc::clone(&backend);
+            // The size a stream opens with is not the last screen's.
+            let opened = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 80,
+                rows: 24,
+            }];
+            let view = vcx.update(|_, cx| {
+                cx.new(|cx| {
+                    let mut view =
+                        TerminalView::embedded(panes, opened, pane, test_appearance(), woken, cx);
+                    view.keep_last_screen(lost.read(cx));
+                    view
+                })
+            });
+            let arrived = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted = arrived.clone();
+            let _events = vcx.update(|_, cx| {
+                cx.subscribe(&view, move |_, _: &FirstScreen, _| {
+                    counted.set(counted.get() + 1)
+                })
+            });
+            view.update(vcx, |view, _| {
+                let mut grid = view.grid.borrow_mut();
+                assert_eq!((grid.layout[0].cols, grid.layout[0].rows), (40, 10));
+                let selection = Selection::new(pane, &grid.screens[&pane], 0, 0, 2);
+                grid.selection = Some(selection);
+            });
+            wake.unbounded_send(()).unwrap();
+            vcx.run_until_parked();
+            assert_eq!(arrived.get(), 0, "the last screen is not its first");
+            assert!(view.read_with(vcx, |view, _| view.screen_text().contains("old text")));
+
+            *backend.pending.lock().unwrap() = Some(own);
+            for _ in 0..2 {
+                wake.unbounded_send(()).unwrap();
+                vcx.run_until_parked();
+            }
+            assert_eq!(arrived.get(), 1);
+            view.read_with(vcx, |view, _| {
+                assert!(view.screen_text().contains("new text"));
+                // The same rows, by number, now hold another session's text.
+                assert!(view.grid.borrow().selection.is_none());
+            });
+        }
+
+        #[gpui::test]
         fn paste_shortcut_and_arrow_key_dispatch_to_focused_pane(cx: &mut TestAppContext) {
             let backend = TestBackend::with_text(PaneId(1), b"hello world");
             let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
@@ -2987,6 +3431,252 @@ mod tests {
                 let sent = backend.wait_sent(3);
                 assert!(matches!(&sent[2].1, Input::Paste(text) if text == "pasted text"));
             }
+        }
+
+        /// The repaint that a key waited for in vain may be over by the time the
+        /// next one is handed on, so the session alone cannot refuse that. Nor
+        /// may it go out if the person has gone to another tab meanwhile.
+        #[gpui::test]
+        fn what_waits_behind_a_refused_key_is_refused_with_it(cx: &mut TestAppContext) {
+            let outcome = [false, true].map(|hidden| {
+                let backend = TestBackend::with_text(PaneId(1), b"$ ");
+                let (release, released) = std::sync::mpsc::channel();
+                *backend.refuses.lock().unwrap() = Some(released);
+                let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                vcx.simulate_keystrokes("a b enter");
+                if hidden {
+                    view.update(vcx, |view, cx| view.hide(cx));
+                }
+                release.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !view.read_with(vcx, |view, _| view.input_answered()) {
+                    assert!(Instant::now() < deadline, "the input was not answered");
+                    std::thread::sleep(Duration::from_millis(1));
+                    vcx.run_until_parked();
+                }
+                let sent = backend.sent.lock().unwrap().len();
+                let message = view.read_with(vcx, |view, _| view.message());
+                // What is typed later is taken again.
+                view.update(vcx, |view, cx| view.show(cx));
+                vcx.simulate_keystrokes("c");
+                backend.wait_sent(1);
+                (sent, message)
+            });
+            let refused = (0, Some(remote::NOT_SENT.to_owned()));
+            assert_eq!(
+                outcome,
+                [refused.clone(), refused],
+                "shown, then hidden: the rest of a line went out without its beginning"
+            );
+        }
+
+        #[gpui::test]
+        fn a_scroll_that_is_not_taken_leaves_what_is_said_of_typed_input(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            let focus = |vcx: &mut gpui::VisualTestContext| {
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+            };
+            let message = |vcx: &mut gpui::VisualTestContext| {
+                view.read_with(vcx, |view, _| view.message())
+                    .unwrap_or_default()
+            };
+            focus(vcx);
+            // As while its agent's terminal is opened again.
+            view.update(vcx, |view, _| view.suspend_input());
+            vcx.simulate_keystrokes("a");
+            let said = until_clicked(remote::NOT_SENT);
+            assert_eq!(message(vcx), said);
+
+            let (bounds, cell) = view
+                .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                .unwrap();
+            vcx.simulate_event(gpui::ScrollWheelEvent {
+                position: bounds.origin + point(cell.width * 1.5, cell.height * 1.5),
+                delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                modifiers: Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            assert_eq!(message(vcx), said);
+            // With the keys back in it, Page Up is a scroll too.
+            focus(vcx);
+            vcx.simulate_keystrokes("shift-pageup");
+            assert_eq!(message(vcx), said);
+            // A key says that it was lost.
+            vcx.simulate_keystrokes("b");
+            assert!(message(vcx).starts_with("Input was not sent"));
+        }
+
+        /// What is typed over the lost view's screen may be the rest of a line
+        /// whose beginning was refused.
+        #[gpui::test]
+        fn nothing_typed_after_a_refused_key_goes_out_before_the_new_screen(
+            cx: &mut TestAppContext,
+        ) {
+            let pane = PaneId(1);
+            let (lost, vcx) = mount_terminal(TestBackend::with_text(pane, b"old text"), cx);
+            let backend = TestBackend::with_text(pane, b"new text");
+            let own = backend.take_update().unwrap();
+            let (next, vcx) = mount_terminal(Arc::clone(&backend), vcx);
+            lost.update(vcx, |lost, _| {
+                lost.input_error = Some(remote::NOT_SENT.into());
+            });
+            next.update(vcx, |next, cx| {
+                next.keep_last_screen(lost.read(cx));
+                next.replace(lost.read(cx));
+                // As after a click.
+                next.input_rejection = None;
+            });
+            assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+
+            vcx.simulate_keystrokes("b enter");
+            next.update(vcx, |next, cx| {
+                next.paste_clipboard(pane, ClipboardItem::new_string("text".into()), cx);
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !next.read_with(vcx, |next, _| next.input_answered()) {
+                assert!(Instant::now() < deadline, "the input was not answered");
+                std::thread::sleep(Duration::from_millis(1));
+                vcx.run_until_parked();
+            }
+            let sent = backend.sent.lock().unwrap().len();
+            assert_eq!(sent, 0, "typed input went out before the new screen");
+            let message = next.read_with(vcx, |next, _| next.message());
+            assert_eq!(message, Some(until_clicked(remote::NOT_SENT)));
+
+            *backend.pending.lock().unwrap() = Some(own);
+            // Drawn as this update ends. After a refresh alone it would be
+            // drawn only with the key.
+            next.update(vcx, |_, cx| cx.notify());
+            assert!(
+                next.read_with(vcx, |next, _| next.has_own_screen()),
+                "the new screen was not drawn before the key"
+            );
+            vcx.simulate_keystrokes("c");
+            let sent = backend.wait_sent(1);
+            assert!(matches!(
+                &sent[..],
+                [(_, Input::Key(KeyPress { key, .. }))] if key == "c"
+            ));
+        }
+
+        /// Files still on their way go nowhere once their view is gone, and
+        /// it may have said so a moment before. Typed input comes first.
+        #[gpui::test]
+        fn files_that_were_not_pasted_are_said_by_every_next_view(cx: &mut TestAppContext) {
+            const FILES: &str = "The agent or pane changed. No paths were pasted.";
+            let terminal = || TestBackend::with_text(PaneId(1), b"$ ");
+            let (lost, vcx) = mount_terminal(terminal(), cx);
+            let (next, vcx) = mount_terminal(terminal(), vcx);
+            let (last, vcx) = mount_terminal(terminal(), vcx);
+            let unsent = remote::NOT_SENT;
+            for (transferring, said, then) in [
+                (true, None, FILES.to_owned()),
+                (
+                    false,
+                    Some(format!("a.txt: Machine unreachable. · {FILES}")),
+                    FILES.to_owned(),
+                ),
+                (
+                    true,
+                    Some(until_clicked(unsent)),
+                    format!("{unsent} {FILES}"),
+                ),
+            ] {
+                lost.update(vcx, |lost, _| {
+                    lost.transferring = transferring;
+                    lost.input_rejection = said;
+                });
+                next.update(vcx, |next, cx| next.replace(lost.read(cx)));
+                last.update(vcx, |last, cx| last.replace(next.read(cx)));
+                for view in [&next, &last] {
+                    let message = view.read_with(vcx, |view, _| view.message());
+                    assert_eq!(message, Some(until_clicked(&then)));
+                }
+            }
+        }
+
+        /// A key can be refused after that, in the view whose session is over
+        /// or in the next one before its own screen. Neither hides the other.
+        #[gpui::test]
+        fn a_refused_key_leaves_what_is_said_of_files(cx: &mut TestAppContext) {
+            const FILES: &str = "The agent or pane changed. No paths were pasted.";
+            let both = until_clicked(&format!("{} {FILES}", remote::NOT_SENT));
+            let pane = PaneId(1);
+            let type_into = |view: &gpui::Entity<TerminalView>,
+                             vcx: &mut gpui::VisualTestContext,
+                             keys: &str| {
+                vcx.refresh().unwrap();
+                vcx.simulate_keystrokes(keys);
+                view.read_with(vcx, |view, _| view.message())
+            };
+            let session = TestBackend::with_text(pane, b"$ ");
+            let (lost, vcx) = mount_terminal(Arc::clone(&session), cx);
+            assert!(lost.update_in(vcx, |lost, window, cx| lost.focus_terminal(window, cx)));
+            session.closed.store(true, Ordering::Release);
+            session.finished.store(true, Ordering::Release);
+            lost.update(vcx, |lost, _| {
+                lost.input_rejection = Some(format!("a.txt: Machine unreachable. · {FILES}"));
+            });
+            let in_the_lost = type_into(&lost, vcx, "a");
+
+            let session = TestBackend::with_text(pane, b"$ ");
+            session.take_update();
+            let (next, vcx) = mount_terminal(session, vcx);
+            // Another file, so that the next view begins with both.
+            lost.update(vcx, |lost, _| lost.transferring = true);
+            next.update(vcx, |next, cx| {
+                next.keep_last_screen(lost.read(cx));
+                next.replace(lost.read(cx));
+            });
+            assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+            let in_the_next = type_into(&next, vcx, "b");
+            assert_eq!([in_the_lost, in_the_next], [Some(both.clone()), Some(both)]);
+
+            let (bounds, cell) = next
+                .read_with(vcx, |next, _| next.grid_bounds_and_cell())
+                .unwrap();
+            let inside = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
+            vcx.simulate_click(inside, Modifiers::none());
+            assert_eq!(next.read_with(vcx, |next, _| next.message()), None);
+        }
+
+        /// The session can refuse one too, that waited in vain for a slow
+        /// screen. This is said until the next input arrives, the files longer.
+        #[gpui::test]
+        fn a_key_the_session_refuses_is_said_beside_the_files(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let (lost, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), cx);
+            let session = TestBackend::with_text(pane, b"$ ");
+            let (next, vcx) = mount_terminal(Arc::clone(&session), vcx);
+            lost.update(vcx, |lost, _| lost.transferring = true);
+            next.update(vcx, |next, cx| next.replace(lost.read(cx)));
+            assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+
+            let (release, released) = std::sync::mpsc::channel();
+            *session.refuses.lock().unwrap() = Some(released);
+            release.send(()).unwrap();
+            let said = ["a", "c"].map(|key| {
+                vcx.simulate_keystrokes(key);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !next.read_with(vcx, |next, _| next.input_answered()) {
+                    assert!(Instant::now() < deadline, "{key} was not answered");
+                    std::thread::sleep(Duration::from_millis(1));
+                    vcx.run_until_parked();
+                }
+                next.read_with(vcx, |next, _| next.message())
+            });
+            let both = format!("{} {NOT_PASTED}", remote::NOT_SENT);
+            assert_eq!(
+                said,
+                [both.as_str(), NOT_PASTED].map(|said| Some(until_clicked(said))),
+                "after a refused key, then after one that arrived"
+            );
+            assert_eq!(session.sent.lock().unwrap().len(), 1);
         }
 
         #[gpui::test]
@@ -3115,6 +3805,7 @@ mod tests {
                 })),
                 sent: Mutex::new(Vec::new()),
                 sent_cv: Condvar::new(),
+                refuses: Mutex::new(None),
                 visible: Mutex::new(Vec::new()),
                 sizes: Mutex::new(Vec::new()),
                 ignore_size_calls: AtomicUsize::new(0),
@@ -3231,6 +3922,221 @@ mod tests {
             );
         }
 
+        #[gpui::test]
+        fn a_view_in_use_takes_its_size_back_from_another_client_once(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let backend = TestBackend::with_text(pane, b"ready");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let own = *backend.sizes.lock().unwrap().last().unwrap();
+            let given = |(cols, rows): (u16, u16), vcx: &mut gpui::VisualTestContext| {
+                *backend.pending.lock().unwrap() = Some(Update {
+                    layout: vec![PaneLayout {
+                        id: pane,
+                        left: 0,
+                        top: 0,
+                        cols,
+                        rows,
+                    }],
+                    screens: Vec::new(),
+                });
+                view.update_in(vcx, |view, _, cx| view.refresh_connection(cx));
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+                backend.sizes.lock().unwrap().clear();
+            };
+            let used = |vcx: &mut gpui::VisualTestContext| {
+                let at = view.read_with(vcx, |view, _| {
+                    view.grid_bounds_and_cell().unwrap().0.center()
+                });
+                vcx.simulate_click(at, Modifiers::default());
+                // Until then it could be the first half of a double click.
+                vcx.executor().advance_clock(Duration::from_secs(1));
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+                std::mem::take(&mut *backend.sizes.lock().unwrap())
+            };
+            // Its own size: using it asks for nothing.
+            given(own, vcx);
+            assert_eq!(used(vcx), []);
+            // Another client makes it small: the first use takes it back, and
+            // where that changes nothing the next one leaves it.
+            given((20, 5), vcx);
+            assert_eq!(used(vcx), [own]);
+            view.update(vcx, |view, _| {
+                let mut grid = view.grid.borrow_mut();
+                assert!(grid.asked_back.is_some());
+                // However long this test took to get here.
+                grid.asked_back = Some(Instant::now());
+            });
+            assert_eq!(used(vcx), []);
+            // Later it asks again: the other client may have taken the size
+            // back before this view heard that it had it.
+            let earlier = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+            view.update(vcx, |view, _| view.grid.borrow_mut().asked_back = earlier);
+            assert_eq!(used(vcx), [own]);
+            // Taken back, then made as small again.
+            given(own, vcx);
+            given((20, 5), vcx);
+            assert_eq!(used(vcx), [own]);
+        }
+
+        #[gpui::test]
+        fn selecting_text_leaves_the_size_that_another_client_gave(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let own = *backend.sizes.lock().unwrap().last().unwrap();
+            let (start, end, elsewhere) = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                assert_ne!(grid.session_size(), own, "the session has another size");
+                let origin = grid.bounds.unwrap().origin;
+                let y = origin.y + grid.cell.height * 0.5;
+                let at = |cells: f32| point(origin.x + grid.cell.width * cells, y);
+                (at(0.2), at(4.8), at(20.5))
+            });
+            backend.sizes.lock().unwrap().clear();
+            let asked = |vcx: &mut gpui::VisualTestContext| {
+                vcx.executor().advance_clock(Duration::from_secs(1));
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+                std::mem::take(&mut *backend.sizes.lock().unwrap())
+            };
+            vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            assert_eq!(asked(vcx), []);
+            // Nor does coming back to the window, to copy it.
+            vcx.deactivate_window();
+            vcx.update(|window, _| window.activate_window());
+            assert_eq!(asked(vcx), []);
+            // The next click clears it. With another window in front at once,
+            // the size is that one's, until this one comes back.
+            vcx.simulate_click(elsewhere, Modifiers::none());
+            vcx.deactivate_window();
+            assert_eq!(asked(vcx), []);
+            vcx.update(|window, _| window.activate_window());
+            assert_eq!(asked(vcx), [own]);
+        }
+
+        #[gpui::test]
+        fn a_click_a_program_takes_takes_the_size_back_too(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"\x1b[?1000h\x1b[?1006hready");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let own = *backend.sizes.lock().unwrap().last().unwrap();
+            let at = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                assert!(grid.screens[&PaneId(1)].mouse_input());
+                assert_ne!(grid.session_size(), own, "the session has another size");
+                let origin = grid.bounds.unwrap().origin;
+                point(
+                    origin.x + grid.cell.width * 2.5,
+                    origin.y + grid.cell.height * 0.5,
+                )
+            });
+            backend.sizes.lock().unwrap().clear();
+            vcx.simulate_click(at, Modifiers::none());
+            let sent = backend.wait_sent(2);
+            assert!(matches!(
+                sent[..],
+                [
+                    (_, Input::Mouse(_, MouseAction::Press(Button::Left))),
+                    (_, Input::Mouse(_, MouseAction::Release(Button::Left))),
+                ]
+            ));
+            vcx.executor().advance_clock(Duration::from_secs(1));
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+            assert_eq!(*backend.sizes.lock().unwrap(), [own]);
+        }
+
+        #[gpui::test]
+        fn the_first_half_of_a_double_click_leaves_the_size(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"hello world");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let at = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                let origin = grid.bounds.unwrap().origin;
+                point(
+                    origin.x + grid.cell.width * 2.5,
+                    origin.y + grid.cell.height * 0.5,
+                )
+            });
+            backend.sizes.lock().unwrap().clear();
+            // Shortly after another click.
+            vcx.simulate_click(at, Modifiers::none());
+            vcx.executor().advance_clock(Duration::from_millis(400));
+            for click_count in [1, 2] {
+                vcx.simulate_event(gpui::MouseDownEvent {
+                    position: at,
+                    button: MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                });
+                vcx.simulate_event(gpui::MouseUpEvent {
+                    position: at,
+                    button: MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                });
+                vcx.executor().advance_clock(Duration::from_millis(150));
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+            }
+            vcx.executor().advance_clock(Duration::from_secs(1));
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            // The word stays selected, as no new size clears it.
+            assert_eq!(*backend.sizes.lock().unwrap(), []);
+            let selected = view.read_with(vcx, |view, _| {
+                let grid = view.grid.borrow();
+                grid.selection.as_ref().is_some_and(|word| !word.is_empty())
+            });
+            assert!(selected);
+        }
+
+        #[gpui::test]
+        fn the_view_with_the_keys_says_its_size_as_its_window_comes_to_the_front(
+            cx: &mut TestAppContext,
+        ) {
+            let pane = PaneId(1);
+            let backend = TestBackend::with_text(pane, b"ready");
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            let own = *backend.sizes.lock().unwrap().last().unwrap();
+            // The window goes behind another one and comes back, holding that
+            // the session has this size.
+            let returned = |(cols, rows): (u16, u16), vcx: &mut gpui::VisualTestContext| {
+                *backend.pending.lock().unwrap() = Some(Update {
+                    layout: vec![PaneLayout {
+                        id: pane,
+                        left: 0,
+                        top: 0,
+                        cols,
+                        rows,
+                    }],
+                    screens: Vec::new(),
+                });
+                view.update_in(vcx, |view, _, cx| view.refresh_connection(cx));
+                vcx.refresh().unwrap();
+                vcx.deactivate_window();
+                backend.sizes.lock().unwrap().clear();
+                vcx.update(|window, _| window.activate_window());
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+                vcx.run_until_parked();
+                std::mem::take(&mut *backend.sizes.lock().unwrap())
+            };
+            // Behind another window it heard nothing of what another client
+            // did: the size it holds may be the one from before.
+            let focus = view.read_with(vcx, |view, _| view.focus.clone());
+            vcx.update(|window, cx| window.focus(&focus, cx));
+            assert_eq!(returned(own, vcx), [own]);
+            // Another view here has the keys, perhaps one of this session.
+            vcx.update(|window, cx| window.blur(cx));
+            assert_eq!(returned((20, 5), vcx), []);
+        }
+
         /// How far a ten-row screen holding `text`, in a view 20px taller,
         /// is drawn up with 62px kept clear at its foot; its rows' height;
         /// how far the view is clear of their foot; and the row a selection
@@ -3299,6 +4205,26 @@ mod tests {
             assert_eq!(f32::from(above), rows.round());
             assert!(clear + lift >= 62.0 - 1e-3, "{lift} {clear}");
             assert!(clear + lift - row < 62.0, "{lift} {clear}");
+        }
+
+        #[gpui::test]
+        fn a_message_over_the_grid_reads_and_stands_in_from_the_edge(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"ready"), cx);
+            view.update(vcx, |view, cx| {
+                view.input_rejection = Some("Click was not sent".into());
+                cx.notify();
+            });
+            vcx.refresh().unwrap();
+            let words = vcx.debug_bounds("terminal-message-words").unwrap();
+            assert_eq!(words.left(), px(SIDE_INSET));
+
+            // Dark's white is farther from its red than the ground is, yet
+            // has 3.7:1 on it, and the ground 4.7:1.
+            let mut dark = test_appearance();
+            dark.palette[1] = gpui::rgb(0xcc6666);
+            dark.background = gpui::rgb(0x18191d);
+            dark.foreground = gpui::rgb(0xffffff);
+            assert_eq!(dark.alert(), (dark.palette[1], dark.background));
         }
 
         #[gpui::test]
@@ -3438,6 +4364,15 @@ mod tests {
             );
         }
 
+        #[test]
+        fn unsent_input_is_said_while_the_end_is_quiet() {
+            for said in [remote::NOT_SENT, remote::SENT_IN_PART] {
+                let failure = || Some("connection lost".into());
+                let shown = painted(None, Some(said), true, || true, || true, failure);
+                assert_eq!(shown.as_deref(), Some(said));
+            }
+        }
+
         #[gpui::test]
         fn paint_cache_reuses_unchanged_rows_and_invalidates_on_changes(cx: &mut TestAppContext) {
             let pane = PaneId(1);
@@ -3459,6 +4394,7 @@ mod tests {
                 })),
                 sent: Mutex::new(Vec::new()),
                 sent_cv: Condvar::new(),
+                refuses: Mutex::new(None),
                 visible: Mutex::new(Vec::new()),
                 sizes: Mutex::new(Vec::new()),
                 ignore_size_calls: AtomicUsize::new(0),

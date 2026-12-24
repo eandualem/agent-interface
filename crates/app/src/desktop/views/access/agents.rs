@@ -1330,12 +1330,14 @@ impl Pane {
             return unknown_access();
         }
         let segment = |choice: Access, label: &'static str| {
-            let segment = ui::segment(
+            let grant = grant.clone().filter(|_| access != choice);
+            let segment = ui::segment_if(
+                self.sending.is_none() && grant.is_some(),
                 SharedString::from(format!("{id}-{label}")),
                 label,
                 access == choice,
             );
-            match grant.clone().filter(|_| access != choice) {
+            match grant {
                 Some((name, grant)) => {
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
@@ -1360,7 +1362,7 @@ impl Pane {
                     }))
                 }
                 // Not changeable here: its own repository or its role.
-                None => segment.cursor_default(),
+                None => segment,
             }
         };
         self.busy(
@@ -1384,12 +1386,14 @@ impl Pane {
             return unknown_access();
         }
         let segment = |choice: RepositoryAccess, label: &'static str| {
-            let segment = ui::segment(
+            let repo = repo.clone().filter(|_| access != choice);
+            let segment = ui::segment_if(
+                self.sending.is_none() && repo.is_some(),
                 SharedString::from(format!("{id}-{label}")),
                 label,
                 access == choice,
             );
-            match repo.clone().filter(|_| access != choice) {
+            match repo {
                 Some((name, repo)) => {
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
@@ -1401,7 +1405,7 @@ impl Pane {
                     }))
                 }
                 // Not changeable here: its own repository or its role.
-                None => segment.cursor_default(),
+                None => segment,
             }
         };
         self.busy(
@@ -1427,7 +1431,7 @@ impl Pane {
         let (name, grant) = (agent.name.clone(), entry.id.clone());
         let id = format!("{key}-remove");
         self.busy(
-            ui::icon_button(SharedString::from(id.clone()), "x")
+            ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
                 .debug_selector(move || id)
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     pane.revoke(key.clone(), name.clone(), grant.clone(), cx);
@@ -1758,7 +1762,8 @@ impl Pane {
                 Some(mode) => github.source == identity::Source::Override && github.mode == mode,
             };
             let name = name.to_owned();
-            ui::segment(
+            ui::segment_if(
+                self.sending.is_none(),
                 SharedString::from(format!("access-github-identity-{label}")),
                 label,
                 on,
@@ -2497,7 +2502,7 @@ impl Fold {
                 Self::Other,
             ],
         ),
-        ("ITS SWARMS", &[Self::Swarms]),
+        ("ITS NEW SWARMS", &[Self::Swarms]),
     ];
 
     fn label(self) -> &'static str {
@@ -2508,12 +2513,12 @@ impl Fold {
             Self::Browsers => "Browsers",
             Self::Docker => "Docker and SSH",
             Self::Commands => "Approved commands",
-            Self::Development => "Development tools",
+            Self::Development => "Development Access",
             Self::Extras => "CLI extras",
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
-            Self::Swarms => "New swarms",
+            Self::Swarms => "Swarm access",
         }
     }
 

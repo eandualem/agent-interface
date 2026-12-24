@@ -12,7 +12,8 @@ use crate::desktop::{
 };
 use agent_interface_roster::pro::Feature;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 
 /// The profile held at the Pro gate, and what became of it.
@@ -45,10 +46,16 @@ impl Gate {
             creating: false,
         }
     }
+
+    /// Whether an input method is composing in the code's field.
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.code.read(cx).composing()
+    }
 }
 
-/// Where the held profile's sign-in stands, read out of the session.
-enum Shown {
+/// What stands in the name step's place, read out of the session.
+pub(super) enum Shown {
+    Creating,
     Waiting(String),
     Pasting {
         verifying: bool,
@@ -209,52 +216,72 @@ impl Flow {
         format!("{when} {}", pro::copy::KEEP)
     }
 
-    /// The name step's screen while its profile waits for Pro or is being
+    /// What the name step shows while its profile waits for Pro or is being
     /// made once Pro is on; `None` for the name step itself.
+    pub(super) fn pro_shown(&self, cx: &App) -> Option<Shown> {
+        if self.screen != Screen::Name {
+            return None;
+        }
+        if self.pro.creating && self.busy {
+            return Some(Shown::Creating);
+        }
+        if !self.held(cx) {
+            return None;
+        }
+        match &pro::read(cx)?.step {
+            pro::Step::Waiting(login) if login.pasting => Some(Shown::Pasting {
+                verifying: login.verifying,
+                refused: login.refused.clone(),
+            }),
+            pro::Step::Waiting(login) => Some(Shown::Waiting(login.url.clone())),
+            pro::Step::Failed(reason) => Some(Shown::Failed(reason.clone())),
+            _ => None,
+        }
+    }
+
+    /// The one-time code's field.
+    pub(super) fn code_focus(&self, cx: &App) -> FocusHandle {
+        self.pro.code.read(cx).focus.clone()
+    }
+
+    /// Cancel and Back while the profile waits for Pro: the sign-in stops,
+    /// and the name step has its name and the keys again.
+    pub(super) fn back_to_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.let_go(cx);
+        window.focus(&self.name.read(cx).focus.clone(), cx);
+    }
+
+    /// The screen of [`Self::pro_shown`].
     pub(super) fn pro_parts(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Parts> {
-        if self.screen != Screen::Name {
-            return None;
-        }
-        let name = self.typed(cx);
-        if self.pro.creating && self.busy {
-            let line = pro::read(cx)
-                .and_then(pro::Session::status)
-                .map(|status| match pro::copy::welcome(status, false) {
-                    (title, line) if line.is_empty() => format!("{title}."),
-                    (title, line) => format!("{title}. {line}"),
-                })
-                .unwrap_or_default();
-            return Some(Parts {
-                key: "pro-creating",
-                title: format!("Creating {name}\u{2026}").into(),
-                line: line.into(),
-                body: ui::setup_button(
-                    "profile-flow-continue",
-                    "Setting up the profile",
-                    false,
-                    true,
-                )
-                .into_any_element(),
-            });
-        }
-        if !self.held(cx) {
-            return None;
-        }
-        let shown = match &pro::read(cx)?.step {
-            pro::Step::Waiting(login) if login.pasting => Shown::Pasting {
-                verifying: login.verifying,
-                refused: login.refused.clone(),
-            },
-            pro::Step::Waiting(login) => Shown::Waiting(login.url.clone()),
-            pro::Step::Failed(reason) => Shown::Failed(reason.clone()),
-            _ => return None,
-        };
-        let name = quoted(&name);
+        let shown = self.pro_shown(cx)?;
+        let typed = self.typed(cx);
+        let name = quoted(&typed);
         Some(match shown {
+            Shown::Creating => {
+                let line = pro::read(cx)
+                    .and_then(pro::Session::status)
+                    .map(|status| match pro::copy::welcome(status) {
+                        (title, line) if line.is_empty() => format!("{title}."),
+                        (title, line) => format!("{title}. {line}"),
+                    })
+                    .unwrap_or_default();
+                Parts {
+                    key: "pro-creating",
+                    title: format!("Creating {typed}\u{2026}").into(),
+                    line: line.into(),
+                    body: ui::setup_button(
+                        "profile-flow-continue",
+                        "Setting up the profile",
+                        false,
+                        true,
+                    )
+                    .into_any_element(),
+                }
+            }
             Shown::Waiting(url) => Parts {
                 key: "pro-waiting",
                 title: "Finish signing in".into(),
@@ -406,12 +433,10 @@ impl Flow {
                 ),
             )
             .child(
-                actions().child(ui::text_action("profile-flow-pro-cancel", "Back").on_click(
-                    cx.listener(|flow, _, window, cx| {
-                        flow.let_go(cx);
-                        window.focus(&flow.name.read(cx).focus.clone(), cx);
-                    }),
-                )),
+                actions()
+                    .child(ui::text_action("profile-flow-pro-cancel", "Back").on_click(
+                        cx.listener(|flow, _, window, cx| flow.back_to_name(window, cx)),
+                    )),
             )
             .into_any_element()
     }
@@ -438,10 +463,6 @@ fn actions() -> Div {
 
 /// Cancel while signing in: back to the name step, the name kept.
 fn cancel(cx: &mut Context<Flow>) -> gpui::Stateful<Div> {
-    ui::text_action("profile-flow-pro-cancel", "Cancel").on_click(cx.listener(
-        |flow, _, window, cx| {
-            flow.let_go(cx);
-            window.focus(&flow.name.read(cx).focus.clone(), cx);
-        },
-    ))
+    ui::text_action("profile-flow-pro-cancel", "Cancel")
+        .on_click(cx.listener(|flow, _, window, cx| flow.back_to_name(window, cx)))
 }

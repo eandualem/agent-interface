@@ -5,10 +5,23 @@ use agent_interface_roster::Restart;
 use std::time::Instant;
 
 /// Whether a remote stream that ended with this reason may be opened again
-/// automatically: only when its connection was lost, not when its access
-/// ended, its agent exited or the stream broke the protocol.
-pub(super) fn retries_after_end(reason: &str) -> bool {
-    reason == crate::view::remote::CONNECTION_LOST
+/// automatically: when its connection was lost, not when its agent exited or
+/// the stream broke the protocol. Access also ends when a grant's renewal came
+/// too late, and the service decides afresh at each open, so one it refuses
+/// waits for a person. But a home that is stopping ends its terminals with this
+/// reason too, and an open then could cost this machine its place in the
+/// profile. So away from the home (`at_home`) a person decides.
+pub(super) fn retries_after_end(reason: &str, at_home: bool) -> bool {
+    use crate::view::remote::{ACCESS_ENDED, CONNECTION_LOST};
+    reason == CONNECTION_LOST || (at_home && reason == ACCESS_ENDED)
+}
+
+/// Whether a remote stream that ended with this reason leaves its session
+/// running: the pane lost its sight of it, whether or not it opens again by
+/// itself.
+pub(super) fn outlasts_end(reason: &str) -> bool {
+    use crate::view::remote::{ACCESS_ENDED, CONNECTION_LOST};
+    matches!(reason, CONNECTION_LOST | ACCESS_ENDED)
 }
 
 /// Whether a remote pane opens its stream again automatically: after a
@@ -56,11 +69,12 @@ pub(super) fn remote_failure(
 pub(super) const STABLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether a failed remote open may be tried again automatically: the home
-/// or the agent's machine was unreachable (503), the profile service did not
-/// answer or was restarting, or the connection closed or timed out during the
-/// open. Refusals and protocol errors wait for a person, except that an agent
-/// `awaited`, as one started here or listed running, has no session yet
-/// (`not_found`) while it starts.
+/// or the agent's machine was unreachable or too slow (502, 503, 504), the
+/// profile service did not answer or was restarting, or the connection closed or
+/// timed out during the open. Refusals and protocol errors wait for a person,
+/// except that an agent `awaited`, as one started here or listed running, has no
+/// session yet (`not_found`) while it starts. One that the service failed at is
+/// counted ([`Failures`]).
 pub(super) fn retries_after_open(error: &std::io::Error, awaited: bool) -> bool {
     use std::io::ErrorKind::{
         BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, HostUnreachable,
@@ -79,6 +93,30 @@ pub(super) fn retries_after_open(error: &std::io::Error, awaited: bool) -> bool 
             | TimedOut
     ) || (awaited
         && agent_interface_roster::profiles::terminal::refusal_code(error) == Some("not_found"))
+}
+
+/// The remote opens in a row that the service itself failed at. Once may be
+/// chance; one that fails every time is said, and waits for a person.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Failures(u8);
+
+impl Failures {
+    const LIMIT: u8 = 5;
+
+    /// Count an open that ended with `error`, and say whether it may be tried
+    /// again although the service failed at it. After the last one the count
+    /// begins anew. `seen` is whether this pane has shown this view of a run
+    /// before: then its machine knows such views, and `unavailable` only means
+    /// that the open took too long.
+    pub(super) fn retries(&mut self, error: &std::io::Error, seen: bool) -> bool {
+        use agent_interface_roster::profiles::terminal::{failed, refusal_code};
+        if failed(error) || (seen && refusal_code(error) == Some("unavailable")) {
+            self.0 = (self.0 + 1) % Self::LIMIT;
+        } else {
+            self.0 = 0;
+        }
+        self.0 > 0
+    }
 }
 
 /// How often a lost attachment is tried again, in two-second refresh ticks:
@@ -164,8 +202,8 @@ pub(in super::super) struct Observation {
 impl Observation {
     /// Agent `name` in the newest roster read. An agent the roster no longer
     /// lists, as once it is forgotten, is offline with no restart. None
-    /// while the roster cannot be read, or lists the agent in a state it
-    /// cannot place, which leaves a restart as it was.
+    /// while the roster cannot be read, or cannot say what the agent's state
+    /// is, which leaves a restart as it was.
     pub(in super::super) fn of(
         agents: &super::super::agent_status::LiveAgents,
         name: &str,
@@ -179,6 +217,9 @@ impl Observation {
                 restart: None,
             });
         }
+        if agents.silence(name).is_some() {
+            return None;
+        }
         let status = agents.get(name);
         let offline = match status.state {
             AgentState::Unknown | AgentState::Unavailable => return None,
@@ -191,9 +232,14 @@ impl Observation {
         })
     }
 
+    /// Whether this read is newer than `gone`.
+    pub(super) fn is_since(&self, gone: Option<Instant>) -> bool {
+        gone.is_none_or(|gone| self.at > gone)
+    }
+
     /// Whether this read lists the agent running, and is newer than `gone`.
     pub(super) fn running_since(&self, gone: Option<Instant>) -> bool {
-        !self.offline && gone.is_none_or(|gone| self.at > gone)
+        !self.offline && self.is_since(gone)
     }
 }
 
@@ -578,10 +624,15 @@ mod tests {
     #[test]
     fn a_remote_pane_retries_only_a_transient_loss() {
         use std::io::ErrorKind;
-        assert!(retries_after_end(crate::view::remote::CONNECTION_LOST));
-        assert!(!retries_after_end("Invalid remote terminal response"));
-        assert!(!retries_after_end(crate::view::remote::ACCESS_ENDED));
-        assert!(!retries_after_end(crate::view::remote::PROCESS_EXITED));
+        for at_home in [true, false] {
+            let retries = |reason| retries_after_end(reason, at_home);
+            assert!(retries(crate::view::remote::CONNECTION_LOST));
+            // Core also says so when a grant was renewed too late, and a home
+            // that stops says so to every other machine.
+            assert_eq!(retries(crate::view::remote::ACCESS_ENDED), at_home);
+            assert!(!retries("Invalid remote terminal response"));
+            assert!(!retries(crate::view::remote::PROCESS_EXITED));
+        }
         let refused = |kind, code: &str| {
             std::io::Error::new(
                 kind,

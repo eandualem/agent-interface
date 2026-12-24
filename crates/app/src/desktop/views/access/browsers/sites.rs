@@ -30,8 +30,8 @@ impl Pane {
             } else {
                 format!("asks to use {}", request.host)
             };
-            let at = model::time(&request.created_at, &now)
-                .map(|at| format!(" · {}", at.format("%H:%M")))
+            let at = crate::desktop::site_requests::asked(request, &now)
+                .map(|at| format!(" · {at}"))
                 .unwrap_or_default();
             let decline_key = format!("access-request-decline-{}", request.id);
             // Grows with a host that wraps.
@@ -63,8 +63,9 @@ impl Pane {
                 RequestState::SigningIn => line.child(meta("You are signing in".into())),
                 _ => {
                     let (sign, decline) = (request.id.clone(), request.id.clone());
+                    let ready = self.sending.is_none();
                     let button = small(ui::button_if(
-                        self.browsing.new.is_none() && self.sending.is_none(),
+                        self.browsing.new.is_none() && ready,
                         SharedString::from(format!("access-request-sign-in-{sign}")),
                         "Sign in",
                         Button::Primary,
@@ -78,7 +79,7 @@ impl Pane {
                         )
                     })
                     .child(self.busy(
-                        ui::text_action(decline_key.clone(), "Decline").on_click(
+                        ui::text_action_if(ready, decline_key.clone(), "Decline").on_click(
                             cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
                         ),
                     ))
@@ -303,7 +304,8 @@ impl Pane {
             let nobody = site.agents.is_empty() && !site.allow_all_agents;
             let remove = (!nobody && fresh).then(|| {
                 self.busy(
-                    ui::text_action(
+                    ui::text_action_if(
+                        self.sending.is_none(),
                         format!("access-site-remove-{}-{drawn}", site.host),
                         "Remove access",
                     )
@@ -433,9 +435,11 @@ impl Pane {
             .filter(|(adding, _)| adding == id);
         let id = id.to_owned();
         let Some((_, error)) = open else {
-            return div().child(add_line("access-browser-add-site", "Add a site").on_click(
-                cx.listener(move |pane, _, window, cx| pane.open_add_site(&id, window, cx)),
-            ));
+            return div().child(
+                add_line(true, "access-browser-add-site", "Add a site").on_click(
+                    cx.listener(move |pane, _, window, cx| pane.open_add_site(&id, window, cx)),
+                ),
+            );
         };
         let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
         div()
@@ -559,12 +563,13 @@ impl Pane {
         } else {
             "Another agent"
         };
+        // Core takes the added names as the agents they name when the
+        // change arrives, so only from a fresh read of the agents.
+        let has_choices = fresh && model.overview_fresh && !candidates.is_empty();
         row.child(self.with_menu(
             menu,
-            add_line(SharedString::from(pick.add_key()), label),
-            // Core takes the added names as the agents they name when the
-            // change arrives, so only from a fresh read of the agents.
-            fresh && model.overview_fresh && !candidates.is_empty(),
+            add_line(has_choices, SharedString::from(pick.add_key()), label),
+            has_choices,
             |cx| {
                 candidates
                     .into_iter()
@@ -642,7 +647,7 @@ impl Pane {
         let mut lines = div().flex().flex_col();
         for (at, Waiter { agent, since }) in detail.waiters.iter().enumerate() {
             let since = model::time(since, now)
-                .map(|at| format!("waiting since {}", at.format("%H:%M")))
+                .map(|at| format!("waiting since {}", moment(&at, now)))
                 .unwrap_or_default();
             lines = lines.child(
                 item()

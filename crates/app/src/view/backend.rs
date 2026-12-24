@@ -2,6 +2,7 @@
 
 use super::{Input, InputReservation, PaneId, Panes, Rgba, Screen, Scroll};
 use crate::panes::Update;
+use agent_interface_term::history::History;
 use std::{io, ops::Range, sync::Arc};
 
 pub(crate) trait Backend: Send + Sync {
@@ -15,6 +16,8 @@ pub(crate) trait Backend: Send + Sync {
     }
     fn take_update(&self) -> Option<Update>;
     fn recycle(&self, screens: Vec<Screen>);
+    /// `NotConnected` says that a key or a paste did not arrive whole: what
+    /// waits behind it is refused as well. No scroll or click fails with it.
     fn send_reserved_input(
         &self,
         pane: PaneId,
@@ -31,6 +34,11 @@ pub(crate) trait Backend: Send + Sync {
     /// been taken.
     fn closed(&self) -> bool {
         self.is_finished()
+    }
+    /// The rows above the screen that a session left at its end, once, for
+    /// the next view of it. None where the next one brings them itself.
+    fn take_history(&self) -> Option<History> {
+        None
     }
     fn take_windows_changed(&self) -> bool;
     fn shutdown(&self);

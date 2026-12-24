@@ -299,28 +299,42 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
     let mut missing_ag = by_id("antigravity").clone();
     missing_ag.available = false;
     assert_eq!(
-        guide_card(&missing_claude, false, Some(&None)),
+        guide_card(&missing_claude, false, None, Some(&None)),
         ("Installing…", false, true, None)
     );
     assert_eq!(
-        guide_card(&missing_claude, false, Some(&Some("boom".into()))),
+        guide_card(&missing_claude, false, None, Some(&Some("boom".into()))),
         ("Couldn't install", true, false, Some("Try again"))
     );
     assert_eq!(
-        guide_card(&missing_claude, false, None),
+        guide_card(&missing_claude, false, None, None),
         ("Not installed", false, false, Some("Install"))
     );
     assert_eq!(
-        guide_card(&missing_ag, false, None),
+        guide_card(&missing_ag, false, None, None),
         ("Not installed", false, false, None)
     );
     assert_eq!(
-        guide_card(by_id("claude"), true, None),
+        guide_card(by_id("claude"), true, None, None),
         ("Signed in", false, false, None)
     );
     assert_eq!(
-        guide_card(by_id("codex"), false, None),
+        guide_card(by_id("codex"), false, None, None),
         ("Installed", false, false, None)
+    );
+    assert_eq!(
+        guide_card(by_id("codex"), false, Some(&Needs::SignIn), None),
+        ("Not signed in", false, false, None)
+    );
+    // An account doesn't make up for a tool that can't be used.
+    assert_eq!(
+        guide_card(
+            by_id("codex"),
+            true,
+            Some(&Needs::Other("why".into())),
+            None
+        ),
+        ("Can't be used yet", true, false, None)
     );
 
     // Auto-filled name refills only when untouched; Tab cycling skips hidden Place; may_start gates start.
@@ -818,7 +832,7 @@ fn setup_guide_fixture(
                 {
                     "runtime": "codex",
                     "default_account_id": "codex-expired",
-                    "capabilities": {"sign_in": true},
+                    "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]},
                     "items": [{
                         "id": "codex-expired",
                         "runtime": "codex",
@@ -830,7 +844,7 @@ fn setup_guide_fixture(
                 {
                     "runtime": "claude",
                     "default_account_id": "claude-active",
-                    "capabilities": {"sign_in": true},
+                    "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]},
                     "items": [{
                         "id": "claude-active",
                         "runtime": "claude",
@@ -951,8 +965,9 @@ fn read_accounts_is_unavailable_when_runtime_accounts_is_absent() {
         "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
         crate::desktop::tests::FakeReply::json(404, json!({"detail": "Not Found"})),
     );
-    let read = super::super::read_accounts(&connection, vec!["codex".into()]);
+    let (read, held) = super::super::read_accounts(&connection, vec!["codex".into()]);
     assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
+    assert!(held.is_none());
 }
 
 #[test]
@@ -1003,7 +1018,7 @@ fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
             ]
         })),
     );
-    let read = super::super::read_accounts(
+    let (read, _) = super::super::read_accounts(
         &connection,
         vec!["codex".into(), "claude".into(), "opencode".into()],
     );
@@ -1028,8 +1043,453 @@ fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
             "runtimes": []
         })),
     );
-    let read = super::super::read_accounts(&connection, vec!["codex".into()]);
+    let (read, _) = super::super::read_accounts(&connection, vec!["codex".into()]);
     assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
+}
+
+/// The accounts of the guide's machine.
+const ACCOUNTS: &str = "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38";
+const SIGN_INS: &str = "/api/runtime-accounts/sign-ins?machine=5f2c9e0d1b7a4e38";
+const SIGN_IN: &str = "/api/runtime-accounts/sign-ins/s1?machine=5f2c9e0d1b7a4e38";
+
+/// Codex and Claude Code as Core lists them on the guide's machine: for each,
+/// the account an agent would start on and what Core can do for the tool.
+fn pools(codex: (Value, Value), claude: (Value, Value)) -> crate::desktop::tests::FakeReply {
+    let pool = |runtime: &str, (account, capabilities): (Value, Value)| {
+        let items: Vec<Value> = account
+            .as_str()
+            .map(|id| {
+                json!({"id": id, "runtime": runtime, "label": "Work", "is_default": true,
+                       "quota": {"state": "ok"}})
+            })
+            .into_iter()
+            .collect();
+        json!({"runtime": runtime, "default_account_id": account,
+               "capabilities": capabilities, "items": items})
+    };
+    crate::desktop::tests::FakeReply::ok(json!({
+        "schema_version": 1, "machine": "5f2c9e0d1b7a4e38", "revision": 1,
+        "config_revision": 1, "runtimes": [pool("codex", codex), pool("claude", claude)]
+    }))
+}
+
+/// Codex's sign-in on the guide's machine.
+fn codex_sign_in(state: &str, account: Value) -> Value {
+    json!({
+        "id": "s1", "runtime": "codex", "machine": "5f2c9e0d1b7a4e38", "account_id": account,
+        "state": state, "next_action": "none", "url": null, "user_code": null,
+        "expires_at": "2099-01-01T00:00:00Z", "error": null
+    })
+}
+
+/// The guide in the column setup draws it in, which is only as tall as what
+/// it holds.
+struct Column(Entity<Form>);
+impl Render for Column {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        ui::setup_stage("column", 0., div(), div(), div(), self.0.clone())
+    }
+}
+
+/// A guide that isn't the first run's, once it has read its tools.
+fn opened_guide<'a>(
+    root: &Path,
+    (profile, connection, client): (Profile, Connection, Client),
+    cx: &'a mut gpui::TestAppContext,
+) -> (Entity<Form>, &'a mut gpui::VisualTestContext) {
+    let project = root.join("guide-home");
+    std::fs::create_dir(&project).unwrap();
+    let library = root.to_path_buf();
+    let (column, cx) = cx.add_window_view(|window, cx| {
+        let form = cx.new(|cx| {
+            let mut form = Form::new(client, library, profile, "Skip", window, cx);
+            form.project = Some(project);
+            form.as_guide(false, Some(connection), window, cx);
+            form
+        });
+        window.focus(&form.read(cx).name_focus(cx), cx);
+        Column(form)
+    });
+    settle(cx);
+    (column.read_with(cx, |column, _| column.0.clone()), cx)
+}
+
+fn settle(cx: &mut gpui::VisualTestContext) {
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+}
+
+/// A tool that can be signed in to, with `account` or none.
+fn usable(account: Value) -> (Value, Value) {
+    let capabilities = json!({"sign_in": true, "managed_modes": ["sandboxed", "unsandboxed"]});
+    (account, capabilities)
+}
+
+/// A profile where no tool has an account, and a sign-in to Codex waits for
+/// the person until it is cancelled, or for the code of its `page`.
+pub(in crate::desktop::profile_management) fn profile_without_accounts(
+    label: &str,
+    root: &Path,
+    page: bool,
+) -> (crate::desktop::tests::FakeCore, Profile, Connection, Client) {
+    use crate::desktop::tests::FakeReply;
+    let fixture = setup_guide_fixture(label, root, Some((3, &sandbox_refused())), &[]);
+    let server = &fixture.0;
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!(null)), usable(json!(null))),
+    );
+    let mut waiting = codex_sign_in("waiting", json!(null));
+    if page {
+        waiting["next_action"] = json!("paste_into_app");
+        waiting["url"] = json!("https://example.org/login");
+    }
+    server.route("POST", SIGN_INS, FakeReply::ok(&waiting));
+    server.route("GET", SIGN_IN, FakeReply::ok(&waiting));
+    server.route("DELETE", SIGN_IN, FakeReply::raw(204, ""));
+    fixture
+}
+
+/// A guide on [`profile_without_accounts`], whose sign-in opens no page.
+fn guide_without_accounts<'a>(
+    label: &str,
+    root: &Path,
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    crate::desktop::tests::FakeCore,
+    Entity<Form>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let (server, profile, connection, client) = profile_without_accounts(label, root, false);
+    let (form, cx) = opened_guide(root, (profile, connection, client), cx);
+    (server, form, cx)
+}
+
+#[gpui::test]
+fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_without_accounts("choices-sign-in-first", &root, cx);
+    let sent = root.join("setup_reply.json.sent");
+
+    // No tool has an account: the first one listed is signed in to first, and
+    // nothing starts before that.
+    let first = Some(("codex".to_owned(), "Codex".to_owned()));
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.sign_in_first(cx), first);
+        assert!(!view.can_start(cx));
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    settle(cx);
+    assert!(!sent.exists());
+
+    // Enter does what the button says. Cancel, clicked where it is drawn, and
+    // Escape come back to the choices. Its text can be copied.
+    for click in [true, false] {
+        let since = server.request_cursor();
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let asked = server.wait_for_request(since, "POST", SIGN_INS);
+        assert_eq!(
+            asked.json(),
+            json!({"runtime": "codex", "surface": "usage"})
+        );
+        assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        if click {
+            cx.dispatch_action(crate::desktop::SelectAll);
+            cx.dispatch_action(crate::desktop::Copy);
+        } else if cfg!(target_os = "macos") {
+            cx.simulate_keystrokes("cmd-a cmd-c");
+        } else {
+            cx.simulate_keystrokes("ctrl-a ctrl-c");
+        }
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert!(copied.is_some_and(|text| text.contains("Codex")));
+        if click {
+            cx.refresh().unwrap();
+            let cancel = cx.debug_bounds("sign-in-cancel-running").unwrap();
+            cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        settle(cx);
+        form.update_in(cx, |view, window, cx| {
+            assert!(view.signing_in.is_none(), "click {click}");
+            assert!(view.name_focus(cx).is_focused(window));
+            assert_eq!(view.sign_in_first(cx), first);
+        });
+        server.wait_for_request(since, "DELETE", SIGN_IN);
+    }
+
+    // Signed in: the choices are back, and Enter starts the agent in it.
+    let done = crate::desktop::tests::FakeReply::ok(codex_sign_in("signed_in", json!("a")));
+    server.route("POST", SIGN_INS, done);
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!("a")), usable(json!(null))),
+    );
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.signing_in.is_none());
+        assert_eq!(view.sign_in_first(cx), None);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert!(view.can_start(cx));
+    });
+    assert!(!sent.exists());
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let sent: Value = serde_json::from_str(std::fs::read_to_string(sent).unwrap().trim()).unwrap();
+    assert_eq!(sent["agent"]["runtime"], "codex");
+}
+
+#[gpui::test]
+fn a_sign_in_cancelled_before_core_answers_leaves_none_behind(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_without_accounts("choices-early-cancel", &root, cx);
+    let mut waiting = codex_sign_in("waiting", json!(null));
+    waiting["next_action"] = json!("paste_into_app");
+    waiting["url"] = json!("https://example.org/login");
+    server.route(
+        "POST",
+        SIGN_INS,
+        crate::desktop::tests::FakeReply::ok(&waiting),
+    );
+    // Without letting Core's answer in between.
+    let press = |key: &str, cx: &mut gpui::VisualTestContext| {
+        let key = gpui::Keystroke::parse(key).unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.dispatch_keystroke(key, cx);
+        });
+    };
+    let since = server.request_cursor();
+    press("enter", cx);
+    press("escape", cx);
+    // It stays until Core has cancelled it, so no other begins beside it.
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+    press("enter", cx);
+    settle(cx);
+    let sent = server.requests().split_off(since);
+    let changes: Vec<_> = sent
+        .iter()
+        .filter(|request| request.method != "GET")
+        .map(|request| (request.method.as_str(), request.path.as_str()))
+        .collect();
+    assert_eq!(changes, [("POST", SIGN_INS), ("DELETE", SIGN_IN)]);
+    assert_eq!(cx.opened_url(), None);
+    form.update_in(cx, |view, window, cx| {
+        assert!(view.signing_in.is_none());
+        assert!(view.name_focus(cx).is_focused(window));
+    });
+
+    // Core's answer is lost: one may be under way, so it stays to say so.
+    let lost = json!({"detail": {"code": "internal", "message": "Interrupted."}});
+    server.route(
+        "POST",
+        SIGN_INS,
+        crate::desktop::tests::FakeReply::json(500, lost),
+    );
+    press("enter", cx);
+    press("escape", cx);
+    settle(cx);
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+    cx.dispatch_action(crate::desktop::SelectAll);
+    cx.dispatch_action(crate::desktop::Copy);
+    let said = cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(said.is_some_and(|text| text.contains("it ends when it expires")));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_none()));
+}
+
+#[gpui::test]
+fn a_sign_in_that_finished_as_it_was_cancelled_counts(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_without_accounts("choices-late-cancel", &root, cx);
+    let late = json!({
+        "code": "conflict", "reason": "already_completed", "message": "This sign-in has ended."
+    });
+    server.route(
+        "DELETE",
+        SIGN_IN,
+        crate::desktop::tests::FakeReply::json(409, json!({"detail": late})),
+    );
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!("a")), usable(json!(null))),
+    );
+    // Refused, so it stays to read the outcome; the person closes it first.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.signing_in.is_none());
+        assert_eq!(view.sign_in_first(cx), None);
+        assert!(view.can_start(cx));
+    });
+}
+
+#[gpui::test]
+fn a_sign_in_behind_another_workspace_opens_no_page_and_takes_no_keys(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::desktop::tests::FakeReply;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_without_accounts("choices-sign-in-hidden", &root, cx);
+    let mut waiting = codex_sign_in("waiting", json!(null));
+    waiting["next_action"] = json!("paste_into_app");
+    waiting["url"] = json!("https://example.org/login");
+    server.route("POST", SIGN_INS, FakeReply::ok(&waiting));
+    server.route("GET", SIGN_IN, FakeReply::ok(&waiting));
+    let beat = |cx: &mut gpui::VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+    };
+
+    // The person goes to another workspace before Core has answered.
+    let elsewhere = form.update_in(cx, |view, window, cx| {
+        window.activate_window();
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        view.shown.set(false);
+        let elsewhere = cx.focus_handle();
+        window.focus(&elsewhere, cx);
+        elsewhere
+    });
+    settle(cx);
+    beat(cx);
+    assert_eq!(cx.opened_url(), None);
+    form.read_with(cx, |view, _| view.shown.set(true));
+    beat(cx);
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.org/login")
+    );
+
+    // Away again, it finishes: the keyboard stays where the person is.
+    form.read_with(cx, |view, _| view.shown.set(false));
+    let done = codex_sign_in("signed_in", json!("a"));
+    server.route("GET", SIGN_IN, FakeReply::ok(&done));
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!("a")), usable(json!(null))),
+    );
+    beat(cx);
+    form.update_in(cx, |view, window, cx| {
+        assert!(view.signing_in.is_none());
+        assert!(view.can_start(cx));
+        assert!(elsewhere.is_focused(window));
+    });
+}
+
+#[gpui::test]
+fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-tool-too-old", &root, None, &[]);
+    let old = json!({"sign_in": false, "managed_modes": [], "reason": "unsupported_version",
+                     "installed_version": "0.1.0", "minimum_version": "0.2.0"});
+    let sign_in = json!({"sign_in": true, "managed_modes": ["sandboxed"]});
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools((json!("a"), old), (json!(null), sign_in.clone())),
+    );
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+
+    let since = server.request_cursor();
+    form.update_in(cx, |view, window, cx| {
+        // Codex is listed first and signed in, but only Claude Code can start.
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        let Some(Needs::Other(why)) = view.needed() else {
+            panic!("{:?}", view.needed());
+        };
+        assert!(
+            why.ends_with("is 0.1.0. An agent needs 0.2.0 or later."),
+            "{why}"
+        );
+        assert!(!view.can_start(cx));
+        assert_eq!(view.sign_in_first(cx), None);
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        assert!(view.signing_in.is_none() && view.start.is_none());
+    });
+    settle(cx);
+    assert_eq!(server.request_cursor(), since);
+
+    // Updated in a terminal and signed in there: read again, it can start.
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools((json!("a"), sign_in.clone()), (json!(null), sign_in)),
+    );
+    form.update_in(cx, |view, _, cx| view.load(true, cx));
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert_eq!(view.needed(), None);
+        assert!(view.can_start(cx));
+    });
+}
+
+#[gpui::test]
+fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-no-wall", &root, None, &[]);
+    let without = |reason: &str| {
+        let capabilities =
+            json!({"sign_in": false, "managed_modes": ["unsandboxed"], "reason": reason});
+        (json!(null), capabilities)
+    };
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(
+            without("confinement_unavailable"),
+            without("native_executable_required"),
+        ),
+    );
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.needed(), None, "{:?}", view.runtime);
+            assert!(view.can_start(cx));
+            view.step_tool(1, cx);
+        });
+    }
+
+    // Accounts that can't be read hold nothing back either, once that is known.
+    let failed = crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    server.route("GET", ACCOUNTS, failed);
+    form.update_in(cx, |view, _, cx| {
+        view.read_accounts(cx);
+        assert!(!view.can_start(cx));
+    });
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.held.is_none());
+        assert!(view.can_start(cx));
+    });
 }
 
 /// The refusal of a machine that can't sandbox any agent, as Core words it.

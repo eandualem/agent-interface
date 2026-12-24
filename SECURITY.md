@@ -73,6 +73,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
 | Agent Interface Core | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
 | HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. These restrictions belong to the embedded document capability, not to your terminal sessions. **Save as a file** writes a document's HTML where you choose; a browser that opens that file runs it without these restrictions. |
 | Agent browsers | The browser pane shows a live Chrome screencast over a loopback DevTools connection. Keyboard, pointer and text input in the pane goes to the actual page. The HTML document restrictions above do not apply. |
+| Working files | The Code view reads files below the worktree's folder only. It follows no link on the way to them, opens nothing inside `.git` and reads them without Git, which could run a repository's own filters. It does not save files yet. The code that will do so follows the same rules. It replaces a file only if that still holds the text that was shown, never lets more people read it than before, keeps its owner, group, mode, attributes and access list, and refuses if it cannot. |
 | Links | Clicking an app-provided report or document link can open an `http` or `https` URL in your browser. |
 | Setup | Setup installs only what you choose to install. For Git and tmux it runs Apple's command line tools installer or Homebrew on macOS, and on Linux the distribution's package manager behind the desktop's password prompt. For an agent tool it runs that tool's official installation script in a shell under your account. |
 
@@ -86,11 +87,11 @@ capabilities. It opens no network listener and runs no daemon of its own.
   checkout of the selected commits, a private writable home and temporary
   folder, and no agent registration, Core socket or inherited caller grants.
   The reviewer has a managed sign-in and network access. Repository content
-  may reach the provider. Static review, the default, omits Development access
+  may reach the provider. Static review, the default, omits Development Access
   and instructs the reviewer to skip builds and tests. System utilities can
   still execute code. Development verification adds read-only tool access
   and keeps build output private. An agent requesting it needs owner-enabled
-  Development access.
+  Development Access.
 - **Grant status.** Interface distinguishes active grants from those configured
   for the next launch, missing paths, pending revocations and unknown status.
   Docker daemon access can weaken or bypass OS confinement. Unsandboxed folder,
@@ -119,7 +120,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
     schema-2 record writable. A readable grant whose status is unknown keeps
     its level locked but can still be revoked, which only narrows access.
   - **Changes at the next start.** Only the root owner can enable a CLI extra or
-    Development access. The owner or a manager with revocation authority over
+    Development Access. The owner or a manager with revocation authority over
     the agent can disable either. Both default off. Changing a saved choice
     leaves the running session unchanged until restart.
   - **CLI extras.** Hosted connectors, account-synced skills, built-in skills
@@ -129,7 +130,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
     suppression in a running session only when Core confirms the launch is
     running, control is enforced and the live value is off. A category the CLI
     lacks is identified separately. Unknown controls have no switch.
-  - **Development access.** Core refuses to enable this for unsandboxed
+  - **Development Access.** Core refuses to enable this for unsandboxed
     agents and clears the choice on switching to unsandboxed mode. The
     sandbox can read and run everything in the listed tool folders, including
     packages added later. A writable folder overlapping an installation can
@@ -139,7 +140,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
     the sandbox.
   - **What an agent's swarms begin with.** Members of a swarm take over nothing
     from the agent that starts it. The root owner can set, on that agent, the
-    Development access, folders to read and repositories (**Read** or **Read +
+    Development Access, folders to read and repositories (**Read** or **Read +
     issues**) that each member of its later swarms begins with. Whoever can make
     that agent start a swarm can put these to use, so give what any of its
     swarms may have. Core refuses anything wider, and a later change takes

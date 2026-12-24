@@ -85,7 +85,7 @@ enum Command {
 pub struct Refused {
     /// The service's refusal code, such as `not_found`.
     pub code: String,
-    /// What the pane shows: the service's message and its code.
+    /// What the pane shows: the service's message, without its code.
     pub reason: String,
 }
 
@@ -96,6 +96,25 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// The service failed at an open, or at the lookup of its run (500), with what
+/// the pane shows.
+#[derive(Debug)]
+struct Failed(String);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// Whether the service itself failed at an open: it refused nothing, and found
+/// nothing out of reach.
+pub fn failed(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Failed>())
+}
 
 /// The code of the terminal service's refusal, such as `not_found` for an
 /// agent with no running session; none for any other failure.
@@ -127,6 +146,8 @@ pub struct Stream {
     pub access: Access,
     /// Initial size reported by the host.
     pub size: (u16, u16),
+    /// Whether it was opened at the profile's home.
+    pub at_home: bool,
     repaint: bool,
 }
 
@@ -190,20 +211,26 @@ impl Writer {
 fn read_frame(reader: &mut Reader) -> io::Result<Frame> {
     let mut bytes = Vec::new();
     reader.take(FRAME as u64).read_until(b'\n', &mut bytes)?;
-    if bytes.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "Remote terminal connection lost",
-        ));
-    }
-    if bytes.last() != Some(&b'\n') || bytes.first() != Some(&b'{') {
+    if bytes.first().is_some_and(|first| *first != b'{') {
         return Err(invalid());
+    }
+    if bytes.last() != Some(&b'\n') {
+        // Longer than a frame may be, or cut before its end.
+        return Err(if bytes.len() == FRAME {
+            invalid()
+        } else {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Remote terminal connection lost",
+            )
+        });
     }
     serde_json::from_slice(&bytes).map_err(|_| invalid())
 }
 
 impl Stream {
-    /// Read one frame. A clean end has a reason. An unexpected EOF is a loss.
+    /// Read one frame. A clean end has a reason. An unexpected EOF is a loss,
+    /// between two frames or within one.
     pub fn read(&mut self) -> io::Result<Event> {
         match read_frame(&mut self.reader)? {
             Frame::Output { data_b64 } if data_b64.len() <= CHUNK.div_ceil(3) * 4 => {
@@ -245,17 +272,31 @@ struct Open<'a> {
 }
 
 impl Connection {
-    /// Verify the selected instance before opening an agent or a run view.
+    /// Verify the binding before opening an agent or a run view, as every later
+    /// check does: a service that restarted since still serves the profile.
     /// Core grants access on the host. Run views require a watch grant.
-    pub fn open_terminal(&self, agent: &str) -> io::Result<(Stream, Writer, Close)> {
+    ///
+    /// A machine that is stopping refuses an open as if the one that asks had
+    /// been removed from the profile. Told so by the home, that one ends all its
+    /// agents and leaves. So away from the home a terminal is asked for only
+    /// after a read that the home has just answered, whoever wants it. That
+    /// makes it unlikely to meet a home that is stopping, not impossible.
+    ///
+    /// A typing grant gives the session `size`, in columns and rows. Without
+    /// one that a terminal can have, it is 80 x 24.
+    pub fn open_terminal(
+        &self,
+        agent: &str,
+        size: Option<(u16, u16)>,
+    ) -> io::Result<(Stream, Writer, Close)> {
         if !crate::valid_agent(agent) {
             return Err(invalid());
         }
         let verify = || {
-            self.handshake(Some(&self.instance))
+            self.handshake(None)
                 .map_err(|error| verify_error(error, socket_rejected(&self.socket)))
         };
-        verify()?;
+        let at_home = verify()?.home;
         // Saved panes can outlive a run's retained output. Recheck the
         // exact view before every upgrade, including after a lost stream.
         if let Some(id) = super::runs::view_id(agent) {
@@ -267,9 +308,65 @@ impl Connection {
                 Err(error) => return Err(run_error(error, socket_rejected(&self.socket))),
             }
         }
-        let stream = open(&self.socket, &self.identity.profile_id, agent, 80, 24)?;
+        let agents = if at_home {
+            None
+        } else {
+            Some(self.hear_from_home()?)
+        };
+        let (cols, rows) = size
+            .filter(|(cols, rows)| valid_dimensions(*cols, *rows))
+            .unwrap_or((80, 24));
+        let (mut stream, writer, close) =
+            open(&self.socket, &self.identity.profile_id, agent, cols, rows).map_err(|error| {
+                // Nobody removes the home, and nobody else removes a machine. So
+                // it is the agent's machine that is stopping.
+                if refusal_code(&error) == Some("machine_removed")
+                    && agents
+                        .as_deref()
+                        .is_none_or(|agents| self.runs_away_from_the_home(agent, agents))
+                {
+                    io::Error::new(
+                        io::ErrorKind::HostUnreachable,
+                        "The agent's machine is not answering.",
+                    )
+                } else {
+                    error
+                }
+            })?;
+        stream.at_home = at_home;
         verify()?;
-        Ok(stream)
+        Ok((stream, writer, close))
+    }
+
+    /// Read the list of agents, which only the profile's home can answer, now. A
+    /// home that is stopping refuses it for most of that time.
+    fn hear_from_home(&self) -> io::Result<Vec<u8>> {
+        self.response("/api/agents", None, crate::RESPONSE_LIMIT)
+            .and_then(|response| super::successful(&response).map(|()| response.body))
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::HostUnreachable,
+                    "Cannot reach the profile's home.",
+                )
+            })
+    }
+
+    /// Whether `agent` is known to run on another machine than the profile's
+    /// home, by `agents`, the list the home has just given. No list has a run's
+    /// view.
+    fn runs_away_from_the_home(&self, agent: &str, agents: &[u8]) -> bool {
+        let listed = crate::decode(agents).and_then(|(_, mut details)| details.remove(agent));
+        let Some(machine) = listed.and_then(|details| details.machine) else {
+            return false;
+        };
+        let machines = self
+            .response("/api/status/services", None, crate::RESPONSE_LIMIT)
+            .ok()
+            .filter(|response| super::successful(response).is_ok())
+            .and_then(|response| crate::decode_machines(&response.body));
+        let mut machines = machines.into_iter().flatten();
+        let home = machines.find(|machine| machine.home == Some(true));
+        home.is_some_and(|home| home.id != machine.id)
     }
 }
 
@@ -296,12 +393,19 @@ fn run_error(error: super::Error, rejected: bool) -> io::Error {
         return verify_error(error, rejected);
     }
     match error {
-        Error::Unavailable | Error::Refused(503) => io::Error::new(
+        Error::Unavailable | Error::Refused(502..=504) => io::Error::new(
             io::ErrorKind::HostUnreachable,
             "Cannot reach the run's profile home.",
         ),
         Error::Invalid => invalid(),
-        Error::Refused(status) => io::Error::other(format!("Run service returned {status}")),
+        Error::Refused(status) => {
+            let reason = format!("Run service returned {status}");
+            if status == 500 {
+                io::Error::other(Failed(reason))
+            } else {
+                io::Error::other(reason)
+            }
+        }
         _ => io::Error::other("Cannot read this run."),
     }
 }
@@ -391,46 +495,49 @@ fn open(
                     code: String,
                     message: String,
                 }
-                // 503: the home or the agent's machine cannot be reached now.
-                let unreachable = status == hyper::StatusCode::SERVICE_UNAVAILABLE;
-                let kind = if unreachable {
-                    io::ErrorKind::HostUnreachable
-                } else {
-                    io::ErrorKind::Other
-                };
+                // The home or the agent's machine cannot be reached now, or was
+                // too slow to answer.
+                let unreachable = matches!(status.as_u16(), 502..=504);
+                let failed = status == hyper::StatusCode::INTERNAL_SERVER_ERROR;
                 let body = match http_body_util::Limited::new(response.into_body(), FRAME)
                     .collect()
                     .await
                 {
                     Ok(body) => body.to_bytes(),
-                    // A 503 cut short is still a 503.
-                    Err(_) if unreachable => Bytes::new(),
+                    // Cut short, it still has its status.
+                    Err(_) if unreachable || failed => Bytes::new(),
                     Err(_) => return Err(invalid()),
                 };
-                return Err(
-                    match serde_json::from_slice::<crate::DetailBody<Detail>>(&body) {
-                        Ok(r) => io::Error::new(
-                            if unreachable
-                                && super::runs::is_view(agent)
-                                && !matches!(
-                                    r.detail.code.as_str(),
-                                    "machine_unreachable" | "home_unreachable"
-                                )
-                            {
-                                io::ErrorKind::Other
-                            } else {
-                                kind
-                            },
-                            Refused {
-                                reason: format!("{} ({})", r.detail.message, r.detail.code),
-                                code: r.detail.code,
-                            },
-                        ),
-                        Err(_) => {
-                            io::Error::new(kind, format!("Terminal service returned {status}"))
-                        }
-                    },
+                let refused = serde_json::from_slice::<crate::DetailBody<Detail>>(&body)
+                    .ok()
+                    .map(|body| Refused {
+                        reason: body.detail.message,
+                        code: body.detail.code,
+                    });
+                tracing::debug!(
+                    event = "terminal_open_refused",
+                    status = status.as_u16(),
+                    code = refused.as_ref().map(|refused| refused.code.as_str()),
+                    "Terminal service refused an open"
                 );
+                let unread = || format!("Terminal service returned {status}");
+                if failed {
+                    let reason = refused.map_or_else(unread, |refused| refused.reason);
+                    return Err(io::Error::other(Failed(reason)));
+                }
+                // Core also says so of a machine that knows no views of runs.
+                let unsupported = status == hyper::StatusCode::SERVICE_UNAVAILABLE
+                    && super::runs::is_view(agent)
+                    && refused.as_ref().is_some_and(|r| r.code == "unavailable");
+                let kind = if unreachable && !unsupported {
+                    io::ErrorKind::HostUnreachable
+                } else {
+                    io::ErrorKind::Other
+                };
+                return Err(match refused {
+                    Some(refused) => io::Error::new(kind, refused),
+                    None => io::Error::new(kind, unread()),
+                });
             }
             if response
                 .headers()
@@ -512,6 +619,7 @@ fn open(
             reader,
             access,
             size: (cols, rows),
+            at_home: false,
             repaint: true,
         },
         Writer { socket, access },

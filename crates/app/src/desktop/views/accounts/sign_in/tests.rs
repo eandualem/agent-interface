@@ -345,6 +345,27 @@ fn expired_code_closes_without_cancelling_even_after_a_lost_reply(cx: &mut gpui:
     harness.finish();
 }
 
+/// With no CLI to sign in to, the dialog has nothing to continue to.
+#[gpui::test]
+fn continue_shows_only_where_a_cli_can_be_signed_in_to(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    add(&mut harness, &accounts, None);
+    let dialog = dialog(&harness, &accounts);
+    for can in [true, false] {
+        harness.update(|_, _, cx| {
+            let mut snapshot = accounts.read(cx).snapshot().unwrap().clone();
+            for pool in &mut snapshot.runtimes {
+                pool.capabilities.sign_in &= can;
+            }
+            dialog.update(cx, |dialog, cx| dialog.sync(&snapshot, true, true, cx));
+        });
+        harness.draw();
+        let shown = harness.visual.debug_bounds("sign-in-continue").is_some();
+        assert_eq!(shown, can);
+    }
+    harness.finish();
+}
+
 #[gpui::test]
 fn escaping_the_code_field_returns_focus_to_usage(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
@@ -358,6 +379,7 @@ fn escaping_the_code_field_returns_focus_to_usage(cx: &mut gpui::TestAppContext)
         })
     });
     harness.draw();
+    assert!(harness.read(|_, cx| dialog.read(cx).typing_keyed));
     harness.events.borrow_mut().clear();
     harness.visual.simulate_keystrokes("escape");
     harness.draw();
@@ -421,6 +443,41 @@ fn a_lapsed_code_field_releases_only_its_own_focus(cx: &mut gpui::TestAppContext
             .any(|e| matches!(e, super::super::super::ViewEvent::Focus));
         assert_ne!(returned, elsewhere);
     }
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_cancel_before_the_start_was_answered_reads_a_sign_in_that_finished_first(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let waiting = sign_in("s1", "waiting", "none", None);
+    let mut signed_in = sign_in("s1", "signed_in", "none", None);
+    signed_in["account_id"] = "b".into();
+    let late = json!({"detail": {
+        "code": "conflict", "reason": "already_completed", "message": "This sign-in has ended."
+    }});
+    let one = path("/sign-ins/s1");
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(waiting));
+    harness
+        .core
+        .route("DELETE", &one, FakeReply::json(409, late));
+    harness.core.route("GET", &one, FakeReply::ok(signed_in));
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.continue_in_browser(cx);
+            dialog.close(cx);
+        })
+    });
+    harness.drive_until_request(since, "DELETE", &one);
+    harness.wait_until(|_, cx| dialog.read(cx).finished);
+    beat(&mut harness);
+    harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
     harness.finish();
 }
 
@@ -4104,7 +4161,7 @@ fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::Test
     assert!(harness.update(|_, window, _| elsewhere.is_focused(window)));
     harness.update(|_, _, cx| {
         dialog.update(cx, |d, cx| {
-            assert!(d.typing.is_some());
+            assert!(d.typing.is_some() && !d.typing_keyed);
             d.send_code("example-code".into(), cx);
         })
     });

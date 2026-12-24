@@ -252,7 +252,9 @@ impl Browser {
         let Some((flow, _)) = &self.profile_flow else {
             return content;
         };
-        if !self.profile_flow_here(cx) {
+        let here = self.profile_flow_here(cx);
+        flow.read(cx).shown.set(here);
+        if !here {
             return content;
         }
         div()
@@ -337,7 +339,7 @@ impl Browser {
                             if browser.jump.is_some() {
                                 browser.close_jump(window, cx);
                             }
-                            browser.close_menus();
+                            browser.dismiss_menus(window, cx);
                             cx.notify();
                         })),
                     ),

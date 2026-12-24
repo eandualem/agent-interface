@@ -374,6 +374,30 @@ impl Browser {
         cx.notify();
     }
 
+    /// Whether a menu is open, whose keys the panel holds.
+    pub(super) fn menu_open(&self) -> bool {
+        self.tab_menu.is_some()
+            || self.agent_menu.is_some()
+            || self.peer_menu.is_some()
+            || self.account_menu.is_some()
+            || self.presence_menu.is_some()
+            || self.workspace_menu
+            || self.icon_picker
+    }
+
+    /// Close the menus and the profile picker with nothing chosen in them. The
+    /// panel has their keys until the window is drawn, which gives them on
+    /// unless the press that closed them has put them somewhere.
+    pub(super) fn dismiss_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.profile_picker.take().is_some()
+            && let Some(focus) = &self.navigation
+        {
+            window.focus(focus, cx);
+        }
+        self.close_menus();
+        self.menu_dismissed = true;
+    }
+
     pub(super) fn close_menus(&mut self) {
         self.reset_focus |= self.profile_picker.is_some();
         self.profile_picker = None;

@@ -519,14 +519,14 @@ pub(super) fn changed_parts(old: &AgentAccess, new: &AgentAccess) -> Vec<&'stati
                 .as_ref()
                 .zip(new.development_access.as_ref())
                 .is_some_and(|(old, new)| old.enabled != new.enabled),
-            "its development access",
+            "its Development Access",
         ),
         (
             old.swarm_access
                 .as_ref()
                 .zip(new.swarm_access.as_ref())
                 .is_some_and(|(old, new)| new.differs(old)),
-            "what its swarms start with",
+            "its Swarm access",
         ),
     ]
     .into_iter()

@@ -10,6 +10,7 @@ use crate::{
             install::{self, home_relative},
             probe,
         },
+        views::{FirstSignIn, SignInEnded, start_blocked},
     },
     profiles::{Client, journal, setup_controller::Controller},
 };
@@ -17,6 +18,7 @@ use agent_interface_roster::{
     MachineState, ProfileMachine,
     profiles::{
         AddError, Connection, Profile,
+        runtime_accounts::Snapshot,
         runtime_catalog::{Authentication, Catalog, Runtime},
         setup::{
             Agent, Brief, Mode, Prepared,
@@ -29,8 +31,10 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, atomic::Ordering},
 };
 
@@ -143,6 +147,16 @@ pub(super) struct Form {
     /// The latest read of those: an earlier one's answer is dropped, as is
     /// any asked before another machine was chosen.
     accounts_read: u64,
+    /// This machine's accounts as last read, for a guide: what each tool
+    /// needs before a first agent can start in it. A new read replaces it
+    /// only once it has answered.
+    held: Option<Snapshot>,
+    /// A read of a guide's accounts is under way: Start waits for it.
+    accounts_due: bool,
+    /// The sign-in a guide's main button opened, in place of its choices.
+    signing_in: Option<(Entity<FirstSignIn>, Subscription)>,
+    /// Whether the window shows the form now, as whoever draws it says.
+    pub(super) shown: Rc<Cell<bool>>,
     /// The guide's start, while it runs or after it stopped.
     start: Option<(Entity<setup::Pane>, Vec<Subscription>)>,
     /// The revision of the start's saved request after which the tools and
@@ -234,6 +248,10 @@ impl Form {
             connection: None,
             accounts: BTreeMap::new(),
             accounts_read: 0,
+            held: None,
+            accounts_due: false,
+            signing_in: None,
+            shown: Rc::new(Cell::new(true)),
             start: None,
             refreshed: None,
             changed: false,
@@ -542,7 +560,8 @@ impl Form {
 
     /// Read which tools of the machine chosen are signed in, once each, so
     /// their cards can say so: from that machine's runtime accounts, the
-    /// one source for this machine and for another.
+    /// one source for this machine and for another. A guide reads them all
+    /// anew each time, since its Start depends on them.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
         let Some(catalog) = self.catalog() else {
             return;
@@ -550,7 +569,9 @@ impl Form {
         let ids: Vec<String> = catalog
             .items()
             .iter()
-            .filter(|r| r.available && r.id != "shell" && !self.accounts.contains_key(&r.id))
+            .filter(|r| {
+                r.available && r.id != "shell" && (self.guide || !self.accounts.contains_key(&r.id))
+            })
             .map(|r| r.id.clone())
             .collect();
         if ids.is_empty() {
@@ -558,6 +579,7 @@ impl Form {
         }
         // This read asks for all an earlier one still owes, so it replaces it.
         self.accounts_read += 1;
+        self.accounts_due = self.guide;
         let asked = self.accounts_read;
         let (held, profile) = (self.connection.clone(), self.profile.clone());
         let machine = self.machine.clone();
@@ -574,9 +596,13 @@ impl Form {
         cx.spawn(async move |this, cx| {
             let read = work.await;
             let _ = this.update(cx, |form, cx| {
-                if let Some(read) = read {
-                    form.accounts_arrived(asked, read, cx);
+                if asked != form.accounts_read {
+                    return;
                 }
+                form.accounts_due = false;
+                let (read, held) = read.unwrap_or_default();
+                form.held = held.filter(|_| form.guide);
+                form.accounts_arrived(asked, read, cx);
             });
         })
         .detach();
@@ -608,12 +634,106 @@ impl Form {
                 .find(|r| {
                     eligible(r, self.guide)
                         && self.accounts.get(&r.id) == Some(&Authentication::Authenticated)
+                        && !matches!(self.needs(&r.id), Some(Needs::Other(_)))
                 })
                 .map(|r| r.id.clone())
         {
             // Another tool's model is never kept.
             choose_tool(&mut self.runtime, &mut self.model, &id);
+        } else if self.guide
+            && !self.picked
+            && self.start.is_none()
+            && matches!(self.needed(), Some(Needs::Other(_)))
+            && let Some(id) = self.catalog().and_then(|catalog| {
+                guide_tools(catalog)
+                    .find(|r| {
+                        eligible(r, true) && !matches!(self.needs(&r.id), Some(Needs::Other(_)))
+                    })
+                    .map(|r| r.id.clone())
+            })
+        {
+            // Never start on a tool that can't be used while another can.
+            choose_tool(&mut self.runtime, &mut self.model, &id);
         }
+        cx.notify();
+    }
+
+    /// What has to happen before a first agent can start in the tool `id`,
+    /// as this machine's accounts say: nothing when they don't.
+    fn needs(&self, id: &str) -> Option<Needs> {
+        let pool = self
+            .held
+            .as_ref()?
+            .runtimes
+            .iter()
+            .find(|p| p.runtime == id)?;
+        if pool.cannot_start() {
+            return Some(Needs::Other(start_blocked(pool)));
+        }
+        // Without an account the app can add, the agent starts all the same
+        // and is signed in in its terminal. So it does with accounts of which
+        // none is the default: another one wouldn't become it either.
+        (pool.items.is_empty() && pool.can_sign_in(true)).then_some(Needs::SignIn)
+    }
+
+    /// [`Self::needs`] of the tool chosen, while a guide has no request open
+    /// that Try again would send.
+    fn needed(&self) -> Option<Needs> {
+        self.needs(&self.runtime()?.id)
+    }
+
+    /// The tool the guide's main button signs in to, rather than starting in
+    /// it: its ID, and its name for people.
+    fn sign_in_first(&self, cx: &gpui::App) -> Option<(String, String)> {
+        let open = self
+            .start
+            .as_ref()
+            .is_some_and(|(pane, _)| pane.read(cx).saved_open().is_some());
+        (!open && !self.busy(cx) && self.needed() == Some(Needs::SignIn))
+            .then(|| self.runtime())
+            .flatten()
+            .map(|r| (r.id.clone(), r.display_name.clone()))
+    }
+
+    /// The guide's main button, and Enter: sign in to the tool chosen where
+    /// it needs that first, else start.
+    fn go_on(
+        &mut self,
+        expected: &Arc<std::sync::atomic::AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((runtime, _)) = self.sign_in_first(cx) else {
+            self.submit(expected, cx);
+            return;
+        };
+        if self.accounts_due || self.signing_in.is_some() || !self.ticket.accepts(expected) {
+            return;
+        }
+        let (Some(connection), Some(held)) = (self.connection.clone(), self.held.as_ref()) else {
+            return;
+        };
+        let shown = self.shown.clone();
+        let sign_in = cx.new(|cx| FirstSignIn::new(connection, held, runtime, shown, window, cx));
+        let ended = cx.subscribe_in(
+            &sign_in,
+            window,
+            |form, sign_in, _: &SignInEnded, window, cx| {
+                // Another workspace may have them by now.
+                let keys = sign_in.read(cx).has_keys(window, cx);
+                form.signing_in = None;
+                // However it ended: Start follows once Core says the tool has
+                // an account, as it does after a cancel that came too late.
+                form.read_accounts(cx);
+                if keys {
+                    window.focus(&form.name_focus(cx), cx);
+                }
+                cx.notify();
+            },
+        );
+        self.signing_in = Some((sign_in, ended));
+        // Signing in to a tool is choosing it.
+        self.picked = true;
         cx.notify();
     }
 
@@ -634,6 +754,23 @@ impl Form {
     /// The guide's name field, for focus on arrival.
     pub fn name_focus(&self, cx: &gpui::App) -> FocusHandle {
         self.name.read(cx).focus.clone()
+    }
+
+    /// What takes the keys: a sign-in shown in the choices' place, else the
+    /// name field.
+    pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        match &self.signing_in {
+            Some((sign_in, _)) => sign_in.read(cx).focus_handle(cx),
+            None => self.name_focus(cx),
+        }
+    }
+
+    /// Whether the keys are in it, or in the sign-in shown in its place.
+    pub fn has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        match &self.signing_in {
+            Some((sign_in, _)) => sign_in.read(cx).has_keys(window, cx),
+            None => self.focus.contains_focused(window, cx),
+        }
     }
 
     /// The guide is starting: its choices wait.
@@ -952,7 +1089,10 @@ impl Form {
             .start
             .as_ref()
             .and_then(|(pane, _)| pane.read(cx).saved_open());
-        let held = self.guide && matches!(self.state, State::Ready { pending, .. } if pending > 0);
+        let held = self.guide
+            && (matches!(self.state, State::Ready { pending, .. } if pending > 0)
+                || self.accounts_due
+                || self.needed().is_some());
         may_start(saved_open, held, || {
             if !self.guide {
                 self.served_start(cx).is_some()
@@ -1339,10 +1479,19 @@ fn guide_tools(catalog: &Catalog) -> impl Iterator<Item = &Runtime> {
         .iter()
         .filter(|r| SETUP_RUNTIMES.contains(&r.id.as_str()))
 }
+/// What a tool needs before a first agent can start in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Needs {
+    /// An account signed in to, which the app can do.
+    SignIn,
+    /// Something the app can't do: why it can't be used, for people.
+    Other(String),
+}
 /// What a guide's tool card says, and the action it offers.
 fn guide_card(
     runtime: &Runtime,
     signed_in: bool,
+    needs: Option<&Needs>,
     installing: Option<&Option<String>>,
 ) -> (&'static str, bool, bool, Option<&'static str>) {
     let installable = probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id);
@@ -1355,7 +1504,9 @@ fn guide_card(
             false,
             installable.then_some("Install"),
         ),
+        None if matches!(needs, Some(Needs::Other(_))) => ("Can't be used yet", true, false, None),
         None if signed_in => ("Signed in", false, false, None),
+        None if needs.is_some() => ("Not signed in", false, false, None),
         None => ("Installed", false, false, None),
     }
 }
@@ -1411,4 +1562,4 @@ fn may_start(saved_open: Option<bool>, held: bool, preparable: impl FnOnce() -> 
     }
 }
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

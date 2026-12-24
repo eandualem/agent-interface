@@ -43,7 +43,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    fn of(file: &File) -> io::Result<Self> {
+    pub(crate) fn of(file: &File) -> io::Result<Self> {
         let data = file.metadata()?;
         Ok(Self {
             device: data.dev(),
@@ -52,6 +52,10 @@ impl Stamp {
             modified: (data.mtime(), data.mtime_nsec()),
             changed: (data.ctime(), data.ctime_nsec()),
         })
+    }
+
+    pub(crate) fn is_same_file(&self, other: &Self) -> bool {
+        (self.device, self.inode) == (other.device, other.inode)
     }
 }
 
@@ -76,6 +80,9 @@ pub enum Unread {
     /// Not text.
     #[error("this is not text")]
     Binary,
+    /// Larger than [`MOST`].
+    #[error("this file is too large")]
+    TooLarge,
     /// It was no longer wanted.
     #[error("cancelled")]
     Cancelled,
@@ -83,6 +90,10 @@ pub enum Unread {
     #[error(transparent)]
     Failed(#[from] io::Error),
 }
+
+/// The most bytes of a file that are read. Asked of the file once it is open and
+/// while it is read, as it can be another one by then, or grow.
+pub const MOST: u64 = 16 << 20;
 
 /// How much is read between two looks at whether it is still wanted.
 const STEP: u64 = 1 << 20;
@@ -94,8 +105,12 @@ const BINARY: usize = 8000;
 /// The stamp is taken before the text, so a write in between shows as a newer
 /// stamp later and is never missed.
 pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working, Unread> {
-    let mut file = below(worktree, path)?;
+    let (folder, name) = folder(worktree, path)?;
+    let mut file = file(&folder, name)?;
     let stamp = Stamp::of(&file)?;
+    if stamp.size > MOST {
+        return Err(Unread::TooLarge);
+    }
     let mut bytes = Vec::new();
     // One byte more, so the end is found without growing.
     bytes
@@ -113,6 +128,9 @@ pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working
         if (&mut file).take(STEP).read_to_end(&mut bytes)? == 0 {
             break;
         }
+        if bytes.len() as u64 > MOST {
+            return Err(Unread::TooLarge);
+        }
         if first && memchr::memchr(0, &bytes[..bytes.len().min(BINARY)]).is_some() {
             return Err(Unread::Binary);
         }
@@ -128,8 +146,9 @@ pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working
     })
 }
 
-/// Open the regular file at `path` below `worktree`.
-fn below(worktree: &Path, path: &Path) -> Result<File, Unread> {
+/// Open the folder below `worktree` that `path` leads into, and give the name
+/// of the file in it.
+pub(crate) fn folder<'a>(worktree: &Path, path: &'a Path) -> Result<(OwnedFd, &'a OsStr), Unread> {
     let mut names = Vec::new();
     for component in path.components() {
         let Component::Normal(name) = component else {
@@ -153,11 +172,16 @@ fn below(worktree: &Path, path: &Path) -> Result<File, Unread> {
         parent = openat(&parent, name, folder | OFlags::NOFOLLOW, Mode::empty())
             .map_err(|error| refused(&parent, name, error))?;
     }
+    Ok((parent, name))
+}
+
+/// Open the regular file of that name in a folder.
+pub(crate) fn file(folder: &OwnedFd, name: &OsStr) -> Result<File, Unread> {
     // A pipe without a writer would otherwise hold the open for good.
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let file = openat(&parent, name, flags, Mode::empty())
-        .map_err(|error| refused(&parent, name, error))?;
+    let file =
+        openat(folder, name, flags, Mode::empty()).map_err(|error| refused(folder, name, error))?;
     let file = File::from(file);
     if !file.metadata()?.is_file() {
         return Err(Unread::NotAFile);
@@ -227,6 +251,21 @@ mod tests {
         assert_eq!(read_at(folder.path(), "a").unwrap().stamp, before);
         fs::write(&file, "three").unwrap();
         assert_ne!(read_at(folder.path(), "a").unwrap().stamp, before);
+    }
+
+    /// Whoever asks can have seen it while it was smaller.
+    #[test]
+    fn a_file_that_is_too_large_is_not_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("log");
+        // Its start is text, and the rest a hole.
+        fs::write(&path, "x".repeat(BINARY)).unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_len(MOST).unwrap();
+        assert!(read_at(folder.path(), "log").is_ok());
+        file.set_len(MOST + 1).unwrap();
+        let read = read_at(folder.path(), "log");
+        assert!(matches!(read, Err(Unread::TooLarge)));
     }
 
     #[test]

@@ -487,7 +487,17 @@ fn agent_row(
                             TeamAgentAction::Start { resume: false },
                         ))
                     } else {
-                        let menu = menu.child(item("restart", "Restart", TeamAgentAction::Restart));
+                        let menu = menu
+                            .child(item(
+                                "restart",
+                                ui::RESTART_NEW,
+                                TeamAgentAction::Restart { resume: false },
+                            ))
+                            .child(item(
+                                "restart-resume",
+                                ui::RESTART_RESUME,
+                                TeamAgentAction::Restart { resume: true },
+                            ));
                         if stopping {
                             menu.child(
                                 item("stop-confirm", "Stop agent", TeamAgentAction::Stop)
@@ -816,7 +826,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn team_restart_action_posts_restart_body_with_restarting_notice(
+    fn a_running_agents_menu_restarts_it_with_a_new_session_or_its_own(
         cx: &mut gpui::TestAppContext,
     ) {
         let mut harness = open_team(
@@ -831,18 +841,22 @@ mod tests {
             cx,
         );
 
-        let since = harness.core.requests().len();
-        harness.update(|pane, _, cx| {
-            pane.run_team_action("coord".into(), None, TeamAgentAction::Restart, cx);
-        });
-        let req = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
-        assert_eq!(req.json(), json!({ "resume": false, "start": true }));
-        harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
-        harness.draw();
-        assert_eq!(
-            harness.read(|pane, _| pane.team_notice.clone()),
-            Some("Restarting coord…".into())
-        );
+        for (entry, resume) in [
+            ("team--coord-restart", false),
+            ("team--coord-restart-resume", true),
+        ] {
+            let since = harness.core.requests().len();
+            harness.click("team--coord-more");
+            harness.click(entry);
+            let req = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
+            assert_eq!(req.json(), json!({ "resume": resume, "start": true }));
+            harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, _| pane.team_notice.clone()),
+                Some("Restarting coord…".into())
+            );
+        }
         harness.finish();
     }
 }

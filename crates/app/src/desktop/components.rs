@@ -67,21 +67,28 @@ pub fn tick(size: f32) -> Svg {
 
 /// A square button showing one icon.
 pub fn icon_button(id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
-    icon_button_in(id, name, colors().muted)
+    icon_button_if(true, id, name)
+}
+
+/// An [`icon_button`] that is `ready` or not, as [`button_if`].
+pub fn icon_button_if(ready: bool, id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
+    let c = colors();
+    icon_button_on(ready, id, name, c.muted, c.selected)
 }
 
 /// [`icon_button`] with its icon in `color`, as when it is on.
 pub fn icon_button_in(id: impl Into<SharedString>, name: &str, color: Rgba) -> Stateful<Div> {
-    icon_button_on(id, name, color, colors().selected)
+    icon_button_on(true, id, name, color, colors().selected)
 }
 
 /// An [`icon_button`] in the navigation panel, washed on hover; `strong`
 /// inside the workspace block, which is itself washed on hover.
 pub fn nav_icon_button(id: impl Into<SharedString>, name: &str, strong: bool) -> Stateful<Div> {
-    icon_button_on(id, name, colors().muted, wash(strong))
+    icon_button_on(true, id, name, colors().muted, wash(strong))
 }
 
 fn icon_button_on(
+    ready: bool,
     id: impl Into<SharedString>,
     name: &str,
     color: Rgba,
@@ -96,9 +103,17 @@ fn icon_button_on(
         .items_center()
         .justify_center()
         .rounded(px(t.radius.icon_button))
-        .cursor_pointer()
+        .when(ready, |el| el.cursor_pointer())
+        .when(!ready, |el| el.cursor_default())
         .text_color(c.muted)
-        .hover(move |el| el.bg(hover).text_color(colors().text))
+        // As in `choice_pill`: always registered, so the hover stays tracked.
+        .hover(move |el| {
+            if ready {
+                el.bg(hover).text_color(colors().text)
+            } else {
+                el
+            }
+        })
         .child(icon(name, t.size.icon, color))
 }
 
@@ -487,6 +502,10 @@ pub fn menu_item_if(
         )
         .children(right.map(key_hint))
 }
+
+/// Restart in an agent's menus: its conversation ends, or goes on.
+pub const RESTART_NEW: &str = "Restart (new session)";
+pub const RESTART_RESUME: &str = "Restart (resume)";
 
 /// A menu about one item keeps its name in sentence case beside its status.
 pub fn menu_subject(name: impl Into<SharedString>, detail: impl IntoElement) -> Div {

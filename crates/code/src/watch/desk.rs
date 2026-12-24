@@ -2,7 +2,7 @@
 //! thread, which asks Git: the changes to tell, and the questions still open.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     mem,
     path::PathBuf,
     sync::{
@@ -47,8 +47,9 @@ pub(super) struct Desk {
     pub(super) out: Touched,
     pub(super) work: Work,
     pub(super) records: Records,
-    /// The names Git was asked about, and whether it ignores them.
-    ignored: HashMap<PathBuf, bool>,
+    /// The names Git was asked about, and whether it ignores them. In order,
+    /// so that everything below a folder stands together.
+    ignored: BTreeMap<PathBuf, bool>,
     /// Counts the times those answers were thrown away.
     answers: u64,
 }
@@ -69,6 +70,12 @@ pub(super) struct Work {
     /// Folders that went and were not watched. They may have been ignored.
     pub(super) gone: BTreeSet<PathBuf>,
     answers: u64,
+}
+
+impl Touched {
+    fn is_empty(&self) -> bool {
+        !self.all && !self.git && self.paths.is_empty()
+    }
 }
 
 impl Work {
@@ -129,10 +136,16 @@ impl Desk {
 
     /// A folder was made at `path` or moved there, or has to be judged again.
     pub(super) fn folder(&mut self, path: PathBuf) {
-        self.ignored.remove(&path);
         if self.work.folders.len() < MOST {
+            // The rules in a folder that stood there before went with it.
+            let known = self.ignored.range(path.clone()..).map(|(name, _)| name);
+            let below = known.take_while(|name| name.starts_with(&path));
+            for name in below.cloned().collect::<Vec<_>>() {
+                self.ignored.remove(&name);
+            }
             self.work.folders.insert(path);
         } else {
+            self.forget_answers();
             self.work.folders.clear();
             self.work.anew = true;
         }
@@ -181,7 +194,7 @@ impl Desk {
     }
 
     /// Keep what Git said of the names in `work`, unless the rules or the index
-    /// have changed since that work was taken.
+    /// have changed since that work was taken, or a folder above a name has come.
     pub(super) fn answered(&mut self, work: &Work, ignored: impl Fn(&PathBuf) -> bool) {
         if self.answers != work.answers {
             return;
@@ -189,8 +202,11 @@ impl Desk {
         if self.ignored.len() + work.names.len() > 4 * MOST {
             self.ignored.clear();
         }
+        let come = &self.work.folders;
         for name in &work.names {
-            self.ignored.insert(name.clone(), ignored(name));
+            if !name.ancestors().any(|above| come.contains(above)) {
+                self.ignored.insert(name.clone(), ignored(name));
+            }
         }
     }
 }
@@ -215,7 +231,7 @@ impl Shared {
                 out: Touched::default(),
                 work: Work::default(),
                 records: Records::default(),
-                ignored: HashMap::new(),
+                ignored: BTreeMap::new(),
                 answers: 0,
             }),
             woken: Condvar::new(),
