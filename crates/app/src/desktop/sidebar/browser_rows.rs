@@ -15,8 +15,8 @@ use super::super::{
 /// The row of the signed-in browser `id`, called `name`, that an agent, a
 /// member of `swarm` when given, holds on `machine`, another one: it says
 /// where to watch it and opens nothing. The browser's name gives way before
-/// the machine's, down to two fifths of the row, as an agent's does. While
-/// its agent asks for the person, the needs-you mark ends the row.
+/// the machine's, down to half of their place. While its agent asks for the
+/// person, the needs-you mark ends the row, and both names give way to it.
 pub(super) fn elsewhere_row(
     (id, swarm): (&str, Option<&str>),
     symbol: Option<Div>,
@@ -54,21 +54,30 @@ pub(super) fn elsewhere_row(
     .child(
         div()
             .flex_1()
-            .w(gpui::relative(0.4))
-            .text_ellipsis()
-            .text_color(c.text_2)
-            .child(name.to_owned()),
-    )
-    .child(
-        ui::text(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_color(c.muted),
-            &t.text.meta,
-        )
-        .child(format!("on {machine}")),
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s10))
+            .child(
+                div()
+                    .flex_1()
+                    .w(gpui::relative(0.5))
+                    .text_ellipsis()
+                    .text_color(c.text_2)
+                    .child(name.to_owned()),
+            )
+            .child(
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(c.muted),
+                    &t.text.meta,
+                )
+                .child(format!("on {machine}")),
+            ),
     )
     .children((handover == Some(HandoverState::Asked)).then(super::needs_you_mark))
     .tooltip(move |_, cx| {
@@ -100,6 +109,12 @@ impl Browser {
             swarm.unwrap_or_default(),
             page.unwrap_or_default()
         );
+        // The name keeps two fifths of the row beside `with you`.
+        let label = label.map(|label| {
+            label.when(handover == Some(HandoverState::WithPerson), |el| {
+                el.min_w(gpui::relative(0.4))
+            })
+        });
         let row_el = ui::nav_row(id.clone(), false)
             .debug_selector(|| id)
             .children(symbol)
@@ -108,7 +123,11 @@ impl Browser {
                 match state {
                     HandoverState::Asked => super::needs_you_mark(),
                     HandoverState::WithPerson => ui::text(
-                        div().flex_shrink_0().text_color(colors().muted),
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(colors().muted),
                         &tokens().text.meta,
                     )
                     .child("with you"),
