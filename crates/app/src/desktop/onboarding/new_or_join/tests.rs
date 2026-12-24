@@ -400,6 +400,35 @@ fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &m
 }
 
 #[gpui::test]
+fn enter_held_on_the_question_does_not_name_the_new_profile_too(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let failed = ("failed", "database_unavailable", "none");
+    machine.answers("initialize", 1, failed, &json!({}));
+    let (_view, _bound, cx) = alone(&machine, None, cx);
+    assert_asked(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(shows("profile-flow-continue", cx));
+
+    // The same press goes on: nothing is sent, and Back is still there.
+    for _ in 0..3 {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        settle(cx);
+    }
+    assert!(machine.sent().is_empty());
+    assert!(shows("first-back", cx));
+
+    // Pressed anew, it is Continue.
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(machine.actions(), ["initialize"]);
+}
+
+#[gpui::test]
 fn skipping_the_question_sends_nothing_and_leaves_the_workspace_as_it_is(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     let (library, window, mut vcx) = first_run_on(&machine, cx);

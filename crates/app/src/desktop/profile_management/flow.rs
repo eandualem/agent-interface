@@ -1355,6 +1355,9 @@ impl Flow {
         }
         match event.keystroke.key.as_str() {
             "escape" if !self.first => self.close(cx),
+            // The press that led here may still be held: only a new one is
+            // Continue.
+            "enter" if event.is_held => {}
             "enter" => self.create(cx),
             _ => return false,
         }
