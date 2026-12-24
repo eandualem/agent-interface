@@ -46,6 +46,11 @@ impl Surface {
     /// at its height, as far as the ends of the file let it. Before the first
     /// comparison every line is shown, and this says what comes after it.
     pub(in super::super) fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if let Some(to_come) = self.jobs.mode_to_come() {
+            // Else that one would undo this switch.
+            *to_come = mode;
+            return;
+        }
         if mode == self.mode() {
             return;
         }

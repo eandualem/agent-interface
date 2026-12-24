@@ -1,6 +1,6 @@
 //! What is kept of a file that was left with something unsaved in it.
 
-use super::{Disk, Draft, Look, News, OnDisk, Reading, Stand, lock};
+use super::{Disk, Draft, Look, News, Reading, Stand, lock};
 use crate::{
     colour::Language,
     open::Open,
@@ -44,6 +44,11 @@ impl Unsaved {
     pub fn open(self, language: Option<Language>, base: Text, mode: Mode) -> (Open, Disk) {
         let open = Open::new(language, base, self.text, mode);
         (open.resume(self.steps, self.selection), self.disk)
+    }
+
+    /// What the person has.
+    pub fn text(&self) -> &Text {
+        &self.text
     }
 
     /// See [`Disk::draft`]. To be stored anew when a save has ended, and after
@@ -93,11 +98,7 @@ impl Unsaved {
 /// what the person has is theirs until it was read, whatever it reads like.
 impl From<Draft> for Unsaved {
     fn from(draft: Draft) -> Self {
-        let disk = Disk::new(OnDisk {
-            text: draft.shown,
-            damaged: false,
-            compared: Vec::new(),
-        });
+        let disk = Disk::new(draft.shown.into());
         lock(&disk.state).is_owed = true;
         Self {
             text: draft.text,

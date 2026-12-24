@@ -482,6 +482,39 @@ fn a_save_that_a_power_failure_can_take_back_is_told_also_if_another_follows() {
     assert_eq!((&*folder.text(), &*file.stand()), ("a\nbc", "even"));
 }
 
+/// A save that runs is one of them: only at its end there is a file that gave way.
+#[test]
+fn what_goes_along_with_a_file_goes_with_the_last_that_has_a_hand_on_it() {
+    let (folder, mut file) = opened("a\n");
+    let companion = Arc::new(());
+    let here = |companion: &Arc<()>| Arc::strong_count(companion) > 1;
+    for _ in 0..2 {
+        // Nothing takes the place of the first one.
+        file.disk.accompany(|_| Some(companion.clone()));
+    }
+    assert_eq!(Arc::strong_count(&companion), 2);
+    let look = file.disk.look();
+    file.type_in("b");
+    let save = file.save().unwrap();
+    let kept = Unsaved::new(file.open, file.disk).unwrap();
+    let (_, disk) = kept.open(None, Text::new("a\n"), Mode::Whole);
+    assert!(here(&companion));
+    drop(disk);
+    let mut agent = OpenOptions::new().append(true).open(folder.file()).unwrap();
+    let mut steps = 0;
+    folder.run(save, &mut |_| {
+        steps += 1;
+        assert!(here(&companion), "the save has not ended");
+        Ok(())
+    });
+    assert!(steps > 0 && !here(&companion));
+    // A look keeps none of it, and finds what came until then.
+    agent.write_all(b"late\n").unwrap();
+    let found = look.run();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bytes(), b"a\nlate\n");
+}
+
 /// The agent has the file open since before the save.
 #[test]
 fn what_is_written_into_a_file_that_gave_way_is_found_until_it_is_stored() {
@@ -520,8 +553,42 @@ fn what_is_written_after_a_look_is_found_though_the_part_before_it_was_stored() 
     found.stored();
     let found = file.look().remove(0);
     assert_eq!(found.bytes(), b"one, two");
+    assert!(found.goes_on());
     found.stored();
     assert!(file.look().is_empty());
+}
+
+/// Two files have given way, and an agent has each of them open.
+#[test]
+fn what_is_found_tells_its_file_and_whether_all_that_was_stored_is_in_it() {
+    let (folder, mut file) = opened("a\n");
+    let open = || {
+        let mut options = OpenOptions::new();
+        options.append(true).open(folder.file()).unwrap()
+    };
+    let mut first = open();
+    file.save_letter(&folder, "b");
+    let mut second = open();
+    file.save_letter(&folder, "c");
+    first.write_all(b"one\n").unwrap();
+    second.write_all(b"two\n").unwrap();
+    let mut found = file.look();
+    found.sort_by_key(Found::of);
+    let files: Vec<_> = found.iter().map(Found::of).collect();
+    assert!(files[0] < files[1]);
+    assert!(found.iter().all(|found| !found.goes_on()), "none is stored");
+    found.into_iter().for_each(Found::stored);
+
+    first.write_all(b"more\n").unwrap();
+    second.set_len(0).unwrap();
+    second.write_all(b"two\n").unwrap();
+    let mut found = file.look();
+    found.sort_by_key(Found::of);
+    assert_eq!(found.iter().map(Found::of).collect::<Vec<_>>(), files);
+    assert_eq!(found[0].bytes(), b"a\none\nmore\n");
+    assert!(found[0].goes_on());
+    assert_eq!(found[1].bytes(), b"two\n");
+    assert!(!found[1].goes_on(), "it has begun anew");
 }
 
 /// The agent pauses, and what it has written so far is stored meanwhile.

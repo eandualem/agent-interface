@@ -39,6 +39,7 @@ impl Records {
         Self { paths, homes }
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn homes(&self) -> impl Iterator<Item = &Path> {
         self.homes.iter().map(PathBuf::as_path)
     }

@@ -554,6 +554,7 @@ fn drag_over_file_name_copies_without_opening_and_selection_scales_with_viewport
             user_picked_file: false,
             user_touched: false,
             read: Some(Arc::clone(&read)),
+            read_began: None,
             tree: Some(TreeStanding {
                 of: Arc::clone(&read),
                 tree,
@@ -3117,11 +3118,25 @@ fn pane_with_two_files(
     dir: &Path,
     cx: &mut gpui::TestAppContext,
 ) -> (gpui::WindowHandle<Code>, gpui::VisualTestContext) {
+    let (window, mut visual) = pane_with(dir, &["a", "b"], None, cx);
+    wait_for_text("fn a() {}\n", &window, &mut visual, cx);
+    (window, visual)
+}
+
+/// A pane with the keyboard, on a worktree with a new file for each name.
+fn pane_with(
+    dir: &Path,
+    names: &[&str],
+    tree_hook: Option<TreeHook>,
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::WindowHandle<Code>, gpui::VisualTestContext) {
     cx.executor().allow_parking();
     let wt = dir.join("keys-repo");
     init_repo(&wt, "initial");
-    fs::write(wt.join("a.rs"), "fn a() {}\n").unwrap();
-    fs::write(wt.join("b.rs"), "fn b() {}\n").unwrap();
+    for name in names {
+        let text = format!("fn {name}() {{}}\n");
+        fs::write(wt.join(format!("{name}.rs")), text).unwrap();
+    }
     let wt = wt.canonicalize().unwrap();
     let common = place::find(&wt).unwrap().common;
 
@@ -3131,15 +3146,14 @@ fn pane_with_two_files(
         r.pane_shown(1, vec![wt.clone()], Some(Vec::new()), cx);
     });
     wait_for(cx, &repos, |r| !r.scanning && r.scanned_once);
-    let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
+    super::super::test_core::open_window(cx, |window, cx| {
         let mut code = Code::new(repos, Rc::new(Cell::new(true)), window, cx);
         code.set_shown(true, cx);
+        code.tree_hook = tree_hook;
         code.open_worktree(common, wt, cx);
         code.focus(window, cx);
         code
-    });
-    wait_for_text("fn a() {}\n", &window, &mut visual, cx);
-    (window, visual)
+    })
 }
 
 /// Wait until the open file has this text and is drawn.
@@ -3173,6 +3187,34 @@ fn name_in_column(
     point(bounds.left() + px(2.0), bounds.center().y)
 }
 
+/// Press keys with the keyboard in the open file.
+fn type_in_file(
+    keys: &str,
+    window: &gpui::WindowHandle<Code>,
+    visual: &mut gpui::VisualTestContext,
+) {
+    window
+        .update(visual, |code, window, cx| {
+            let focus = code.file.focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    visual.simulate_keystrokes(keys);
+}
+
+/// Whether the text on screen has a caret, and what is in it.
+fn typed_in(window: &gpui::WindowHandle<Code>, visual: &gpui::VisualTestContext) -> (bool, String) {
+    let looked = window.read_with(visual, |code, cx| {
+        let file = code.file.read(cx);
+        let text = file.surface().map(|surface| {
+            let [text, _] = surface.read(cx).texts();
+            text.slice(0..text.end()).into_owned()
+        });
+        (file.has_caret(cx), text.unwrap_or_default())
+    });
+    looked.unwrap()
+}
+
 #[gpui::test]
 fn a_clicked_file_has_the_keyboard_until_escape_leads_back(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -3197,6 +3239,354 @@ fn a_clicked_file_has_the_keyboard_until_escape_leads_back(cx: &mut gpui::TestAp
         .update(&mut visual, |code, window, _| {
             assert!(!code.is_open());
             assert!(code.focus.is_focused(window), "the list has the keys");
+        })
+        .unwrap();
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// The pane hears what the text leaves to the input method, and must not use it.
+#[gpui::test]
+fn with_a_caret_every_key_is_for_the_text_until_escape(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    let name = name_in_column("b.rs", &window, &visual);
+    visual.simulate_click(name, gpui::Modifiers::default());
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
+    // Whether it is still open, whether it has a caret, and what is in it.
+    let look = |visual: &mut gpui::VisualTestContext| {
+        let looked = window.read_with(visual, |code, cx| {
+            let file = code.file.read(cx);
+            let text = file.surface().map(|surface| {
+                let [text, _] = surface.read(cx).texts();
+                text.slice(0..text.end()).into_owned()
+            });
+            (code.is_open(), file.has_caret(cx), text.unwrap_or_default())
+        });
+        looked.unwrap()
+    };
+    visual.simulate_keystrokes("enter x space");
+    assert_eq!(look(&mut visual), (true, true, "x fn b() {}\n".to_owned()));
+    visual.simulate_keystrokes("escape y space");
+    assert_eq!(look(&mut visual), (true, false, "x fn b() {}\n".to_owned()));
+    visual.simulate_keystrokes("escape");
+    assert_eq!(look(&mut visual), (false, false, String::new()));
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn what_was_typed_is_saved_and_taken_back_also_after_escape(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    let name = name_in_column("b.rs", &window, &visual);
+    visual.simulate_click(name, gpui::Modifiers::default());
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
+    visual.simulate_keystrokes("enter x escape secondary-s");
+    let file = dir.path().join("keys-repo/b.rs");
+    wait_code_cx(cx, &window, |code, cx| {
+        let is_saved = fs::read_to_string(&file).unwrap() == "xfn b() {}\n";
+        is_saved && code.file.read(cx).is_idle() && code.open.as_ref().unwrap().is_idle()
+    });
+    super::super::test_core::draw_window(&mut visual);
+    // Space is for a reader still.
+    visual.simulate_keystrokes("secondary-z space");
+    let before = (false, "fn b() {}\n".to_owned());
+    assert_eq!(typed_in(&window, &visual), before);
+    visual.simulate_keystrokes("secondary-shift-z");
+    let typed = (false, "xfn b() {}\n".to_owned());
+    assert_eq!(typed_in(&window, &visual), typed);
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// A pane with the caret at the start of its file `a.rs`, which has this text.
+fn typing_in(
+    text: &str,
+    dir: &Path,
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::WindowHandle<Code>, gpui::VisualTestContext) {
+    let (window, mut visual) = pane_with(dir, &["a"], None, cx);
+    wait_for_text("fn a() {}\n", &window, &mut visual, cx);
+    fs::write(dir.join("keys-repo/a.rs"), text).unwrap();
+    window
+        .update(&mut visual, |code, _, cx| {
+            code.sync_file(Some(Instant::now()), cx);
+        })
+        .unwrap();
+    wait_for_text(text, &window, &mut visual, cx);
+    type_in_file("enter", &window, &mut visual);
+    assert_eq!(typed_in(&window, &visual), (true, text.to_owned()));
+    (window, visual)
+}
+
+#[gpui::test]
+fn the_keys_for_whole_lines_make_one_step_each_or_none(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "one\ntwo\n";
+    let (window, mut visual) = typing_in(text, dir.path(), cx);
+    // There is no line above the first one, and none below the last.
+    visual.simulate_keystrokes("alt-up down alt-down up");
+    super::super::test_core::draw_window(&mut visual);
+    assert_eq!(typed_in(&window, &visual), (true, text.to_owned()));
+    assert!(visual.debug_bounds("code-unsaved").is_none());
+
+    for (keys, after) in [
+        ("secondary-/", "// one\ntwo\n"),
+        ("secondary-shift-/", "// one\ntwo\n"),
+        ("alt-down", "two\none\n"),
+        ("down alt-up", "two\none\n"),
+        ("shift-alt-down", "one\none\ntwo\n"),
+        ("shift-alt-up", "one\none\ntwo\n"),
+        ("secondary-x", "two\n"),
+    ] {
+        visual.simulate_keystrokes("pageup");
+        visual.simulate_keystrokes(keys);
+        assert_eq!(typed_in(&window, &visual).1, after, "{keys}");
+        visual.simulate_keystrokes("secondary-z");
+        assert_eq!(typed_in(&window, &visual).1, text, "{keys}");
+    }
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// What comes from elsewhere goes in at the caret, also if it reads the same.
+#[gpui::test]
+fn a_line_that_was_cut_goes_in_as_one(cx: &mut gpui::TestAppContext) {
+    for end in ["", "\n"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (window, mut visual) = typing_in(&format!("one\ntwo{end}"), dir.path(), cx);
+        visual.simulate_keystrokes("secondary-x right");
+        assert_eq!(typed_in(&window, &visual).1, format!("two{end}"));
+        let cut = visual.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(cut.as_deref(), Some("one\n"));
+        visual.simulate_keystrokes("secondary-v");
+        assert_eq!(typed_in(&window, &visual).1, format!("one\ntwo{end}"));
+
+        visual.write_to_clipboard(gpui::ClipboardItem::new_string("one\n".to_owned()));
+        visual.simulate_keystrokes("secondary-v");
+        let parted = format!("one\ntone\nwo{end}");
+        assert_eq!(typed_in(&window, &visual).1, parted);
+
+        // With something selected the line takes its place, as any text does.
+        visual.simulate_keystrokes("pageup secondary-x secondary-a secondary-v");
+        assert_eq!(typed_in(&window, &visual).1, "one\n");
+        super::super::test_core::close_window(&mut visual, window);
+    }
+}
+
+/// With a click or with Enter, and then as in any other file.
+#[gpui::test]
+fn who_types_in_an_empty_file_has_a_caret_in_place_of_the_words(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    fs::write(dir.path().join("keys-repo/a.rs"), "").unwrap();
+    window
+        .update(&mut visual, |code, _, cx| {
+            code.sync_file(Some(Instant::now()), cx);
+        })
+        .unwrap();
+    let is_done = |code: &Code, cx: &App| {
+        let is_read = code.open.as_ref().is_some_and(Opened::is_idle);
+        is_read && code.file.read(cx).is_idle()
+    };
+    let words = |visual: &gpui::VisualTestContext| {
+        let words = window.read_with(visual, |code, cx| {
+            code.file.read(cx).message().map(str::to_owned)
+        });
+        words.unwrap()
+    };
+    let empty = Some("This file is empty".to_owned());
+    wait_code_cx(cx, &window, is_done);
+    super::super::test_core::draw_window(&mut visual);
+    assert_eq!(words(&visual), empty);
+
+    let place = visual.debug_bounds("code-file-area").unwrap().center();
+    for by_key in [false, true] {
+        if by_key {
+            visual.simulate_keystrokes("enter");
+        } else {
+            visual.simulate_click(place, gpui::Modifiers::default());
+        }
+        wait_code_cx(cx, &window, is_done);
+        super::super::test_core::draw_window(&mut visual);
+        assert_eq!(words(&visual), None, "{by_key}");
+        assert_eq!(typed_in(&window, &visual), (true, String::new()));
+        if !by_key {
+            // Nothing was typed, so all is as before.
+            visual.simulate_keystrokes("escape");
+            super::super::test_core::draw_window(&mut visual);
+            assert_eq!(words(&visual), empty);
+        }
+    }
+    visual.simulate_keystrokes("x");
+    assert_eq!(typed_in(&window, &visual), (true, "x".to_owned()));
+    visual.simulate_keystrokes("secondary-z escape");
+    // The step can be made again, so the text stays.
+    assert_eq!(
+        (words(&visual), typed_in(&window, &visual).0),
+        (None, false)
+    );
+    visual.simulate_keystrokes("secondary-shift-z secondary-s");
+    let file = dir.path().join("keys-repo/a.rs");
+    wait_code_cx(cx, &window, |code, cx| {
+        fs::read_to_string(&file).unwrap() == "x" && is_done(code, cx)
+    });
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// The line below the text and the mark in the files column, in the window.
+#[gpui::test]
+fn what_is_unsaved_is_marked_and_its_buttons_leave_the_keyboard_to_the_text(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    let name = name_in_column("b.rs", &window, &visual);
+    visual.simulate_click(name, gpui::Modifiers::default());
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
+    assert!(visual.debug_bounds("code-unsaved").is_none());
+    visual.simulate_keystrokes("enter x");
+    super::super::test_core::draw_window(&mut visual);
+    assert!(visual.debug_bounds("code-unsaved").is_some());
+    assert!(visual.debug_bounds("code-strip").is_none());
+
+    let file = dir.path().join("keys-repo/b.rs");
+    fs::write(&file, "fn c() {}\n").unwrap();
+    window
+        .update(&mut visual, |code, _, cx| {
+            code.sync_file(Some(Instant::now()), cx);
+        })
+        .unwrap();
+    wait_code_cx(cx, &window, |code, cx| code.file.read(cx).is_idle());
+    super::super::test_core::draw_window(&mut visual);
+    let keep = visual.debug_bounds("code-strip-keep").unwrap().center();
+    visual.simulate_click(keep, gpui::Modifiers::default());
+    visual.simulate_keystrokes("y secondary-s");
+    wait_code_cx(cx, &window, |code, cx| {
+        let is_saved = fs::read_to_string(&file).unwrap() == "xyfn b() {}\n";
+        is_saved && code.file.read(cx).is_idle() && code.open.as_ref().unwrap().is_idle()
+    });
+    super::super::test_core::draw_window(&mut visual);
+    assert!(visual.debug_bounds("code-unsaved").is_none());
+    assert!(visual.debug_bounds("code-strip").is_none());
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// Until the first tree is there nobody has chosen a file, but one is shown.
+#[gpui::test]
+fn the_first_tree_opens_no_other_file_under_who_types(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = TestGate::new();
+    let held = Arc::clone(&gate);
+    let hook: TreeHook = Arc::new(move |_| {
+        held.pause();
+        None
+    });
+    let (window, mut visual) = pane_with(dir.path(), &["b"], Some(hook), cx);
+    wait_code_cx(cx, &window, |code, cx| {
+        let file = code.file.read(cx);
+        file.is_idle() && file.text().as_deref() == Some("fn b() {}\n")
+    });
+    super::super::test_core::draw_window(&mut visual);
+    type_in_file("enter x", &window, &mut visual);
+
+    // It comes before the other one in the rows.
+    fs::write(dir.path().join("keys-repo/a.rs"), "fn a() {}\n").unwrap();
+    window
+        .update(&mut visual, |code, _, cx| code.saved(Instant::now(), cx))
+        .unwrap();
+    wait_code(cx, &window, |code| {
+        let read = code.open.as_ref().unwrap().read.as_ref();
+        read.is_some_and(|read| read.rows.len() == 2)
+    });
+    gate.release();
+    wait_code_cx(cx, &window, |code, cx| {
+        let open = code.open.as_ref().unwrap();
+        open.tree.is_some() && open.is_idle() && code.file.read(cx).is_idle()
+    });
+    window
+        .read_with(&visual, |code, _| {
+            let open = code.open.as_ref().unwrap();
+            assert!(open.pending_intent.is_none());
+            assert_eq!(open.file.as_deref(), Some("b.rs"));
+        })
+        .unwrap();
+    let typed = (true, "xfn b() {}\n".to_owned());
+    assert_eq!(typed_in(&window, &visual), typed);
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// All that they can take back would go with the view.
+#[gpui::test]
+fn a_tree_that_fails_leaves_the_view_that_was_typed_in(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let fails = Arc::new(AtomicBool::new(false));
+    let is_failing = Arc::clone(&fails);
+    let hook: TreeHook = Arc::new(move |_| {
+        let fails = is_failing.load(Ordering::Acquire);
+        fails.then(|| "Could not read tree".to_owned())
+    });
+    let (window, mut visual) = pane_with(dir.path(), &["b"], Some(hook), cx);
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
+    type_in_file("enter x secondary-s", &window, &mut visual);
+    let folder = dir.path().join("keys-repo");
+    wait_code_cx(cx, &window, |code, cx| {
+        let open = code.open.as_ref().unwrap();
+        let is_saved = fs::read_to_string(folder.join("b.rs")).unwrap() == "xfn b() {}\n";
+        is_saved
+            && !holders::is_unsaved(&open.top, "b.rs", cx)
+            && open.is_idle()
+            && code.file.read(cx).is_idle()
+    });
+
+    fails.store(true, Ordering::Release);
+    fs::write(folder.join("c.rs"), "").unwrap();
+    window
+        .update(&mut visual, |code, _, cx| code.saved(Instant::now(), cx))
+        .unwrap();
+    wait_code_cx(cx, &window, |code, cx| {
+        let open = code.open.as_ref().unwrap();
+        open.error.is_some() && open.is_idle() && code.file.read(cx).is_idle()
+    });
+    super::super::test_core::draw_window(&mut visual);
+    let typed = (true, "xfn b() {}\n".to_owned());
+    assert_eq!(typed_in(&window, &visual), typed);
+    visual.simulate_keystrokes("secondary-z");
+    let before = (true, "fn b() {}\n".to_owned());
+    assert_eq!(typed_in(&window, &visual), before);
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// What Git says of a file does not take away what somebody typed in it.
+#[gpui::test]
+fn a_deleted_file_stays_open_while_something_is_unsaved(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    window
+        .update(&mut visual, |code, window, cx| {
+            code.select_file("README.md".into(), cx);
+            let focus = code.file.focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    wait_for_text("# Fixture\n", &window, &mut visual, cx);
+    visual.simulate_keystrokes("enter x");
+    fs::remove_file(dir.path().join("keys-repo/README.md")).unwrap();
+    window
+        .update(&mut visual, |code, _, cx| code.saved(Instant::now(), cx))
+        .unwrap();
+    wait_code_cx(cx, &window, |code, cx| {
+        let open = code.open.as_ref().unwrap();
+        open.is_deleted() && open.is_idle() && code.file.read(cx).is_idle()
+    });
+    super::super::test_core::draw_window(&mut visual);
+    assert!(visual.debug_bounds("code-strip-discard").is_some());
+    window
+        .read_with(&visual, |code, cx| {
+            assert_eq!(code.file.read(cx).message(), None);
         })
         .unwrap();
 
@@ -3375,7 +3765,7 @@ fn open_file_is_read_again_in_place_and_keeps_its_line_through_a_store_error(
         open.is_idle() && !Arc::ptr_eq(read, &read_before) && !c.file.read(app).is_idle()
     });
     let text = |marker| agent_interface_code_text::text::Text::new(&make_body(marker));
-    let _ = late.unbounded_send(reading::Answer::Text(text("v3-old")));
+    let _ = late.unbounded_send(reading::Answer::Text(text("v3-old").into()));
     let _ = late.unbounded_send(reading::Answer::Base(Some(text("base"))));
     wait_code_cx(cx, &window, |c, app| {
         c.file.read(app).is_idle()
@@ -3917,6 +4307,7 @@ fn perf_scroll_frame_changed_and_all_files(cx: &mut gpui::TestAppContext) {
             user_picked_file: false,
             user_touched: false,
             read: Some(Arc::clone(&read_1k)),
+            read_began: None,
             store_error: None,
             tree: Some(TreeStanding {
                 of: Arc::clone(&read_1k),
@@ -4106,6 +4497,7 @@ fn perf_apply_tree_answer_reveal_10k_folder(cx: &mut gpui::TestAppContext) {
                     user_picked_file: false,
                     user_touched: false,
                     read: Some(Arc::clone(&read_10k)),
+                    read_began: None,
                     store_error: None,
                     tree: None,
                     failed_tree_of: None,
@@ -4220,6 +4612,7 @@ fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
             user_picked_file: false,
             user_touched: false,
             read: Some(Arc::clone(&read_50k)),
+            read_began: None,
             store_error: None,
             tree: Some(TreeStanding {
                 of: Arc::clone(&read_50k),

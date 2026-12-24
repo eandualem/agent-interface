@@ -18,6 +18,7 @@ use crate::{
     motion::{at_column, column_of},
     syntax::Syntax,
     text::{Selection, Text},
+    typing,
     undo::{Kind, Typed},
 };
 
@@ -173,6 +174,24 @@ pub fn delete(text: &Text, selection: Selection) -> Typed {
         (start..end, start)
     };
     command(Selection::at(cursor), [(bytes, String::new())])
+}
+
+/// Take the line of the cursor out. Gives its words, always with an ending, for a
+/// place where there is one. `None` where the cursor is in no line.
+pub fn cut(text: &Text, cursor: usize) -> Option<(String, Typed)> {
+    let line = text.line_of(cursor);
+    (line < text.lines()).then(|| {
+        let words = text.slice(start_of(text, line)..text.line(line).end);
+        let words = words.into_owned() + ending(text, line);
+        (words, delete(text, Selection::at(cursor)))
+    })
+}
+
+/// Put such a line above the one of the cursor, which stays where it is in that.
+pub fn paste(text: &Text, cursor: usize, words: &str) -> Typed {
+    let above = start_of(text, text.line_of(cursor));
+    let pasted = typing::paste(text, Selection::at(above), words);
+    Typed::around(pasted.edits, Selection::at(cursor))
 }
 
 /// Make one line of all, or of the one the cursor is in and the next, with a
