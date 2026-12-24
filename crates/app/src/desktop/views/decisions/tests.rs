@@ -949,47 +949,55 @@ mod view_tests {
             item
         };
         let words = "Resume them.";
-        for (keys, copied, said, text) in [
+        for (copied, said, text) in [
             // Text with nothing in it is no text.
-            ("secondary-v", with("\r"), true, ""),
-            ("secondary-v", with(words), false, words),
-            ("secondary-v", picture.clone(), true, words),
-            // The same words over themselves change nothing.
-            ("secondary-a secondary-v", with(words), true, words),
+            (with("\r\0"), true, ""),
+            (with(words), false, words),
+            (picture.clone(), true, words),
         ] {
             h.visual.write_to_clipboard(copied);
-            h.visual.simulate_keystrokes(keys);
+            h.visual.simulate_keystrokes("secondary-v");
             draw_window(&mut h.visual);
             assert_eq!(h.visual.debug_bounds("waiting-picture").is_some(), said);
             let kept = note.read_with(&h.visual, |note, _| note.value().to_owned());
             assert_eq!(kept, text);
         }
 
-        // Gone once the person has looked at the history, and with the note.
-        let takes_notes = |h: &mut WaitingHarness, takes: bool| {
+        // Said only beside a note that can be written, and gone for good once
+        // the person has looked at the history.
+        let said_after = |h: &mut WaitingHarness, change: fn(&mut ViewPane)| {
             h.window
                 .update(&mut h.visual, |pane, _, cx| {
-                    let Some(Data::Decisions(page)) = &mut pane.data else {
-                        panic!("no decisions");
-                    };
-                    for item in &mut page.items {
-                        item.note_accepted = takes;
-                    }
+                    change(pane);
                     cx.notify();
                 })
                 .unwrap();
             draw_window(&mut h.visual);
             h.visual.debug_bounds("waiting-picture").is_some()
         };
-        assert!(takes_notes(&mut h, true));
-        assert!(!takes_notes(&mut h, false));
-        h.window
-            .update(&mut h.visual, |pane, _, _| {
-                pane.reports.waiting.show_history(true);
-                pane.reports.waiting.show_history(false);
-            })
-            .unwrap();
-        assert!(!takes_notes(&mut h, true));
+        fn takes_notes(pane: &mut ViewPane, takes: bool) {
+            let Some(Data::Decisions(page)) = &mut pane.data else {
+                panic!("no decisions");
+            };
+            for item in &mut page.items {
+                item.note_accepted = takes;
+            }
+        }
+        assert!(!said_after(&mut h, |pane| {
+            let sent = DECISION_BUILDS.to_owned();
+            pane.reports.waiting.in_flight.insert(sent);
+        }));
+        assert!(said_after(&mut h, |pane| pane
+            .reports
+            .waiting
+            .in_flight
+            .clear()));
+        assert!(!said_after(&mut h, |pane| takes_notes(pane, false)));
+        assert!(said_after(&mut h, |pane| takes_notes(pane, true)));
+        assert!(!said_after(&mut h, |pane| {
+            pane.reports.waiting.show_history(true);
+            pane.reports.waiting.show_history(false);
+        }));
 
         h.finish();
     }

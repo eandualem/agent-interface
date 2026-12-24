@@ -915,7 +915,8 @@ fn note_field(
     let id = decision.decision_id.clone();
     let pasted = cx.subscribe(&field, move |pane, field, PastedImages(item), cx| {
         // Text copied together with a picture goes in, as in any field.
-        if let Some(text) = item.text().filter(|text| !text.trim().is_empty()) {
+        let shows = |ch: char| !ch.is_control() && !ch.is_whitespace();
+        if let Some(text) = item.text().filter(|text| text.contains(shows)) {
             field.update(cx, |field, cx| field.insert(&text, cx));
         } else {
             pane.reports.waiting.pictured = Some(id.clone());

@@ -418,13 +418,10 @@ impl NameField {
         if self.read_only {
             return;
         }
-        let before = self.text.value.clone();
         self.text.replace(None, text, false);
         // Shown at the caret even when the length came out the same.
         self.followed = None;
-        if self.text.value != before {
-            cx.emit(NameEvent::Changed(self.text.value.clone()));
-        }
+        cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
     }
 

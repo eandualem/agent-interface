@@ -407,9 +407,12 @@ fn card(
     let waiting = &pane.reports.waiting;
     let id = decision.decision_id.clone();
     let who = decision.asked_by.name().to_owned();
-    // Said beside the note alone: a decision that takes none any more has
-    // nothing to say it about.
-    let pictured = open && note.is_some() && waiting.pictured.as_ref() == Some(&id);
+    // Said beside a note that can be written alone: not once the decision
+    // takes none, nor while an answer is on its way, from any window.
+    let pictured = open
+        && note.is_some()
+        && !waiting.in_flight.contains(&id)
+        && waiting.pictured.as_ref() == Some(&id);
     let fold = {
         let id = id.clone();
         cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
