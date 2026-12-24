@@ -2750,7 +2750,8 @@ build-time advisory exception are described below.
   bound values; serialization writes the initial database through an open file handle.
 - **`libc` 0.2.191:** Unix constants for nonblocking configuration reads in the app,
   the existing process integration, and resident-memory readings in
-  the terminal tests and the benchmark; `native-fs` uses its system types.
+  the terminal tests and the benchmark; `native-fs` uses its system types, and
+  on a Mac the bench of `crates/code`'s watch its clock and counters.
   MIT OR Apache-2.0.
 - **`wry` 0.57.1:** system WebKit child views for HTML Documents on macOS
   and Linux, pinned exactly. MIT OR Apache-2.0.
