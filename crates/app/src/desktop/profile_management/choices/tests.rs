@@ -1172,28 +1172,31 @@ fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::
     assert!(!sent.exists());
 
     // Enter does what the button says. Cancel, clicked where it is drawn, and
-    // Escape come back to the choices, also before Core has answered.
-    for (keys, click) in [("enter", true), ("enter", false), ("enter escape", false)] {
+    // Escape come back to the choices. Its text can be copied.
+    for click in [true, false] {
         let since = server.request_cursor();
-        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("enter");
         settle(cx);
         let asked = server.wait_for_request(since, "POST", SIGN_INS);
         assert_eq!(
             asked.json(),
             json!({"runtime": "codex", "surface": "usage"})
         );
-        let open = form.read_with(cx, |view, _| view.signing_in.is_some());
-        assert_eq!(open, keys == "enter");
+        assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+        cx.dispatch_action(crate::desktop::SelectAll);
+        cx.dispatch_action(crate::desktop::Copy);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert!(copied.is_some_and(|text| text.contains("Codex")));
         if click {
             cx.refresh().unwrap();
             let cancel = cx.debug_bounds("sign-in-cancel-running").unwrap();
             cx.simulate_click(cancel.center(), gpui::Modifiers::none());
-        } else if open {
+        } else {
             cx.simulate_keystrokes("escape");
         }
         settle(cx);
         form.update_in(cx, |view, window, cx| {
-            assert!(view.signing_in.is_none(), "{keys}, click {click}");
+            assert!(view.signing_in.is_none(), "click {click}");
             assert!(view.name_focus(cx).is_focused(window));
             assert_eq!(view.sign_in_first(cx), first);
         });
@@ -1221,6 +1224,48 @@ fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::
     settle(cx);
     let sent: Value = serde_json::from_str(std::fs::read_to_string(sent).unwrap().trim()).unwrap();
     assert_eq!(sent["agent"]["runtime"], "codex");
+}
+
+#[gpui::test]
+fn a_sign_in_cancelled_before_core_answers_leaves_none_behind(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_without_accounts("choices-early-cancel", &root, cx);
+    let mut waiting = codex_sign_in("waiting", json!(null));
+    waiting["next_action"] = json!("paste_into_app");
+    waiting["url"] = json!("https://example.org/login");
+    server.route(
+        "POST",
+        SIGN_INS,
+        crate::desktop::tests::FakeReply::ok(&waiting),
+    );
+    // Without letting Core's answer in between.
+    let press = |key: &str, cx: &mut gpui::VisualTestContext| {
+        let key = gpui::Keystroke::parse(key).unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.dispatch_keystroke(key, cx);
+        });
+    };
+    let since = server.request_cursor();
+    press("enter", cx);
+    press("escape", cx);
+    // It stays until Core has cancelled it, so no other begins beside it.
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+    press("enter", cx);
+    settle(cx);
+    let sent = server.requests().split_off(since);
+    let changes: Vec<_> = sent
+        .iter()
+        .filter(|request| request.method != "GET")
+        .map(|request| (request.method.as_str(), request.path.as_str()))
+        .collect();
+    assert_eq!(changes, [("POST", SIGN_INS), ("DELETE", SIGN_IN)]);
+    assert_eq!(cx.opened_url(), None);
+    form.update_in(cx, |view, window, cx| {
+        assert!(view.signing_in.is_none());
+        assert!(view.name_focus(cx).is_focused(window));
+    });
 }
 
 #[gpui::test]

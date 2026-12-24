@@ -124,14 +124,20 @@ impl Render for FirstSignIn {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|first, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    if first.dialog.read(cx).starting() {
-                        // Once dropped, the dialog cancels what Core answers.
-                        cx.emit(SignInEnded);
-                    } else {
-                        first.dialog.update(cx, |dialog, cx| dialog.close(cx));
-                    }
+                    first.dialog.update(cx, |dialog, cx| dialog.close(cx));
                     cx.stop_propagation();
                 }
+            }))
+            .on_action(cx.listener(|first, _: &crate::desktop::Copy, _, cx| {
+                first
+                    .dialog
+                    .update(cx, |dialog, cx| dialog.selection.borrow().copy(cx));
+            }))
+            .on_action(cx.listener(|first, _: &crate::desktop::SelectAll, _, cx| {
+                first.dialog.update(cx, |dialog, cx| {
+                    dialog.selection.borrow_mut().select_all();
+                    cx.notify();
+                });
             }))
             .child(self.dialog.clone())
     }

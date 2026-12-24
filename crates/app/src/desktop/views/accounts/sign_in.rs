@@ -218,6 +218,9 @@ pub(super) struct Dialog {
     adopted: bool,
     /// The owner asked to cancel.
     cancelling: bool,
+    /// They asked before Core had said which sign-in it began: it is
+    /// cancelled as soon as it has.
+    leaving: bool,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
     unconfirmed: bool,
     /// Whether a start whose answer was lost began isn't known.
@@ -565,6 +568,7 @@ impl Dialog {
             gone: false,
             adopted: false,
             cancelling: false,
+            leaving: false,
             unconfirmed: false,
             finished: false,
             unanswered: false,
@@ -969,7 +973,15 @@ impl Dialog {
             }
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
+                let leaving = std::mem::take(&mut dialog.leaving);
                 match started {
+                    // Its page never opens.
+                    Ok(action) if leaving && dialog.matches_target(&action) => {
+                        dialog.adopted = recovered;
+                        dialog.stage = Stage::Running(action);
+                        dialog.close(cx);
+                    }
+                    _ if leaving => cx.emit(Ended::Closed),
                     Ok(action) => {
                         dialog.adopted = recovered;
                         dialog.take(action, cx);
@@ -1786,22 +1798,18 @@ impl Dialog {
         }
     }
 
-    /// Whether Core hasn't answered yet which sign-in it began: there is
-    /// nothing to cancel by name.
-    pub(super) fn starting(&self) -> bool {
-        self.busy && self.stage == Stage::Starting
-    }
-
     /// Close the dialog; a sign-in under way is cancelled first, and the
     /// dialog closes once Core says it was.
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         let under_way = self.under_way().map(|action| action.id.clone());
         let Some(id) = under_way else {
-            if !self.starting() {
+            if !(self.busy && self.stage == Stage::Starting) {
                 self.clear_challenge(cx, true);
                 cx.emit(Ended::Closed);
-                cx.notify();
+            } else if self.agent.is_none() {
+                self.leaving = true;
             }
+            cx.notify();
             return;
         };
         // Core can't be reached to cancel it: it ends by itself when it
@@ -2156,6 +2164,8 @@ impl Dialog {
                         "The sign-in started and may still be running."
                     } else if self.note.is_some() {
                         "The sign-in didn't start."
+                    } else if self.leaving {
+                        "Cancelling the sign-in…"
                     } else {
                         "Starting the sign-in…"
                     },
@@ -2167,12 +2177,19 @@ impl Dialog {
                         .then(|| line(self, cx, self.name.clone())),
                 )
                 .children(self.note.clone().map(|text| warning(self, cx, text)))
-                .child(buttons().when(!self.busy, |el| {
-                    el.child(
-                        ui::button("sign-in-close", "Close", Button::Quiet)
-                            .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
-                    )
-                })),
+                .child(
+                    buttons().children(
+                        match (self.busy, self.agent.is_none()) {
+                            (false, _) => Some("Close"),
+                            (true, true) if !self.leaving => Some("Cancel"),
+                            _ => None,
+                        }
+                        .map(|label| {
+                            ui::button("sign-in-close", label, Button::Quiet)
+                                .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx)))
+                        }),
+                    ),
+                ),
             Stage::Shared(account) => {
                 let agent = self.agent.as_deref().unwrap_or_default();
                 card.child(title(
