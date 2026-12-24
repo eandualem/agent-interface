@@ -5108,6 +5108,10 @@ A broken stream asks once and is followed again after a growing wait, up to 30
 seconds; with no service folder to follow, the page asks every five seconds. A
 request that gets no answer is asked again five seconds later, since a step the
 stream already showed is not shown again.
+Where no login service can run, as in WSL without systemd, Core answers a join
+with `service_unavailable` and `new_request`: nothing began, so the join ends
+with Core's own sentence, which says how to start its service, and **Start
+again** sends a new request.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 

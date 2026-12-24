@@ -1142,13 +1142,14 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
                 .unwrap_or_else(|| "Agent Interface Core couldn't go on.".into());
             // Only a failure that rules out sending the request again ends
             // the join; one that says nothing yet keeps it going.
-            let unsettled = matches!(
-                event.code.as_deref(),
-                Some("service_unavailable" | "outcome_unknown")
-            );
-            let final_failure = event.status == "failed"
-                && matches!(event.retry.as_deref(), Some("none" | "new_request"))
-                && !unsettled;
+            let retry = event.retry.as_deref();
+            let final_failure = match event.code.as_deref() {
+                // No login service can run here: nothing was joined, and the
+                // message says how to start Core before a new request.
+                Some("service_unavailable") => retry == Some("new_request"),
+                Some("outcome_unknown") => false,
+                _ => event.status == "failed" && matches!(retry, Some("none" | "new_request")),
+            };
             if cancelling {
                 Err(format!("Not cancelled yet: {message}").into())
             } else if final_failure {
@@ -1201,6 +1202,8 @@ fn fingerprint(value: &str) -> impl IntoElement {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    mod no_login_service;
 
     const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";
 
