@@ -1102,6 +1102,8 @@ impl Surface {
                     // A parked page's late notice must not take focus.
                     .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_notice(Notice::Focus); } } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
+                #[cfg(target_os = "linux")]
+                let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
                 let builder = if let Some(script) = figure_script {
                     builder.with_initialization_script(script)
                 } else {
@@ -1114,6 +1116,30 @@ impl Surface {
                 #[cfg(target_os = "linux")]
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
+                #[cfg(target_os = "linux")]
+                on_unused_escape(&view, {
+                    let handle = window.window_handle();
+                    let context = cx.to_async();
+                    let parked = self.parked.clone();
+                    move || {
+                        let parked = parked.clone();
+                        // The app may close this view, so only after WebKit's
+                        // own call; a late key must not act on another tab.
+                        context
+                            .spawn(async move |cx| {
+                                if !parked.get() {
+                                    let escape = gpui::Keystroke {
+                                        key: "escape".into(),
+                                        ..Default::default()
+                                    };
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        window.dispatch_keystroke(escape, cx)
+                                    });
+                                }
+                            })
+                            .detach();
+                    }
+                });
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
@@ -1410,6 +1436,46 @@ fn configure_linux(
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
     Ok(())
+}
+
+/// Runs at a page's start, before any listener of its own. WebKit closes an
+/// open dialog or popover on Escape but calls the key unused, so
+/// `on_unused_escape` would hear it too. WebKit sends a keypress next, and one
+/// prevented makes the key used. A page can only keep its Escape with this, as
+/// it can by preventing the key; it tells the app nothing.
+#[cfg(target_os = "linux")]
+const DIALOG_KEEPS_ESCAPE: &str = "{
+  let closes = false;
+  addEventListener('keydown', (event) => {
+    closes = event.key === 'Escape' && (document.querySelector('dialog:modal') !== null
+      || [...document.querySelectorAll(':popover-open')].some((open) => open.popover !== 'manual'));
+  }, true);
+  addEventListener('keypress', (event) => {
+    if (closes && event.key === 'Escape') event.preventDefault();
+  }, true);
+}";
+
+/// Call `on_escape` for each plain Escape the page in `view` leaves unused. X
+/// gives a key to the window under the pointer, so a page also gets those meant
+/// for the app. WebKit passes one its page did not use to the view's parent,
+/// inside a call of its own: `on_escape` must not drop the view.
+#[cfg(target_os = "linux")]
+fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
+    use gtk::gdk::{ModifierType as M, keys::constants::Escape};
+    use gtk::prelude::WidgetExt;
+    use wry::WebViewExtUnix;
+    let Some(parent) = view.webview().parent() else {
+        return;
+    };
+    parent.connect_key_press_event(move |_, event| {
+        let modifiers =
+            M::SHIFT_MASK | M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK;
+        if event.keyval() != Escape || event.state().intersects(modifiers) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        on_escape();
+        gtk::glib::Propagation::Stop
+    });
 }
 
 /// The top of `page`, a snapshot of a view `shown` units wide, as a PNG at

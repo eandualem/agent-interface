@@ -654,12 +654,22 @@ def build_fixtures(repos_root):
     }
 
 
-def said(id, minutes, text, agent=None, anchor=None):
-    """A message about code, so many minutes old: the agent's, or the person's."""
+def said(id, minutes, text, agent=None, anchor=None, changed=()):
+    """A message about code, so many minutes old: the agent's, with the files it says it
+    changed, or the person's."""
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60 * minutes))
     author = dict(type="agent", agent_id="r-" + agent, name=agent) if agent else dict(type="owner")
     delivery = None if agent else "delivered"
-    return dict(id=id, kind="message", created_at=at, author=author, text=text, anchor=anchor, delivery=delivery)
+    return dict(
+        id=id,
+        kind="message",
+        created_at=at,
+        author=author,
+        text=text,
+        anchor=anchor,
+        delivery=delivery,
+        changed_files=list(changed),
+    )
 
 
 def asking(ui, mode, repos_root):
@@ -780,10 +790,19 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
         chat = dict(id=hashlib.md5(folder.encode()).hexdigest(), agent=folders.get(folder), entries=[])
         if chat["agent"] == "sparrow":
             place = dict(path="crates/router/src/queue/window.rs", first_line=6, last_line=6, side="current")
+            queue = "crates/router/src/queue/"
+            # Two of one name, one whose name is wider than the chat, and one too many.
+            many = [queue + name for name in ("window.rs", "ack.rs", "credit.rs", "limits.rs", "paired.rs")]
+            many += ["crates/router/src/lib.rs", "crates/wire/src/lib.rs", "crates/wire/src/frame.rs"]
+            many += ["crates/router/tests/two_paired_workers_that_share_one_window_do_not_stand_still_after_a_burst.rs"]
+            many += ["crates/router/Cargo.toml", "docs/flow-control.md", "docs/limits.md", "CHANGELOG.md"]
             chat["entries"] = [
-                said(1, 14, "Why is the limit 128 now?", anchor=dict(label="window.rs, line 6", code=place)),
-                said(2, 12, "Two paired workers share one window. With 64 frames **one burst filled it**, and both "
-                     "stood still until the next acknowledgement.", agent="sparrow"),
+                said(1, 34, "Can the two workers share one window?"),
+                said(2, 21, "They do now.", agent="sparrow", changed=many),
+                said(3, 14, "Why is the limit 128 now?", anchor=dict(label="window.rs, line 6", code=place)),
+                said(4, 12, "Two paired workers share one window. With 64 frames **one burst filled it**, and both "
+                     "stood still until the next acknowledgement.", agent="sparrow",
+                     changed=[queue + "window.rs", queue + "limits.rs"]),
             ]
         return chats.setdefault(chat["id"], chat)
 
