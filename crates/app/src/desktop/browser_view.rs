@@ -2152,59 +2152,10 @@ impl super::Browser {
         }
     }
 
-    /// Show a browser Agent Interface Core runs, through the DevTools endpoint it
-    /// gives the owner, as an agent's browser is shown. A view of it at an
-    /// earlier endpoint is made anew.
-    /// Watch `watch`, one of `profile`'s named browsers: their IDs are only
-    /// unique within a profile.
-    pub(super) fn watch_browser(
-        &mut self,
-        profile: &str,
-        watch: &super::views::WatchBrowser,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = named_key(profile, &watch.id);
-        // A hold the held browsers read here do not list yet is read for
-        // again: only that read says whether it is still there.
-        let listed_after = self
-            .held_requests()
-            .filter(|(of, _)| of == profile)
-            .zip(watch.since.as_ref())
-            .map_or(0, |((_, requests), since)| {
-                requests.update(cx, |requests, cx| {
-                    let listed = requests
-                        .held
-                        .iter()
-                        .any(|held| held.id == watch.id && &held.since == since);
-                    if listed {
-                        return 0;
-                    }
-                    let asked = requests.asked;
-                    requests.refresh(cx);
-                    asked
-                })
-            });
-        // It keeps the page a row chose while that page is still open, else
-        // shows the page its holder is on.
-        let chosen = self.kept_page(&key, &watch.endpoint, watch.pages.as_deref(), cx);
-        let watched = Watched {
-            name: watch.name.clone(),
-            endpoint: watch.endpoint.clone(),
-            session: watch.session.clone(),
-            strict: chosen.is_some(),
-            target: chosen.or_else(|| watch.target.clone()),
-            own: None,
-            ended: false,
-            hold: watch.since.clone().map(|since| (watch.id.clone(), since)),
-            listed_after,
-        };
-        self.watch(key, watched, None, window, cx);
-    }
-
-    /// Show `watched` in the empty pane `place` when given, else in the
-    /// Browser pane that holds `key`. A view of it at an earlier endpoint is
-    /// made anew.
+    /// Show `watched`, a browser Agent Interface Core runs, through the
+    /// DevTools endpoint it gives the owner: in the empty pane `place` when
+    /// given, else in the Browser pane that holds `key`, as an agent's browser
+    /// is shown. A view of it at an earlier endpoint is made anew.
     pub(super) fn watch(
         &mut self,
         key: String,
