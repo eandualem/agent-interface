@@ -4,7 +4,12 @@
 use agent_interface_code_text::{undo::Unmade, unsaved::Reading, write::Unwritten};
 use gpui::{App, Context, Div, Focusable, Stateful, Window, div, prelude::*, px};
 
-use super::{Asked, Saving, holders, shelf};
+use super::{
+    Asked, Saving,
+    holders::{self, Late},
+    shelf,
+    store::Whose,
+};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -27,6 +32,8 @@ pub(in super::super) enum Act {
     CloseFailure(u64),
     CopyPutAway,
     ClosePutAway,
+    /// The person has read the line about what another program wrote, with this number.
+    CloseLate(u64),
     CloseAside,
     /// What another pane has unsaved in this file.
     BringHere,
@@ -42,7 +49,7 @@ impl Act {
             Self::Discard => ("code-strip-discard", "Discard"),
             Self::TryAgain => ("code-strip-again", "Try again"),
             Self::BringHere => ("code-strip-bring", "Bring them here"),
-            Self::CloseFailure(_) | Self::ClosePutAway | Self::CloseAside => {
+            Self::CloseFailure(_) | Self::ClosePutAway | Self::CloseLate(_) | Self::CloseAside => {
                 ("code-strip-close", "")
             }
         }
@@ -108,6 +115,9 @@ impl Strip {
             let closes = Some(Act::CloseFailure(number));
             return Some(Self::new(words, again, closes));
         }
+        if let Some((number, late)) = holders::late(target, cx) {
+            return Some(Self::of_late(number, late));
+        }
         if let Some(strip) = saving.and_then(Self::of_view) {
             return Some(strip);
         }
@@ -147,6 +157,25 @@ impl Strip {
         }
         strip.is_ready = saving.choosing.is_none();
         strip
+    }
+
+    /// What another program wrote into the file that a save had just replaced.
+    fn of_late(number: u64, late: &Late) -> Self {
+        let words = "Another program wrote into this file while it was saved. What it wrote";
+        let closes = Some(Act::CloseLate(number));
+        match late {
+            Ok(kept) => {
+                let until = shelf::last_day(kept).map(|day| format!(" until {day}"));
+                let until = until.unwrap_or_default();
+                let words = format!("{words} is in \"{}\"{until}.", shelf::NAME);
+                let is_cut = kept.whose == Whose::StartOfTheirs;
+                Self {
+                    more: is_cut.then(|| "Only its first 16 MB are kept.".to_owned()),
+                    ..Self::news(words, &[], closes)
+                }
+            }
+            Err(why) => Self::new(format!("{words} could not be kept: {why}."), &[], closes),
+        }
     }
 
     /// What only this view knows.
@@ -265,6 +294,7 @@ impl Code {
         match act {
             // These are about the file, also where no text is on screen.
             Act::CloseFailure(number) => holders::close_failure(&target, number, cx),
+            Act::CloseLate(number) => holders::close_late(&target, number, cx),
             Act::CloseAside => holders::close_aside(&target, cx),
             Act::BringHere => self
                 .file

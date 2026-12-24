@@ -11,7 +11,7 @@ use super::{Disk, GaveWay, State, lock};
 use crate::write::Start;
 
 /// A look through the files that gave way, see [`Disk::look`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Look {
     state: Arc<Mutex<State>>,
 }
@@ -31,10 +31,10 @@ impl Disk {
     /// file is left or closed.
     ///
     /// It finds what is there when it runs, and nothing while another look or a
-    /// [`Found`] has the files. So the last one is asked for before
-    /// [`Unsaved::new`](super::Unsaved::new) and run if that gives `None`, once
-    /// the look before it is through and what it found is stored. A save can end
-    /// between the two calls, and nobody else has the file that gave way to it.
+    /// [`Found`] has the files. So the last one runs once the look before it is
+    /// through and what it found is stored, and not before the last save has ended,
+    /// as nobody else has the file that gave way to it. [`Disk::accompany`] tells
+    /// when that is.
     pub fn look(&self) -> Look {
         Look {
             state: self.state.clone(),

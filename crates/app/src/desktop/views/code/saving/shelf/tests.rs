@@ -279,6 +279,31 @@ fn what_no_file_leads_to_can_be_copied_and_deleted(cx: &mut TestAppContext) {
     }
 }
 
+/// Its bytes would come out as other ones, so the row says where they are.
+#[gpui::test]
+fn what_is_no_text_cannot_be_copied_and_is_named(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    // Only a look at all of the second one tells.
+    let long = [vec![b'a'; 100_000], vec![0xff]].concat();
+    for (bytes, looks_like_one) in [(vec![0xff], false), (long, true)] {
+        let (store, target) = (pane.store(), pane.target("a.png"));
+        let kept = store.keep(&target, Whose::Theirs, now(), &bytes).unwrap();
+        pane.restart();
+        pane.click(CHOICE);
+        assert_eq!(pane.is_drawn(COPY), looks_like_one);
+        if looks_like_one {
+            pane.visual
+                .write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+            assert_eq!(pane.copied().as_deref(), Some("before"));
+        }
+        let file = kept.file.to_string_lossy();
+        assert!(!pane.is_drawn(COPY) && pane.says(&file));
+        assert!(pane.is_drawn(DELETE) && pane.says("Another program's text, kept until "));
+        store.forget(&kept).unwrap();
+    }
+    test_core::close_window(&mut pane.visual, pane.window);
+}
+
 /// It was saved in another pane, and is typed in once more later.
 #[gpui::test]
 fn a_question_does_not_come_back_with_its_row(cx: &mut TestAppContext) {

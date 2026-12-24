@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Disk, GaveWay, News, OnDisk, Stand, State, lock};
+use super::{Companion, Disk, GaveWay, News, OnDisk, Stand, State, lock};
 use crate::{
     text::Text,
     write::{Late, Saved, Stop, Unwritten, write_with},
@@ -32,6 +32,8 @@ pub struct Save {
     /// What the person had when they asked for this. They type on meanwhile.
     text: Text,
     has_ended: bool,
+    /// See [`Disk::accompany`]. It goes after all that this does at its end.
+    _companion: Option<Companion>,
 }
 
 /// What a save that has run leaves for the log. The person is told none of it.
@@ -69,6 +71,7 @@ impl Disk {
             shown: state.shown.text.clone(),
             text: text.clone(),
             has_ended: false,
+            _companion: self.companion.clone(),
         })
     }
 }

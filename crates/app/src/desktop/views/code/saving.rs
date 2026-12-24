@@ -2,8 +2,9 @@
 //!
 //! `holders` knows which view may be typed in, `left` has what no view shows any
 //! more, `store` keeps what must not be lost, also when the app ends, for which
-//! `closing` waits, `strip` says below the text what the person has to know, and
-//! `shelf` lists all that is not saved.
+//! `closing` waits, `looks` finds what another program wrote into a file that a save
+//! has replaced, `strip` says below the text what the person has to know, and `shelf`
+//! lists all that is not saved.
 //! Here is what one view knows beside its text, and what follows for the path from
 //! each change of that text, each news of the disk and each end of a save.
 
@@ -31,6 +32,7 @@ use store::Kept;
 pub(super) mod closing;
 pub(super) mod holders;
 pub(super) mod left;
+mod looks;
 pub(super) mod shelf;
 mod store;
 pub(super) mod strip;
@@ -227,6 +229,14 @@ impl Saving {
         arriving
     }
 
+    /// Have the files looked through that gave way to a saved one, as this one is read
+    /// again anyway.
+    pub(super) fn look(&self, cx: &App) {
+        if let Some(target) = &self.target {
+            holders::ask_for_look(target, cx);
+        }
+    }
+
     fn is_holder(&self, cx: &Context<Surface>) -> bool {
         let target = self.target.as_ref();
         target.is_some_and(|target| holders::is_held_by(target, cx.entity_id(), cx))
@@ -373,6 +383,9 @@ impl Saving {
         let Some(target) = self.target.clone() else {
             return;
         };
+        // First, as the save is to have it too.
+        self.disk
+            .accompany(|disk| holders::ticket(&target, disk.look(), cx));
         // A save that runs takes this text along.
         let Some(save) = self.disk.save(text) else {
             return;

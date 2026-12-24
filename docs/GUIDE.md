@@ -3111,11 +3111,12 @@ copy your text or discard it. If a file cannot be saved, the line says why, and 
 again** saves it once the reason is gone.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
-this. It is there as long as something is in it. Click a file under **Unsaved changes**
-to go on with it. Under **Kept for 30 days** are the texts you gave up, each with the
-day until which it stays. Copy one with **Copy text**, or **Delete** it before that
-day. Unsaved text of a worktree that is no longer there can be copied and deleted in
-the same way.
+this. It is there as long as something is in it. Click a file under **Unsaved
+changes** to go on with it. Under **Kept for 30 days** are the texts you gave up, each
+with the day until which it stays. What another program wrote into a file at the
+moment you saved it is there too, and a line below the text says so. Copy one with
+**Copy text**, or **Delete** it before that day. Unsaved text of a worktree that is no
+longer there can be copied and deleted in the same way.
 
 Empty, deleted,
 missing, binary, oversized, submodule, and symlinked files, and those that are

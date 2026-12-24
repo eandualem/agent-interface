@@ -58,7 +58,7 @@ fn only_the_person_can_read_what_is_stored() {
     let kept = store.keep(&file, Whose::Mine, 0, b"typed").unwrap();
     assert_eq!(mode(&store.folder), 0o700);
     assert_eq!(mode(&store.draft_of(&file)), 0o600);
-    assert_eq!(mode(&kept), 0o600);
+    assert_eq!(mode(&kept.file), 0o600);
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn each_text_that_is_kept_has_a_file_of_its_own() {
     let (_folder, store) = new();
     let (file, other) = (target("/w", "a"), target("/other", "a"));
     let bytes: &[u8] = b"by an agent\xff\n";
-    let keep = |file, whose, at| store.keep(file, whose, at, bytes).unwrap();
+    let keep = |file, whose, at| store.keep(file, whose, at, bytes).unwrap().file;
     let first = keep(&file, Whose::Theirs, DAY);
     // The same once more, at the same time.
     let second = keep(&file, Whose::Theirs, DAY);
@@ -426,6 +426,33 @@ fn each_text_that_is_kept_has_a_file_of_its_own() {
     assert!(store.list().unwrap().0.is_empty());
 }
 
+/// Its head alone is read for that, so a character can be cut in two there, and at the
+/// end of what was kept of a long one.
+#[test]
+fn only_what_is_no_text_is_said_to_be_none() {
+    let (_folder, store) = new();
+    let file = target("/w", "a");
+    let long = "\u{e9}".repeat(HEAD as usize);
+    let (cut, _) = long.as_bytes().split_at(5);
+    // One byte further on, or the cut could be between two.
+    let moved = "a".to_owned() + &long;
+    let cases: [(Whose, &[u8], bool); 7] = [
+        (Whose::Theirs, long.as_bytes(), true),
+        (Whose::Theirs, moved.as_bytes(), true),
+        (Whose::StartOfTheirs, cut, true),
+        (Whose::Theirs, cut, false),
+        (Whose::Theirs, b"caf\xe9 au lait", false),
+        (Whose::Theirs, b"\0\0", false),
+        (Whose::Mine, b"", true),
+    ];
+    for (whose, bytes, is_text) in cases {
+        let kept = store.keep(&file, whose, 0, bytes).unwrap();
+        assert_eq!(kept.is_text, is_text, "{whose:?}, {} bytes", bytes.len());
+        assert_eq!(store.kept(None).unwrap().0, [kept.clone()]);
+        store.forget(&kept).unwrap();
+    }
+}
+
 #[test]
 fn what_was_kept_for_30_days_goes() {
     let (_folder, store) = new();
@@ -434,6 +461,7 @@ fn what_was_kept_for_30_days_goes() {
         store
             .keep(&target("/w", path), Whose::Mine, at, b"x")
             .unwrap()
+            .file
     };
     let old = [keep("a", now - 30 * DAY), keep("b", 0)];
     // The last one is from before the clock was set back.

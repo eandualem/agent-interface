@@ -153,7 +153,7 @@ impl Surface {
             }
             Act::ClosePutAway => self.saving.close_put_away(cx),
             // They belong to the file and not to this view.
-            Act::CloseFailure(_) | Act::CloseAside | Act::BringHere => {}
+            Act::CloseFailure(_) | Act::CloseLate(_) | Act::CloseAside | Act::BringHere => {}
         }
     }
 

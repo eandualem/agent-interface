@@ -131,6 +131,7 @@ pub(super) fn save_ended(target: &Target, cx: &mut App) {
                 left.news(reading, news);
                 settle(&target, cx);
             }
+            holders::ask_for_look(&target, cx);
         });
     })
     .detach();

@@ -3954,19 +3954,22 @@ bring back the text of before.
 
 A program that had the file open before a save writes into the one that gave way.
 What it wrote stands nowhere else, and it is never taken for what is at the path.
-`Disk::look` finds it, and is to be asked for with the read after each save, with
-all news and when the file is left or closed. A look finds what is there when it
-runs, and nothing while another look, or what that one found, has the files. So
-the last one is asked for before `Unsaved::new` and run if that gives nothing,
-once the look before it is through and what it found is stored: a save can end
-between the two calls, and nobody else has the file that gave way to it. A look
-hands out bytes, which need not be text. Once they are stored in a file of their
-own they are known, and no look finds them again as long as the file holds just
-these. But the old file does not go with that: the program may only have paused,
-and what it writes next is found with all that stood before it. Only looks let a
-file go. The last one is kept as long as the file is open. One before it goes
-once two looks have found nothing in it. Which one is the last is told by the
-number that the end of its save took, as looks can come back in any order.
+`Disk::look` finds it, and is to be asked for with the read after each save,
+with all news and when the file is left or closed. A look finds what is there
+when it runs, and nothing while another look, or what that one found, has the
+files. So the last one runs once the look before it is through and what it found
+is stored, and not before the last save has ended: nobody else has the file that
+gave way to it. When that is nobody has to work out. `Disk::accompany` has
+something go along with what is known of the file, into `Unsaved` and back and
+with each save until that has run, and it is dropped after the last of them. A
+look hands out bytes, which need not be text. Once they are stored in a file of
+their own they are known, and no look finds them again as long as the file holds
+just these. But the old file does not go with that: the program may only have
+paused, and what it writes next is found with all that stood before it. Only
+looks let a file go. The last one is kept as long as the file is open. One
+before it goes once two looks have found nothing in it. Which one is the last is
+told by the number that the end of its save took, as looks can come back in any
+order.
 
 A program can write into such a file without an end, a log for one. So a look
 reads the first 16 MiB and says whether the file goes on behind them. What stands
@@ -4039,10 +4042,12 @@ read before the last of them is not used: the text can have been saved since.
 At the end of the app `saving/closing.rs` stores all that is unsaved, and nobody is
 asked what is to become of it. Closing the last window and quitting do so before
 that, and ask only if it could not be stored, in the same question as for unsent
-drafts. Where the app is ended from outside, it waits for the saves that run and
-then for the store, for each two seconds at most. It waits on the thread of the
-interface, so the background says when a save has run, and what follows is settled
-by the one who waits.
+drafts. Where the app is ended from outside, it waits for the saves that run,
+then for one more look for each file that was saved, also of a view that is
+open, and then for the store: two seconds at most for the first two together,
+and two for the store. It waits on the thread of the interface, so the
+background says when a save has run, and what follows is settled by the one who
+waits.
 
 `Save::run` runs in the background and belongs to no view. When it has ended, the
 view that holds the file then settles, and each pane with this worktree reads its
@@ -4050,9 +4055,20 @@ changes and the file again, as not every system tells of a write. Why a save fai
 is kept for each file and not in the view, which can go before anybody has read
 it. A name under which a text was left stays there until the person closes the
 line, and all else until the next save begins or nothing is unsaved.
-`saving/strip.rs` says one thing at a time below the text. To use the new text or
-to discard theirs, `Store::keep` writes theirs first. If they have typed on by then,
-it is written anew before the new text goes in, and nothing is discarded.
+
+What another program wrote into a file that a save had just replaced is looked for
+in `saving/looks.rs`, on a thread of its own, one look after the other. It keeps
+what one has found as a text for 30 days before the next look begins, and nothing
+breaks that off. A read of a file asks for a look by its path. The last look needs
+no way out to be named: the first save of a view has a ticket go along
+(`Disk::accompany`), and its drop notes one more look, after which nothing is known
+of the file there any more. The lock is held only to note that, as the drop is
+mostly on the thread of the interface. That thread is only told what came of a look.
+What could not be kept is found again by the next one, and is said once.
+
+`saving/strip.rs` says one thing at a time below the text. To use the new text or to
+discard theirs, `Store::keep` writes theirs first. If they have typed on by then, it
+is written anew before the new text goes in, and nothing is discarded.
 
 `saving/shelf.rs` is the choice **Not saved** in the list of repositories, so that no
 text is on the disk to which nothing leads: of a file that was deleted, of a worktree
@@ -4070,7 +4086,9 @@ cannot be read: a view that has it is over first, without a draft of its text
 (`left::end_view`), and the pane that then opens the file again waits for the queue and
 finds none. If it fails, the draft that was stored is there as before, and the row says
 why; what was typed in the last second is in no draft, and goes with the view. Which row
-is asked about, and which one failed, is state of the pane.
+is asked about, and which one failed, is state of the pane. Whether a kept file is a
+text is told by its first 64 KiB, which are read for its head anyway, and by all of it
+once it is to be copied. One that is none has no button for that and says where it is.
 
 `File` puts no other view in the place of one that has a caret or was typed in, as
 its steps would go with it: a new text goes in by `Disk`, a new base by

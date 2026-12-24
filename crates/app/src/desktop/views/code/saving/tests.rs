@@ -37,6 +37,7 @@ const BRING: &str = "Bring them here";
 const LONG: Duration = Duration::from_secs(60);
 
 mod closing;
+mod late;
 mod left;
 
 struct Panes {
