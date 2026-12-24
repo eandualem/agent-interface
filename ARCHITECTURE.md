@@ -251,7 +251,9 @@ and `term`, builds the stress test's libraries with `core` and writes them
 through `store` so they pass the app's own schema checks. `video-trial` is there
 for one decision and goes with it: it plays the same MP4s in a web view and in
 AVFoundation on macOS and measures both, without GPUI or any other crate of the
-project ([`run.sh`](crates/video-trial/run.sh) runs all of it).
+project ([`run.sh`](crates/video-trial/run.sh) runs all of it). The one package
+only it needs is `objc2-av-foundation` 0.3.2 (Zlib OR Apache-2.0 OR MIT), the
+bindings to AVFoundation.
 
 Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
 leaf within its tab and collapses its previous parent. While a pane is dragged
