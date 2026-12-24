@@ -38,6 +38,7 @@ mod development;
 mod extras;
 mod github;
 mod model;
+mod preflight;
 mod restart;
 mod scope;
 mod ssh;
@@ -298,6 +299,9 @@ pub(super) struct Pane {
     /// Why the last change to what an agent's swarms begin with was refused,
     /// with that agent.
     swarm_error: Option<(String, String)>,
+    /// What a new member of each agent's swarms gets, as far as the person
+    /// asked, by the agent's name.
+    swarm_checks: HashMap<String, preflight::Check>,
     /// Agent whose DELETE grant produced the active `Revocation pending` notice,
     /// cleared automatically once a fresh detail read confirms revocation cleared.
     revocation_notice_agent: Option<String>,
@@ -678,6 +682,7 @@ impl Pane {
             restart: restart::State::default(),
             notice: None,
             swarm_error: None,
+            swarm_checks: HashMap::new(),
             revocation_notice_agent: None,
             reg_mismatch_reread: None,
             suppress_add_changes: 0,
@@ -944,7 +949,12 @@ impl Pane {
                     && (changed
                         || small(pane) != before
                         || pane.drawn_ages
-                            != Some(age_digest(pane.model.as_ref(), &pane.browsing, &now)))
+                            != Some(age_digest(
+                                pane.model.as_ref(),
+                                &pane.browsing,
+                                &pane.swarm_checks,
+                                &now,
+                            )))
                 {
                     cx.notify();
                 }
@@ -2904,12 +2914,13 @@ fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
 }
 
 /// A digest of the labels the pane draws from the time now: a browser's
-/// last use, a session's "today" or "yesterday", and the day of a check, a
-/// hold, a wait or a request. A poll that changes no record still draws when
-/// one of them changed.
+/// last use, a session's "today" or "yesterday", the day of a check, a hold,
+/// a wait or a request, and the age of what a new swarm member gets. A poll
+/// that changes no record still draws when one of them changed.
 fn age_digest(
     model: Option<&model::Model>,
     browsing: &browsers::Browsing,
+    swarm_checks: &HashMap<String, preflight::Check>,
     now: &chrono::DateTime<chrono::FixedOffset>,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -2946,6 +2957,9 @@ fn age_digest(
         for session in detail.recent.iter().chain(&browsing.older) {
             browsers::when(&session.started_at, now).hash(&mut digest);
         }
+    }
+    for check in swarm_checks.values() {
+        check.age().hash(&mut digest);
     }
     digest.finish()
 }
@@ -3375,8 +3389,14 @@ impl Pane {
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_swarm_checks();
         let now = chrono::Local::now().fixed_offset();
-        self.drawn_ages = Some(age_digest(self.model.as_ref(), &self.browsing, &now));
+        self.drawn_ages = Some(age_digest(
+            self.model.as_ref(),
+            &self.browsing,
+            &self.swarm_checks,
+            &now,
+        ));
         super::selection::blocks(self, cx, |cx| self.content(cx))
             .child(super::selection::events(cx))
     }

@@ -1778,6 +1778,17 @@ A swarm still starts when Core can't give its members all of it, such as a
 folder that is gone or tools that its machine doesn't have. The answer to
 whoever starts the swarm then warns of each part that was left out.
 
+To know before a swarm starts, choose **Check** beside **What a new member gets**
+at the end of the row, when Agent Interface Core offers it. Core tries each tool
+as a member would, which takes some seconds and creates nothing. The list says
+first what a member would lack and why, then what Core couldn't find out, then
+what it gets. A tool marked **Runs with Development Access** needs only the
+switch above. Hold the pointer over a tool to see its version. The answer isn't
+kept up to date by itself: after you change the setting, or when the agent has
+moved to another machine, it is dimmed and says **Before the last change**.
+Choose **Check again** then. The tools are tried for the CLI a member gets when
+the swarm names none, which stands beside the machine.
+
 A change reaches only the swarms the agent starts after it. The agent itself
 gets nothing by it, and swarms already running keep what they have. Only the
 profile owner can change it. When Agent Interface Core refuses a change, the row

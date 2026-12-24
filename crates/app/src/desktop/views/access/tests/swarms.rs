@@ -7,6 +7,21 @@ use super::{
 const ROW: &str = "access-fold-Swarm access";
 const SWITCH: &str = "access-swarm-development";
 const PUT: &str = "/api/agents/worker/swarm-access";
+const CHECK: &str = "access-swarm-check";
+const PREFLIGHT: &str = "/api/agents/worker/swarm-preflight";
+const BEFORE: &str = "Before the last change";
+
+macro_rules! preflight_fixture {
+    ($name:literal) => {
+        FakeReply::raw(
+            200,
+            include_str!(concat!(
+                "../../../../../../roster/src/profiles/swarm_preflight/fixtures/",
+                $name
+            )),
+        )
+    };
+}
 
 fn record() -> Value {
     own_record(include_str!(
@@ -28,7 +43,26 @@ fn serve(h: &mut AccessHarness, record: &Value) {
 
 /// The worker chosen with its row open, from a Core that keeps the setting.
 fn open(cx: &mut gpui::TestAppContext, label: &str, record: &Value) -> AccessHarness {
-    let core = FakeCore::start_listing(label, &["swarm_access_v1"]);
+    open_from(cx, label, &["swarm_access_v1"], record)
+}
+
+/// As [`open`], from a Core that can also check what a new member gets.
+fn open_checking(cx: &mut gpui::TestAppContext, label: &str) -> AccessHarness {
+    open_from(
+        cx,
+        label,
+        &["swarm_access_v1", "swarm_preflight_v1"],
+        &record(),
+    )
+}
+
+fn open_from(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+    capabilities: &[&str],
+    record: &Value,
+) -> AccessHarness {
+    let core = FakeCore::start_listing(label, capabilities);
     let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |_| {});
     h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
     serve(&mut h, record);
@@ -51,6 +85,31 @@ fn change(h: &mut AccessHarness, selector: &'static str, reply: FakeReply) -> Va
     let (method, path, body) = sent.remove(0);
     assert_eq!((method.as_str(), path.as_str()), ("PUT", PUT));
     body
+}
+
+/// Press Check, which Core answers with `reply`, and wait for what it brings.
+fn check(h: &mut AccessHarness, reply: FakeReply) {
+    h.core.enqueue("GET", PREFLIGHT, reply);
+    h.click(CHECK);
+    checked(h);
+}
+
+/// Wait until the worker's check has ended.
+fn checked(h: &mut AccessHarness) {
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        !pane.swarm_checks["worker"].is_running()
+    });
+    draw_window(&mut h.visual);
+}
+
+/// The selectable text of the answer, from its age on.
+fn answered(h: &AccessHarness) -> Vec<String> {
+    let texts = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.selection.borrow().texts())
+        .unwrap();
+    let from = texts.iter().position(|text| text == "just now");
+    texts[from.expect("an answer")..].to_vec()
 }
 
 /// Open the form `slot` at the access it opens with and type `text`.
@@ -302,5 +361,163 @@ fn remove_all_clears_grants_that_core_refuses_every_other_change_for(
         0
     );
     assert!(!h.drawn(clear));
+    h.finish();
+}
+
+#[gpui::test]
+fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestAppContext) {
+    // Core lists no preflight: nothing is offered.
+    let mut h = open(cx, "swarms-no-check", &record());
+    assert!(!h.drawn(CHECK));
+    h.finish();
+
+    let mut h = open_checking(cx, "swarms-check");
+    let asked = |h: &AccessHarness| {
+        let requests = h.core.requests();
+        requests
+            .iter()
+            .filter(|sent| sent.path == PREFLIGHT)
+            .count()
+    };
+    assert_eq!(asked(&h), 0);
+
+    // What it lacks, what isn't known, what it has.
+    check(&mut h, preflight_fixture!("swarm-preflight.json"));
+    assert_eq!(asked(&h), 1);
+    assert_eq!(
+        answered(&h),
+        [
+            "just now",
+            "uv,",
+            "Node",
+            "Runs with Development Access",
+            "not found on a member's PATH",
+            "/work/handbook",
+            "it is not there",
+            "Python",
+            "Not known",
+            "the machine has an older version of Core",
+            "Git",
+            "Clean browser",
+            "can't open pages from local servers",
+            "example/app",
+            "the swarm's own",
+            "Write",
+            "Internet,",
+            "local servers on laptop",
+        ]
+    );
+
+    // A machine that is away lacks nothing as far as anyone knows.
+    check(&mut h, preflight_fixture!("swarm-preflight-away.json"));
+    assert_eq!(
+        answered(&h),
+        [
+            "just now",
+            "Whether members can start,",
+            "Development Access,",
+            "Git,",
+            "uv,",
+            "clean browser,",
+            "/work/handbook,",
+            "internet,",
+            "local servers",
+            "Not known",
+            "laptop did not answer",
+            "example/app",
+            "the swarm's own",
+            "Write",
+        ]
+    );
+
+    // Only what the app has no switch for is a row of its own.
+    check(
+        &mut h,
+        preflight_fixture!("swarm-preflight-no-command.json"),
+    );
+    assert_eq!(h.lines("Turn on something_newer to run Go"), 1);
+    assert_eq!(h.lines("Nor with Development Access"), 1);
+    assert!(
+        !answered(&h)
+            .iter()
+            .any(|text| text.contains("development_access"))
+    );
+    h.finish();
+}
+
+#[gpui::test]
+fn a_change_ends_a_check_and_marks_the_answer_before_it(cx: &mut gpui::TestAppContext) {
+    let mut h = open_checking(cx, "swarms-check-ended");
+    check(&mut h, preflight_fixture!("swarm-preflight.json"));
+
+    let away = preflight_fixture!("swarm-preflight-away.json");
+    let held = h.core.enqueue_held("GET", PREFLIGHT, away);
+    h.click(CHECK);
+    held.wait_arrived();
+    draw_window(&mut h.visual);
+    assert!(!h.drawn(CHECK));
+
+    let mut now = record();
+    now["revision"] = json!(9);
+    now["swarm_access"]["development_access"] = json!(false);
+    serve(&mut h, &now);
+    h.read_worker();
+    assert!(h.drawn(CHECK));
+    assert_eq!((h.lines(BEFORE), h.lines("uv,")), (1, 1));
+    held.release();
+    h.settle();
+    assert_eq!(h.lines("laptop did not answer"), 0);
+
+    // Asked again, it is of the setting as it is, until the machine changes.
+    check(&mut h, preflight_fixture!("swarm-preflight.json"));
+    assert_eq!((h.lines(BEFORE), h.lines("just now")), (0, 1));
+    h.agents_json["items"][0]["machine"] = json!({"id": "8d41b7", "name": "desk"});
+    serve(&mut h, &now);
+    h.read_list();
+    assert_eq!((h.lines(BEFORE), h.lines("just now")), (1, 0));
+
+    // Another agent under its name begins without an answer.
+    now["restart_context"]["registration_id"] = json!("019c0000000070008000000000000999");
+    serve(&mut h, &now);
+    h.read_list();
+    h.window
+        .read_with(&h.visual, |pane, _| assert!(pane.swarm_checks.is_empty()))
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
+fn an_answer_that_comes_while_another_agent_is_chosen_is_kept_for_its_own(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open_checking(cx, "swarms-check-kept");
+    let answer = preflight_fixture!("swarm-preflight.json");
+    let held = h.core.enqueue_held("GET", PREFLIGHT, answer);
+    h.click(CHECK);
+    held.wait_arrived();
+    h.select("reviewer");
+    held.release();
+    checked(&mut h);
+    assert_eq!(h.lines("uv,"), 0);
+
+    h.select("worker");
+    h.click(ROW);
+    h.settle();
+    assert_eq!((h.lines("just now"), h.lines("uv,")), (1, 1));
+    h.finish();
+}
+
+#[gpui::test]
+fn a_check_that_fails_says_why_and_keeps_the_answer_before_it(cx: &mut gpui::TestAppContext) {
+    const WHY: &str = "What Core says of it.";
+    let mut h = open_checking(cx, "swarms-check-refused");
+    check(&mut h, FakeReply::refused(409, "not_possible", WHY));
+    assert_eq!(h.lines(WHY), 1);
+
+    check(&mut h, preflight_fixture!("swarm-preflight.json"));
+    assert_eq!((h.lines(WHY), h.lines("uv,")), (0, 1));
+    check(&mut h, FakeReply::refused(409, "not_possible", WHY));
+    assert_eq!((h.lines(WHY), h.lines("uv,")), (1, 1));
+    assert!(h.drawn(CHECK));
     h.finish();
 }

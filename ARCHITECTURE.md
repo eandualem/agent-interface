@@ -1083,7 +1083,16 @@ without, what is not known, what they have. Tools that stand the same for one
 reason share a row, as does all that is not known for one reason. The network
 has one reason for two answers, which goes only with one that is not a yes. What
 would turn a tool on is a row only where the app has no switch for it, with
-Core's command if a single one fits. No view shows it yet.
+Core's command if a single one fits.
+
+`views/access/preflight.rs` holds the words and draws it at the end of the opened
+**Swarm access** row. `Pane::swarm_checks` keeps one check for each agent, asked
+for by its button alone and read on a thread of its own, as the read can block
+for seconds. A check remembers the setting and the machine it was asked with.
+Each draw begins with `Pane::settle_swarm_checks`: when either is another by now,
+a read under way is dropped, which stops it, and an answer stays but is drawn as
+one from before the change. Another registration under the same name forgets
+both. Nothing of it is stored, so it goes with the pane.
 
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane

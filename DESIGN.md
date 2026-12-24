@@ -674,8 +674,14 @@ What the agent's swarms begin with is a card of its own, **ITS NEW SWARMS**, as
 the agent itself reaches nothing by it; its row, **Swarm access**, opens on a
 sentence that says whom it is for, and adds with the forms that Folders and
 GitHub have. Both settings have the names that Core's commands and
-documentation use. A card with no row to show is not drawn. The
-Browsers tab draws as the detail does: `group_card`s under uppercase
+documentation use. Its last part, **What a new member gets**, follows from the
+settings above it and is empty until its button is pressed. The answer goes from
+what a member lacks to what is not known to what it has. A mark leads each row,
+and a word or Core's reason goes with every mark of something missing or
+unknown, so neither rests on colour. Not known never looks like missing. Tools
+with one answer and one reason share a row. An answer from before a change is
+dimmed and says so in place of its age. A card with no row to show is not
+drawn. The Browsers tab draws as the detail does: `group_card`s under uppercase
 headings (**NEEDS YOU**, then **BROWSERS** with this machine's name), each
 open card's parts labelled in the `access_label` column, and a quiet **New
 browser** after the cards. The GitHub tab is two such cards, **ON GITHUB**
