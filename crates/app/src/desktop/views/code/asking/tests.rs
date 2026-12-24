@@ -620,10 +620,12 @@ fn core_is_told_once_of_a_worktree_that_is_removed_and_again_once_it_is_back(
     let mut desk = Desk::new(core("ask-git-removed"), cx);
     let (top, other) = (desk.top.clone(), desk.other.clone());
     let beside = other.to_str().unwrap();
-    for is_open in [true, false] {
+    for open in ["it", "another one", "only the list"] {
         let chat = desk.ask_in(&other);
-        if !is_open {
-            desk.open_worktree(&top);
+        match open {
+            "it" => {}
+            "another one" => desk.open_worktree(&top),
+            _ => desk.update(|code, _, cx| code.back(cx)),
         }
         let since = desk.harness.core.request_cursor();
         fixtures::git(&top, &["worktree", "remove", "--force", beside]);
@@ -632,14 +634,14 @@ fn core_is_told_once_of_a_worktree_that_is_removed_and_again_once_it_is_back(
         desk.harness.drive_until_request(since, "DELETE", &removal);
         fixtures::git(&top, &["commit", "-q", "--allow-empty", "-m", "third"]);
         desk.scan();
-        assert_eq!(desk.told(since), ["DELETE"], "open: {is_open}");
+        assert_eq!(desk.told(since), ["DELETE"], "open: {open}");
 
         fixtures::git(&top, &["worktree", "add", "-q", beside, "other"]);
         desk.scan();
         desk.open_worktree(&other);
         desk.harness
             .wait_until(|_, cx| !chat.read(cx).is_held_back());
-        assert_eq!(desk.told(since), ["DELETE", "PUT"], "open: {is_open}");
+        assert_eq!(desk.told(since), ["DELETE", "PUT"], "open: {open}");
         drop(chat);
         desk.write("Why?");
         desk.ask();

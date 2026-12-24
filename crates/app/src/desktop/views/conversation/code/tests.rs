@@ -507,17 +507,22 @@ fn nothing_goes_out_without_an_id_or_where_the_folder_is_gone(cx: &mut TestAppCo
     chat.close();
 }
 
-/// Core can have heard it also where no answer came.
+/// Core can have heard it also where no answer came, and may not take it back at once.
 #[gpui::test]
 fn a_worktree_that_is_back_is_told_of_again_before_anything_is_sent(cx: &mut TestAppContext) {
-    for status in [200, 503] {
-        let label = format!("code-back-{status}");
+    for (status, is_refused) in [(200, false), (503, false), (200, true)] {
+        let label = format!("code-back-{status}-{is_refused}");
         let core = core_with(&label, &page(Some("builder"), &["builder"], json!([])));
         let removal = format!("{WORKTREES}/{ID}");
         core.route("DELETE", &removal, FakeReply::raw(status, "{}"));
         let mut chat = Chat::open(&core, cx);
         chat.wait(|chat, _| chat.stored_live());
         let since = core.request_cursor();
+        let mut wanted = vec!["DELETE", "PUT"];
+        if is_refused {
+            core.enqueue("PUT", WORKTREES, FakeReply::raw(503, "{}"));
+            wanted.push("PUT");
+        }
         chat.act(|chat, _, cx| {
             chat.set_draft_for_test("Why?", cx);
             assert!(chat.can_send(cx));
@@ -526,11 +531,16 @@ fn a_worktree_that_is_back_is_told_of_again_before_anything_is_sent(cx: &mut Tes
             chat.set_gone(false, cx);
             assert!(!chat.can_send(cx));
         });
+        if is_refused {
+            chat.wait(|chat, _| !chat.code.as_ref().unwrap().asking);
+            assert!(!chat.read(|chat, cx| chat.can_send(cx)));
+            chat.act(|chat, _, cx| chat.retry_refresh(cx));
+        }
         chat.wait(|chat, cx| chat.can_send(cx));
         let asked = core.requests().split_off(since).into_iter();
         let told = asked.filter(|got| got.path.starts_with(WORKTREES));
         let told: Vec<_> = told.map(|got| got.method).collect();
-        assert_eq!(told, ["DELETE", "PUT"], "{status}");
+        assert_eq!(told, wanted, "{status}");
         chat.close();
     }
 }
