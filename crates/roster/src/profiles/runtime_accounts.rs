@@ -20,8 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod alerts;
+mod plans;
 mod strategies;
 pub use alerts::{Alert, AlertKind, AlertState, Alerts, Attention, Dependent, MachineAttention};
+pub use plans::Plan;
 pub use strategies::{
     AgentStrategy, Choice, CliStrategy, CliStrategyChanged, CurrentStrategy, Handoff, HandoffState,
     SaveSkipped, Saved, Strategies, Strategy, StrategyOrigin, Target, Trigger, Unavailable,
@@ -107,6 +109,13 @@ impl Pool {
     pub fn can_renew(&self, local: bool) -> bool {
         self.can_sign_in(local) && self.capabilities.renew.supported
     }
+
+    /// Whether a sign-in to this CLI may say that the owner can choose a
+    /// plan in it. Core offers that for Antigravity alone, and one that
+    /// doesn't list it refuses a start that says so.
+    pub fn can_choose_plan(&self) -> bool {
+        self.runtime == "antigravity" && self.capabilities.plan_choice == Some(true)
+    }
 }
 
 /// What Core can do for a CLI's accounts; a missing one cannot be done.
@@ -130,6 +139,9 @@ pub struct Capabilities {
     /// Explicit support for new operator sign-ins from another machine.
     #[serde(deserialize_with = "crate::lenient")]
     pub remote_sign_in: Option<bool>,
+    /// Explicit support for choosing the account's plan in a sign-in.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub plan_choice: Option<bool>,
     /// Whether an account already kept can be signed in to again.
     #[serde(deserialize_with = "renew")]
     pub renew: Renew,
@@ -442,6 +454,8 @@ pub enum NextAction {
     EnterOnSite,
     /// Bring the code the page shows back into the app.
     PasteIntoApp,
+    /// Choose one of the sign-in's plans.
+    ChoosePlan,
     /// Nothing, or an action this version does not know.
     #[default]
     #[serde(other)]
@@ -544,6 +558,7 @@ pub enum SignInSession {
 
 /// A sign-in to an account, new or again.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "Self")]
 pub struct SignIn {
     /// Required on remote replies. Older local services can omit it.
     #[serde(default)]
@@ -570,6 +585,10 @@ pub struct SignIn {
     /// [`NextAction::PasteIntoApp`]; none when Core gives no hint.
     #[serde(default)]
     pub code_format: Option<CodeFormat>,
+    /// The plans to choose from, for [`NextAction::ChoosePlan`]; empty
+    /// otherwise.
+    #[serde(default, deserialize_with = "plans::or_none")]
+    pub plans: Vec<Plan>,
     /// Until when it can be finished, in RFC 3339.
     #[serde(default)]
     pub expires_at: Option<String>,
@@ -622,6 +641,18 @@ pub struct AgentAccount {
     /// information only, never blocks a sign-in.
     #[serde(default)]
     pub running_agents: Vec<String>,
+    /// Explicit support for choosing the account's plan in this agent's
+    /// sign-in.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub plan_choice: Option<bool>,
+}
+
+impl AgentAccount {
+    /// Whether this agent's sign-in may say that the owner can choose a
+    /// plan in it; see [`Pool::can_choose_plan`].
+    pub fn can_choose_plan(&self) -> bool {
+        self.plan_choice == Some(true)
+    }
 }
 
 /// A sign-in started for one agent.
@@ -1020,11 +1051,17 @@ impl Connection {
         self.account_delete(&path, Some(request_id), REMOVAL_WAIT)
     }
 
-    /// Begin signing in, as `start` says. Never retried with a request ID:
-    /// a sign-in is private to the dialog that began it. Runs on an I/O
-    /// worker.
-    pub fn start_account_sign_in(&self, machine: &str, start: &Start) -> Result<SignIn, Failure> {
-        let (rest, body) = match start {
+    /// Begin signing in, as `start` says. `choose_plan` says that the owner
+    /// can choose a plan in it, only where [`Pool::can_choose_plan`]. Never
+    /// retried with a request ID: a sign-in is private to the dialog that
+    /// began it. Runs on an I/O worker.
+    pub fn start_account_sign_in(
+        &self,
+        machine: &str,
+        start: &Start,
+        choose_plan: bool,
+    ) -> Result<SignIn, Failure> {
+        let (rest, mut body) = match start {
             Start::New { runtime, surface } => (
                 "/sign-ins".to_owned(),
                 serde_json::json!({ "runtime": runtime, "surface": surface }),
@@ -1034,6 +1071,9 @@ impl Connection {
                 serde_json::json!({}),
             ),
         };
+        if choose_plan {
+            body["choose_plan"] = true.into();
+        }
         let path = accounts_path(machine, &rest)?;
         self.account_write("POST", &path, Some(body), None)
     }
@@ -1116,10 +1156,20 @@ impl Connection {
     }
 
     /// Begin signing `agent` in from its pane: to its account again, or to
-    /// its first. Never retried, like any sign-in. Runs on an I/O worker.
-    pub fn start_agent_sign_in(&self, agent: &str) -> Result<AgentSignIn, Failure> {
+    /// its first. `choose_plan` says that the owner can choose a plan in it,
+    /// only where [`AgentAccount::can_choose_plan`]. Never retried, like any
+    /// sign-in. Runs on an I/O worker.
+    pub fn start_agent_sign_in(
+        &self,
+        agent: &str,
+        choose_plan: bool,
+    ) -> Result<AgentSignIn, Failure> {
         let path = agent_path(agent, "sign-in")?;
-        self.account_write("POST", &path, Some(serde_json::json!({})), None)
+        let mut body = serde_json::json!({});
+        if choose_plan {
+            body["choose_plan"] = true.into();
+        }
+        self.account_write("POST", &path, Some(body), None)
     }
 
     /// Restart `agent` fresh on its next account, as `selection` shows it,

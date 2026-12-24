@@ -741,7 +741,8 @@ screen after the scene finishes. Interface size stays at the bottom right.
 
 First run and New profile share `components::setup_stage`. A column up to
 `setup_column` (460) wide sits on the window gradient. Its top is
-`max(titlebar + s12, (window height − setup_stage) / 2)`. The face rests at
+`max(titlebar + s12, (window height − setup_stage) / 2)` from the window's top,
+also under a title bar the app draws itself on Linux. The face rests at
 `setup_mark` (56) above a `setup_title` (22) and a muted `scene_line` (14).
 The subtitle reserves two lines to keep the card in place as the words
 change. Short windows scroll the entire column.
@@ -799,6 +800,23 @@ opened from, then the one it makes. Other workspaces show as they are.
   The page list and grouped cards use the panel colour on the lifted surface.
   A rule separates the page title from its scrolling content. Appearance shows
   up to five miniature windows per row, grouped by the resolved theme type.
+
+**Choosing a plan during sign-in.** When an account has more than one plan,
+the sign-in dialog asks after the code, on the same card, headed **Choose a
+plan**, with one sentence and the plans as rows to choose from: a circle,
+checked in `accent_text` with a `focus` border on the chosen one, `muted` with
+`line_strong` on the rest, `hover` under the pointer. A label is plain text
+that wraps, its circle level with the first line, and is never cut. The list
+scrolls within the card, at most `sign_in_plans` high: three plans of two lines
+each stand whole, and **Continue**, **Cancel** and the line that says a plan
+can't be used stay in sight. While the question stands, the code field, the
+clipboard offer, **Enter code** and **Open the page again** are gone, and
+nothing opens the browser. The three steps are gone too, since with them Cancel
+would be out of sight in New profile in a new window, and so is the box with the
+account's name, which gives its room to the plans: when an account is signed in
+to again, the sentence names it instead.
+Nothing is chosen beforehand: **Continue** is dimmed until a plan is. Up and
+Down move the choice, Enter continues, Escape cancels.
 
 ## Icons
 

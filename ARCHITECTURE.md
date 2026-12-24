@@ -231,7 +231,7 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
-| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
+| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`, which nothing uses yet), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
 | `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
@@ -2834,6 +2834,11 @@ build-time advisory exception are described below.
   `NSWorkspace.accessibilityDisplayShouldReduceMotion` reads macOS Reduce
   Motion without spawning a subprocess. It and the workspace's
   `objc2` 0.6.5 (MIT) were already in the graph through GPUI.
+- **`objc2-core-services` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned
+  exactly, macOS only, with only `FSEvents` of the frameworks it covers.
+  `native-fs` hears of changed files through it. With it `native-fs` uses
+  `dispatch2` 0.3.1 and `objc2-core-foundation` 0.3.2 (each Zlib OR Apache-2.0
+  OR MIT), which were already in the graph through GPUI.
 - **`chrono` 0.4.45:** MIT OR Apache-2.0, pinned exactly with only its `clock`
   feature. It names local days and times for records and messages without
   `unsafe` code in the app. GPUI already builds the same version and feature,
@@ -3405,6 +3410,17 @@ network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
 
+For macOS there is `native-fs`'s `fsevents::Stream` so far, and nothing uses it
+yet. It names the files and folders that changed below its roots, says when
+changes were lost or a root was replaced, and reads no file. The system can leave
+up to eight folders out of it, such as `target/`; whatever else Git ignores is
+for the caller to drop. The library `notify` 9.0.1 (CC0-1.0) was tried beside it
+and not taken. Neither missed a change, and neither was steadily told sooner. On
+one Mac (Apple M5, macOS 27.3), each alone, `Stream` took 107 ms of processor
+time for a checkout of 11,000 files and `notify` 184 ms, and for 1,000 ignored
+files 7.0 ms against 13.4 ms. With their folder left out by the system, which
+`notify` does not offer, it was 0.08 ms.
+
 `turn::Turn` says when something is to be read again, for one kind of read. It
 starts nothing and asks no clock. A read has seen every change up to the time
 it began, wherever it ran, so changes that come while one runs ask for exactly
@@ -3574,6 +3590,21 @@ name it had there, nothing for a new file, and the text itself for one that has
 not changed. Before there is a `WorktreeRead` nobody knows, and the text comes
 alone. Of texts with the same bytes only the one already shown is kept, so
 versions tell what changed.
+
+Where most lines of the file end in CRLF and Git keeps LF for it, the base is given
+CRLF once, as it is read (`agent_interface_code::endings`), and nothing after that
+knows of it. `git ls-files --eol` says so, by the attributes and by what the index
+and the disk hold, with the repository's `core.autocrlf` where the attributes say
+nothing. For such a file the base is read and Git is asked at every reading, as each
+of these can have changed; one without a CR costs no more than before. CRLF that a
+later commit brought into the index is always shown, whatever the attribute. So more
+is marked than `git diff` shows in such a file under `text` once it was written
+since, and in the lines of a file with mixed endings that have the rarer kind. Less
+is marked only in a file whose base has CRLF itself while Git keeps LF for it by
+now, under `text`, `text=auto` or `core.autocrlf`.
+`cat-file --filters` gives what Git would write and not what is there: with LF on the
+disk in spite of `eol=crlf`, or with CRLF under `core.autocrlf=input`, every line
+would differ.
 
 `desktop::views::code::file` (`File`) holds what is open and decides what is on
 screen. It knows no repository: `Code::sync_file` tells it the file, the base
@@ -5010,7 +5041,7 @@ success; nonterminal `outcome_unknown` keeps polling the same sign-in ID
 while holding challenge actions and preserving deduplication guards and
 drafts (leaving Cancel/Close available). On real ends, local deadline
 expiry, and close, the dialog drops its own copies of ephemeral challenge
-fields (`url`, `user_code`, `copied`, `clipboard`, `opened`, `picked`,
+fields (`url`, `user_code`, `plans`, `copied`, `clipboard`, `opened`, `picked`,
 `draft`, and any open code field) and calls `Selection::forget` on its
 selection cache without touching the OS clipboard; GPUI's last frame can
 still retain rendered text until the next redraw. A hidden dialog stops polling at expiry and
@@ -5030,7 +5061,26 @@ confirmation; Core's `422 invalid_request` for a code of the wrong shape
 shows as a note and keeps the step open to paste again. If Core may have
 accepted the code or no longer expects one, the dialog hides the challenge
 until the next successful read without clearing browser/clipboard
-deduplication guards. A renewal whose answer was lost, or refused as
+deduplication guards.
+
+After the code Core can ask which of the account's plans to use: the sign-in
+is `waiting` again, with `next_action` `choose_plan`, no page and a list of
+`plans`. Core asks only in a sign-in whose start says `choose_plan`, which the
+app sends only where Core says it can: `plan_choice` among the CLI's
+capabilities on the machine for a new sign-in and a renewal, and in the
+agent's account for its own. An older Core refuses the field, so without it
+each start is sent as before. `sign_in/plan.rs` draws the question, takes its
+keys (`Dialog::key`, from both places that show the dialog) and sends the
+number chosen to `POST /api/runtime-accounts/sign-ins/{id}/plan`, once. After
+a lost answer or a 409 nothing is sent until a read says where the sign-in
+stands; if Core still asks, the owner chooses anew. A 422 takes the choice
+back and leaves the question. On another machine the plans are held back
+while it can't be reached, and the choice made stays for when it can. The
+question is a sign-in waiting for the owner: closing the dialog or quitting
+cancels it, while one whose choice was sent is left to finish on quitting, as
+after a code.
+
+A renewal whose answer was lost, or refused as
 `sign_in_running`, picks up that same account's non-pane sign-in
 (`registration_id` absent, matching ID, runtime, machine and account) from
 the machine's list instead of starting another; a new account's never takes
@@ -5052,7 +5102,8 @@ informational only and never blocks or delays starting. When `other_agents`
 is empty, the sign-in starts immediately; otherwise `other_agents` are named
 before starting (noting that a different account moves only this agent), and
 the owner goes on from there. Core chooses the account by the agent's name
-when `POST /api/agents/{name}/sign-in` with `{}` starts it: the agent's own
+when `POST /api/agents/{name}/sign-in` starts it, with nothing in it but
+`choose_plan` where that holds: the agent's own
 again, or its CLI's first on the machine. Going on reads the account again
 and starts only when the registration, machine, CLI, account and
 `other_agents` match what was shown; otherwise it shows what holds now. The
@@ -5860,12 +5911,13 @@ mode bits alone cannot establish privacy there. This deliberately includes
 otherwise restrictive ACLs. Opening an existing journal syncs its parent too,
 so an interrupted directory initialization cannot bypass that durability step.
 
-The MIT `native-fs` workspace crate keeps Darwin ACL FFI, and the
+The MIT `native-fs` workspace crate keeps Darwin ACL and FSEvents FFI, and the
 signal-mask reset for processes the app starts, outside the safe app and
 `code-text` crates. On macOS `code-text` uses it to keep the access list of a
 file it writes: it reads, sets and clears a list and refuses nothing itself.
-It uses the existing MIT/Apache-2.0 `libc` dependency for system types; no
-additional third-party dependency or service is introduced.
+The lists and the reset use the existing MIT/Apache-2.0 `libc` dependency for
+system types; FSEvents adds the one crate `objc2-core-services`. No additional
+service is introduced.
 
 The app's lifecycle controller stores exact request intent before submission and
 syncs a `Submitted` phase before invoking the provider. Recovery asks again

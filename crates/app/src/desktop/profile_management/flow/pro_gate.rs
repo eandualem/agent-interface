@@ -202,20 +202,6 @@ impl Flow {
         pro::start_label(pro::read(cx).and_then(pro::Session::status))
     }
 
-    /// Under the button: when the profile is made, and what is kept.
-    pub(super) fn pro_keep(&self, cx: &App) -> String {
-        let typed = self.typed(cx);
-        let when = if typed.is_empty() {
-            "The profile is created as soon as you are signed in.".to_owned()
-        } else {
-            format!(
-                "{} is created as soon as you are signed in.",
-                quoted(&typed)
-            )
-        };
-        format!("{when} {}", pro::copy::KEEP)
-    }
-
     /// What the name step shows while its profile waits for Pro or is being
     /// made once Pro is on; `None` for the name step itself.
     pub(super) fn pro_shown(&self, cx: &App) -> Option<Shown> {

@@ -33,6 +33,7 @@ use super::{
         flow::{self, Flow},
     },
     settings::{self, Settings},
+    window_controls,
 };
 use crate::profiles::Client;
 
@@ -1209,7 +1210,8 @@ impl Onboarding {
         }
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
         let height = f32::from(window.viewport_size().height);
-        let setup_top = ui::setup_top(height);
+        let caption = window_controls::caption_height(window, cx);
+        let setup_top = ui::setup_top(height, caption);
         let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
         let flow = self.flow.as_ref().map(|(flow, _)| flow.clone());
         let content: AnyElement = match (&scene, next, flow) {
@@ -1228,7 +1230,7 @@ impl Onboarding {
                     }),
                     _ => None,
                 };
-                opening_content("first-run", height, *scene, parts, waiting)
+                opening_content("first-run", height, caption, *scene, parts, waiting)
             }
         };
         let skip = scene.map(|s| {
@@ -1266,16 +1268,19 @@ impl Onboarding {
 }
 
 /// The opening can settle on Terms or on a setup screen for a returning user.
+/// It stands in a window `height` tall, under a title bar of the app's own that
+/// is `caption` tall.
 pub(super) fn opening_content(
     id: &'static str,
     height: f32,
+    caption: f32,
     scene: Option<scene::Scene>,
     parts: Option<(SharedString, SharedString, AnyElement)>,
     waiting: bool,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let setup_top = ui::setup_top(height);
-    let scene_top = (height * (150. / 720.)).max(setup_top);
+    let setup_top = ui::setup_top(height, caption);
+    let scene_top = (height * (150. / 720.) - caption).max(setup_top);
     let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
     let getting_ready = waiting || (scene.is_none() && parts.is_none());
     let shown = scene.map_or(1.0, |scene| scene.into);

@@ -50,12 +50,12 @@ pub(in crate::desktop) fn note(feature: Feature, offer: Option<&Offer>) -> Strin
         return format!("{title}. {}", offer_line(offer));
     }
     let left = match offer.days_left {
-        Some(0) => " Last day, no credit card.".to_owned(),
-        Some(1) => " 1 day left, no credit card.".to_owned(),
-        Some(days) => format!(" {days} days left, no credit card."),
-        None => " No credit card.".to_owned(),
+        Some(0) => " Last day.".to_owned(),
+        Some(1) => " 1 day left.".to_owned(),
+        Some(days) => format!(" {days} days left."),
+        None => String::new(),
     };
-    format!("{title}. Founding Members get the first month free.{left}")
+    format!("{title}. Founding Members: first month free, no credit card.{left}")
 }
 
 /// The same, as a sentence of a view that is empty for want of Pro.

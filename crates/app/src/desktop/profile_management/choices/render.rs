@@ -789,15 +789,17 @@ impl Form {
                 }
             })
         {
-            body = body.child(div().flex().justify_end().child(
-                ui::text_action("recheck-tools", "Check again").on_click(cx.listener(
-                    |form, _, _, cx| {
-                        if !form.finished && !form.busy(cx) {
-                            form.recheck_tools(cx);
-                        }
-                    },
-                )),
-            ));
+            body = body.child(
+                div().flex().justify_end().child(
+                    ui::text_action("recheck-tools", "Check again")
+                        .debug_selector(|| "recheck-tools".into())
+                        .on_click(cx.listener(|form, _, _, cx| {
+                            if !form.finished && !form.busy(cx) {
+                                form.recheck_tools(cx);
+                            }
+                        })),
+                ),
+            );
         }
         if matches!(self.state, State::Unchecked(_)) {
             body = body.child(
@@ -925,13 +927,13 @@ impl Form {
                     .pt(px(t.space.s10))
                     .child(note(problem.into(), true).w_full().text_center())
             }));
-        let skip = ui::text_action("setup-choice-back", self.skip).on_click(cx.listener(
-            |form, _, _, cx| {
+        let skip = ui::text_action("setup-choice-back", self.skip)
+            .debug_selector(|| "setup-choice-back".into())
+            .on_click(cx.listener(|form, _, _, cx| {
                 if form.first || !form.busy(cx) {
                     form.finish(Event::Back, cx)
                 }
-            },
-        ));
+            }));
         let expected = ticket.clone();
         div()
             .id("guide-choices")

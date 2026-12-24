@@ -825,6 +825,7 @@ mod tests {
         harness.finish();
     }
 
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn a_running_agents_menu_restarts_it_with_a_new_session_or_its_own(
         cx: &mut gpui::TestAppContext,

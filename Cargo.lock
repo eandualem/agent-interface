@@ -251,7 +251,11 @@ dependencies = [
 name = "agent-interface-native-fs"
 version = "0.5.6"
 dependencies = [
+ "dispatch2",
  "libc",
+ "objc2-core-foundation",
+ "objc2-core-services",
+ "tempfile",
 ]
 
 [[package]]
@@ -4462,6 +4466,16 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-video",
+]
+
+[[package]]
+name = "objc2-core-services"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "583300ad934cba24ff5292aee751ecc070f7ca6b39a574cc21b7b5e588e06a0b"
+dependencies = [
+ "dispatch2",
+ "objc2-core-foundation",
 ]
 
 [[package]]
