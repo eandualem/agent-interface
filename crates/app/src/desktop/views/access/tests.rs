@@ -8,6 +8,7 @@ mod extras;
 mod swarms;
 
 use super::*;
+use crate::desktop::tests::is_filled;
 use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
     wait_until,
@@ -3080,6 +3081,31 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     assert!(row.size.height > px(tokens().size.group_row));
     assert!((row.center().y - gear.center().y).abs() <= px(1.0));
     assert!((row.right() - gear.right() - px(tokens().space.s8)).abs() <= px(1.0));
+    h.finish();
+}
+
+/// Its press does nothing with an empty field, nor with blanks alone.
+#[gpui::test]
+fn add_is_off_until_something_is_typed(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-add-empty", r#"{"items":[]}"#);
+    h.open_fold(agents::Fold::Folders);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    for (typed, ready) in [("", false), (" ", false), ("/srv", true)] {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.set_add_field(typed, cx))
+            .unwrap();
+        h.visual.run_until_parked();
+        assert_eq!(
+            is_filled("access-add-folder-submit", &mut h.visual),
+            ready,
+            "after {typed:?}"
+        );
+    }
     h.finish();
 }
 

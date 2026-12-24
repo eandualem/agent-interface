@@ -1585,7 +1585,8 @@ impl Pane {
                 })
                 .child(
                     ui::button_if(
-                        self.sending.is_none(),
+                        self.sending.is_none()
+                            && !self.add_field.read(cx).value().trim().is_empty(),
                         SharedString::from(format!("{id}-submit")),
                         "Add",
                         Button::Secondary,

@@ -1,7 +1,7 @@
 use super::*;
-use crate::desktop::tests::{allow_external_wakes, write_test_script};
+use crate::desktop::tests::{allow_external_wakes, is_filled, write_test_script};
 use agent_interface_roster::pro::Feature;
-use gpui::TestAppContext;
+use gpui::{IntoElement, Render, TestAppContext};
 use std::{path::Path, rc::Rc};
 
 mod quitting;
@@ -123,6 +123,34 @@ fn a_sign_in_with_pro_on_resumes_the_held_action_on_its_surface(cx: &mut TestApp
             .iter()
             .any(|c| c.starts_with("pro login cancel"))
     );
+}
+
+/// The card of a sign-in that waits, with the field for its one-time code.
+struct Asking(Entity<NameField>);
+
+impl Render for Asking {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let session = read(cx).unwrap();
+        sign_in(session, &gate(), false, &self.0, window, cx)
+    }
+}
+
+/// Its press does nothing without a code.
+#[gpui::test]
+fn verify_is_off_until_a_code_is_typed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = mount(dir.path(), PENDING, cx);
+    cx.update(|cx| cx.set_global(Shared(session.clone())));
+    session.update(cx, |s, cx| s.start(cx));
+    cx.run_until_parked();
+    session.update(cx, |s, cx| s.paste(true, cx));
+    let (asking, cx) = cx.add_window_view(|window, cx| Asking(code_field(window, cx)));
+    let field = asking.read_with(cx, |asking, cx| asking.0.read(cx).focus.clone());
+    cx.update(|window, cx| window.focus(&field, cx));
+    cx.run_until_parked();
+    assert!(!is_filled("pro-card-verify", cx));
+    cx.simulate_input("1");
+    assert!(is_filled("pro-card-verify", cx));
 }
 
 #[gpui::test]
