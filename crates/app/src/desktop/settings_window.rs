@@ -179,6 +179,11 @@ fn theme_list() -> Vec<Preview> {
 pub struct Dismiss;
 impl EventEmitter<Dismiss> for SettingsWindow {}
 
+/// Settings asks about its unsaved theme edits, whatever wanted it closed. It
+/// has the keyboard for that, which a page beside it may hold.
+struct Asks;
+impl EventEmitter<Asks> for SettingsWindow {}
+
 /// The open Settings and the main window it is over. Weak, so a closed
 /// window takes its Settings with it.
 struct Open {
@@ -211,7 +216,7 @@ pub fn may_quit(cx: &mut App) -> bool {
     };
     let may = view.update(cx, |view, cx| view.may_close(cx));
     if !may {
-        bring_forward(host, &view, cx);
+        let _ = host.update(cx, |_, window, _| window.activate_window());
     }
     may
 }
@@ -222,6 +227,15 @@ fn bring_forward(host: WindowHandle<Browser>, view: &Entity<SettingsWindow>, cx:
         window.activate_window();
         browser.focus_settings(view, window, cx);
     });
+}
+
+/// Give Settings the focus in its window. A field in it that has the focus keeps
+/// it: the theme text alone hears the chord that saves it.
+fn focus_within(view: &Entity<SettingsWindow>, window: &mut Window, cx: &mut App) {
+    let focus = view.read(cx).focus_handle();
+    if !focus.contains_focused(window, cx) {
+        window.focus(&focus, cx);
+    }
 }
 
 /// Bring Settings forward on its Pro page, where sign-up is.
@@ -309,6 +323,15 @@ impl Browser {
         let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
             browser.leave_settings(cx);
         });
+        // A setup that is done asks by itself, while the person may be in another
+        // program: the window does not come forward, and only a page of ours that
+        // has the keyboard gives it back.
+        let asks = cx.subscribe_in(&view, window, |browser, view, _: &Asks, window, cx| {
+            focus_within(view, window, cx);
+            for (view, _) in browser.views.values() {
+                view.read(cx).release_native();
+            }
+        });
         // Over a quick view, what had the keys before it stays saved.
         if !self.quick.keyed() {
             self.focus_before_overlay = window
@@ -322,24 +345,19 @@ impl Browser {
                 view: view.downgrade(),
             });
         }
-        self.settings = Some((view, dismiss));
+        self.settings = Some((view, gpui::Subscription::join(dismiss, asks)));
         cx.notify();
     }
 
     /// Give the keyboard to Settings. It lies over pages that stay shown: one
     /// may hold the native keyboard, which a GPUI focus alone does not take back.
-    /// A field in it that has the focus keeps it: the theme text alone hears the
-    /// chord that saves it.
     fn focus_settings(
         &self,
         view: &Entity<SettingsWindow>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focus = view.read(cx).focus_handle();
-        if !focus.contains_focused(window, cx) {
-            window.focus(&focus, cx);
-        }
+        focus_within(view, window, cx);
         for (view, _) in self.views.values() {
             view.read(cx).focus_native();
         }
@@ -769,6 +787,7 @@ impl SettingsWindow {
             return true;
         }
         editing.discarding = true;
+        cx.emit(Asks);
         self.select_page(Page::Appearance, cx);
         cx.notify();
         false
@@ -2940,12 +2959,14 @@ mod tests {
         harness.close(&mut vcx);
     }
 
-    /// Asked to quit, Settings names the chord that saves the theme text: a page
-    /// pressed beside it lets go of the keys, and that text has them.
+    /// Settings names the chord that saves the theme text when it asks about it.
+    /// Whatever made it ask, a page pressed beside it lets go of the keys, and
+    /// that text has them. A setup that is done asks by itself, and its window
+    /// stays behind another program.
     #[gpui::test]
-    fn asked_to_quit_settings_has_the_keys_for_its_unsaved_theme(cx: &mut gpui::TestAppContext) {
+    fn settings_asks_about_its_unsaved_theme_with_the_keys(cx: &mut gpui::TestAppContext) {
         Settings::default().apply();
-        let (harness, mut vcx, page) = settings_over_a_page("settings-quit", cx);
+        let (harness, mut vcx, page) = settings_over_a_page("settings-asks", cx);
         let settings = harness
             .window
             .read_with(&vcx, |browser, _| {
@@ -2955,27 +2976,51 @@ mod tests {
         settings.update_in(&mut vcx, |settings, window, cx| {
             settings.select_page(Page::Appearance, cx);
             settings.customize_theme(window, cx);
-            let editing = settings.editing.as_ref().unwrap();
-            let edited = format!("// unsaved\n{}", editing.saved);
-            editing
-                .editor
-                .update(cx, |editor, cx| editor.set_value(&edited, cx));
         });
-        vcx.run_until_parked();
-        vcx.refresh().unwrap();
+        for way in ["Escape", "a quit", "its window's close", "a setup"] {
+            // A new edit, which takes back what was asked about the one before.
+            settings.update(&mut vcx, |settings, cx| {
+                let editing = settings.editing.as_ref().unwrap();
+                let edited = format!("// {way}\n{}", editing.saved);
+                editing
+                    .editor
+                    .update(cx, |editor, cx| editor.set_value(&edited, cx));
+            });
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
 
-        page.read_with(&vcx, |pane, _| pane.focus_page_for_test());
-        vcx.update(|_, cx| cx.defer(|cx| assert!(!may_quit(cx), "it asks first")));
-        vcx.run_until_parked();
-        assert!(
-            !page.read_with(&vcx, |pane, _| pane.page_focused_for_test()),
-            "asked to quit, Settings left the keyboard to the page"
+            page.read_with(&vcx, |pane, _| pane.focus_page_for_test());
+            if way == "a setup" {
+                vcx.deactivate_window();
+            }
+            let may = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| match way {
+                    "Escape" | "a setup" => browser.leave_settings(cx),
+                    "a quit" => may_quit(cx),
+                    _ => may_close_window(window.window_handle(), cx),
+                })
+                .unwrap();
+            assert!(!may, "wanted closed by {way}, Settings did not ask");
+            vcx.run_until_parked();
+            assert!(
+                !page.read_with(&vcx, |pane, _| pane.page_focused_for_test()),
+                "asking after {way}, Settings left the keyboard to the page"
+            );
+            let text_has_keys = settings.update_in(&mut vcx, |settings, window, cx| {
+                let editing = settings.editing.as_ref().unwrap();
+                editing.editor.read(cx).focus.is_focused(window)
+            });
+            assert!(
+                text_has_keys,
+                "asking after {way}, Settings took the keys from the theme text"
+            );
+        }
+        assert_eq!(
+            vcx.read(|cx| cx.active_window()),
+            None,
+            "asking by itself, Settings came to the front"
         );
-        let text_has_keys = settings.update_in(&mut vcx, |settings, window, cx| {
-            let editing = settings.editing.as_ref().unwrap();
-            editing.editor.read(cx).focus.is_focused(window)
-        });
-        assert!(text_has_keys, "asked to quit, the theme text lost the keys");
         harness.close(&mut vcx);
     }
 
