@@ -149,13 +149,13 @@ pub(super) fn read(
         // What a commit holds never changes. Whether Git turns the line endings of
         // the file can change, and does not matter where there is no CR.
         (Base::At { .. }, Some((from, before)))
-            if from == base && !has_cr(before) && !has_cr(&text) =>
+            if from == base && !has_cr(before) && !has_cr(text) =>
         {
             Some(before.clone())
         }
         (Base::At { commit, path: name }, _) => {
             let mut before = blob::text_at(worktree, commit, name, &until);
-            if has_cr(&text) && endings::is_crlf(text.chunks()) {
+            if has_cr(text) && endings::is_crlf(text.chunks()) {
                 before = before.map(|before| endings::as_crlf(worktree, path, before, &until));
             }
             before.map(|before| Text::new(&before))
