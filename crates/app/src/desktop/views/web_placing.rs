@@ -382,11 +382,29 @@ impl Placing {
     }
 
     /// Give focus back to the window only if the page may hold it: a hidden
-    /// page in an inactive window must not pull focus to that window.
+    /// page in an inactive window must not pull focus to that window. On X11
+    /// that would take the keys from another application, so GTK is asked.
     pub fn release_focus(&self) {
-        if self.focused.get() {
-            self.focus_parent();
+        if !self.focused.get() {
+            return;
         }
+        #[cfg(target_os = "linux")]
+        if !self.has_keyboard() {
+            self.focused.set(false);
+            return;
+        }
+        self.focus_parent();
+    }
+
+    /// Whether the keys go to the page now.
+    #[cfg(target_os = "linux")]
+    fn has_keyboard(&self) -> bool {
+        use gtk::prelude::{Cast, GtkWindowExt, WidgetExt};
+        use wry::WebViewExtUnix;
+        self.view()
+            .and_then(|view| view.webview().toplevel())
+            .and_then(|window| window.downcast::<gtk::Window>().ok())
+            .is_some_and(|window| window.has_toplevel_focus())
     }
 
     #[cfg(test)]
