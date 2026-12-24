@@ -20,13 +20,14 @@ use agent_interface_model::{Attachment, Direction, Feed, View, ViewKind};
 use gpui::{AppContext as _, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use serde_json::{Value, json};
 
-use self::plans::{Plans, draw_anew};
+use self::plans::{Plans, Question, draw_anew, first_size};
 use super::{
     core_terminals::drop_file, register_app_actions, route_default_core, seed_library,
     test_shell_environment,
 };
 use crate::desktop::{
     Browser,
+    profile_management::flow::tests::title_bar::{waiting_for_pro, waits_for_pro},
     quick::Quick,
     settings,
     tests::{FakeCore, FakeReply},
@@ -47,6 +48,8 @@ enum Shown {
     Remote(Remote),
     /// A sign-in that asks which of the account's plans to use.
     Plans(Plans),
+    /// New profile's name screen while it waits for Pro, with the offer.
+    WaitsForPro,
 }
 
 /// The terminal of an agent on another machine: open, lost after its screen
@@ -242,10 +245,16 @@ fn picture(name: &str, shown: Shown) {
     };
     let (width, height) = match shown {
         Shown::Plans(plans) => plans.window(),
+        Shown::WaitsForPro => first_size(),
         _ => (width, 900.0),
     };
     let mut question = match shown {
         Shown::Plans(plans) => plans.question(&core),
+        Shown::WaitsForPro => {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, made) = waiting_for_pro("pictures-pro", dir.path());
+            Question::in_new_profile(made, core, dir)
+        }
         _ => Default::default(),
     };
     if let Shown::Remote(remote) = &shown {
@@ -328,7 +337,7 @@ fn picture(name: &str, shown: Shown) {
             }
             Shown::Stopped(agent) => attach(browser, agent),
             Shown::Remote(_) => attach(browser, ELSEWHERE),
-            Shown::Plans(_) => question.open(browser, &core, window, cx),
+            Shown::Plans(_) | Shown::WaitsForPro => question.open(browser, &core, window, cx),
         };
     });
     assert!(opened, "{name} did not open");
@@ -436,6 +445,13 @@ fn picture(name: &str, shown: Shown) {
     if let Shown::Plans(plans) = shown {
         plans.check(name);
     }
+    if let Shown::WaitsForPro = shown {
+        let waits = window.update(&mut cx, |browser, _, cx| {
+            let flow = browser.profile_flow.as_ref();
+            flow.is_some_and(|(flow, _)| waits_for_pro(flow.read(cx), cx))
+        });
+        assert!(waits.unwrap(), "{name} does not wait for Pro");
+    }
     window
         .update(&mut cx, |browser, window, cx| {
             browser.stop_reader(cx);
@@ -467,6 +483,7 @@ pictures! {
     usage_plans: Shown::Plans(Plans::Usage),
     new_profile_plans: Shown::Plans(Plans::FiftyLong),
     new_profile_three_plans: Shown::Plans(Plans::Three),
+    new_profile_waits_for_pro: Shown::WaitsForPro,
     activity: Shown::Quick(Quick::Activity),
     access: Shown::Quick(Quick::Access),
     stopped: Shown::Stopped("reviewer"),

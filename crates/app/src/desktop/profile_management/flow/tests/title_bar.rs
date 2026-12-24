@@ -6,7 +6,7 @@ use super::*;
 use crate::desktop::{
     onboarding::probe::{Core, Probe},
     pro,
-    tests::BrowserHarness,
+    tests::{BrowserHarness, FakeCore},
     window_controls::OwnCaption,
 };
 use serde_json::json;
@@ -108,23 +108,41 @@ fn the_mark_stands_at_one_place_with_and_without_the_title_bar(cx: &mut gpui::Te
     );
 }
 
-/// New profile's name screen while it waits for Pro, with the Founding Member
-/// offer, on a computer that has a Git name.
-fn name_waiting_for_pro(label: &str, cx: &mut gpui::TestAppContext) -> [Place; 10] {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let (_server, client) = free_plan(label, &root, true);
+/// The Core and what makes New profile where another profile waits for Pro,
+/// with the Founding Member offer, on a computer that has a Git name. It keeps
+/// its files in `dir`.
+pub(in crate::desktop) fn waiting_for_pro(
+    label: &str,
+    dir: &std::path::Path,
+) -> (
+    FakeCore,
+    impl FnOnce(&mut Window, &mut Context<Flow>) -> Flow + use<>,
+) {
+    let root = dir.canonicalize().unwrap();
+    let (server, client) = free_plan(label, &root, true);
     let plan = json!({
         "plan": "free", "state": "active", "signup": "open",
         "limits": {"profiles": 1, "machines": 1, "connections": false},
         "offer": {"kind": "founding", "closes_on": "2026-12-31", "days_left": 7}
     });
     std::fs::write(root.join("pro-free.json"), plan.to_string()).unwrap();
-    let made = |window: &mut Window, cx: &mut Context<Flow>| {
+    let made = move |window: &mut Window, cx: &mut Context<Flow>| {
         pro::use_session(client.clone(), cx);
         let git = ("Example".to_owned(), "git@example.com".to_owned());
         Flow::for_test(client, Some(root), String::new(), None, git, window, cx)
     };
+    (server, made)
+}
+
+/// Whether `flow` waits for Pro, for the picture of it.
+pub(in crate::desktop) fn waits_for_pro(flow: &Flow, cx: &gpui::App) -> bool {
+    flow.needs_pro(cx)
+}
+
+/// New profile's name screen while it waits for Pro.
+fn name_waiting_for_pro(label: &str, cx: &mut gpui::TestAppContext) -> [Place; 10] {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, made) = waiting_for_pro(label, dir.path());
     let (harness, vcx, _flow) = beside_a_workspace(&format!("{label}-by"), false, made, cx);
     let names = [
         "window-caption",

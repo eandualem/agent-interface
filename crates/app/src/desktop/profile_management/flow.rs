@@ -1888,7 +1888,7 @@ pub(in crate::desktop) mod tests {
     use super::*;
 
     pub(in crate::desktop) mod plans;
-    mod title_bar;
+    pub(in crate::desktop) mod title_bar;
     mod workspaces;
 
     #[test]
