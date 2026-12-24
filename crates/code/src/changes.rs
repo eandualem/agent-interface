@@ -110,8 +110,10 @@ pub enum ChangesError {
     Cancelled,
     /// A command exceeded its deadline.
     TimedOut,
-    /// Reading `filter.*` config failed; diff was refused for safety.
+    /// The repository's configuration could not be read, so there is no diff.
     ConfigFailed,
+    /// The folder with the diff's own configuration could not be made.
+    FolderFailed,
     /// `git merge-base` exited with a real Git error (e.g. 128).
     MergeBaseFailed,
     /// Another Git command failed.
@@ -125,6 +127,7 @@ impl fmt::Display for ChangesError {
             Self::Cancelled => write!(f, "Cancelled"),
             Self::TimedOut => write!(f, "Git timed out"),
             Self::ConfigFailed => write!(f, "Could not read repository Git configuration"),
+            Self::FolderFailed => write!(f, "Could not make a private folder for Git"),
             Self::MergeBaseFailed => write!(f, "Could not find merge base"),
             Self::GitFailed => write!(f, "Git failed to read changes"),
         }
@@ -497,7 +500,10 @@ fn diff_tracked(
         work_tree: Some(top),
         config: &config.settings,
     };
-    let own = OwnConfig::new(&repo.common, config).map_err(|_| ChangesError::ConfigFailed)?;
+    let own = OwnConfig::new(&repo.common, config).map_err(|error| match error.kind() {
+        io::ErrorKind::InvalidData => ChangesError::ConfigFailed,
+        _ => ChangesError::FolderFailed,
+    })?;
     let output = own
         .run_status(top, &diff_command_args(target), &options, until)
         .map_err(|err| map_git_err(err, until, ChangesError::GitFailed))?;
@@ -1386,7 +1392,16 @@ mod tests {
             ),
             (
                 "folders that are left out",
-                |top| fs::remove_dir_all(top.join("far")).unwrap(),
+                |top| {
+                    // Left out, then there again with another text.
+                    fs::write(top.join(".git/info/sparse-checkout"), "/*\n!/*/\n").unwrap();
+                    let sparse = "core.sparseCheckout=true";
+                    let cone = "core.sparseCheckoutCone=true";
+                    let args = ["-c", sparse, "-c", cone, "read-tree", "-mu", "HEAD"];
+                    run_git(top, &args);
+                    fs::create_dir_all(top.join("far")).unwrap();
+                    fs::write(top.join("far/f"), "changed\n").unwrap();
+                },
                 &[
                     ("core.sparseCheckout", "true"),
                     ("core.sparseCheckoutCone", "true"),
@@ -1433,10 +1448,6 @@ mod tests {
             assert_eq!(before, gits(), "{what}, not set");
             for (key, value) in settings {
                 set(&top, key, value);
-            }
-            if what == "folders that are left out" {
-                fs::write(top.join(".git/info/sparse-checkout"), "/*\n!/*/\n").unwrap();
-                run_git(&top, &["read-tree", "-mu", "HEAD"]);
             }
             let after = ours();
             assert_eq!(after, gits(), "{what}");

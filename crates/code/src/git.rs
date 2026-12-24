@@ -682,6 +682,8 @@ pub(crate) struct OwnConfig {
 }
 
 impl OwnConfig {
+    /// `InvalidData` means a format of repositories that is unknown here, any
+    /// other error that the folder could not be made.
     pub(crate) fn new(common: &Path, config: &WorktreeConfig) -> io::Result<Self> {
         let private = fs::Permissions::from_mode(0o700);
         let mut builder = tempfile::Builder::new();
@@ -704,14 +706,13 @@ impl OwnConfig {
         symlink(common.join("info/attributes"), at.join("info/attributes"))?;
         let mut file = String::from("[core]\n\tbare = false\n");
         for (key, value) in &config.format {
-            let plain = |word: &str| {
-                !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            };
+            // An empty value means false.
+            let plain = |word: &str| word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
             match key.split_once('.') {
                 Some((section, name)) if plain(name) && plain(value) => {
                     file.push_str(&format!("[{section}]\n\t{name} = {value}\n"));
                 }
-                _ => return Err(io::Error::other("a format of repositories unknown here")),
+                _ => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
         fs::write(at.join("config"), file)?;
