@@ -819,9 +819,10 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ui.shot("06-code-slim-choices")
                 ui.key("Escape")
 
-            def files_away(shot_name):
-                """Picture the open file with the files column put away, by the
-                button before the last one of the bar. No word is on it."""
+            def turn_files(shot_name):
+                """Picture the open file with the files column put away or, in a
+                narrow pane, laid over it, by the button before the last one of
+                the bar. No word is on it."""
                 title = ui.wait("harbor-router", min_x=PANEL, max_y=110)
                 if not title:
                     missed.append(f"{shot_name}: could not find the bar")
@@ -880,7 +881,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ):
                     ui.still()
                     ui.shot("09-code-open-changed")
-                    files_away("09f-code-files-away")
+                    turn_files("09f-code-files-away")
                     wrap_lines("09g-code-menu", "09h-code-lines-wrapped")
 
                     # 09b: Same file scrolled sideways to the right stop so the
@@ -966,12 +967,13 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.resize(1196, 900)
                     ui.still()
                     ui.shot("12-code-open-900")
-                    files_away("12b-code-files-away-900")
+                    turn_files("12b-code-files-away-900")
 
-                # 14: Prose, whose lines wrap: its changes, also in two narrow
-                #     panes, then all of it with a selection over the end of a
-                #     line. In a wide pane all of it fits, so the ends (14b and
-                #     14f) are taken in the narrowest.
+                # 14: Prose, whose lines wrap: its changes, also in a pane of
+                #     900 px and in a narrow one, where the files column is away
+                #     (14d) or over the text (14g), then all of it with a
+                #     selection over the end of a line. In a wide pane all of it
+                #     fits, so the ends (14b and 14f) are taken in the narrowest.
                 ui.resize(W, H)
                 ui.still()
                 prose = dict(
@@ -984,13 +986,21 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 if require_click("passage.md", "14-code-prose-changed", **prose):
                     ui.still()
                     ui.shot("14-code-prose-changed")
+                    # 14h: The menu, ticked, as these lines wrap by themselves.
+                    if title := ui.wait("harbor-router", min_x=PANEL, max_y=110):
+                        ui.click_at(ui.size[0] - 33, ui.middle(title)[1])
+                        ui.still()
+                        ui.shot("14h-code-prose-menu")
+                        ui.key("Escape")
+                    else:
+                        missed.append("14h-code-prose-menu: could not find the bar")
                     ui.resize(1196, 900)
                     ui.still()
                     ui.shot("14c-code-prose-900")
                     ui.resize(980, 820)
                     ui.still()
                     ui.shot("14d-code-prose-slim")
-                    files_away("14g-code-prose-files-away-slim")
+                    turn_files("14g-code-prose-files-over-slim")
                     ui.key("End")
                     ui.still()
                     ui.shot("14b-code-prose-changed-end")
@@ -1023,7 +1033,10 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                         ui.key("End")
                         ui.still()
                         ui.shot("14f-code-prose-all-files-end")
-                        # The next pictures begin among the changes.
+                        # The next pictures begin among the changes. A narrow
+                        # pane has no column to say so in.
+                        ui.resize(W, H)
+                        ui.still()
                         require_click(
                             "Changed",
                             "14f-code-prose-all-files-end",

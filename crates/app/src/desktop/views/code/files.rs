@@ -66,18 +66,34 @@ pub(super) fn scroll_offset_for_row(row_idx: usize, total: usize, viewport_h: f3
 
 impl Code {
     /// Full body when a repository is open: the files column on the left, unless
-    /// it is away, and the file area on the right, measuring pane width so slim
-    /// layout tracks pane resizes.
+    /// it is away, and the file area on the right or, in a narrow pane, under it.
+    /// Measures the pane's width so slim layout tracks pane resizes.
     pub(super) fn open_body(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let column = self.shows_files().then(|| self.files_column(cx));
+        let (over, beside) = if self.has_files_over() {
+            (column, None)
+        } else {
+            (None, column)
+        };
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
+            // The shadow of a column over the code stays off the bar.
+            .overflow_hidden()
             .flex()
-            .child(listing::measure(&self.width, &cx.entity()))
-            .children(self.shows_files().then(|| self.files_column(cx)))
+            .child(listing::measure_then(
+                &self.width,
+                &cx.entity(),
+                Self::follow_width,
+            ))
+            .children(beside)
             .child(self.file_area(cx))
+            .children(
+                over.into_iter()
+                    .flat_map(|column| self.laid_over(column, cx)),
+            )
             .into_any_element()
     }
 
@@ -111,8 +127,8 @@ impl Code {
     /// Open the file whose row was clicked, and give it the keyboard.
     fn click_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.select_file(path, cx);
-        let focus = self.file.focus_handle(cx);
-        window.focus(&focus, cx);
+        self.close_files_over(cx);
+        self.focus_file(window, cx);
     }
 
     /// Left column of an open repository: Changed / All files segments, the

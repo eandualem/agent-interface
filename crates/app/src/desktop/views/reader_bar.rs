@@ -6,7 +6,7 @@
 use crate::desktop::components::Scrolling as _;
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, px};
 
 use super::{Shown, ViewPane, listing, reports};
 use crate::desktop::{
@@ -216,10 +216,12 @@ pub(super) fn frame(
             div()
                 .id("reader-file")
                 // Nothing else says which file it is, so the other names give
-                // way to this one.
+                // way to this one first. By a weight it would lose a little as
+                // well, and a name that fits would be cut for that.
                 .flex_shrink_0()
-                .max_w(relative(0.4))
-                .ml(px(t.space.s4))
+                .max_w_full()
+                // Not a margin, which would come on top of the full width.
+                .pl(px(t.size.reader_gap + t.space.s4))
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -242,10 +244,21 @@ pub(super) fn frame(
         .border_color(ui::rule())
         .whitespace_nowrap()
         .child(ui::keep_double_click(back(pane, narrow, cx)))
-        .child(title)
-        .children(writer)
-        .children(file)
-        .child(div().flex_1())
+        .map(|bar| match file {
+            // The names have what the buttons leave them, and are cut to that.
+            Some(file) => bar.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .child(title)
+                    .children(writer.map(|writer| writer.pl(px(t.size.reader_gap))))
+                    .child(file),
+            ),
+            None => bar.child(title).children(writer).child(div().flex_1()),
+        })
         .child(ui::keep_double_click(reader.controls.flex_shrink_0()));
     div()
         .relative()

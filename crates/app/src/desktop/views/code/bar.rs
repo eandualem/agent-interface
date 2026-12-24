@@ -24,7 +24,7 @@ impl Opened {
     }
 
     /// Whether there is nothing to read until the person has chosen a file.
-    fn needs_a_file(&self) -> bool {
+    pub(super) fn needs_a_file(&self) -> bool {
         self.file.is_none() && self.tree.is_some()
     }
 }
@@ -50,15 +50,9 @@ impl Code {
                     .child(arrow(Step::Next, cx))
             })
             .when(!open.needs_a_file(), |el| {
-                el.child(files_button(self.files_away, cx))
+                el.child(files_button(!self.shows_files(), cx))
             })
             .children(menu)
-    }
-
-    /// Whether the files column is drawn. One that was put away is there again
-    /// while a file has to be chosen.
-    pub(super) fn shows_files(&self) -> bool {
-        !self.files_away || self.open.as_ref().is_some_and(Opened::needs_a_file)
     }
 
     /// The path of the open file, for the bar to name while the files column
@@ -68,8 +62,8 @@ impl Code {
         open.file.clone()
     }
 
-    /// Leave the keyboard in the file after a click in the bar.
-    fn focus_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Give the file the keyboard, as after a click in the bar.
+    pub(super) fn focus_file(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.file.focus_handle(cx);
         window.focus(&focus, cx);
     }
@@ -95,9 +89,8 @@ fn files_button(is_away: bool, cx: &mut Context<Code>) -> gpui::Stateful<gpui::D
         ("panel-left-close", "Hide the files")
     };
     button("code-files-button", icon, words).on_click(cx.listener(|code, _, window, cx| {
-        code.files_away = !code.files_away;
+        code.toggle_files(cx);
         code.focus_file(window, cx);
-        cx.notify();
     }))
 }
 

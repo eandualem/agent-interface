@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use gpui::{Context, Entity, EntityId, div, prelude::*};
+use gpui::{App, Context, Entity, EntityId, div, prelude::*};
 
 use crate::desktop::{
     components as ui,
@@ -68,10 +68,16 @@ impl Code {
         Some(control.child(button).children(menu))
     }
 
+    /// Whether the menu is open.
+    pub(in super::super) fn has_menu(&self, cx: &App) -> bool {
+        let view = self.file.read(cx).surface().map(Entity::entity_id);
+        self.menu.over.is_some() && self.menu.over == view
+    }
+
     /// Close the menu. Whether it was open.
     pub(in super::super) fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let view = self.file.read(cx).surface().map(Entity::entity_id);
-        let was_open = self.menu.over.take().is_some_and(|over| view == Some(over));
+        let was_open = self.has_menu(cx);
+        self.menu.over = None;
         if was_open {
             cx.notify();
         }

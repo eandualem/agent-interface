@@ -3469,11 +3469,17 @@ the top. A column at its very top stays there, so that new rows are seen, and Al
 files begins at the top when it shows because nothing is changed any more.
 
 `Code::files_away` says that the person put the column away, for the pane and
-whatever is open in it, until the pane closes. `Code::shows_files` alone says
-whether it is drawn: with no file open there would be nothing to choose one from, so
-then it is there all the same. How far down it is belongs to `Opened`, so it comes
-back where it was, and steps to another file scroll it also while it is away. The
-bar names the open file meanwhile (`reader_bar::Reader::file`).
+whatever is open in it, until the pane closes. Under `list_slim` it does not count:
+there `Code::files_over` says that the column lies over the code
+(`desktop::views::code::narrow`), which keeps its bounds, so that no line is broken
+anew. It is off at the start, and goes with a chosen file, Escape, a press beside the
+column, the list, another section and a pane that gets wide. `Code::shows_files` alone
+says whether the column is drawn: with no file open there would be nothing to choose
+one from, so then it is there all the same, beside the code. Escape closes the menu of
+the bar, else the column (`Code::close_top`), and one of them only while it is held.
+How far down the column is belongs to `Opened`, so it comes back where it was, and
+steps to another file scroll it also while it is away. The bar names the open file
+meanwhile (`reader_bar::Reader::file`).
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
 A thread finds the worktree and has it watched (`watch::Watch`). If another

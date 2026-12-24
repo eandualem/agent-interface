@@ -2936,6 +2936,11 @@ While it is away the bar names the open file; rest the pointer on the name for i
 whole path. It stays away for every repository you open in that pane, but is there as
 long as no file is open, so that you can choose one.
 
+In a pane narrower than 900 points the files column is away from the start. **Show the
+files** lays it over the code, which stays where it is, and it goes again when you
+choose a file, press **Escape**, click on the code beside it or use **Hide the
+files**. What you chose for a wide pane counts again once the pane is wide.
+
 Beside the files column, Code shows the chosen file, read-only and in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden

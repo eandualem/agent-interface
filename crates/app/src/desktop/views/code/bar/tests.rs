@@ -10,6 +10,8 @@ use crate::desktop::views::{
     test_core,
 };
 
+mod narrow;
+
 const ARROWS: [&str; 2] = ["code-previous-change", "code-next-change"];
 
 /// The bar's controls with the code under them.
@@ -359,11 +361,11 @@ fn the_menu_goes_with_what_it_was_opened_for(cx: &mut TestAppContext) {
 /// button, with the column away, in a pane of each of these widths. In the
 /// first one there has to be room for all of them with the column there, or
 /// its button is out of reach.
-fn parts_with_the_column_away(
+fn parts_with_the_column_away<const N: usize>(
     [repository, branch, file]: [&str; 3],
-    widths: [f32; 2],
+    widths: [f32; N],
     cx: &mut TestAppContext,
-) -> [[Bounds<Pixels>; 4]; 2] {
+) -> [[Bounds<Pixels>; 4]; N] {
     let dir = tempfile::tempdir().unwrap();
     let top = dir.path().join(repository);
     init_repo(&top, "initial");
@@ -392,6 +394,8 @@ fn parts_with_the_column_away(
     settle(&code, visual);
     assert_eq!(visual.debug_bounds("reader-file"), None);
     click("code-files-button", &code, visual);
+    // How far the last button lies past the place of the bar's contents.
+    let mut past = Vec::new();
     let parts = widths.map(|width| {
         visual.simulate_resize(size(px(width), px(320.0)));
         settle(&code, visual);
@@ -404,16 +408,20 @@ fn parts_with_the_column_away(
         .map(|part| visual.debug_bounds(part).expect(part));
         let [bar, name, arrow, button] = parts;
         assert!(name.right() <= arrow.left(), "{width}: {name:?}, {arrow:?}");
-        assert!(button.right() <= bar.right(), "{width}: {button:?}");
+        let end = bar.right() - px(tokens().space.s10);
+        if button.right() > end + px(0.5) {
+            past.push((width, button.right() - end));
+        }
         parts
     });
+    assert!(past.is_empty(), "past the end of the bar: {past:?}");
     harness.finish();
     parts
 }
 
 #[gpui::test]
 fn the_bar_names_the_open_file_only_while_the_column_is_away(cx: &mut TestAppContext) {
-    // In the narrow one the worktree's name goes, and both others are cut.
+    // In the narrow one only the file's name is left, and is cut.
     let names = [
         "a-repository-whose-name-alone-fills-a-narrow-bar",
         "main",
@@ -432,9 +440,12 @@ fn a_long_repository_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAp
         "main",
         "bar.rs",
     ];
-    let [[_, whole, ..], [_, name, ..]] = parts_with_the_column_away(names, [1600.0, 420.0], cx);
-    let short = whole.size.width - name.size.width;
-    assert!(short < px(1.0), "{name:?}, whole {whole:?}");
+    let [[_, whole, ..], narrow @ ..] =
+        parts_with_the_column_away(names, [1600.0, 420.0, 300.0, 250.0], cx);
+    for [_, name, ..] in narrow {
+        let short = whole.size.width - name.size.width;
+        assert!(short < px(1.0), "{name:?}, whole {whole:?}");
+    }
 }
 
 #[gpui::test]
@@ -444,4 +455,17 @@ fn a_long_worktree_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAppC
     let [[_, whole, ..], [_, name, ..]] = parts_with_the_column_away(names, [1800.0, 1000.0], cx);
     let short = whole.size.width - name.size.width;
     assert!(short < px(1.0), "{name:?}, whole {whole:?}");
+}
+
+/// Both names are long, and there is hardly room for the buttons alone.
+#[gpui::test]
+fn the_buttons_stay_in_the_bar_however_narrow_the_pane_is(cx: &mut TestAppContext) {
+    let names = [
+        "a-repository-whose-name-alone-fills-a-narrow-bar",
+        "main",
+        "a_file_whose_name_alone_fills_a_narrow_bar_as_well.rs",
+    ];
+    let [_, [_, name, ..], _] = parts_with_the_column_away(names, [1000.0, 300.0, 188.0], cx);
+    // The other name has given way to it, with what stands before it.
+    assert!(name.size.width > px(110.0), "{name:?}");
 }
