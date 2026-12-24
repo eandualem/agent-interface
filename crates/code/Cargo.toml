@@ -19,5 +19,10 @@ tempfile.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["event"] }
 
+[dev-dependencies]
+# Fuzzy finding (MIT, brings nothing else), only for `finder_bench`, which
+# compares it with `finder`.
+frizbee = "=0.13.0"
+
 [lints]
 workspace = true
