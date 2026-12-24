@@ -52,11 +52,16 @@ fn settings_ends_in_the_window_and_jump_opens_under_the_workspace(cx: &mut gpui:
     resize(least_width, least_height, vcx);
     let least = ends(vcx);
 
+    // It keeps the room under it that it has without the title bar. What is
+    // drawn is rounded to half a point.
+    let keeps = |end: Option<gpui::Pixels>, height: f32, room: f32| {
+        end.is_some_and(|end| end <= px(height - room + 0.5))
+    };
     assert!(
         bar.is_some()
             && jump.zip(block).is_some_and(|(jump, block)| jump >= block)
-            && tall.is_some_and(|end| end <= px(height))
-            && least.is_some_and(|end| end <= px(least_height)),
+            && keeps(tall, height, t.space.s24)
+            && keeps(least, least_height, t.space.s8),
         "the title bar ends at {bar:?}, the workspace at {block:?}, Jump starts at {jump:?}; \
          Settings ends at {tall:?} of {height} and at {least:?} of {least_height}"
     );
