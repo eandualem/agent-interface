@@ -120,15 +120,12 @@ impl Render for Browser {
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);
         // New profile's workspace is shown again, however it was chosen.
-        let new_profile = self.profile_flow_here(cx);
-        self.reset_focus |= new_profile
+        self.reset_focus |= self.profile_flow_here(cx)
             && self
                 .profile_flow
                 .as_ref()
                 .is_some_and(|(flow, _)| !flow.read(cx).shown.get());
-        // Its screen waits for the keys until a menu open over it closes.
-        let menu = new_profile && self.menu_open();
-        if !menu && std::mem::take(&mut self.reset_focus) {
+        if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
         self.show_requested_profile_picker(window, cx);
@@ -1313,7 +1310,7 @@ impl Render for Browser {
                         }
                     }
                     if browser.menu_open() && key.key == "escape" {
-                        browser.close_menus();
+                        browser.dismiss_menus(cx);
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -1821,6 +1818,7 @@ impl Browser {
         let closed = (self.settings.is_none() && !self.quick.keyed())
             .then(|| self.focus_before_overlay.take())
             .flatten();
+        let closing = closed.is_some();
         let waiting = closed
             .as_ref()
             .filter(|_| !self.profile_flow_here(cx))
@@ -1830,7 +1828,9 @@ impl Browser {
             .cloned();
         let previous = closed
             .filter(|(_, pane)| waiting.is_none() && *pane == selected)
-            .and_then(|(focus, _)| focus.upgrade());
+            .and_then(|(focus, _)| focus.upgrade())
+            // Beside New profile's screen the panel only held them for a menu.
+            .filter(|focus| !self.profile_flow_here(cx) || self.navigation.as_ref() != Some(focus));
         if let Some((settings, _)) = &self.settings {
             let focus = settings.read(cx).focus_handle();
             if !focus.contains_focused(window, cx) {
@@ -1843,13 +1843,19 @@ impl Browser {
             if !focus.contains_focused(window, cx) {
                 window.focus(&focus, cx);
             }
-        } else if self
+        } else if let Some((onboarding, _)) = self
             .onboarding
             .as_ref()
-            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
+            .filter(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
         {
             // First run covers the window and keeps the focus it placed,
-            // until it starts to fade.
+            // until it starts to fade. Settings over it gives it back.
+            if let Some(focus) = previous {
+                window.focus(&focus, cx);
+            }
+            if closing && let Some(focus) = onboarding.read(cx).wants_keys(window, cx) {
+                window.focus(&focus, cx);
+            }
         } else if self
             .editing
             .as_ref()
@@ -1880,9 +1886,9 @@ impl Browser {
             });
             if !restored {
                 let takes = if self.profile_flow_here(cx) {
-                    // Its screen does, unless a quick view over it has the
-                    // keys, which reach it through the panel.
-                    !self.quick.keyed()
+                    // Its screen does, unless a quick view or a menu over it
+                    // has the keys, which reach those through the panel.
+                    !self.quick.keyed() && !self.menu_open()
                 } else {
                     // Left selected by a pane that closed: it has the keys
                     // at once when connected, else as it connects.

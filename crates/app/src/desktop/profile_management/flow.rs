@@ -2747,23 +2747,53 @@ exit 2
         cx.simulate_input("a");
         assert_eq!(name(cx), "a");
 
-        // Come back to by its slot's menu, it waits until that is closed.
-        press_workspace(1, cx);
-        let (right, plain) = (gpui::MouseButton::Right, gpui::Modifiers::none());
-        cx.simulate_mouse_down(slot, right, plain);
-        cx.simulate_mouse_up(slot, right, plain);
-        settle(cx);
-        harness
-            .window
-            .read_with(cx, |browser, _| assert!(browser.workspace_menu))
-            .unwrap();
-        assert!(flow.read_with(cx, |flow, _| flow.shown.get()));
-        cx.simulate_input("x");
-        assert_eq!(name(cx), "a");
+        // Come back to by its slot's menu, it waits until that is closed: by
+        // Escape, by a press beside it, or by Settings, once that closes.
+        let menu = |cx: &mut gpui::VisualTestContext| {
+            press_workspace(1, cx);
+            let (right, plain) = (gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_down(slot, right, plain);
+            cx.simulate_mouse_up(slot, right, plain);
+            settle(cx);
+            harness
+                .window
+                .read_with(cx, |browser, _| assert!(browser.workspace_menu))
+                .unwrap();
+            assert!(flow.read_with(cx, |flow, _| flow.shown.get()));
+            let before = name(cx);
+            cx.simulate_input("x");
+            assert_eq!(name(cx), before);
+        };
+        menu(cx);
         cx.simulate_keystrokes("escape");
         settle(cx);
         cx.simulate_input("b");
         assert_eq!(name(cx), "ab");
+        menu(cx);
+        let size = cx.update(|window, _| window.viewport_size());
+        let beside = gpui::point(size.width - px(60.0), size.height / 2.0);
+        cx.simulate_click(beside, gpui::Modifiers::none());
+        settle(cx);
+        cx.simulate_input("c");
+        assert_eq!(name(cx), "abc");
+        menu(cx);
+        open_settings(&harness, cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.simulate_input("d");
+        assert_eq!(name(cx), "abcd");
+
+        // Jump opened from the menu has the keys, not the screen under it.
+        menu(cx);
+        harness
+            .window
+            .update(cx, |browser, window, cx| {
+                browser.open_jump(gpui::point(px(0.0), px(0.0)), window, cx);
+            })
+            .unwrap();
+        settle(cx);
+        cx.simulate_input("e");
+        assert_eq!(name(cx), "abcd");
         harness.close(&mut vcx);
     }
 
@@ -2803,21 +2833,14 @@ exit 2
 
         // Settings closes over Usage, which has the keys again: the next
         // Escape closes it, not New profile.
-        let settings = |usage: bool, cx: &mut gpui::VisualTestContext| {
-            harness
-                .window
-                .update(cx, |browser, window, cx| {
-                    if usage {
-                        browser.open_quick(crate::desktop::quick::Quick::Usage, window, cx);
-                        assert!(browser.quick.shown().is_some());
-                    }
-                    let origin = crate::desktop::settings_profiles::Origin::capture(cx);
-                    browser.open_settings(origin, window, cx);
-                })
-                .unwrap();
-            settle(cx);
-        };
-        settings(true, cx);
+        harness
+            .window
+            .update(cx, |browser, window, cx| {
+                browser.open_quick(crate::desktop::quick::Quick::Usage, window, cx);
+                assert!(browser.quick.shown().is_some());
+            })
+            .unwrap();
+        open_settings(&harness, cx);
         for (open, usage) in [(true, true), (false, true), (false, false)] {
             harness
                 .window
@@ -2835,12 +2858,38 @@ exit 2
         cx.simulate_input("b");
         assert_eq!(name(cx), "ab");
 
-        // The guide arrives under Settings, and has the keys once it closes.
-        settings(false, cx);
+        guide_under_settings(&harness, &flow, (root, profile, connection), cx);
+        harness.close(&mut vcx);
+    }
+
+    /// Settings over the window, as its menu opens it.
+    fn open_settings(
+        harness: &crate::desktop::tests::BrowserHarness,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        harness
+            .window
+            .update(cx, |browser, window, cx| {
+                let origin = crate::desktop::settings_profiles::Origin::capture(cx);
+                browser.open_settings(origin, window, cx);
+            })
+            .unwrap();
+        settle(cx);
+    }
+
+    /// The guide arrives in `flow` under Settings, which keeps the keys, and
+    /// has them once Settings closes.
+    fn guide_under_settings(
+        harness: &crate::desktop::tests::BrowserHarness,
+        flow: &Entity<Flow>,
+        (library, profile, connection): (PathBuf, Profile, Connection),
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        open_settings(harness, cx);
         flow.update(cx, |flow, cx| {
             flow.screen = Screen::Guide;
             flow.connection = Some(connection);
-            flow.pending_guide = Some((root, profile));
+            flow.pending_guide = Some((library, profile));
             cx.notify();
         });
         settle(cx);
@@ -2858,6 +2907,51 @@ exit 2
             let form = flow.read(cx).form.as_ref().unwrap().0.read(cx);
             assert!(form.name_focus(cx).is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn first_run_has_the_keys_again_once_settings_over_it_closes(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::onboarding::probe::{Core, Probe};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (_server, profile, connection, client) =
+            choices::tests::profile_without_accounts("flow-keys-first", &root, false);
+        let (harness, mut vcx) = crate::desktop::tests::BrowserHarness::start(
+            Some("flow-keys-first-run"),
+            true,
+            Default::default(),
+            cx,
+        );
+        let cx = &mut vcx;
+        harness
+            .window
+            .update(cx, |browser, window, cx| {
+                window.activate_window();
+                let found = vec![("git", "/usr/bin/git".into())];
+                let tmux = Some("/usr/bin/tmux".into());
+                let probe = Probe::for_test("/usr/bin", found, tmux, Core::NotSetUp);
+                browser.start_onboarding_with_probe(probe, true, window, cx);
+            })
+            .unwrap();
+        settle(cx);
+        let flow = harness
+            .window
+            .update(cx, |browser, window, cx| {
+                let (onboarding, _) = browser.onboarding.as_ref().unwrap();
+                onboarding.clone().update(cx, |onboarding, cx| {
+                    onboarding.ready_for_test(client, window, cx)
+                })
+            })
+            .unwrap();
+        settle(cx);
+        // Its suggested name stands ready to type over.
+        cx.simulate_input("a");
+        open_settings(&harness, cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.simulate_input("b");
+        flow.read_with(cx, |flow, cx| assert_eq!(flow.name.read(cx).value(), "ab"));
+        guide_under_settings(&harness, &flow, (root, profile, connection), cx);
         harness.close(&mut vcx);
     }
 

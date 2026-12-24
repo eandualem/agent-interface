@@ -385,6 +385,13 @@ impl Browser {
             || self.icon_picker
     }
 
+    /// Close the menus with nothing chosen in them: New profile's screen
+    /// under them has the keys again.
+    pub(super) fn dismiss_menus(&mut self, cx: &mut Context<Self>) {
+        self.close_menus();
+        self.reset_focus |= self.profile_flow_here(cx);
+    }
+
     pub(super) fn close_menus(&mut self) {
         self.reset_focus |= self.profile_picker.is_some();
         self.profile_picker = None;
