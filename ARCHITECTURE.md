@@ -230,9 +230,9 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
+| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
-| `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
+| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
@@ -1078,6 +1078,22 @@ change, in Core's words, as only they say which grant it was. For
 own words name the folder that Core quotes. An overview keeps the setting shown, and as it depends on no machine, so
 does a failed read.
 
+`swarm_preflight_v1` lets Core say what a member of a swarm would get if the
+agent started one now. `GET /api/agents/{name}/swarm-preflight` creates nothing,
+but runs each tool in a member's sandbox, for up to 12 seconds, so it is for a
+person to ask for, never a poll. `profiles::swarm_preflight` reads it, waiting 15
+seconds and no longer than its caller still wants the answer. Core answers with
+yes, no or unknown, or with true, false or `null`: both read as one `Answer`, of
+which anything missing, unreadable or not known here is the unknown one, never a
+no. A list that is missing is not an empty one, and an entry that can't be read
+stays in its list as unknown. `swarm_preflight/rows.rs` puts the answer in rows
+without a word of its own: what keeps members from starting, what they go
+without, what is not known, what they have. Tools that stand the same for one
+reason share a row, as does all that is not known for one reason. The network
+has one reason for two answers, which goes only with one that is not a yes. What
+would turn a tool on is a row only where the app has no switch for it, with
+Core's command if a single one fits. No view shows it yet.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -1204,7 +1220,10 @@ changes Core's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
 and follows `browser.changed`, `browser.request.changed`, `agent.access` and `resync` on the push
-stream on a worker of the pane's own while it lives. Its Browsers view is one
+stream on a worker of the pane's own while it lives. A browser says whether its
+window shows on its machine (`window_state`: `shown`, `hidden` or `none`); a
+missing, `null` or unknown value is read as not known and never costs the
+record. No view shows it yet. The pane's Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
 top card until it is saved or discarded. A browser's limits are sent whole,
@@ -1225,11 +1244,12 @@ by site for the agents' Browsers rows, but only of a browser whose listed
 `sites_revision` differs from the one last read (or that lists none). Waiting on You shows the same requests from
 `app::desktop::site_requests`, one source per verified profile connection
 that reads them again on `browser.request.changed` and `resync`, and on
-every `browser.changed`. The same source keeps this machine's signed-in
-browsers that agents hold (`GET /api/browsers?machine=`, each with its
-holder and since when), read on those events on their own, whether or not
-the requests can be read, and again shortly after a failed read, for the agents panel, the new-pane chooser and the Browser
-views watching them. The pane applies each reply as Agent Interface Core returns
+every `browser.changed`. The same source keeps the signed-in browsers that
+agents hold on every machine of the profile (one `GET /api/browsers`, each
+with its machine, its holder and since when), read on those events on their
+own, whether or not the requests can be read, and again shortly after a failed
+read, for the agents panel, the new-pane chooser and the Browser views
+watching them. The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders
 Core-reported machine names or IDs instead of synthetic local host labels,
@@ -1275,7 +1295,9 @@ on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. An `agent.browser.changed` event carries no registration and
-updates an agent already in the roster by name. A `presence` event (the owner's presence, chosen in the app
+updates an agent already in the roster by name, and so does
+`agent.preview_browser.changed`, which is asked for only from a Core that lists
+`preview_browsers_v1`. A `presence` event (the owner's presence, chosen in the app
 or elsewhere) replaces the roster's presence the same way, unless its `set_at`
 is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
@@ -2534,7 +2556,7 @@ notes its inside for its window (`pane_cards` calls `artifact_web::note_card`;
 a window forgets its cards each time it renders, so a closed pane's card is
 never found). A web view whose bottom corners meet a card's handles only those
 corners: on macOS it rounds its own layer to the card's inner radius
-(`gpui_macos::round_bottom_corners`, beside `artifact_configuration`, since
+(`round_bottom_corners` in `webview-host`, beside `artifact_configuration`, since
 the app crate forbids unsafe code), choosing the corner pair from the layer's
 effective flip; on Linux, where the view is a separate X11 child window that
 can only be clipped to aliased steps, it stops one pane radius short of the
@@ -2607,9 +2629,7 @@ build-time advisory exception are described below.
   adapter starts with the window's current key status. A web page that is the
   window's first responder keeps plain Cmd+C and Cmd+A. Dragged images
   (PNG, TIFF or JPEG) are staged to private temporary PNG files via `tempfile`
-  3.27.0, and `src/artifact.rs` exposes `artifact_configuration`,
-  `round_bottom_corners` and `page_picture` (PNG snapshot of a Document's
-  `WKWebView`). Accessibility is primed
+  3.27.0. Accessibility is primed
   on window creation so the first external query sees the rendered text tree.
   This builds accessibility data during rendering even before a client connects;
   it trades some rendering work for reliable first-use dictation detection.
@@ -2705,10 +2725,12 @@ build-time advisory exception are described below.
   takes from it the kernel's reports of changed files (`inotify(7)`) and the
   wait for them, without `unsafe` code of its own. Test fixtures use it to
   check process liveness and probe private Unix sockets.
-- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by the
-  macOS bridge to configure WebKit peer connections and its
-  ephemeral data store before document execution. The app calls a safe bridge
-  function through the existing GPUI macOS package, pinned to 0.3.9.
+- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by
+  `webview-host` on macOS to configure WebKit peer connections and its
+  ephemeral data store before document execution. That crate also rounds a
+  Document's `WKWebView` and takes its picture as a PNG, with the workspace's
+  `objc2` 0.6.5, `block2` 0.6.2 and `objc2-foundation` 0.3.2 (each MIT); the
+  app calls its safe functions.
 - **`sha2` 0.10.9:** existing MIT OR Apache-2.0 workspace dependency, also used directly by
   `app` (document pictures, additions, shell bindings and profile request journals), by
   the document adapter to verify the server-provided HTML digest and by the
@@ -2823,7 +2845,7 @@ build-time advisory exception are described below.
   and for cutting long lines in `code-text`.
 - **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
   GPUI already brings. `code-text` estimates with it where the pieces of a long
-  line stand before they are shaped.
+  line stand before they are shaped, and breaks lines by it.
 - **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
   line ends than a line feed. Holds the text of the file open in `code-text`:
   an edit, a line and a UTF-16 offset are found without walking the file, and
@@ -3530,7 +3552,8 @@ exactly one more. Only another base gives up the read that runs. When a read
 fails and the file was written meanwhile, its text stays and the next read says
 what is there; a second failure in a row is shown. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line and as far sideways, and all views of a pane
+makes a new view at the same line, or the same screen line of it, and as far
+sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
 of what cannot be shown, and the line is kept until there is a text again. They
 also stand in place of a view without one row (`Surface::is_blank`), as of an
@@ -3548,16 +3571,19 @@ sight. `Code::sync_file` names the file after the open one, so the name follows
 the `WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
-reader's place `code-text` keeps. A frame is one element:
-it asks for the first row in sight and paints from there to the lower edge, so
-its cost follows the height of the view and not the length of the file. Row
+reader's place `code-text` keeps. A frame is one element: it paints the screen
+lines in the view, so its cost follows the height of the view and not the length
+of the file. What the pointer is on, which change is read and whether the last
+one was seen go by the same screen lines, and `Open::sight` finds them once. Row
 edges are rounded to whole device pixels, and only the text scrolls sideways,
 beside numbers and marks that stay. Where it can, the rows end above a strip for
 the thumb, where a press selects nothing. A step of the wheel moves the place at
 once and asks for a frame only when something moved.
 
-Shaped text is kept between frames, by line and piece of a line (at most a few
-frames' worth), and under it by what it shows: its text and colours. So an edit
+Shaped text is kept between frames, by the bytes of a screen line and the piece
+of it (at most a few frames' worth), so another width of the view never brings
+back what was drawn for the last one. Under that it is kept by what it shows: its
+text and colours. So an edit
 has the lines in sight read again but shapes only those that look different, and
 a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
@@ -3577,6 +3603,14 @@ the next one waits for it, while colours stop at once. The first frame waits up
 to 30 ms for the changes and the colours of both texts, and for the longest line
 in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
+
+In Markdown and plain text, which `File` tells by the language and the name,
+lines are broken to fit the view (`surface/wrap.rs`). Each frame first says how
+many columns the pane has, and all that is looked for in it goes by the screen
+lines that gives. How wide the characters are that another font draws is
+measured in the background, in place of the longest line, and the first frame
+waits for that in the same way. After it the screen lines are counted, for the
+thumb alone. Such a view has no way sideways.
 
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and
@@ -4166,12 +4200,17 @@ header says only since when it has been open, and the app never closes one.
 The same answer lists the browser's pages (`pages`: id, address and title,
 in Chrome's order, the id being Chrome's target id), owner-only; a missing
 list means unknown and an empty one means no page. The agents panel draws
-one row per page, named by its title, else its host, else its address; with
+one row per page, named by its title, else its host with the port its address
+names, else its address; with
 the list unknown it draws one row as before, and with no page one
 `Browser` row. A signed-in browser an agent holds on this machine is listed
 the same way from `pages` and `target` of `GET /api/browsers/{id}`, each row
 named by its page and then the browser, with one row by the browser's name
-while its pages are unknown or it has none. Its DevTools endpoint is read
+while its pages are unknown or it has none. One held on another machine has a
+single row, with its name and the machine's, that opens nothing, as its
+endpoint is on that machine's loopback: its detail and pages are never read,
+and the new-pane chooser, which lists what it can open, leaves it out. The
+DevTools endpoint of one held here is read
 from that route at each open and never kept across holds: a reply is used
 only when it is that browser, on this machine, in the hold asked for
 (`holder.since`), which a row or chooser entry carries from when it was
@@ -4204,6 +4243,26 @@ this machine, while it was read. A workspace's Browser panes close when its
 profile changes or becomes unavailable. Agents with no link on record keep
 session-file discovery, though in a workspace with a profile the chooser
 lists no browser until its roster is read.
+
+A sandboxed agent can open a preview browser through Core, to look at pages it
+serves itself on the ports set aside for it. `profiles::preview_browser` reads it
+from `GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in
+the same types, and those ports (`port_range`, its last port included; missing
+when it has none), which the read gives while the browser is closed too. The
+agents list carries it in short as `preview_browser`, beside `browser`: an agent
+can have both, and a change of one leaves the other. All of it needs
+`preview_browsers_v1` in the profile's capabilities; without it the route is not
+asked, the event is not subscribed to and the field in a record is dropped. The
+app never opens or closes one.
+
+All that is said above of a clean browser on record holds for a preview browser
+too, and for each by itself. `own_browsers::OwnKind` says which of the two is
+meant: which link of the record counts, which route is read, and what a row
+without a page says (`Browser`, `Preview browser`). The kind is part of a row's
+ID and of the key its view and its pages are kept under, so one of them opening,
+closing or changing its page leaves the other as it is. The preview browser's
+rows come after the clean one's, and it is never looked for among session files.
+The ports set aside are not shown: a page without a title is named with its own.
 
 The Browser view is a pane that stays in memory: the library saves it as an
 empty pane, so earlier readers can open the library and the view is not

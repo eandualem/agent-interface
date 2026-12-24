@@ -19,12 +19,14 @@ use gpui::{
 };
 
 use super::{
-    element::{Placed, in_sight, marked},
+    element::marked,
     fold::Button,
-    lines::{Lines, Side, text, width},
+    lines::{Lines, Side, Stretch, text, width},
     next::Next,
     *,
 };
+
+mod broken;
 
 const HEIGHTS: Heights = Heights {
     row: 20.0,
@@ -92,45 +94,12 @@ fn shapes(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> usize {
     surface.read_with(cx, |surface, _| surface.lines.as_ref().unwrap().shapes)
 }
 
-#[test]
-fn the_rows_in_sight_are_those_a_list_of_all_rows_has_there() {
-    for mode in [Mode::Changed, Mode::Whole] {
-        let open = file(300, mode);
-        let rows = open.rows();
-        let all: Vec<Placed> = (0..rows.count_rows())
-            .map(|row| Placed {
-                row: rows.row(row).unwrap(),
-                top: top_of(rows, HEIGHTS, row),
-                bottom: top_of(rows, HEIGHTS, row + 1),
-            })
-            .collect();
-        let (_, most) = Place::default().scrolled(rows, HEIGHTS);
-        let mut top = 0.0;
-        while top <= most {
-            let mut place = Place::default();
-            place.set(rows, HEIGHTS, top);
-            let expected = all
-                .iter()
-                .filter(|placed| placed.bottom > top && placed.top < top + HEIGHTS.view)
-                .map(|placed| Placed {
-                    row: placed.row.clone(),
-                    top: placed.top - top,
-                    bottom: placed.bottom - top,
-                });
-            let found: Vec<Placed> = in_sight(rows, place, HEIGHTS).collect();
-            assert_eq!(found, expected.collect::<Vec<_>>(), "{mode:?} at {top}");
-            top += 7.5;
-        }
-    }
-}
-
 #[gpui::test]
 fn the_wheel_goes_down_and_back_and_never_past_an_end(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(1000, Mode::Whole), cx);
     let place = |cx: &mut VisualTestContext| {
         surface.read_with(cx, |surface, _| {
-            let (rows, heights) = (surface.open.rows(), surface.heights());
-            surface.open.place().scrolled(rows, heights)
+            surface.open.place().scrolled(&surface.walk())
         })
     };
     assert_eq!(place(cx).0, 0.0);
@@ -345,6 +314,18 @@ fn scrolling_shapes_a_line_once(cx: &mut TestAppContext) {
     assert_eq!(shapes(&surface, cx), there);
 }
 
+/// A line that is not broken.
+fn whole(open: &Open, side: Side, line: usize) -> Stretch {
+    let Range { start, end } = text(open, side).line(line);
+    Stretch {
+        side,
+        line,
+        before: 0,
+        start,
+        end,
+    }
+}
+
 /// Work on the lines of a file that is all one line.
 fn one_line(line: &str, cx: &mut TestAppContext, look: impl FnOnce(&Open, &mut Lines, &Window)) {
     let text = Text::new(line);
@@ -356,8 +337,9 @@ fn one_line(line: &str, cx: &mut TestAppContext, look: impl FnOnce(&Open, &mut L
 #[gpui::test]
 fn a_click_and_the_cursor_agree_past_tabs_and_wide_characters(cx: &mut TestAppContext) {
     one_line("\ta\t界👩‍💻\t\tb", cx, |open, lines, window| {
-        let line = lines.line(open, Side::Current, 0);
-        let piece = lines.piece(open, (Side::Current, 0, 0), &line, 0.0, window);
+        let all = whole(open, Side::Current, 0);
+        let line = lines.line(open, all);
+        let piece = lines.piece(open, (all, 0), &line, 0.0, window);
         let text = open.text().slice(0..open.text().end());
         let stops: Vec<usize> = [
             "",
@@ -393,20 +375,19 @@ fn a_click_and_the_cursor_agree_past_tabs_and_wide_characters(cx: &mut TestAppCo
 fn scrolling_sideways_moves_every_piece_by_as_much(cx: &mut TestAppContext) {
     let line = "漢字かな and\tso on 👩‍💻 ".repeat(1500);
     one_line(&line, cx, |open, lines, window| {
-        let line = lines.line(open, Side::Current, 0);
+        let all = whole(open, Side::Current, 0);
+        let line = lines.line(open, all);
         let mut starts = std::collections::BTreeMap::new();
         let mut look = |across: u32, lines: &mut Lines| {
             let across = f64::from(across);
-            let (first, mut x) = lines.first(open, (Side::Current, 0), &line, across, window);
+            let (first, mut x) = lines.first(open, all, &line, across, window);
             for number in first..line.columns.pieces() {
                 if x >= across + 600.0 {
                     break;
                 }
                 let start = *starts.entry(number).or_insert(x);
                 assert!((start - x).abs() < 1e-3, "piece {number} at {across}");
-                x += lines
-                    .piece(open, (Side::Current, 0, number), &line, x, window)
-                    .width;
+                x += lines.piece(open, (all, number), &line, x, window).width;
             }
             lines.end_frame();
             first
@@ -427,10 +408,11 @@ fn scrolling_sideways_moves_every_piece_by_as_much(cx: &mut TestAppContext) {
 fn a_very_long_line_shapes_only_what_is_in_sight(cx: &mut TestAppContext) {
     for unit in ["let a = 1; ", "漢字"] {
         one_line(&unit.repeat(20_000), cx, |open, lines, window| {
-            let line = lines.line(open, Side::Current, 0);
+            let all = whole(open, Side::Current, 0);
+            let line = lines.line(open, all);
             let across = 100_000.0;
-            let (first, x) = lines.first(open, (Side::Current, 0), &line, across, window);
-            let piece = lines.piece(open, (Side::Current, 0, first), &line, x, window);
+            let (first, x) = lines.first(open, all, &line, across, window);
+            let piece = lines.piece(open, (all, first), &line, x, window);
             assert!(x <= across && across < x + piece.width, "{unit}");
             assert!(
                 lines.shapes <= lines::NEAR + 1,
@@ -452,7 +434,7 @@ fn spot(
         let (rows, heights) = (surface.open.rows(), surface.heights());
         let middle = (top_of(rows, heights, row) + top_of(rows, heights, row + 1)) / 2.0;
         let advance = surface.lines.as_ref().unwrap().advance;
-        let y = middle - surface.open.place().scrolled(rows, heights).0 + 1.0;
+        let y = middle - surface.open.place().scrolled(&surface.walk()).0 + 1.0;
         surface.last.text.origin + point(advance * column as f32, px(y as f32))
     })
 }
@@ -590,9 +572,10 @@ fn changed_words_stand_where_they_are_in_their_line(cx: &mut TestAppContext) {
                 (Side::Current, 1, 4.0..9.0),
                 (Side::Current, 2, 11.0..12.0),
             ] {
-                let words = lines.line(open, side, line);
-                let piece = lines.piece(open, (side, line, 0), &words, 0.0, window);
-                let found = marked(open, lines, 0, (side, line), &[(0.0, 0, piece)]);
+                let all = whole(open, side, line);
+                let words = lines.line(open, all);
+                let piece = lines.piece(open, (all, 0), &words, 0.0, window);
+                let found = marked(open, lines, 0, all, &[(0.0, 0, piece)]);
                 let [(from, to)] = found[..] else {
                     panic!("{found:?} in line {line} of {side:?}");
                 };
@@ -674,8 +657,7 @@ fn the_keys_scroll_and_leave_the_others_alone(cx: &mut TestAppContext) {
     let mut key = |name: &str| {
         surface.update(cx, |surface, cx| {
             let used = surface.key(&Keystroke::parse(name).unwrap(), cx);
-            let (rows, heights) = (surface.open.rows(), surface.heights());
-            let (top, most) = surface.open.place().scrolled(rows, heights);
+            let (top, most) = surface.open.place().scrolled(&surface.walk());
             (used, top, most - top)
         })
     };
@@ -759,8 +741,7 @@ fn next_frame(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> (f64, bo
         window.simulate_next_frame(cx);
     });
     surface.read_with(cx, |surface, _| {
-        let (rows, heights) = (surface.open.rows(), surface.heights());
-        let (top, most) = surface.open.place().scrolled(rows, heights);
+        let (top, most) = surface.open.place().scrolled(&surface.walk());
         (most - top, surface.past_edge.is_some())
     })
 }
@@ -893,7 +874,7 @@ fn start_of(change: usize, surface: &Entity<Surface>, cx: &mut VisualTestContext
     surface.read_with(cx, |surface, _| {
         let (rows, heights) = (surface.open.rows(), surface.heights());
         let start = top_of(rows, heights, rows.row_of_change(change).unwrap());
-        (start - surface.open.place().scrolled(rows, heights).0) / heights.view
+        (start - surface.open.place().scrolled(&surface.walk()).0) / heights.view
     })
 }
 
@@ -975,18 +956,15 @@ fn a_step_goes_on_from_the_change_that_is_waited_for(cx: &mut TestAppContext) {
 fn going_to_the_first_line_in_the_view_moves_no_more_than_a_part_of_a_row(cx: &mut TestAppContext) {
     for mode in [Mode::Changed, Mode::Whole] {
         let (surface, cx) = shown(file(300, mode), cx);
-        let top = |surface: &Surface| {
-            let (rows, heights) = (surface.open.rows(), surface.heights());
-            surface.open.place().scrolled(rows, heights)
-        };
+        let top = |surface: &Surface| surface.open.place().scrolled(&surface.walk());
         surface.update(cx, |surface, cx| {
             let (_, most) = top(surface);
             let mut to = 0.0;
             while to <= most {
                 let heights = surface.heights();
-                surface.open.scroll_to(heights, to);
+                surface.open.scroll_to(heights, 0, 0, heights.head - to);
                 let rows = surface.open.rows();
-                let (row, _) = surface.open.place().at(rows, heights);
+                let (row, _) = surface.open.place().at(&surface.walk());
                 // Which of the lines taken out was first, no line can say.
                 let taken_out = matches!(rows.row(row), Some(Row::Removed { .. }));
                 let part = top_of(rows, heights, row + 1) - top_of(rows, heights, row);
@@ -1065,7 +1043,7 @@ fn height_of(line: usize, surface: &Entity<Surface>, cx: &mut VisualTestContext)
     surface.read_with(cx, |surface, _| {
         let (rows, heights) = (surface.open.rows(), surface.heights());
         let top = top_of(rows, heights, rows.row_of(line));
-        top - surface.open.place().scrolled(rows, heights).0
+        top - surface.open.place().scrolled(&surface.walk()).0
     })
 }
 
@@ -1316,8 +1294,7 @@ fn the_row_to_the_next_file_comes_into_sight_whole_in_a_file_of_any_length(
         let furthest = |cx: &mut VisualTestContext| {
             wheel(0.0, 1e6, cx);
             surface.read_with(cx, |surface, _| {
-                let (rows, heights) = (surface.open.rows(), surface.heights());
-                surface.open.place().scrolled(rows, heights).0
+                surface.open.place().scrolled(&surface.walk()).0
             })
         };
         let without = furthest(cx);
@@ -1357,8 +1334,7 @@ fn a_click_on_the_row_below_the_last_change_asks_for_the_next_file(cx: &mut Test
         surface.work(cx);
     });
     cx.run_until_parked();
-    let below = next_row(&surface, cx).unwrap();
-    assert!(below.start > 400.0, "it scrolls with the text");
+    assert_eq!(next_row(&surface, cx), None, "it scrolls with the text");
     wheel(0.0, 1e6, cx);
 
     let events = told(&surface, cx);
@@ -1477,14 +1453,7 @@ fn the_last_of_many_writes_is_shown(cx: &mut TestAppContext) {
     is_settled(&surface, cx);
     surface.read_with(cx, |surface, _| {
         assert_eq!(surface.open.text().lines(), unread(300).text().lines() + 7);
-        assert!(
-            surface
-                .open
-                .place()
-                .scrolled(surface.open.rows(), surface.heights())
-                .0
-                > 0.0
-        );
+        assert!(surface.open.place().scrolled(&surface.walk()).0 > 0.0);
     });
 }
 

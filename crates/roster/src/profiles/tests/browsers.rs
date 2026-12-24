@@ -1,7 +1,7 @@
 use super::*;
 use crate::profiles::{
     access::Role,
-    browsers::{Detail, End, State},
+    browsers::{Detail, End, State, WindowState},
 };
 
 fn text(name: &str) -> &'static str {
@@ -431,6 +431,28 @@ fn pages_that_cannot_be_read_are_unknown_and_keep_the_record() {
     held["target"] = json!(7);
     let detail = serde_json::from_value::<Detail>(held).expect("the record without its pages");
     assert_eq!((detail.pages, detail.target), (None, None));
+}
+
+#[test]
+fn a_window_state_that_cannot_be_read_is_not_known_and_keeps_the_record() {
+    let read = |state: Option<Value>| {
+        let mut held = fixture("browser-default-held");
+        if let Some(state) = state {
+            held["browser"]["window_state"] = state;
+        }
+        let detail = serde_json::from_value::<Detail>(held).expect("the record");
+        detail.browser.window_state
+    };
+    for (word, state) in [
+        ("shown", WindowState::Shown),
+        ("hidden", WindowState::Hidden),
+        ("none", WindowState::Absent),
+    ] {
+        assert_eq!(read(Some(json!(word))), Some(state), "{word}");
+    }
+    for unread in [None, Some(Value::Null), Some(json!("minimized"))] {
+        assert_eq!(read(unread.clone()), None, "{unread:?}");
+    }
 }
 
 #[test]

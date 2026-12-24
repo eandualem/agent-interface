@@ -1,0 +1,21 @@
+{
+  "initiator": "lead",
+  "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop", "os": "macos"},
+  "runtime": "claude",
+  "confinement": {"available": true, "why": null},
+  "development_access": {"enabled": false, "available": true, "why": null},
+  "tools": [
+    {"name": "uv", "label": "uv", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "yes"},
+    {"name": "go", "label": "Go", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "no"}
+  ],
+  "clean_browser": {"opens": "yes", "why": null, "localhost": false},
+  "network": {"internet": true, "localhost": "machine", "why": null},
+  "folders": [],
+  "repositories": [],
+  "turn_on": [
+    {"what": "development_access", "who": "owner", "command": null, "tools": ["uv"]},
+    {"what": "something_newer", "who": "owner", "command": null, "tools": ["go"]}
+  ],
+  "warnings": [],
+  "checked_at": "2026-12-24T10:12:00Z"
+}

@@ -1,0 +1,22 @@
+{
+  "initiator": "lead",
+  "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop", "os": "macos"},
+  "runtime": "claude",
+  "confinement": {"available": null, "why": "laptop did not answer"},
+  "development_access": {"enabled": false, "available": null, "why": "laptop did not answer"},
+  "tools": [
+    {"name": "git", "label": "Git", "runs": "unknown", "version": null, "why": "laptop did not answer", "with_development_access": "unknown"},
+    {"name": "uv", "label": "uv", "runs": "unknown", "version": null, "why": "laptop did not answer", "with_development_access": "unknown"}
+  ],
+  "clean_browser": {"opens": "unknown", "why": "laptop did not answer", "localhost": null},
+  "network": {"internet": null, "localhost": "unknown", "why": "laptop did not answer"},
+  "folders": [
+    {"path": "/work/handbook", "access": "read", "from": "swarm_access", "given": null, "why": "laptop did not answer"}
+  ],
+  "repositories": [
+    {"repo": "example/app", "access": "write", "from": "swarm", "given": true, "why": null}
+  ],
+  "turn_on": [],
+  "warnings": [],
+  "checked_at": "2026-12-24T10:12:00Z"
+}

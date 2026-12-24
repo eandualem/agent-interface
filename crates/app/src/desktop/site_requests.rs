@@ -3,11 +3,12 @@
 //! stream says the requests or a browser changed, with Sign in, Decline,
 //! and Done or Cancel on the owner's sign-in for each. Waiting on You draws
 //! them with [`card`]; Access › Browsers answers them too. The same reads
-//! keep which of this machine's signed-in browsers an agent holds, so each is
+//! keep which signed-in browsers agents hold, on every machine, so each is
 //! listed under its agent.
 use super::{
     components as ui,
     design::{colors, tokens},
+    held_browsers::{Held, held},
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
@@ -32,23 +33,8 @@ const READ_AGAIN: Duration = Duration::from_secs(5);
 
 /// What one read returns: the open requests, the owner's sign-ins for
 /// those being signed in, by request ID, whether every one of those
-/// sign-ins could be read, the names of other machines asking, and this
-/// machine's browsers that agents hold, none when they could not be read.
+/// sign-ins could be read, and the names of other machines asking.
 type Read = Result<(Vec<Request>, HashMap<String, SignIn>, bool, Machines), Error>;
-
-/// A signed-in browser on this machine that an agent holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Held {
-    /// The browser, by ID.
-    pub id: String,
-    /// Its name.
-    pub name: String,
-    /// The agent holding it.
-    pub agent: String,
-    /// Since when, as the service gives it: what tells one hold from the
-    /// next.
-    pub since: String,
-}
 
 /// Machine names by ID.
 type Machines = HashMap<String, String>;
@@ -101,7 +87,7 @@ pub(super) struct SiteRequests {
     pub notes: HashMap<String, String>,
     /// Whether the last read worked; none before the first.
     pub current: Option<bool>,
-    /// This machine's signed-in browsers that agents hold, by name.
+    /// The signed-in browsers that agents hold, on every machine, by name.
     pub held: Vec<Held>,
     /// Whether `held` was ever read.
     pub held_read: bool,
@@ -430,42 +416,6 @@ fn read(c: &Connection) -> Read {
     Ok((open, sign_ins, whole, machines))
 }
 
-/// This machine's signed-in browsers that agents hold, by name; none when
-/// they cannot be read. Only one on this machine can be watched: Core gives
-/// the owner its Chrome's endpoint on that machine's loopback.
-fn held(c: &Connection) -> Option<Vec<Held>> {
-    let local = &c.identity().installation_id;
-    let browsers = match c.browsers(Some(local)) {
-        Ok(browsers) => browsers,
-        // A service without browsers, or one that doesn't show them to this
-        // app, has none held here.
-        Err(Error::Unsupported | Error::Refused(403 | 404)) => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    // An entry that could not be read may be a hold: without it the list
-    // does not say that one ended.
-    if browsers.incomplete {
-        return None;
-    }
-    let mut held: Vec<Held> = browsers
-        .items
-        .into_iter()
-        // Asked for this machine's only; one of another is never listed.
-        .filter(|browser| &browser.machine == local)
-        .filter_map(|browser| {
-            let holder = browser.holder?;
-            Some(Held {
-                agent: holder.agent?,
-                since: holder.since,
-                id: browser.id,
-                name: browser.name,
-            })
-        })
-        .collect();
-    held.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-    Some(held)
-}
-
 /// The card's heading: who asks for which site.
 /// What the owner does in a sign-in's Chrome `window` before Done, by the
 /// platform of that Chrome's machine: on macOS Done itself asks that Chrome
@@ -733,11 +683,11 @@ mod tests {
             "/api/browser-requests?state=open",
             FakeReply::raw(200, REQUESTS),
         );
-        core.route_prefix(
-            "GET",
-            "/api/browsers?machine=",
-            FakeReply::ok(json!({ "items": [held["browser"], studio["browser"]] })),
-        );
+        // One read finds what is held anywhere, another who signs in on the
+        // request's machine.
+        let listed = FakeReply::ok(json!({ "items": [held["browser"], studio["browser"]] }));
+        core.route("GET", "/api/browsers", listed.clone());
+        core.route_prefix("GET", "/api/browsers?machine=", listed);
         core.route(
             "GET",
             "/api/browsers/signed-in-browser",
@@ -762,6 +712,7 @@ mod tests {
                     name: "Signed-in browser".into(),
                     agent: "writer".into(),
                     since: held["browser"]["holder"]["since"].as_str().unwrap().into(),
+                    elsewhere: None,
                 }]
             );
         });
@@ -784,9 +735,9 @@ mod tests {
         // A list with an entry that cannot be read does not say a hold
         // ended: what was held stays.
         let browsers = |items: Value| {
-            core.route_prefix(
+            core.route(
                 "GET",
-                "/api/browsers?machine=",
+                "/api/browsers",
                 FakeReply::ok(json!({ "items": items })),
             );
         };

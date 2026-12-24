@@ -25,6 +25,7 @@ pub mod machine_settings;
 pub mod machines;
 pub mod peers;
 pub mod presence;
+pub mod preview_browser;
 pub mod reviews;
 pub mod runs;
 pub mod runtime_accounts;
@@ -36,6 +37,7 @@ pub mod setup;
 pub mod sharing;
 pub mod ssh;
 pub(crate) mod stream;
+pub mod swarm_preflight;
 pub mod terminal;
 pub mod workspace;
 
@@ -447,6 +449,11 @@ impl Connection {
         snapshot.update(&response.body);
         if snapshot.error.is_some() {
             return Err(Error::Invalid);
+        }
+        if !self.preview_browsers_listed() {
+            for details in snapshot.details.values_mut() {
+                details.preview_browser = None;
+            }
         }
         // The rest only adds to the agents, whose states age from the read above:
         // read at once and within `OPTIONAL_WAIT`, so a slow one can't publish

@@ -18,7 +18,10 @@ use agent_interface_roster::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, BorrowAppContext, Global, Task};
 
-use super::silence::{Silence, Silences};
+use super::{
+    own_browsers::OwnKind,
+    silence::{Silence, Silences},
+};
 
 /// How an agent is doing, as Agent Interface Core reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -607,31 +610,34 @@ impl LiveAgents {
         })
     }
 
-    /// Whether the agent's clean browser is recorded open: none while no
-    /// current observation is read, so an unread or failed read never
-    /// reads as closed.
-    pub fn browser_open(&self, name: &str) -> Option<bool> {
+    /// Whether the agent's own browser of `kind` is recorded open: none
+    /// while no current observation is read, so an unread or failed read
+    /// never reads as closed.
+    pub fn browser_open(&self, kind: OwnKind, name: &str) -> Option<bool> {
         let current = self.0.current.borrow();
         let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
         Some(
             snapshot
                 .details
                 .get(name)
-                .and_then(|details| details.browser.as_ref())
+                .and_then(|details| kind.link(details))
                 .is_some_and(|browser| browser.open),
         )
     }
 
-    /// Every agent's clean browser on record, by agent; none while no
-    /// current observation is read.
-    pub fn browsers(&self) -> Option<Vec<(String, agent_interface_roster::AgentBrowserLink)>> {
+    /// Every agent's own browser of `kind` on record, by agent; none while
+    /// no current observation is read.
+    pub fn browsers(
+        &self,
+        kind: OwnKind,
+    ) -> Option<Vec<(String, agent_interface_roster::AgentBrowserLink)>> {
         let current = self.0.current.borrow();
         let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
         Some(
             snapshot
                 .details
                 .iter()
-                .filter_map(|(name, details)| Some((name.clone(), details.browser.clone()?)))
+                .filter_map(|(name, details)| Some((name.clone(), kind.link(details)?.clone())))
                 .collect(),
         )
     }
@@ -1180,6 +1186,7 @@ fn drawn_details_alike(
         queued: a_queued,
         restart: a_restart,
         browser: a_browser,
+        preview_browser: a_preview_browser,
     } = a;
     let agent_interface_roster::AgentDetails {
         registration_id: b_registration_id,
@@ -1205,6 +1212,7 @@ fn drawn_details_alike(
         queued: b_queued,
         restart: b_restart,
         browser: b_browser,
+        preview_browser: b_preview_browser,
     } = b;
     if !(a_registration_id == b_registration_id
         && a_swarm_agent == b_swarm_agent
@@ -1226,7 +1234,8 @@ fn drawn_details_alike(
         && a_held_queue == b_held_queue
         && a_queued == b_queued
         && a_restart == b_restart
-        && a_browser == b_browser)
+        && a_browser == b_browser
+        && a_preview_browser == b_preview_browser)
     {
         return false;
     }
