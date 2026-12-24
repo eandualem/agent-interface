@@ -6458,8 +6458,8 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     });
     h.window
         .read_with(&h.visual, |pane, _| {
-            let (_, _, why) = pane.browsing.unwatched.as_ref().unwrap();
-            assert_eq!(*why, browsers::NOTHING_TO_WATCH);
+            let (_, _, found) = pane.browsing.unwatched.as_ref().unwrap();
+            assert_eq!(*found, browsers::Unwatched::NoEndpoint);
         })
         .unwrap();
     assert_eq!(watched.borrow().len(), 1);
@@ -6803,18 +6803,29 @@ fn a_hold_whose_take_back_was_refused_can_be_watched_again(cx: &mut gpui::TestAp
 
 #[test]
 fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
-    use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    use browsers::{NOTHING_TO_WATCH, Unwatched, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    let not_read = Some(Unwatched::NotRead);
     assert_eq!(
-        why_unwatched(true, Some(NOTHING_TO_WATCH), Some(WATCH_NOT_READ)),
+        why_unwatched(true, false, true, not_read),
         Some(WATCH_NOT_READ)
     );
     assert_eq!(
-        why_unwatched(true, Some(NOTHING_TO_WATCH), None),
+        why_unwatched(true, false, true, None),
         Some(NOTHING_TO_WATCH)
     );
-    assert_eq!(why_unwatched(true, None, None), None);
+    assert_eq!(why_unwatched(true, false, false, None), None);
     assert_eq!(
-        why_unwatched(false, Some(NOTHING_TO_WATCH), Some(WATCH_NOT_READ)),
+        why_unwatched(false, false, true, not_read),
         Some(WATCHED_ELSEWHERE)
     );
+}
+
+/// What Watch found stays, so its words follow the hold: the person takes the
+/// browser's window after the press, or gives it back.
+#[test]
+fn a_hold_without_an_endpoint_says_whether_the_person_has_its_window_now() {
+    use browsers::{NOTHING_TO_WATCH, Unwatched, WITH_THE_PERSON, why_unwatched};
+    let said = |with_person| why_unwatched(true, with_person, false, Some(Unwatched::NoEndpoint));
+    assert_eq!(said(true), Some(WITH_THE_PERSON));
+    assert_eq!(said(false), Some(NOTHING_TO_WATCH));
 }

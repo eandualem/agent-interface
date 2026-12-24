@@ -39,7 +39,8 @@ pub(in crate::desktop) enum Pause {
 #[derive(Default)]
 struct Following {
     paused: Option<Pause>,
-    /// The read of the held list its record was last read after.
+    /// The read of the held list its record was last read after; 0 while
+    /// none counts.
     read: u64,
     /// The number of the last read of its record that counts.
     ask: u64,
@@ -183,7 +184,7 @@ impl Browser {
         requests: &Entity<SiteRequests>,
         cx: &mut Context<Self>,
     ) {
-        let now = self.followed_browsers.holds.get(key);
+        let now = self.followed_browsers.holds.get_mut(key);
         let Some(now) = now.filter(|now| now.ask == ask) else {
             return;
         };
@@ -193,6 +194,8 @@ impl Browser {
             view.agent == key && view.unreachable()
         });
         if now.paused.is_none() && !lost {
+            // Or none is shown now: one that loses it later asks again.
+            now.read = 0;
             return;
         }
         let detail = match read {

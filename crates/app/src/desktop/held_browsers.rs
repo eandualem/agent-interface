@@ -284,7 +284,7 @@ impl Browser {
                     return;
                 };
                 let hold = (id, since);
-                let rests = browser.rests(&hold, holder.handover.as_ref(), cx);
+                let rests = browser.rests(holder.handover.as_ref(), cx);
                 let endpoint = detail
                     .devtools
                     .filter(|devtools| agent_browser::watchable(devtools))
@@ -344,22 +344,16 @@ impl Browser {
         .detach();
     }
 
-    /// Why a view of the browser held in `hold` rests while it does not run,
-    /// its record just read with `handover`; none where the service lists no
-    /// handovers.
-    fn rests(
-        &self,
-        hold: &Hold,
-        handover: Option<&Handover>,
-        cx: &mut Context<Self>,
-    ) -> Option<Pause> {
+    /// Why a view of a held browser rests while it does not run, its record
+    /// just read with `handover`; none where the service lists no handovers.
+    /// The view begins so. The held list may be newer than that record, so
+    /// the list is left as it is, and where they differ
+    /// [`Self::follow_handovers`] reads the record again.
+    fn rests(&self, handover: Option<&Handover>, cx: &gpui::App) -> Option<Pause> {
         let (_, requests) = self.held_requests()?;
         if !requests.read(cx).handovers_listed() {
             return None;
         }
-        requests.update(cx, |requests, cx| {
-            requests.keep_handover(hold, handover.cloned(), cx);
-        });
         let with_person = handover.is_some_and(|now| now.state == HandoverState::WithPerson);
         Some(if with_person {
             Pause::WithPerson

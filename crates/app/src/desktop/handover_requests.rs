@@ -21,19 +21,17 @@ use agent_interface_roster::profiles::{
         handover::{Handover, HandoverState},
     },
 };
-use gpui::{App, Context, Div, Entity, SharedString, div, prelude::*, px};
+use gpui::{
+    App, ClickEvent, Context, Div, Entity, SharedString, Stateful, Window, div, prelude::*,
+};
 use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;
 
-/// What taking the window costs, said in sight before the press that does it.
+/// What each step costs, said in sight before the press that takes it.
 pub(super) const LOST: &str = "Chrome restarts for this: open pages close, anything typed in them \
                                is lost, and some sites may sign you out.";
-/// Said while Chrome starts with a window.
-pub(super) const OPENING: &str = "Opening Chrome for you…";
-/// Said while that Chrome quits.
-pub(super) const CLOSING: &str = "Closing the window…";
 
 /// How the person gives the window back, by the platform of this machine,
 /// where the window is.
@@ -53,6 +51,16 @@ pub(super) enum Step {
     /// The person gives the browser back, in the handover shown to them,
     /// which stands since this time.
     GiveBack(String),
+}
+
+impl Step {
+    /// Said while it is under way.
+    pub fn under_way(&self) -> &'static str {
+        match self {
+            Self::Take => "Opening Chrome for you…",
+            Self::GiveBack(_) => "Closing the window…",
+        }
+    }
 }
 
 /// One hold of a browser: its ID and since when it is held.
@@ -209,12 +217,12 @@ impl SiteRequests {
         let holder = read
             .and_then(|read| read.holder)
             .filter(|now| now.since == hold.1);
-        let made = holder
-            .as_ref()
-            .is_some_and(|holder| made(step, holder.handover.as_ref()));
         if let Some(holder) = holder {
             self.keep_handover(&hold, holder.handover, cx);
         }
+        // Without that record, the list may have said it meanwhile.
+        let kept = self.held.iter().find(|held| held.is(&hold));
+        let made = kept.is_none_or(|held| made(step, held.handover.as_ref()));
         if let Some(failure) = failure.filter(|_| !made) {
             let note = super::views::access_refusal(failure);
             self.handovers.notes.insert(hold, note);
@@ -286,6 +294,21 @@ impl SiteRequests {
     }
 }
 
+/// The button that takes a step, drawn as `selector`. It rests while a step
+/// is under way.
+pub(super) fn step_button(
+    selector: impl Into<SharedString>,
+    label: &'static str,
+    ready: bool,
+    press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let selector = selector.into();
+    ui::button_if(ready, selector.clone(), label, ui::Button::Primary)
+        .debug_selector(move || selector.to_string())
+        .when(!ready, |el| el.opacity(0.5))
+        .when(ready, |el| el.on_click(press))
+}
+
 /// An agent's own words for why it asks.
 pub(super) fn quoted(reason: &str) -> String {
     format!("\u{201c}{reason}\u{201d}")
@@ -319,7 +342,7 @@ pub(super) fn cards(entity: &Entity<SiteRequests>, cx: &mut App) -> Vec<Div> {
 }
 
 /// A held browser that waits for the person: whose it is and since when, why
-/// the agent asks, what taking the window costs, and the button; where to
+/// the agent asks, what the step costs, and its button; where to
 /// answer it when it is on another machine; and Done while they have it.
 fn card(entity: &Entity<SiteRequests>, requests: &SiteRequests, held: &Held) -> Div {
     let (t, c) = (tokens(), colors());
@@ -344,23 +367,14 @@ fn card(entity: &Entity<SiteRequests>, requests: &SiteRequests, held: &Held) -> 
     let button = |key: &str, label: &'static str, to: Step| {
         let selector = format!("handover-{key}-{}", held.id);
         let (entity, hold) = (entity.clone(), hold.clone());
-        let ready = step.is_none();
-        let button = ui::button_if(
-            ready,
-            SharedString::from(selector.clone()),
-            label,
-            ui::Button::Primary,
-        )
-        .debug_selector(move || selector)
-        .when(!ready, |el| el.opacity(0.5))
-        .when(ready, |el| {
-            el.on_click(move |_, _, cx| {
-                entity.update(cx, |requests, cx| {
-                    requests.hand_over(&hold, to.clone(), cx);
-                });
-            })
-        });
-        div().flex().child(button)
+        let press = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            entity.update(cx, |requests, cx| {
+                requests.hand_over(&hold, to.clone(), cx);
+            });
+        };
+        div()
+            .flex()
+            .child(step_button(selector, label, step.is_none(), press))
     };
     let selector = format!("handover-card-{}", held.id);
     let refused = format!("handover-refused-{}", held.id);
@@ -368,13 +382,9 @@ fn card(entity: &Entity<SiteRequests>, requests: &SiteRequests, held: &Held) -> 
         .handovers
         .note(&hold)
         .map(|note| line(c.attention_text, note.to_owned()).debug_selector(move || refused));
-    let under_way = step.map(|step| {
-        let said = match step {
-            Step::Take => OPENING,
-            Step::GiveBack(_) => CLOSING,
-        };
-        line(c.muted, said.to_owned())
-    });
+    let under_way = step.map(|step| line(c.muted, step.under_way().to_owned()));
+    // What a step costs stands in sight above its button.
+    let costs = line(c.text, LOST.to_owned());
     let Some(asking) = held.asking() else {
         return headed_card(format!("You have the window of {name}"), at)
             .debug_selector(move || selector)
@@ -386,6 +396,7 @@ fn card(entity: &Entity<SiteRequests>, requests: &SiteRequests, held: &Held) -> 
                     how_to_give_back()
                 ),
             ))
+            .child(costs)
             .children(note)
             .children(under_way)
             .child(button("done", "Done", Step::GiveBack(since)));
@@ -412,7 +423,7 @@ fn card(entity: &Entity<SiteRequests>, requests: &SiteRequests, held: &Held) -> 
             format!("Take it over in Agent Interface on {machine}."),
         )),
         None => card
-            .child(line(c.text, LOST.to_owned()))
+            .child(costs)
             .children(note)
             .children(under_way)
             .child(button("take", "Open window", Step::Take)),

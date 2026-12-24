@@ -71,9 +71,9 @@ pub(super) struct Browsing {
     /// The browser being taken back, by ID, with since when the hold
     /// taken back began, until that hold is no longer shown.
     pub taking_back: Option<(String, String)>,
-    /// Why the hold Watch was pressed on, `(browser_id, since)`, could not
-    /// be watched, until that hold is no longer shown.
-    pub unwatched: Option<(String, String, &'static str)>,
+    /// What Watch found that opened nothing, with the hold it was pressed on,
+    /// `(browser_id, since)`, until that hold is no longer shown.
+    pub unwatched: Option<(String, String, Unwatched)>,
     /// The pane's reads begun when `unwatched` was said: one begun later
     /// that finds an endpoint for that hold takes it back.
     pub unwatched_at: u64,
@@ -1078,6 +1078,16 @@ pub(super) const WITH_THE_PERSON: &str = "You have its window";
 /// Said in place of Watch when the service could not be asked for one.
 pub(super) const WATCH_NOT_READ: &str = "Could not be read to watch";
 
+/// What a press of Watch found that opened nothing. The words for it are
+/// chosen as it is drawn, by where the hold stands then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unwatched {
+    /// The service could not be asked for an endpoint.
+    NotRead,
+    /// The hold had none.
+    NoEndpoint,
+}
+
 impl Pane {
     /// Take the browser `id` back from the hold begun at `since`. Sending
     /// it ends a Watch of that hold still being read, as any change does.
@@ -1128,14 +1138,10 @@ impl Pane {
         held.is_some()
     }
 
-    /// Why there is nothing to watch in the hold of `holder`, its detail read.
-    pub(super) fn nothing_to_watch(&self, holder: &Holder) -> &'static str {
+    /// Whether the person has the window of the browser `holder` holds.
+    pub(super) fn with_person(&self, holder: &Holder) -> bool {
         let state = holder.handover.as_ref().map(|handover| handover.state);
-        if state == Some(HandoverState::WithPerson) && self.connection.browser_handovers_listed() {
-            WITH_THE_PERSON
-        } else {
-            NOTHING_TO_WATCH
-        }
+        state == Some(HandoverState::WithPerson) && self.connection.browser_handovers_listed()
     }
 
     /// Watch the browser `id`, held since `since`. Its endpoint is read at
@@ -1178,7 +1184,7 @@ impl Pane {
                 if !listed {
                     return;
                 }
-                let why = match read {
+                let found = match read {
                     Ok(detail) => {
                         let ours = detail.browser.id == id
                             && pane.on_this_machine(Some(&detail.browser.machine));
@@ -1202,12 +1208,12 @@ impl Pane {
                                 cx.notify();
                                 return;
                             }
-                            None => pane.nothing_to_watch(&holder),
+                            None => Unwatched::NoEndpoint,
                         }
                     }
-                    Err(_) => WATCH_NOT_READ,
+                    Err(_) => Unwatched::NotRead,
                 };
-                pane.browsing.unwatched = Some((id, since, why));
+                pane.browsing.unwatched = Some((id, since, found));
                 pane.browsing.unwatched_at = pane.fetch_seq;
                 cx.notify();
             });

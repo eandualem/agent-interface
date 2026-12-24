@@ -2,13 +2,13 @@
 //! asks for the person, what taking the window costs and the button for it,
 //! and, while the view rests, whom it waits for.
 
-use gpui::{AnyElement, App, Context, Div, Entity, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Div, Entity, div, prelude::*, px};
 
 use super::super::{
     browser_view::BrowserView,
     components as ui,
     design::{colors, tokens},
-    handover_requests::{CLOSING, Hold, LOST, OPENING, Step, how_to_give_back, quoted},
+    handover_requests::{Hold, LOST, Step, how_to_give_back, quoted, step_button},
     site_requests::SiteRequests,
 };
 use super::following::Pause;
@@ -108,7 +108,9 @@ impl BrowserView {
                 ..Parts::default()
             };
         };
-        if shown.asked || (paused.is_none() && (offered || shown.note.is_some())) {
+        // A refusal also stands while the view waits for the agent: only the
+        // notice has the button to press again.
+        if shown.asked || shown.note.is_some() || (paused.is_none() && offered) {
             return Parts {
                 notice: Some(notice(&shown, cx)),
                 body,
@@ -171,16 +173,17 @@ fn notice(shown: &Shown, cx: &mut Context<BrowserView>) -> AnyElement {
     let heading = if shown.asked {
         format!("{} asks you to take over.", shown.agent)
     } else {
-        format!("{} is using this browser.", shown.agent)
+        format!("{} holds this browser.", shown.agent)
     };
     let buttons = div()
         .flex()
         .gap(px(t.space.s8))
-        .child(
-            ui::button("browser-take-window", "Open window", ui::Button::Primary)
-                .debug_selector(|| "browser-take-window".into())
-                .on_click(cx.listener(|view, _, _, cx| view.hand_over(Step::Take, cx))),
-        )
+        .child(step_button(
+            "browser-take-window",
+            "Open window",
+            shown.step.is_none(),
+            cx.listener(|view, _, _, cx| view.hand_over(Step::Take, cx)),
+        ))
         .when(!shown.asked, |el| {
             el.child(
                 ui::button("browser-put-away", "Not now", ui::Button::Secondary)
@@ -195,6 +198,7 @@ fn notice(shown: &Shown, cx: &mut Context<BrowserView>) -> AnyElement {
         .children(shown.reason.as_deref().map(quoted))
         .child(LOST)
         .children(shown.note.clone().map(refused))
+        .children(shown.step.as_ref().map(Step::under_way))
         .child(buttons);
     div()
         .flex_shrink_0()
@@ -223,9 +227,11 @@ fn resting(paused: Pause, shown: &Shown, cx: &mut Context<BrowserView>) -> AnyEl
     .on_any_mouse_down(|_, window, _| window.prevent_default());
     let note = shown.note.clone().map(refused);
     let column = match paused {
-        Pause::Opening if shown.step.is_some() => column.child(OPENING),
-        // Refused: the browser's record is read to go on where it was.
-        Pause::Opening => column.child("Connecting to the browser…").children(note),
+        Pause::Opening => match &shown.step {
+            Some(step) => column.child(step.under_way()),
+            // Refused: the browser's record is read to go on where it was.
+            None => column.child("Connecting to the browser…").children(note),
+        },
         Pause::Waiting => column
             .debug_selector(|| "browser-waits-for-agent".into())
             .child(if shown.asked {
@@ -234,27 +240,24 @@ fn resting(paused: Pause, shown: &Shown, cx: &mut Context<BrowserView>) -> AnyEl
                 "Waiting for the agent to go on…"
             }),
         Pause::WithPerson => {
-            let ready = shown.step.is_none();
-            let step = Step::GiveBack(shown.since.clone());
-            let done = ui::button_if(
-                ready,
-                SharedString::from("browser-give-back"),
+            // The list can say so while the window still opens here.
+            let now = shown.step.as_ref();
+            let give_back = Step::GiveBack(shown.since.clone());
+            let done = step_button(
+                "browser-give-back",
                 "Done",
-                ui::Button::Primary,
-            )
-            .debug_selector(|| "browser-give-back".into())
-            .when(!ready, |el| el.opacity(0.5))
-            .when(ready, |el| {
-                el.on_click(cx.listener(move |view, _, _, cx| view.hand_over(step.clone(), cx)))
-            });
+                now.is_none(),
+                cx.listener(move |view, _, _, cx| view.hand_over(give_back.clone(), cx)),
+            );
             column
                 .child(
                     div()
                         .text_color(c.text)
                         .child("You have this browser's window."),
                 )
-                .child(if ready { how_to_give_back() } else { CLOSING })
+                .child(now.map_or_else(how_to_give_back, Step::under_way))
                 .children(note)
+                .child(LOST)
                 .child(done)
         }
     };

@@ -13,12 +13,16 @@ use serde_json::{Value, json};
 
 use agent_interface_roster::profiles::browsers::Detail;
 
-use super::{close_browser, open_bound_browser, route_default_core, wait_for_request, wait_until};
+use super::{
+    SCENARIO_TIMEOUT, close_browser, open_bound_browser, route_default_core, wait_for_request,
+    wait_until,
+};
 use crate::desktop::{
     Browser,
     held_browsers::following::Pause,
     quick::Quick,
     tests::{FakeCore, FakeReply},
+    views::WatchBrowser,
 };
 
 const HELD: &str =
@@ -55,12 +59,21 @@ fn press(vcx: &mut VisualTestContext, selector: &'static str) {
     vcx.simulate_click(button.center(), Modifiers::none());
 }
 
+/// Endpoints on this machine, one for each of `tokens`, where nothing listens:
+/// a view made for one finds its browser gone.
+fn dead<const N: usize>(tokens: [&str; N]) -> [String; N] {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free loopback port")
+        .port();
+    tokens.map(|token| format!("ws://127.0.0.1:{port}/devtools/browser/{token}"))
+}
+
 /// The service with one agent, the worker, on this machine, which holds the
 /// signed-in browser there; and the hold's detail, as it runs.
 fn core_with_hold(label: &str) -> (FakeCore, Value) {
     let core = FakeCore::start_listing(label, &["browser_handover_v1"]);
     route_default_core(&core);
-    core.enable_peer_stream();
     let machine = core.connection().identity().installation_id.clone();
     let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
     let mut worker = agents["items"][0].clone();
@@ -136,13 +149,8 @@ fn tell(core: &FakeCore, held: &Value) {
 )]
 fn a_view_waits_while_the_person_has_the_window_and_goes_on_after(cx: &mut TestAppContext) {
     let (core, held) = core_with_hold("handover-view");
-    // Nothing listens there: a view made for one finds its browser gone.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free loopback port")
-        .port();
-    let [first, second] =
-        ["first", "second"].map(|token| format!("ws://127.0.0.1:{port}/devtools/browser/{token}"));
+    core.enable_peer_stream();
+    let [first, second] = dead(["first", "second"]);
     route(&core, &hold(&held, None, Some(&first)), &[]);
 
     let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
@@ -254,16 +262,12 @@ fn a_view_waits_while_the_person_has_the_window_and_goes_on_after(cx: &mut TestA
 )]
 fn a_refused_window_leaves_the_view_on_its_page(cx: &mut TestAppContext) {
     let (core, mut held) = core_with_hold("handover-refused");
+    core.enable_peer_stream();
     held["pages"] = json!([
         { "id": "P1", "url": "https://example.com/", "title": "Example" },
         { "id": "P2", "url": "https://mail.example.com/inbox", "title": "" },
     ]);
-    // Nothing listens there: a view made for it finds its browser gone.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free loopback port")
-        .port();
-    let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/only");
+    let [endpoint] = dead(["only"]);
     let runs = hold(&held, None, Some(&endpoint));
     route(&core, &runs, &[]);
 
@@ -336,8 +340,74 @@ fn a_refused_window_leaves_the_view_on_its_page(cx: &mut TestAppContext) {
             .expect("answer a reading")
     };
     assert_eq!(answered(Some(early)), None);
-    // The latest reading does count.
+    // The latest reading does count. The browser stopped, so the view waits
+    // for the agent, still with why no window opened and the button for it.
     assert_eq!(answered(None), Some(Pause::Waiting));
+    drawn(&mut vcx, "browser-waits-for-agent");
+    drawn(&mut vcx, "browser-window-refused");
+    drawn(&mut vcx, "browser-take-window");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// A view opened where the browser runs no longer looks for it by itself:
+/// nothing else tells the app, or draws the window.
+#[gpui::test]
+fn a_view_that_cannot_reach_its_browser_finds_where_it_runs(cx: &mut TestAppContext) {
+    // Without a stream of events the held list is read once.
+    let (core, held) = core_with_hold("handover-lost");
+    let [gone, runs] = dead(["gone", "runs"]);
+    route(&core, &hold(&held, None, Some(&runs)), &[]);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    let lists = || {
+        let asked = core.requests();
+        let lists = asked.iter().filter(|asked| asked.path == "/api/browsers");
+        lists.count()
+    };
+    let read = lists();
+
+    let watch = WatchBrowser {
+        id: ID.to_owned(),
+        name: "Signed-in browser".to_owned(),
+        endpoint: gone,
+        session: None,
+        since: held["holder"]["since"].as_str().map(str::to_owned),
+        pages: None,
+        target: None,
+    };
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.watch_browser(core.profile_id(), &watch, window, cx);
+        })
+        .expect("watch the held browser");
+    let key = format!("named-browser:{}/{ID}", core.profile_id());
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    loop {
+        // Never `refresh`, which would draw what nothing asked to draw.
+        vcx.run_until_parked();
+        let (at, lost) = window
+            .read_with(&vcx, |browser, cx| {
+                let at = browser.watched_browsers.get(&key);
+                let mut views = browser.browser_views.values();
+                let lost = views.any(|view| view.read(cx).unreachable());
+                (at.map(|watched| watched.endpoint.clone()), lost)
+            })
+            .expect("read the watched browser");
+        if at.as_ref() == Some(&runs) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "still at {at:?}, out of reach: {lost}"
+        );
+        thread::yield_now();
+    }
+    assert_eq!(lists(), read, "no other read of the list helped");
 
     close_browser(window, &mut vcx);
     drop(core);
@@ -354,6 +424,7 @@ fn a_refused_window_leaves_the_view_on_its_page(cx: &mut TestAppContext) {
 )]
 fn an_agent_that_asks_for_the_person_waits_on_them(cx: &mut TestAppContext) {
     let (core, held) = core_with_hold("handover-waiting");
+    core.enable_peer_stream();
     let asked = hold(&held, Some("asked"), None);
     let mut away = asked["browser"].clone();
     away["id"] = json!("studio");
