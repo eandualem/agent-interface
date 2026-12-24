@@ -19,6 +19,7 @@ use std::{
     hash::Hash,
     ops::Range,
     rc::Rc,
+    sync::Arc,
 };
 
 use agent_interface_code_text::{
@@ -772,9 +773,13 @@ fn colour(class: Option<Class>) -> Rgba {
     }
 }
 
-/// The font of the code.
+/// The font of the code. Code stands in columns, so kerning is off: what this
+/// font lacks comes from others, and those may move letters closer together by
+/// themselves, such as Georgian capitals or, on Linux, Japanese kana. On macOS
+/// kana stand closer together in any case.
 pub(super) fn code_font(text: &TextSystem, design: &Design) -> Font {
     let mut font = terminal_font(text, &design.font.mono.clone().into());
+    Arc::make_mut(&mut font.features.0).push(("kern".to_owned(), 0));
     font.weight = design.text.code.weight();
     font
 }

@@ -24,8 +24,8 @@ const MOST: usize = 50_000;
 /// narrower than alone: a sign or a Chinese character behind a Korean syllable.
 /// So characters add up there only if they come from the same font alone, as
 /// then no other font is in the piece that one of them could be taken from.
-/// Kana do not even then: they stand closer together, by 49 of 5,625 pixels in the
-/// test below, though not where the system is in Korean.
+/// Kana do not even then: they stand closer together, also without kerning, by 49
+/// of 5,625 pixels in the test below, though not where the system is in Korean.
 const BY_WORDS: bool = cfg!(target_os = "linux");
 
 /// What a word is like alone.
@@ -185,7 +185,7 @@ fn is_kana(character: char) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use gpui::{PlatformTextSystem, ShapedLine, TextSystem};
+    use gpui::{FontFeatures, PlatformTextSystem, ShapedLine, TextSystem};
 
     use super::{
         super::lines::{advance, code_font},
@@ -193,7 +193,7 @@ mod tests {
     };
     #[cfg(target_os = "linux")]
     use crate::cjk;
-    use crate::desktop::design::tokens;
+    use crate::{desktop::design::tokens, view::MONOSPACE_FAMILIES};
 
     #[cfg(target_os = "linux")]
     fn systems() -> Vec<Arc<dyn PlatformTextSystem>> {
@@ -203,15 +203,34 @@ mod tests {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
+    fn monospaced() -> Arc<dyn PlatformTextSystem> {
+        cjk::monospaced()
+    }
+
     #[cfg(target_os = "macos")]
     fn systems() -> Vec<Arc<dyn PlatformTextSystem>> {
-        vec![Arc::new(gpui_apple::AppleTextSystem::new())]
+        vec![monospaced()]
+    }
+
+    #[cfg(target_os = "macos")]
+    fn monospaced() -> Arc<dyn PlatformTextSystem> {
+        Arc::new(gpui_apple::AppleTextSystem::new())
     }
 
     fn shaped(words: &str, font: &Font, system: &WindowTextSystem) -> ShapedLine {
         let run = run(words.len(), font, rgba(0));
         let size = tokens().text.code.size();
         system.shape_line(words.to_owned().into(), size, &[run], None)
+    }
+
+    /// The same font where it may move characters closer together.
+    fn kerned(font: &Font) -> Font {
+        let features = font.features.0.iter().filter(|(tag, _)| tag != "kern");
+        Font {
+            features: FontFeatures(Arc::new(features.cloned().collect())),
+            ..font.clone()
+        }
     }
 
     /// Some of each kind stand here on both sides of all others.
@@ -261,8 +280,9 @@ mod tests {
             let pairs: String = pairs.flatten().collect();
             let each = pairs.split_inclusive(|_: char| true);
             let sum: f64 = each.map(|kana| widths.word(kana, &system).width).sum();
-            let closer = sum - width(shaped(&pairs, &font, &system).width);
-            println!("kana: {closer:.2} of {sum:.0} pixels closer together");
+            let [now, before] = [font.clone(), kerned(&font)]
+                .map(|font| sum - width(shaped(&pairs, &font, &system).width));
+            println!("kana: {now:.2} of {sum:.0} pixels closer together, {before:.2} with kern");
 
             let (mut most, mut left, mut compared) = ((0.0_f64, ""), 0, 0);
             for words in &texts {
@@ -286,5 +306,46 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// `code_font` moves no character that is in the font of the code itself.
+    #[test]
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "needs fonts, and AI_TEST_FONTS for more"
+    )]
+    fn letters_digits_and_signs_stand_where_they_do_with_kern() {
+        let fonts = monospaced();
+        let system = WindowTextSystem::new(Arc::new(TextSystem::new(fonts.clone())));
+        let installed = fonts.all_font_names();
+        let wanted = [&*tokens().font.mono].into_iter().chain(MONOSPACE_FAMILIES);
+        let mut tried = Vec::new();
+        for family in wanted {
+            if tried.contains(&family) || !installed.iter().any(|name| name == family) {
+                continue;
+            }
+            tried.push(family);
+            let font = Font {
+                family: family.to_owned().into(),
+                ..code_font(&system, tokens())
+            };
+            let id = system.resolve_font(&font);
+            let characters: Vec<char> = ('!'..='~')
+                .chain('À'..='ÿ')
+                .filter(|c| fonts.glyph_for_char(id, *c).is_some())
+                .collect();
+            for beside in &characters {
+                let words: String = characters.iter().flat_map(|c| [*beside, *c]).collect();
+                let [now, before] = [font.clone(), kerned(&font)].map(|font| {
+                    let line = shaped(&words, &font, &system);
+                    let glyphs = line.runs.iter().flat_map(|run| &run.glyphs);
+                    let places = glyphs.map(|glyph| (glyph.id, glyph.position));
+                    places.collect::<Vec<_>>()
+                });
+                assert_eq!(now, before, "{family}: {words}");
+            }
+        }
+        println!("tried: {}", tried.join(", "));
+        assert!(!tried.is_empty(), "none of the fonts is there");
     }
 }

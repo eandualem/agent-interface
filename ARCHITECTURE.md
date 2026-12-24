@@ -3855,6 +3855,9 @@ with 351 font faces, took 52 ms in the middle, and 112 ms when all those pieces
 were shaped: in one process, on one of GitHub's Linux machines. That is no bound,
 as over four runs there the same jump took 36 to 52 ms in the middle. In two of
 those runs a jump sideways took 5 to 8 percent longer than it did then.
+The font of the code has kerning off, so on Linux each character keeps its full
+width: other fonts may move letters closer together that this one lacks, such as
+Japanese kana. On macOS kana stand closer together all the same.
 The changed words of a change in sight are found once and kept until the file
 changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts, and `surface/pictures.rs` draws pictures to look at

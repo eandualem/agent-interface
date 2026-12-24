@@ -192,6 +192,19 @@ fn with(all: &[Added]) -> Vec<Arc<Fonts>> {
     all.iter().map(one).collect()
 }
 
+/// The fonts of the system, and all in that folder whose file says that they are
+/// monospaced.
+pub(crate) fn monospaced() -> Arc<dyn PlatformTextSystem> {
+    let system = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS).text_system();
+    if let Some(folder) = std::env::var_os("AI_TEST_FONTS") {
+        let mut files = files(Path::new(&folder));
+        files.retain(|file| file.file_name().unwrap().to_string_lossy().contains("Mono"));
+        let fonts = files.into_iter().map(|file| std::fs::read(file).unwrap());
+        system.add_fonts(fonts.map(Cow::Owned).collect()).unwrap();
+    }
+    system
+}
+
 /// Whether the text system reads a file.
 fn is_font(file: &str) -> bool {
     let file = file.to_lowercase();
