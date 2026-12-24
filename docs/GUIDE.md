@@ -1389,6 +1389,20 @@ the picture may be out of date. The app keeps trying and clears the warning
 when a new picture arrives. When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
 
+### An agent's preview browser
+
+A sandboxed agent can open a preview browser through Agent Interface Core, to
+look at pages it serves itself. It has none of your sign-ins, reads none of
+your files and opens no other website. While it is open and the agent runs on
+this computer, the agent lists its pages as it does a clean browser's, and you
+watch and use them the same way. A page without a title is named by its site and
+port, such as `127.0.0.1:42010`; until the pages are known, or while there is
+none, the row says **Preview browser**. An empty pane's chooser lists it too.
+
+An agent can have a clean and a preview browser at once. The clean one's rows
+come first, each opens in a view of its own, and closing one leaves the other
+open.
+
 ### A signed-in browser an agent holds
 
 While an agent on this computer holds one of your signed-in browsers (the
@@ -1408,7 +1422,7 @@ The browser's row in the chooser, and **Watch** below, show the page the
 agent is using, or the page you chose from a row while it is open.
 
 An agent that holds a signed-in browser on another machine has one row for
-it: the browser's name, then **watch on** and the machine's name. The row
+it: the browser's name, then **on** and the machine's name. The row
 opens nothing here; watch the browser in Agent Interface on that machine. It
 goes when the hold ends, like the others.
 

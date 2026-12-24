@@ -26,6 +26,7 @@ use super::{
     agent_status::AgentState,
     chooser_source::{Origin, Sessions},
     name::{NameEvent, NameField},
+    own_browsers::OwnKind,
     peer_inbox::Selection,
     views::{Section, peer_rows, source::Source},
 };
@@ -48,8 +49,8 @@ pub(super) enum NewPaneEvent {
     OpenView(View),
     /// The documents or the sheets.
     OpenSection(Section),
-    /// The Browser view of this agent's browser.
-    Browser(String),
+    /// The Browser view of this agent's own browser of this kind.
+    Browser(OwnKind, String),
     /// The Browser view of the signed-in browser with this ID, which an
     /// agent holds.
     HeldBrowser(String, String),
@@ -129,8 +130,9 @@ pub(super) struct NewPane {
     loading: bool,
     team: Option<Team>,
     team_loading: bool,
-    /// Running agent-browser sessions by name, each with its page's host.
-    browsers: Vec<(String, String)>,
+    /// Agents' own browsers and running agent-browser sessions, each by the
+    /// agent's or session's name with its row.
+    browsers: Vec<(String, agent_groups::OwnRow)>,
     /// The signed-in browsers agents hold on this machine.
     held: Vec<super::held_browsers::Held>,
     /// Agents opened in this list, by name: its own folds, apart from the panel's.
@@ -459,11 +461,12 @@ impl NewPane {
         }
     }
 
-    /// The running agent-browser sessions, by name with their pages' hosts,
-    /// and the signed-in browsers agents hold on this machine.
+    /// Agents' own browsers and the running agent-browser sessions, by name
+    /// with their rows, and the signed-in browsers agents hold on this
+    /// machine.
     pub fn set_browsers(
         &mut self,
-        browsers: Vec<(String, String)>,
+        browsers: Vec<(String, agent_groups::OwnRow)>,
         held: Vec<super::held_browsers::Held>,
         cx: &mut Context<Self>,
     ) {
@@ -539,12 +542,13 @@ impl NewPane {
             .iter()
             .map(|member| (member.name.clone(), self.agents.get(&member.name).state))
             .collect();
-        let mut browsers_by_agent: std::collections::HashMap<&str, &str> =
+        let mut browsers_by_agent: std::collections::HashMap<&str, Vec<&agent_groups::OwnRow>> =
             std::collections::HashMap::with_capacity(self.browsers.len());
-        for (agent, host) in &self.browsers {
+        for (agent, row) in &self.browsers {
             browsers_by_agent
                 .entry(agent.as_str())
-                .or_insert(host.as_str());
+                .or_default()
+                .push(row);
         }
         let local = |name: &str| {
             listed_first
@@ -572,12 +576,14 @@ impl NewPane {
                     .filter(|_| self.agents.registered(name) == Some(true))
                     .map(|activity| activity.reviews.clone())
                     .unwrap_or_default(),
-                // The chooser opens an agent's browser, not one of its pages.
+                // The chooser opens an agent's browsers, not one of their pages.
                 browsers: if local(name) {
                     browsers_by_agent
                         .get(name)
-                        .map(|host| ((*host).to_owned(), None))
                         .into_iter()
+                        .flatten()
+                        .copied()
+                        .cloned()
                         .collect()
                 } else {
                     Vec::new()
@@ -1039,10 +1045,14 @@ impl NewPane {
                 // The hold the row listed, which may have ended, or be
                 // another's, by the time the pane is ready for it.
                 agent_groups::Row::Browser {
-                    named: Some((id, since)),
+                    browser: agent_groups::BrowserOf::Held(id, since),
                     ..
                 } => cx.emit(NewPaneEvent::HeldBrowser(id, since)),
-                agent_groups::Row::Browser { agent, .. } => cx.emit(NewPaneEvent::Browser(agent)),
+                agent_groups::Row::Browser {
+                    agent,
+                    browser: agent_groups::BrowserOf::Own(kind),
+                    ..
+                } => cx.emit(NewPaneEvent::Browser(kind, agent)),
                 agent_groups::Row::Swarm {
                     initiator,
                     name,

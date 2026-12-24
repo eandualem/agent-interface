@@ -1078,6 +1078,22 @@ change, in Core's words, as only they say which grant it was. For
 own words name the folder that Core quotes. An overview keeps the setting shown, and as it depends on no machine, so
 does a failed read.
 
+`swarm_preflight_v1` lets Core say what a member of a swarm would get if the
+agent started one now. `GET /api/agents/{name}/swarm-preflight` creates nothing,
+but runs each tool in a member's sandbox, for up to 12 seconds, so it is for a
+person to ask for, never a poll. `profiles::swarm_preflight` reads it, waiting 15
+seconds and no longer than its caller still wants the answer. Core answers with
+yes, no or unknown, or with true, false or `null`: both read as one `Answer`, of
+which anything missing, unreadable or not known here is the unknown one, never a
+no. A list that is missing is not an empty one, and an entry that can't be read
+stays in its list as unknown. `swarm_preflight/rows.rs` puts the answer in rows
+without a word of its own: what keeps members from starting, what they go
+without, what is not known, what they have. Tools that stand the same for one
+reason share a row, as does all that is not known for one reason. The network
+has one reason for two answers, which goes only with one that is not a yes. What
+would turn a tool on is a row only where the app has no switch for it, with
+Core's command if a single one fits. No view shows it yet.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -1204,7 +1220,10 @@ changes Core's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
 and follows `browser.changed`, `browser.request.changed`, `agent.access` and `resync` on the push
-stream on a worker of the pane's own while it lives. Its Browsers view is one
+stream on a worker of the pane's own while it lives. A browser says whether its
+window shows on its machine (`window_state`: `shown`, `hidden` or `none`); a
+missing, `null` or unknown value is read as not known and never costs the
+record. No view shows it yet. The pane's Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
 top card until it is saved or discarded. A browser's limits are sent whole,
@@ -1276,7 +1295,9 @@ on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. An `agent.browser.changed` event carries no registration and
-updates an agent already in the roster by name. A `presence` event (the owner's presence, chosen in the app
+updates an agent already in the roster by name, and so does
+`agent.preview_browser.changed`, which is asked for only from a Core that lists
+`preview_browsers_v1`. A `presence` event (the owner's presence, chosen in the app
 or elsewhere) replaces the roster's presence the same way, unless its `set_at`
 is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
@@ -4179,7 +4200,8 @@ header says only since when it has been open, and the app never closes one.
 The same answer lists the browser's pages (`pages`: id, address and title,
 in Chrome's order, the id being Chrome's target id), owner-only; a missing
 list means unknown and an empty one means no page. The agents panel draws
-one row per page, named by its title, else its host, else its address; with
+one row per page, named by its title, else its host with the port its address
+names, else its address; with
 the list unknown it draws one row as before, and with no page one
 `Browser` row. A signed-in browser an agent holds on this machine is listed
 the same way from `pages` and `target` of `GET /api/browsers/{id}`, each row
@@ -4221,6 +4243,26 @@ this machine, while it was read. A workspace's Browser panes close when its
 profile changes or becomes unavailable. Agents with no link on record keep
 session-file discovery, though in a workspace with a profile the chooser
 lists no browser until its roster is read.
+
+A sandboxed agent can open a preview browser through Core, to look at pages it
+serves itself on the ports set aside for it. `profiles::preview_browser` reads it
+from `GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in
+the same types, and those ports (`port_range`, its last port included; missing
+when it has none), which the read gives while the browser is closed too. The
+agents list carries it in short as `preview_browser`, beside `browser`: an agent
+can have both, and a change of one leaves the other. All of it needs
+`preview_browsers_v1` in the profile's capabilities; without it the route is not
+asked, the event is not subscribed to and the field in a record is dropped. The
+app never opens or closes one.
+
+All that is said above of a clean browser on record holds for a preview browser
+too, and for each by itself. `own_browsers::OwnKind` says which of the two is
+meant: which link of the record counts, which route is read, and what a row
+without a page says (`Browser`, `Preview browser`). The kind is part of a row's
+ID and of the key its view and its pages are kept under, so one of them opening,
+closing or changing its page leaves the other as it is. The preview browser's
+rows come after the clean one's, and it is never looked for among session files.
+The ports set aside are not shown: a page without a title is named with its own.
 
 The Browser view is a pane that stays in memory: the library saves it as an
 empty pane, so earlier readers can open the library and the view is not

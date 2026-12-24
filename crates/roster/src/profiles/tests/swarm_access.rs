@@ -21,7 +21,7 @@ fn set() -> Value {
 }
 
 /// A connection to a Core that lists `capability` and answers with `replies`.
-fn connect(
+pub(super) fn connect(
     capability: &str,
     replies: Vec<(u16, Value)>,
 ) -> (

@@ -54,6 +54,20 @@ pub enum State {
     Unknown,
 }
 
+/// Whether the window of a browser's Chrome shows on its machine. A word this
+/// version does not know is read as not known, not as one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowState {
+    /// It stands on that machine's screen.
+    Shown,
+    /// Chrome has a window, kept out of the person's sight.
+    Hidden,
+    /// There is no window.
+    #[serde(rename = "none")]
+    Absent,
+}
+
 /// Who holds a browser now.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Holder {
@@ -114,6 +128,10 @@ pub struct Browser {
     /// How many agents may use it.
     #[serde(default)]
     pub agents: u32,
+    /// Whether its window shows; none while that is not known, as from a
+    /// service before it.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub window_state: Option<WindowState>,
     /// Who holds it; none when nobody does.
     #[serde(default)]
     pub holder: Option<Holder>,
