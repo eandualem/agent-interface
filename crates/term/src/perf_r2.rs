@@ -439,6 +439,7 @@ fn perf_r2_load4_encode_input() {
 fn perf_r2_carried_history() {
     const COLS: u16 = 120;
     const ROWS: u16 = 40;
+    const LINES: usize = 10_000;
     let warmups = 2;
     let runs = 10;
 
@@ -472,20 +473,16 @@ fn perf_r2_carried_history() {
         terminal
     };
 
-    for (case, lines, mut terminal) in [
-        ("agent_10k", Some(10_000), make(10_000, &agent)),
-        ("full_width_10k", Some(10_000), make(10_000, &full)),
-        // As many as a terminal of this width has room for.
-        ("agent_all_it_holds", None, make(60_000, &agent)),
+    for (case, mut terminal) in [
+        ("agent_10k", make(LINES, &agent)),
+        ("full_width_10k", make(LINES, &full)),
     ] {
         let mut take = Vec::with_capacity(runs);
         let mut write = Vec::with_capacity(runs);
         let mut bytes = 0;
         for iter in 0..(warmups + runs) {
             let held = terminal.history().unwrap();
-            if let Some(lines) = lines {
-                assert_eq!(held, lines, "{case}: rows lost before run {iter}");
-            }
+            assert_eq!(held, LINES, "{case}: rows lost before run {iter}");
             let mut next = Terminal::for_stream(COLS, ROWS).unwrap();
             let t0 = Instant::now();
             let history = terminal.into_history().unwrap();

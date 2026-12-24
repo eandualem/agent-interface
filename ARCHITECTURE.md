@@ -122,8 +122,8 @@ one. Once the roster is reported as not answering, the workspace's menu offers
 the connection the picker has just verified. Its panes close only if that is
 another machine or socket than theirs, not because the service restarted.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
-Core repaints the screen alone, so the worker takes the lines above it out of
-the old engine as terminal output and writes them into the new one before the
+Core repaints the screen alone, so the worker takes the newest 10,000 lines above
+it out of the old engine as terminal output and writes them into the new one before the
 repaint, whose leading reset it leaves out. A person who had scrolled up sees
 the same lines again, or the live end if the width changed. Lines that passed
 during the loss are missing, and so are those that meanwhile scrolled off the

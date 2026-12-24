@@ -198,6 +198,10 @@ impl VtGround {
     }
 }
 
+/// The lines above its screen that a streamed terminal keeps room for, and the
+/// most that [`Terminal::into_history`] takes.
+const STREAM_HISTORY: usize = 10_000;
+
 /// The terminal state of one pane.
 pub struct Terminal {
     engine: Engine<'static, 'static>,
@@ -257,7 +261,7 @@ impl Terminal {
         Self::with_history(
             cols,
             rows,
-            history_bytes(cols, 10_000).min(32 * 1024 * 1024),
+            history_bytes(cols, STREAM_HISTORY).min(32 * 1024 * 1024),
         )
     }
 

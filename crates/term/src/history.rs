@@ -9,7 +9,7 @@ use libghostty_vt::{screen::Screen as EngineScreen, terminal::ScrollViewport};
 
 use crate::restore::write_sgr;
 use crate::screen::RowData;
-use crate::{Cell, Color, Error, Style, Terminal, Width, extract_row};
+use crate::{Cell, Color, Error, STREAM_HISTORY, Style, Terminal, Width, extract_row};
 
 /// The rows above a terminal's screen, from [`Terminal::into_history`]. It
 /// holds no engine handle, so it can go to another thread.
@@ -25,8 +25,9 @@ pub struct History {
 }
 
 impl Terminal {
-    /// Gives this terminal up for the rows above its screen: on the alternate
-    /// screen, those of the primary one.
+    /// Gives this terminal up for the newest 10,000 rows above its screen: on
+    /// the alternate screen, those of the primary one. The host's repaint waits
+    /// while they are read, so there is a limit.
     ///
     /// Links and underline colours are lost, and empty cells before the end of
     /// a row become spaces.
@@ -43,9 +44,10 @@ impl Terminal {
             self.engine.rows().map_err(Error)?,
         );
         let held = self.history()?;
+        let oldest = held.saturating_sub(STREAM_HISTORY);
         let mut writer = Writer::default();
         let mut data = RowData::default();
-        let mut row = 0;
+        let mut row = oldest;
         while row < held {
             self.engine.scroll_viewport(ScrollViewport::Row(row));
             let snapshot = self.render.update(&self.engine).map_err(Error)?;
@@ -61,9 +63,9 @@ impl Terminal {
         }
         Ok(History {
             output: writer.finish(),
-            rows: held,
+            rows: held - oldest,
             size,
-            scrolled,
+            scrolled: scrolled.map(|row| row.saturating_sub(oldest)),
         })
     }
 
@@ -373,6 +375,18 @@ mod tests {
             let mut new = renewed(old, Terminal::for_stream(8, rows).unwrap(), repaint);
             assert_eq!(lines(&above(&mut new)), ["l0", "l1", "l2", "l3"][..kept]);
         }
+    }
+
+    #[test]
+    fn of_many_rows_the_newest_are_carried_and_the_scrolled_one_among_them() {
+        let output: Vec<String> = (0..10_103).map(|row| format!("r{row}")).collect();
+        let mut old = streamed(8, 3, &output.join("\r\n"));
+        assert_eq!(old.history().unwrap(), 10_100);
+        old.restore_scrolled_row(5_000);
+
+        let mut new = renewed(old, Terminal::for_stream(8, 3).unwrap(), REPAINT);
+        assert_eq!(lines(&shown(&mut new)), output[5_000..5_003]);
+        assert_eq!(lines(&above(&mut new)), output[100..10_100]);
     }
 
     #[test]
