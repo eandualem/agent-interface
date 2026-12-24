@@ -433,8 +433,10 @@ impl Pane {
         };
         let browsing = &mut self.browsing;
         let open = matches!(&about, About::Browser(id) if browsing.is_open(id));
+        // Not a first site's, whose words go to its browser's card once that
+        // is made; until then they stand above the line.
         let line = order.draft == Some(browsing.site_draft)
-            && matches!(&browsing.adding_site, Some((id, _)) if id == THIS_MACHINE || browsing.is_open(id));
+            && matches!(&browsing.adding_site, Some((id, _)) if browsing.is_open(id));
         let sheet = browsing.is_sheet_of(order);
         let form = match &order.change {
             BrowserChange::AddSite(..) if line => {

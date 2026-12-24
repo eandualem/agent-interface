@@ -2,6 +2,10 @@
 //! answer is said.
 use super::*;
 
+/// Said of an order that may have been carried out.
+const NOT_KNOWN: &str = "Agent Interface Core did not say in time whether this was done. \
+                         Check what the browser shows here before you try again.";
+
 /// Instagram and YouTube in use on one machine and Facebook on another, with
 /// the first one's card open.
 fn open_in_use(cx: &mut gpui::TestAppContext, label: &str) -> AccessHarness {
@@ -277,8 +281,6 @@ fn a_late_answer_closes_no_card_opened_since(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_window_says_that_it_opens_and_that_core_does_not_know(cx: &mut gpui::TestAppContext) {
     const OPENS: &str = "/api/browsers/signed-in-browser/window";
-    const NOT_KNOWN: &str = "Agent Interface Core did not say in time whether this was done. \
-                             Check what the browser shows here before you try again.";
     let mut free: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
     free["browser"]["state"] = json!("given");
     free["browser"]["holder"] = Value::Null;
@@ -313,7 +315,8 @@ fn a_window_says_that_it_opens_and_that_core_does_not_know(cx: &mut gpui::TestAp
 }
 
 /// A machine's first browser can be listed long after its first "Add a site"
-/// got no answer. Its card opens over none that the person opened since.
+/// got no answer. Its card opens over none that the person opened since, and
+/// says so folded.
 #[gpui::test]
 fn a_first_browser_listed_late_closes_no_card_opened_since(cx: &mut gpui::TestAppContext) {
     const START: &str = "/api/browser-sign-ins";
@@ -352,7 +355,7 @@ fn a_first_browser_listed_late_closes_no_card_opened_since(cx: &mut gpui::TestAp
     first["browser"]["machine"] = json!(machine);
     let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
     let items = list["items"].as_array_mut().unwrap();
-    items.push(first["browser"].clone());
+    items.insert(0, first["browser"].clone());
     h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
     h.core.route("GET", DEFAULT_PATH, FakeReply::ok(&first));
     h.window
@@ -367,5 +370,7 @@ fn a_first_browser_listed_late_closes_no_card_opened_since(cx: &mut gpui::TestAp
         })
         .unwrap();
     assert_eq!((listed, open.as_deref()), (4, Some("youtube")));
+    let said = words_in(&mut h, "access-refused-signed-in-browser");
+    assert_eq!(said, [NOT_KNOWN]);
     h.finish();
 }
