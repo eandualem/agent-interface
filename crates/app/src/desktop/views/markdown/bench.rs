@@ -544,10 +544,46 @@ fn told(frame: &[f64]) -> String {
     format!("{times}; {faults} faults, {waited:.2} waiting, {before:.1} to {after:.1} MiB")
 }
 
+/// Frames of both pages in turns, as in [`compare`], but in parts.
+fn in_parts(
+    samples: usize,
+    pages: &mut [Bench; 2],
+    mut frame: impl FnMut(&mut Bench, usize) -> Vec<f64>,
+) -> [Vec<Vec<f64>>; 2] {
+    let mut frames = [Vec::new(), Vec::new()];
+    for n in 0..samples {
+        for side in [n % 2, 1 - n % 2] {
+            frames[side].push(frame(&mut pages[side], n));
+        }
+    }
+    frames
+}
+
+/// What the colours added to each of these frames and its number, the least
+/// first.
+fn increases(what: &str, frames: &[Vec<Vec<f64>>; 2]) -> Vec<(f64, usize)> {
+    let pairs = frames[0].iter().zip(&frames[1]);
+    let increases = pairs.map(|(plain, coloured)| coloured[0] - plain[0]);
+    let mut added: Vec<(f64, usize)> = increases.zip(0..).collect();
+    added.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let samples = added.len();
+    let [middle, most, least] = [50, 99, 1].map(|part| added[samples * part / 100 - 1].0);
+    let over = added.iter().filter(|(added, _)| *added > 4.0).count();
+    println!(
+        "  {what}: added {middle:+.2}, {most:+.2}, {least:+.2}; {over} of {samples} over 4 ms"
+    );
+    added
+}
+
 /// Why a few first frames take much longer with colours. [`Bench::show`]
 /// gathers the words before the frame, where GPUI never frees what is built. A
 /// chat does so within it. That way comes first and again last, when all that
 /// was not freed is still there.
+///
+/// The slow frames came late in [`frames`], so its steps from the scrolling on
+/// come before the first frames here too, on the same pages. They gather the
+/// words where their round does. What gathers them before the frame in every
+/// round, [`Bench::learn`], is left out.
 #[test]
 #[ignore = "a --release timing benchmark with the fonts of the system"]
 fn first_frames() {
@@ -558,8 +594,14 @@ fn first_frames() {
     #[cfg(target_os = "macos")]
     let fonts: Arc<dyn PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
     let start = Instant::now();
+    let held = |when: &str| {
+        if let Some([.., held]) = linux() {
+            println!("  the process holds {held:.1} MiB {when}");
+        }
+    };
 
     let samples = 500;
+    let sides = ["plain", "coloured"];
     let languages: [(&str, Line); 2] = [("rust", rust), ("ts", typescript)];
     println!("milliseconds a frame; added by the colours: the middle one, 99th of 100, the 1st");
     for (round, within) in [(1, true), (2, false), (3, true)] {
@@ -568,31 +610,31 @@ fn first_frames() {
         for (fence, line) in languages {
             let lines = fit(line, COLOURED) / 10 * 10;
             let mut pages = both(&fonts, fence, &[text(fence, line, 0..lines)], COLOURED);
-            let mut frames = [Vec::new(), Vec::new()];
-            for n in 0..samples {
+            held("at the start");
+            scroll(samples, &mut pages);
+            drag(samples, &mut pages);
+            let more = in_parts(samples, &mut pages, |bench, n| {
+                bench.first(&[text(fence, line, n..n + lines - 1)], within);
+                bench.first(&[text(fence, line, n..n + lines)], within)
+            });
+            increases("a line more", &more);
+
+            held("before the first frames");
+            let frames = in_parts(samples, &mut pages, |bench, n| {
                 let first = (n + 1) * lines;
-                for side in [n % 2, 1 - n % 2] {
-                    let texts = [text(fence, line, first..first + lines)];
-                    frames[side].push(pages[side].first(&texts, within));
+                bench.first(&[text(fence, line, first..first + lines)], within)
+            });
+            held("after them");
+            let added = increases("the first frame", &frames);
+
+            println!("  the largest increases");
+            for (added, n) in added.iter().rev().take(10) {
+                println!("    sample {n}: {added:+.2}");
+                for (side, frames) in sides.iter().zip(&frames) {
+                    println!("      {side}: {}", told(&frames[*n]));
                 }
             }
-
-            let pairs = frames[0].iter().zip(&frames[1]);
-            let mut added: Vec<f64> = pairs
-                .map(|(plain, coloured)| coloured[0] - plain[0])
-                .collect();
-            added.sort_by(f64::total_cmp);
-            let [middle, most, least] = [50, 99, 1].map(|part| added[samples * part / 100 - 1]);
-            let over = added.iter().filter(|added| **added > 4.0).count();
-            println!(
-                "  added {middle:+.2}, {most:+.2}, {least:+.2}; {over} of {samples} over 4 ms"
-            );
-            // The plain page draws the first frame of a round and the last.
-            let [first, last] = [0, samples - 1].map(|n| &frames[0][n]);
-            if let (Some(first), Some(last)) = (first.get(6), last.get(7)) {
-                println!("  the process held {first:.1} MiB at first and {last:.1} at last");
-            }
-            for (side, frames) in ["plain", "coloured"].into_iter().zip(&frames) {
+            for (side, frames) in sides.iter().zip(&frames) {
                 let middle = |part: usize| {
                     let mut all: Vec<f64> = frames.iter().map(|frame| frame[part]).collect();
                     all.sort_by(f64::total_cmp);
