@@ -15,14 +15,13 @@ ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 VIEW = sys.argv[3] if len(sys.argv) > 3 else "-"
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
-PANEL = 250
 OUT.mkdir(parents=True, exist_ok=True)
 for old in OUT.glob("*.png"):
     old.unlink()
 import http.server
 from linux_smoke import (DEFAULT_MACHINE, DEFAULT_PROFILE, prepare_profile_env, send_json,
                          start_unix_server, wait_for, write_library)
-from change import over_a_change, pixels
+from change import over_a_change
 from window import open_window, window_manager
 
 # One clock for the runs of one draw.sh: change.py compares two of them.
@@ -158,21 +157,6 @@ def sheet_range(k, tab_id):
                 total_rows=len(rows), total_columns=len(cols), rows=rows, columns=cols, cells=cells, next_row_offset=None)
 
 
-def responses_counted(picture):
-    """Whether the bar at the window's foot has the number after Responses, which
-    comes long after the rest: a line, Decisions, Responses and Notes stand apart
-    in its left half, and with the number they are five."""
-    width, height, points = pixels(picture)
-
-    def inked(x):
-        # Unlike the empty middle of the bar in the same row.
-        return any(abs(points[(y * width + x) * 3 + c] - points[(y * width + width // 2) * 3 + c]) > 40
-                   for y in range(height - 32, height - 14) for c in range(3))
-
-    ink = [x for x in range(PANEL + 34, width // 2) if inked(x)]
-    return 1 + sum(after - before > 4 for before, after in zip(ink, ink[1:])) == 5
-
-
 with tempfile.TemporaryDirectory(prefix="ai-library-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
@@ -274,11 +258,11 @@ with tempfile.TemporaryDirectory(prefix="ai-library-") as d:
             ui.key("Escape")
             if not ui.wait("Overnight", tries=30, min_x=PANEL):
                 return "the list did not come back"
-        current = OUT / "current.png"
-        if not ui.poll(lambda: ui.grab(current) or responses_counted(current), 120):
-            return "the number of responses did not come"
+        # Read long after the rest, for the number beside Responses, which moves what follows it.
+        wait_for(lambda: "/api/responses" in " ".join(requests), "responses read", 120)
         return None
 
+    PANEL = 250
     try:
         if VIEW.startswith("change:"):
             with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
