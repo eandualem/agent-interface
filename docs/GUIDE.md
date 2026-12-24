@@ -151,7 +151,9 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Each tab shows a small picture of its panes, coloured where an
+every workspace. Parts of words are enough, in any order: `ri spl` finds
+**Split right**. Each group shows its best answer first, and an agent is found
+by its machine too. Each tab shows a small picture of its panes, coloured where an
 agent needs you or is working. Pinned tabs stay at the top in a shaded block,
 which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
 below. When a tab that needs you is scrolled out of sight, an arrow at the end
