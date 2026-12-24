@@ -34,7 +34,7 @@ const WELL_STEP: f32 = 0.035;
 /// The page moved toward the window's ground by at most [`WELL_STEP`] of
 /// lightness: a quiet well in every theme, where a light theme's grey
 /// ground would make a slab.
-fn well(page: Rgba, ground: Rgba) -> Rgba {
+pub(in crate::desktop) fn well(page: Rgba, ground: Rgba) -> Rgba {
     let lightness = |c: Rgba| (c.r + c.g + c.b) / 3.;
     let step = (lightness(page) - lightness(ground)).abs();
     // No step at all divides to infinity, which `min` keeps at the ground.

@@ -14,6 +14,7 @@ use crate::desktop::{
     design::{self, Colors, Terminal},
     reads::{contrast, distance},
     themes::{BUNDLED, resolve},
+    views::reading::well,
 };
 
 // Each row: the colours, what they are drawn on (see `seen`), the contrast
@@ -63,6 +64,8 @@ const WORDS: &str = "
     code, muted | added word, removed word | 3.0 | pane
     code | inline code | 4.5 | pane, lifted, quick
     code | panel | 4.5 | lifted
+    text_2, muted, violet, info, code | code block | 4.5 | pane, quick
+    code_string, code_number | code block | 4.5 | pane, quick
     terminal text | terminal ground | 4.5 | pane
     selected text | selection | 4.5 | pane
 ";
@@ -116,7 +119,13 @@ const APART_LEAST: f32 = 5.0;
 /// there; in Light's status row, the word whose view is open and the counts
 /// beside words that are lit. Nord's red stays the one of its palette: a disc, a
 /// bar or a dot in it shows by its hue, and words stand beside it.
+///
+/// Comments in a block of code keep the colour of two light themes. In Catppuccin
+/// Latte one that passes is 0.7 away, as `distance` counts, and nobody would see
+/// the change. In Solarized Light one that passes is 2.9 from ordinary code, less
+/// than [`APART_LEAST`].
 const KEPT: &str = "
+    catppuccin-latte muted: code block 4.38
     dark attention_text: menu 4.39, quick attention tint 4.22
     dark muted: added word 2.97
     light accent_text: tint in status row 3.37
@@ -125,6 +134,7 @@ const KEPT: &str = "
     light muted: tint in status row 3.46
     light ok: quick panel 4.34
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.47
+    solarized-light muted: code block 3.98
 ";
 
 /// Faults the bundled themes still have. A fix takes its pairs out.
@@ -216,6 +226,7 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "attention tint on panel" => over(c.attention_soft, c.panel),
         "attention tint on hover" => over(c.attention_soft, c.hover),
         "inline code" => mix(c.surface, c.text, 0.05),
+        "code block" => well(c.surface, c.ground),
         "added line" => over(c.added_wash, c.surface),
         "added word" => over(c.added_strong, over(c.added_wash, c.surface)),
         "removed line" => over(c.removed_wash, c.surface),
