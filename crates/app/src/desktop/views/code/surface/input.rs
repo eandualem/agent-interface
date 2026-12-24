@@ -99,11 +99,12 @@ impl EntityInputHandler for Surface {
         cx.notify();
     }
 
+    /// Nothing is composed after this, also where nothing was left to put in.
     fn replace_text_in_range(
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let letters = letters(text);
@@ -117,6 +118,7 @@ impl EntityInputHandler for Surface {
                     .insert(text, open.syntax(), selection, &letters)
             });
         }
+        self.unmark_text(window, cx);
     }
 
     /// Without a letter, what was composed goes away again.

@@ -123,6 +123,27 @@ fn what_is_composed_and_given_up_goes_away(cx: &mut TestAppContext) {
     compose(&[""], &surface, cx);
     let all = "a\nuse one;\n".to_owned();
     assert_eq!(selected(&surface, cx), [String::new(), all]);
+
+    cx.simulate_keystrokes("home");
+    compose(&["n", ""], &surface, cx);
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(now(&surface, cx), "|\nuse one;\n", "what was typed before");
+}
+
+/// Else the text would leave every key to the input method.
+#[gpui::test]
+fn nothing_is_composed_after_nothing_was_put_in(cx: &mut TestAppContext) {
+    let (surface, cx) = typing("\nuse one;\n", cx);
+    for nothing in ["", "\u{8}"] {
+        compose(&["n"], &surface, cx);
+        surface.update_in(cx, |surface, window, cx| {
+            surface.replace_text_in_range(Some(1..1), nothing, window, cx);
+            assert_eq!(surface.marked_text_range(window, cx), None);
+        });
+        assert_eq!(now(&surface, cx), "n|\nuse one;\n");
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(now(&surface, cx), "|\nuse one;\n");
+    }
 }
 
 #[gpui::test]
