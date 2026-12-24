@@ -60,9 +60,9 @@ fn pages_join_under_one_day_and_a_video_held_stays_where_it_is() {
 
 #[test]
 fn a_length_reads_as_a_clock() {
-    assert_eq!(length(900), "0:00");
-    assert_eq!(length(69_999), "1:09");
-    assert_eq!(length(3_723_000), "1:02:03");
+    assert_eq!(card::length(900), "0:00");
+    assert_eq!(card::length(69_999), "1:09");
+    assert_eq!(card::length(3_723_000), "1:02:03");
 }
 
 /// Videos that can change, with an answer that can be held back.
