@@ -79,6 +79,29 @@ pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixe
     size(width, px((ascent + descent).ceil()))
 }
 
+/// The whole cells of `cell`'s size that fit in `area`.
+fn cells_in(area: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
+    let count = |length: Pixels, cell: Pixels| {
+        (f32::from(length) / f32::from(cell))
+            .floor()
+            .clamp(1.0, f32::from(u16::MAX)) as u16
+    };
+    (
+        count(area.width, cell.width),
+        count(area.height, cell.height),
+    )
+}
+
+/// The size an embedded view as large as `area` declares to its session.
+pub(crate) fn embedded_cells(
+    area: Size<Pixels>,
+    text_system: &TextSystem,
+    appearance: &Appearance,
+) -> (u16, u16) {
+    let grid = size(area.width - px(2.0 * SIDE_INSET), area.height);
+    cells_in(grid, cell_size(text_system, appearance))
+}
+
 /// Returns the font for terminal text: `family`, or the font that stands in
 /// for it ([`monospace_family`]), with ligatures and other contextual
 /// substitutions off, so that each character keeps its own cell.
@@ -1870,7 +1893,7 @@ impl Render for TerminalView {
                             // Size the session to this leaf as a terminal of
                             // these bounds would, then scale only until tmux
                             // reports the new layout.
-                            let size = grid.cells_in(bounds);
+                            let size = cells_in(bounds.size, grid.original_cell);
                             if !grid.hold_size
                                 && grid.requested != Some(size)
                                 && let Some(panes) = &panes
@@ -2306,19 +2329,6 @@ impl Grid {
         } else {
             0
         }
-    }
-
-    /// The whole cells of the unscaled font that fit in `bounds`.
-    fn cells_in(&self, bounds: Bounds<Pixels>) -> (u16, u16) {
-        let count = |length: Pixels, cell: Pixels| {
-            (f32::from(length) / f32::from(cell))
-                .floor()
-                .clamp(1.0, f32::from(u16::MAX)) as u16
-        };
-        (
-            count(bounds.size.width, self.original_cell.width),
-            count(bounds.size.height, self.original_cell.height),
-        )
     }
 
     /// Whether text is selected, or a press may be about to select some: a
