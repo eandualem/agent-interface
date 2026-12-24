@@ -611,7 +611,13 @@ impl Code {
             return;
         }
         if let Some(path) = path {
-            if open.is_deleted() && !is_unsaved {
+            let target = Target {
+                worktree: open.top.clone(),
+                path: path.to_owned(),
+            };
+            // Git can have been asked before the file was saved here.
+            let is_known = holders::knows_last_save(&target, open.read_began, cx);
+            if open.is_deleted() && !is_unsaved && is_known {
                 self.file.update(cx, |file, cx| {
                     file.show_message("Deleted in this worktree", cx);
                 });
@@ -631,10 +637,6 @@ impl Code {
                         file.refresh(base, changed, cx);
                     }
                 } else {
-                    let target = Target {
-                        worktree: open.top.clone(),
-                        path: path.to_owned(),
-                    };
                     file.open(target, base, mode, Begin::Line(open.first_line), cx);
                 }
                 file.set_next(next, cx);

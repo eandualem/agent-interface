@@ -3911,7 +3911,8 @@ whether it did is found out from the file that gave way:
 
 1. The folder is opened below the worktree and the file in it, as for reading.
    Other bytes than those shown: nothing is written, and the new text comes back.
-2. A file with more than one name, or one that is read-only for us, is refused.
+2. Refused are a text larger than what `reading` gives back, as the file could not be
+   opened again, and a file with more than one name or one that is read-only for us.
 3. A new file is made in the same folder, for nobody but us. A folder can hand
    an access list on to the files in it. On Linux that one is taken off and lets
    in nobody before. On macOS it counts at once, so if the old file has another
@@ -4182,7 +4183,7 @@ base. Right after a save that answer can be older than the save, and the marks o
 what was just saved would go. So the text that was saved here is the base only once
 Git was asked after the end of that save (`holders::knows_last_save`). What Git says
 of a worktree or a file, as that it is deleted, does not stand in the place of
-something unsaved. An error of Git or of the tree says nothing of the file, so it
+something unsaved, nor that of a file which was saved since Git was asked. An error of Git or of the tree says nothing of the file, so it
 takes the place of no such view.
 
 Two texts of one version are the same, and two of different length are not. Only

@@ -90,7 +90,7 @@ pub enum Unwritten {
     Failed(#[from] io::Error),
 }
 
-/// What about a file would be lost by writing it.
+/// What about a file would be lost by writing it, or could not be read again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     /// Without it another program's text could be overwritten unseen.
@@ -119,6 +119,30 @@ pub enum Refused {
          save it elsewhere, or give it the folder's sharing"
     )]
     Shared,
+    /// Reading stops at [`reading::MOST`], and the text was over that by so many bytes.
+    /// These words stay while somebody takes out as much.
+    #[error("this text was {} over the {} MB that Code can open", size(.0), reading::MOST >> 20)]
+    TooLarge(u64),
+}
+
+/// So many bytes in words, and never less than there are: somebody goes by it who has
+/// to take out as much.
+fn size(bytes: &u64) -> String {
+    const MB: u64 = 1 << 20;
+    if *bytes < MB {
+        return format!("{} KB", bytes.div_ceil(1 << 10));
+    }
+    let tenths = (bytes * 10).div_ceil(MB);
+    format!("{}.{} MB", tenths / 10, tenths % 10)
+}
+
+/// Whether a file with this text can be read again. A mark at the start and the line
+/// endings are in the text as they are written, so they count.
+fn fits(text: &Text) -> Result<(), Refused> {
+    match (text.end() as u64).saturating_sub(reading::MOST) {
+        0 => Ok(()),
+        over => Err(Refused::TooLarge(over)),
+    }
 }
 
 /// Write `text` into the file at `path` below `worktree`, if that still holds
@@ -220,6 +244,7 @@ impl Save<'_> {
         if was.links == 0 || !holds(&old, self.shown)? {
             return Err(self.read_anew());
         }
+        fits(self.text)?;
         (self.stop)(Step::Ask)?;
         like::may_go(&folder, name, &was).map_err(|why| self.or_anew(why))?;
 
