@@ -423,7 +423,14 @@ impl Pane {
             }
             (_, failure) => refusal(failure),
         };
-        let about = order.change.about();
+        // A first site's browser can be listed before its refusal comes, and
+        // the card it was sent from is gone then.
+        let about = match self.browser_of(order) {
+            Some(made) if matches!(order.change, BrowserChange::AddSite(..)) => {
+                About::Browser(made.id.clone())
+            }
+            _ => order.change.about(),
+        };
         let browsing = &mut self.browsing;
         let open = matches!(&about, About::Browser(id) if browsing.is_open(id));
         let line = order.draft == Some(browsing.site_draft)

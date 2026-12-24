@@ -2065,7 +2065,7 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
         })
     );
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
+        !pane.is_sending()
             && pane.browsing.detail_fresh
             && pane.browsing.chosen.as_deref() == Some("billing")
             && pane.browsing.new.as_ref().and_then(|n| n.id.as_deref()) == Some("billing")
@@ -2111,7 +2111,7 @@ fn saving_new_browser_sends_post_save_closing_sheet(cx: &mut gpui::TestAppContex
     assert_eq!(body["policies"]["keep_on_sites"], json!(true));
 
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && pane.browsing.new.is_none()
+        !pane.is_sending() && pane.browsing.new.is_none()
     });
     draw_window(&mut h.visual);
 
@@ -2282,7 +2282,7 @@ fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
         TEST_TIMEOUT,
     );
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
+        !pane.is_sending()
             && pane
                 .browsing
                 .detail
@@ -2372,7 +2372,7 @@ fn refused_browser_delete_keeps_inline_confirmation_error(cx: &mut gpui::TestApp
         TEST_TIMEOUT,
     );
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
+        !pane.is_sending()
             && pane
                 .browsing
                 .deleting
@@ -2475,7 +2475,7 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
         TEST_TIMEOUT,
     );
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
+        !pane.is_sending()
             && pane.browsing.chosen.as_deref() == Some("instagram")
             && pane
                 .model
@@ -2518,7 +2518,7 @@ fn a_double_click_on_remove_browser_only_asks(cx: &mut gpui::TestAppContext) {
     );
     h.window
         .read_with(&h.visual, |pane, _| {
-            assert_eq!(pane.sending, None);
+            assert!(!pane.is_sending());
             assert!(pane.browsing.deleting.contains_key("youtube"));
         })
         .unwrap();
@@ -2605,7 +2605,7 @@ fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::
         TEST_TIMEOUT,
     );
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
+        !pane.is_sending()
     });
     draw_window(&mut h.visual);
 
@@ -7046,7 +7046,7 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
         drive_until_request(&h.core, &mut h.visual, cursor, method, path, TEST_TIMEOUT);
     }
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
+        !pane.is_sending()
     });
     h.visual.run_until_parked();
     assert_eq!(watched.borrow().len(), 1);

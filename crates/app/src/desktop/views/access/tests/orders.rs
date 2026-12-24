@@ -311,3 +311,61 @@ fn a_window_says_that_it_opens_and_that_core_does_not_know(cx: &mut gpui::TestAp
     );
     h.finish();
 }
+
+/// A machine's first browser can be listed long after its first "Add a site"
+/// got no answer. Its card opens over none that the person opened since.
+#[gpui::test]
+fn a_first_browser_listed_late_closes_no_card_opened_since(cx: &mut gpui::TestAppContext) {
+    const START: &str = "/api/browser-sign-ins";
+    let mut h = open_in_use(cx, "orders-first-listed-late");
+    h.core.enqueue(
+        "POST",
+        START,
+        FakeReply::refused(
+            504,
+            "outcome_unknown",
+            "The machine did not answer in time.",
+        ),
+    );
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_add_site(browsers::THIS_MACHINE, window, cx);
+            pane.site_field
+                .update(cx, |field, cx| field.set_value("https://example.com/", cx));
+        })
+        .unwrap();
+    // The edit is heard before the press on Sign in.
+    h.visual.run_until_parked();
+    let cursor = h.core.request_cursor();
+    let machine = h
+        .window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.add_site(cx);
+            pane.toggle_browser("youtube", cx);
+            pane.connection.identity().installation_id.clone()
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(sent(&h, cursor), [START]);
+
+    let mut first: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    first["browser"]["machine"] = json!(machine);
+    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    let items = list["items"].as_array_mut().unwrap();
+    items.push(first["browser"].clone());
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.core.route("GET", DEFAULT_PATH, FakeReply::ok(&first));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    let (listed, open) = h
+        .window
+        .read_with(&h.visual, |pane, _| {
+            let items = &pane.model.as_ref().unwrap().browsers.items;
+            (items.len(), pane.browsing.chosen.clone())
+        })
+        .unwrap();
+    assert_eq!((listed, open.as_deref()), (4, Some("youtube")));
+    h.finish();
+}

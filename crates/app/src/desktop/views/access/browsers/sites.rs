@@ -533,7 +533,8 @@ impl Pane {
     ) -> Div {
         let t = tokens();
         let fresh = matches!(pick, Pick::Done { .. }) || self.sites_editable();
-        let free = self.browser_free(&browser.id);
+        // Choosing for a sign-in's Done sends nothing until Done.
+        let ready = matches!(pick, Pick::Done { .. }) || self.browser_free(&browser.id);
         let mut row = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
         // The agent that asked, and those a site keeps, are not the card's
         // to take out.
@@ -551,12 +552,7 @@ impl Pane {
         for agent in chosen.iter().filter(|a| !fixed.contains(&a.as_str())) {
             let id = SharedString::from(format!("{key}-agent-{agent}"));
             row = row.child(if fresh {
-                let chip = removable_chip(id, agent);
-                // Choosing for a sign-in's Done sends nothing until Done.
-                let chip = match &pick {
-                    Pick::Site { .. } => resting_unless(free, chip),
-                    Pick::Done { .. } => chip,
-                };
+                let chip = resting_unless(ready, removable_chip(id, agent));
                 let (pick, agent) = (pick.clone(), agent.clone());
                 chip.on_click(
                     cx.listener(move |pane, _, _, cx| pane.pick(&pick, &agent, false, cx)),
@@ -593,10 +589,13 @@ impl Pane {
         };
         // Core takes the added names as the agents they name when the
         // change arrives, so only from a fresh read of the agents.
-        let has_choices = fresh && model.overview_fresh && !candidates.is_empty();
+        let has_choices = ready && fresh && model.overview_fresh && !candidates.is_empty();
         row.child(self.with_menu(
             menu,
-            add_line(has_choices, SharedString::from(pick.add_key()), label),
+            resting_unless(
+                ready,
+                add_line(has_choices, SharedString::from(pick.add_key()), label),
+            ),
             has_choices,
             |cx| {
                 candidates

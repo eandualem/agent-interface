@@ -100,6 +100,9 @@ pub(super) struct Browsing {
     /// Counts the "Add a site" drafts: opening, closing or editing one
     /// makes a new one.
     pub site_draft: u64,
+    /// [`Self::opened`] when the "Add a site" line was opened or last sent
+    /// from: its browser's card opens over none opened since.
+    pub site_opened: u64,
 }
 
 /// Who Done gives a sign-in's site to, besides the agent that asked.
@@ -378,14 +381,8 @@ impl Pane {
                 && id.as_str() == THIS_MACHINE
             {
                 id.clone_from(&made);
-                // As its answer does: not over a card opened since the press.
-                let opened = self.browsing.opened;
-                let mut orders = self.browsing.orders.values();
-                let overtaken = orders.any(|order| {
-                    order.opened != opened
-                        && matches!(&order.change, BrowserChange::AddSite(id, _) if id == THIS_MACHINE)
-                });
-                if self.browsing.new.is_none() && !overtaken {
+                if self.browsing.new.is_none() && self.browsing.site_opened == self.browsing.opened
+                {
                     self.browsing.choose(Some(made));
                     self.browsing.closed = false;
                 }
@@ -757,6 +754,7 @@ impl Pane {
     pub(super) fn open_add_site(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.browsing.adding_site = Some((id.to_owned(), None));
         self.browsing.site_draft += 1;
+        self.browsing.site_opened = self.browsing.opened;
         // A Watch still being read would close Access over the address.
         self.browsing.watch_asked += 1;
         self.site_field.update(cx, |field, cx| field.clear(cx));
@@ -814,6 +812,7 @@ impl Pane {
             }
         };
         let draft = Some(self.browsing.site_draft);
+        self.browsing.site_opened = self.browsing.opened;
         self.order(BrowserChange::AddSite(id, to), draft, cx);
     }
 
