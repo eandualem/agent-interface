@@ -4,6 +4,8 @@ use agent_interface_roster::pro::Feature;
 use gpui::TestAppContext;
 use std::{path::Path, rc::Rc};
 
+mod quitting;
+
 const FREE: &str = r#"{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false},"signup":"open"}"#;
 const TRIAL: &str = r#"{"plan":"pro_trial","state":"active","days_left":30,"email":"alice@example.com","account_id":"acct-1","limits":{"profiles":null,"machines":null,"connections":true},"signup":"open","founding_member":true}"#;
 const PENDING: &str =
