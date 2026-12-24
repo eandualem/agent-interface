@@ -1325,7 +1325,7 @@ impl Conversation {
             window,
             |conversation, _, event, window, cx| match event {
                 NameEvent::Save => conversation.send(cx),
-                NameEvent::Cancel => conversation.close(window, cx),
+                NameEvent::Cancel => conversation.escape(window, cx),
                 NameEvent::Changed(value) => {
                     let marked = conversation.field.read(cx).marked_range();
                     let ended_composition = if let Some(marked) = marked {
@@ -3698,6 +3698,7 @@ impl Conversation {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.stop_choosing(cx);
         self.release_hidden(cx);
         self.remember_panel();
         if let Some(stored) = &mut self.stored {
@@ -3882,6 +3883,7 @@ impl Conversation {
         self.draft_revision = None;
         // The next message is mostly about the answer, not the same lines.
         self.put_place(None);
+        self.stop_choosing(cx);
         self.restored_dropped_images.clear();
         self.dropped_images_notice = None;
         self.composition_span = None;

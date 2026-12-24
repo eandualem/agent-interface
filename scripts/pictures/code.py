@@ -654,6 +654,11 @@ def build_fixtures(repos_root):
     }
 
 
+# Who else can be asked about the first worktree. One name is wider than a slim chat.
+OTHERS = ["frame-limits-and-acknowledgements-in-the-router-coder", "osprey", "kestrel", "finch"]
+OTHERS += ["frame-limits-coder", "wire-reviewer", "docs", "release-notes", "heron"]
+
+
 def said(id, minutes, text, agent=None, anchor=None, changed=()):
     """A message about code, so many minutes old: the agent's, with the files it says it
     changed, or the person's."""
@@ -752,6 +757,38 @@ def asking(ui, mode, repos_root):
             if press(("Save",), "22b-chat-saved", min_x=PANEL + 950, min_y=450):
                 ui.shot("22b-chat-saved")
 
+    # 27: One more agent that can be asked, then nine, and one of a long name chosen, in
+    #     panes with a wide and a slim chat. Put away and opened, it is read anew.
+    def chat_in(pane):
+        """A pane so wide, and where its chat is and says who it is with."""
+        ui.resize(pane + BESIDE, 900)
+        ui.still()
+        chat = dict(min_x=pane + PANEL - (474 if pane == 1400 else 358))
+        return dict(chat, min_y=500), dict(chat, min_y=BAR_Y + 20, max_y=BAR_Y + 85)
+
+    long = (OTHERS[0][:16],)
+    for others in (1, len(OTHERS)):
+        mode["others"] = OTHERS[:others]
+        for _ in range(2):
+            ui.click_at(ui.size[0] - CHAT, BAR_Y)
+        for pane in (1400, 700):
+            name = f"27-chat-{others + 1}-agents-{pane}"
+            _, header = chat_in(pane)
+            ui.shot(name)
+            if press(("sparrow",), name, **header):
+                ui.shot(f"{name}-open")
+                press(("sparrow",), name, **header)
+    name = "27b-chat-long-name"
+    choices, header = chat_in(700)
+    if press(("sparrow",), name, **header) and press(long, name, **choices):
+        ui.shot(f"{name}-700")
+        choices, header = chat_in(1400)
+        ui.shot(f"{name}-1400")
+        # The chat is seen once more below, with the one who was asked before.
+        if press(long, name, **header):
+            press(("sparrow",), name, **choices, last=True)
+    mode["others"] = []
+
     # 23 to 25: A joined machine whose home is too old, a Core that does not answer,
     #     and a worktree in which nobody works.
     mode["chats"] = "old"
@@ -779,7 +816,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
     )
     agents_by_name = build_fixtures(root / "repos")
     # `chats`: Core keeps those about code, is too old for them, or does not answer.
-    mode = {"agents": "full", "chats": "kept"}
+    # `others`: who can be asked besides the one that works in a worktree.
+    mode = {"agents": "full", "chats": "kept", "others": []}
     polls = {"n": 0}
     requests = []
     chats = {}
@@ -814,11 +852,12 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
     def chat_page(chat):
         agent, entries = chat["agent"], chat["entries"]
         responsible = dict(agent_id=agent and "r-" + agent, name=agent, status="active" if agent else "unassigned")
+        others = [dict(agent_id="r-" + name, name=name, status="active", responsible=False) for name in mode["others"]]
         return dict(
             kind="code",
             artifact_id=chat["id"],
             responsible=responsible,
-            participants=[dict(responsible, responsible=True)] if agent else [],
+            participants=[dict(responsible, responsible=True), *others] if agent else [],
             total=len(entries),
             unread=0,
             read_through=entries[-1]["id"] if entries else None,

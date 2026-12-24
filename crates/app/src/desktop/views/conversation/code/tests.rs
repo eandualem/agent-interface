@@ -176,6 +176,75 @@ impl Chat {
     }
 }
 
+/// The name in the header while it is a button, one of those to choose from, and the
+/// button that puts the chat away.
+#[cfg(debug_assertions)]
+const NAME: &str = "conversation-agent";
+#[cfg(debug_assertions)]
+const WRITER: &str = "conversation-ask-writer";
+#[cfg(debug_assertions)]
+const PUT_AWAY: &str = "conversation-close";
+
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+impl Chat {
+    /// An open chat that Core has answered for with `page`.
+    fn live(core: &FakeCore, cx: &mut TestAppContext) -> Self {
+        let mut chat = Self::open(core, cx);
+        chat.wait(|chat, _| chat.stored_live());
+        chat
+    }
+
+    /// Where this is drawn now.
+    fn drawn(&mut self, part: &'static str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        crate::desktop::views::test_core::draw_window(&mut self.visual);
+        self.visual.debug_bounds(part)
+    }
+
+    /// Whether the agents to choose from are shown, and the chat itself.
+    fn shown(&mut self) -> (bool, bool) {
+        (self.drawn(WRITER).is_some(), self.drawn(PUT_AWAY).is_some())
+    }
+
+    fn press(&mut self, part: &'static str) {
+        let at = self.drawn(part).expect(part).center();
+        self.visual.simulate_click(at, gpui::Modifiers::none());
+    }
+
+    fn escape(&mut self, is_held: bool) {
+        self.visual.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+        self.visual.run_until_parked();
+    }
+
+    /// Whether the message box has the keys.
+    fn has_keys(&mut self) -> bool {
+        self.act(|chat, window, cx| chat.field.read(cx).focus.is_focused(window))
+    }
+
+    /// Those marked among the agents to choose from.
+    fn marked(&self) -> Vec<String> {
+        self.read(|chat, _| {
+            let mut names = chat.askable();
+            names.retain(|name| chat.is_marked(name));
+            names
+        })
+    }
+
+    /// Who Core is told to give the message `text` to.
+    fn asked(&mut self, core: &FakeCore, text: &str) -> Value {
+        let sent = self.sent(core, |chat, cx| chat.submit_draft(text, cx));
+        self.wait(|chat, _| {
+            let mut messages = chat.messages.iter();
+            messages.all(|message| message.delivery == Delivery::Stored)
+        });
+        sent["recipient"].clone()
+    }
+}
+
 #[test]
 fn a_place_is_called_by_its_file_and_its_lines() {
     assert_eq!(label(&place("render.rs", None)), "render.rs");
@@ -371,6 +440,152 @@ fn the_agent_that_was_chosen_gets_it_though_another_became_responsible(cx: &mut 
     chat.wait(|chat, _| chat.agent() == "Choose who to ask");
     assert!(!chat.read(|chat, cx| chat.can_send(cx)));
     chat.close();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn another_agent_is_asked_from_the_name_and_gets_the_next_ones_too(cx: &mut TestAppContext) {
+    let both = page(Some("builder"), &["builder", "writer"], json!([]));
+    let core = core_with("code-another", &both);
+    let mut chat = Chat::live(&core, cx);
+    assert_eq!(chat.shown(), (false, true));
+    chat.press(NAME);
+    assert_eq!(chat.shown(), (true, true));
+    assert_eq!(chat.marked(), ["builder"], "nobody has chosen yet");
+    assert!(!chat.has_keys());
+    chat.press(NAME);
+    assert_eq!(chat.shown(), (false, true));
+
+    chat.press(NAME);
+    chat.press(WRITER);
+    assert_eq!(chat.shown(), (false, true));
+    assert!(chat.has_keys());
+    assert_eq!(chat.marked(), ["writer"]);
+    assert_eq!(chat.asked(&core, "Why?"), "id-writer");
+    assert_eq!(chat.asked(&core, "And now?"), "id-writer");
+
+    // It is kept with text that is not sent.
+    chat.act(|chat, _, cx| chat.set_draft_for_test("And this?", cx));
+    let mut chat = chat.restarted(&core, cx);
+    chat.wait(|chat, _| chat.stored_live());
+    assert_eq!(chat.marked(), ["writer"]);
+    let sent = chat.sent(&core, |chat, cx| chat.send(cx));
+    assert_eq!(sent["recipient"], "id-writer");
+    chat.wait(|chat, _| chat.messages[0].delivery == Delivery::Stored);
+    let mut chat = chat.restarted(&core, cx);
+    chat.wait(|chat, _| chat.stored_live());
+    assert_eq!(chat.marked(), ["builder"]);
+
+    // Who is responsible is a choice as any other.
+    chat.press(NAME);
+    chat.press("conversation-ask-builder");
+    assert_eq!(chat.asked(&core, "And you?"), "id-builder");
+    chat.close();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn escape_puts_the_agents_away_and_then_the_chat_but_held_only_them(cx: &mut TestAppContext) {
+    let both = page(Some("builder"), &["builder", "writer"], json!([]));
+    let core = core_with("code-escape", &both);
+    let mut chat = Chat::live(&core, cx);
+    for keys in ["the name", "the message box", "a choice"] {
+        chat.press(NAME);
+        match keys {
+            "the message box" => chat.act(|chat, window, cx| chat.take_keys(window, cx)),
+            // Pressed and let go beside it, which chooses nobody.
+            "a choice" => {
+                let at = chat.drawn(WRITER).unwrap().center();
+                let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+                chat.visual.simulate_mouse_down(at, left, none);
+                let beside = gpui::Point::default();
+                chat.visual.simulate_mouse_up(beside, left, none);
+                assert!(!chat.act(|chat, window, cx| chat.has_focus(window, cx)));
+            }
+            _ => {}
+        }
+        for is_held in [false, true, true] {
+            chat.escape(is_held);
+            assert_eq!(chat.shown(), (false, true), "{keys}, held: {is_held}");
+        }
+        assert_eq!(chat.has_keys(), keys != "the name");
+        chat.escape(false);
+        assert_eq!(chat.shown(), (false, false), "{keys}");
+        chat.act(|chat, window, cx| chat.open_panel(window, cx));
+    }
+    chat.close();
+}
+
+/// They go with the message that is sent, with the chat, and once nobody else is there.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_agents_to_choose_from_do_not_stay(cx: &mut TestAppContext) {
+    let both = page(Some("builder"), &["builder", "writer"], json!([]));
+    let core = core_with("code-row-goes", &both);
+    let mut chat = Chat::live(&core, cx);
+    chat.press(NAME);
+    assert_eq!(chat.asked(&core, "Why?"), Value::Null);
+    assert_eq!(chat.shown(), (false, true));
+
+    chat.press(NAME);
+    chat.press(PUT_AWAY);
+    chat.act(|chat, window, cx| chat.open_panel(window, cx));
+    assert_eq!(chat.shown(), (false, true));
+
+    chat.press(NAME);
+    let alone = page(Some("builder"), &["builder"], json!([]));
+    core.route("GET", &page_path(), FakeReply::ok(alone));
+    chat.act(|chat, window, cx| {
+        chat.take_keys(window, cx);
+        chat.refresh(cx);
+    });
+    chat.wait(|chat, _| chat.askable().len() == 1);
+    assert_eq!(chat.shown(), (false, true));
+    assert!(chat.drawn(NAME).is_none());
+    chat.escape(false);
+    assert_eq!(chat.shown(), (false, false));
+    chat.close();
+}
+
+/// There the agents to choose from are always shown.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_name_is_no_button_where_nobody_is_responsible(cx: &mut TestAppContext) {
+    let nobody = page(None, &["builder", "writer"], json!([]));
+    let core = core_with("code-no-name", &nobody);
+    let mut chat = Chat::live(&core, cx);
+    for marked in [None, Some("writer")] {
+        assert_eq!(chat.shown(), (true, true));
+        assert!(chat.drawn(NAME).is_none());
+        assert_eq!(chat.marked(), marked.as_slice());
+        chat.press(WRITER);
+        assert!(chat.has_keys());
+    }
+    chat.escape(false);
+    assert_eq!(chat.shown(), (false, false));
+    chat.close();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_name_as_a_button_is_as_wide_as_it_is_and_a_long_one_is_cut(cx: &mut TestAppContext) {
+    let long = "a-coder-with-a-long-name-".repeat(8);
+    for name in ["builder", &long] {
+        let both = page(Some(name), &[name, "writer"], json!([]));
+        let core = core_with(&format!("code-name-{}", name.len()), &both);
+        let mut chat = Chat::live(&core, cx);
+        let end = chat.drawn(NAME).unwrap().right();
+        let place = chat.drawn(PUT_AWAY).unwrap().left();
+        assert!(end <= place, "{name}: {end:?} of {place:?}");
+        assert_eq!(end < place * 0.8, name == "builder", "{end:?} of {place:?}");
+
+        chat.press(NAME);
+        let choice: &'static str = format!("conversation-ask-{name}").leak();
+        let end = chat.drawn(choice).unwrap().right();
+        let edge = chat.drawn(PUT_AWAY).unwrap().right();
+        assert!(end <= edge, "{name}: {end:?} of {edge:?}");
+        chat.close();
+    }
 }
 
 #[gpui::test]
@@ -626,6 +841,7 @@ fn a_message_about_a_document_goes_out_as_before(cx: &mut TestAppContext) {
     chat.wait(|chat, _| chat.stored_live());
     let since = core.request_cursor();
     chat.act(|chat, _, cx| {
+        assert!(!chat.can_choose_another());
         chat.recipient = Some("writer".into());
         chat.submit_draft("Good", cx);
     });

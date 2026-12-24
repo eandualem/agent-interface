@@ -18,7 +18,7 @@ use super::{Conversation, ConversationEvent, DraftBinding, Stored};
 use crate::desktop::{
     agent_status::LiveAgents,
     components as ui,
-    design::tokens,
+    design::{colors, tokens},
     drafts::{self, DiscussionKey, DraftKey},
 };
 
@@ -41,6 +41,9 @@ pub(super) struct About {
     /// The lines chosen in a file with changes that are not saved. The agent reads the
     /// file on the disk, where they can be others, so no message names them.
     unsaved: Option<(usize, usize)>,
+    /// The person wants to ask another agent. Ask [`Conversation::is_choosing`], as the
+    /// others can be gone since.
+    choosing: bool,
 }
 
 const TOO_OLD: &str = "This profile's Core can't keep conversations about code yet.";
@@ -83,6 +86,7 @@ impl Conversation {
             gone: false,
             removed: None,
             unsaved: None,
+            choosing: false,
         });
         conversation.attach_draft_binding(binding, cx);
         conversation
@@ -322,6 +326,68 @@ impl Conversation {
         } else {
             self.missing_recipient = Some(id);
         }
+    }
+
+    /// Whether somebody is asked about code and the person can ask another one.
+    pub(super) fn can_choose_another(&self) -> bool {
+        self.code.is_some() && !self.needs_recipient() && self.askable().len() > 1
+    }
+
+    /// Whether the agents to choose from are shown though somebody is asked already.
+    pub(super) fn is_choosing(&self) -> bool {
+        self.code.as_ref().is_some_and(|about| about.choosing) && self.can_choose_another()
+    }
+
+    /// Whether the agent `name` is marked among those to choose from: about code the one
+    /// who gets the next message, also before anybody chose, else the one chosen.
+    pub(super) fn is_marked(&self, name: &str) -> bool {
+        if self.code.is_some() {
+            self.agent() == name
+        } else {
+            self.recipient.as_deref() == Some(name)
+        }
+    }
+
+    /// Put the agents to choose from away. Whether they were shown.
+    pub(super) fn stop_choosing(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_choosing = self.is_choosing();
+        if let Some(about) = &mut self.code {
+            about.choosing = false;
+        }
+        if was_choosing {
+            cx.notify();
+        }
+        was_choosing
+    }
+
+    /// For Escape, wherever the keys are in the conversation: put the agents to choose
+    /// from away, else the conversation.
+    pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stop_choosing(cx) {
+            self.close(window, cx);
+        }
+    }
+
+    /// The name of the agent that is asked, where another one can be: a press shows them
+    /// all, and a second one puts them away.
+    pub(super) fn agent_button(&self, name: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let button = ui::agent_button("conversation-agent", name)
+            .role(gpui::accesskit::Role::Button)
+            .aria_label("Ask another agent")
+            .aria_expanded(self.is_choosing())
+            .focusable()
+            .focus_visible(|el| {
+                el.border(gpui::px(tokens().size.focus_ring))
+                    .border_color(colors().focus)
+            })
+            .on_click(cx.listener(|conversation, _, _, cx| {
+                if let Some(about) = &mut conversation.code {
+                    about.choosing = !about.choosing;
+                    cx.notify();
+                }
+            }));
+        // As wide as the name, not as the header.
+        gpui::div().flex().child(button)
     }
 
     /// Under an answer about code: the files that the agent says it changed. A press on
