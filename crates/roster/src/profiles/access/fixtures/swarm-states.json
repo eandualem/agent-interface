@@ -33,7 +33,8 @@
         {"kind": "folder", "machine": "M1", "path": "/work/archive", "access": "read"}
       ]
     },
-    "older_copies": true
+    "older_copies": true,
+    "save_again": true
   },
   {
     "swarm": "tools", "state": "partly", "members": 5, "members_with_access": 3,

@@ -219,7 +219,13 @@ fn without_a_list_only_what_may_still_be_there_stays_known_until_one_is_read() {
     );
     // As it was; of the others only the name is left.
     assert_eq!(doubted.swarms[2], read.swarms[2]);
-    assert_eq!(doubted.swarms[4], read.swarms[4]);
+    // That saving again helps is known only of what was just read.
+    assert!(read.swarms[4].save_again && !read.swarms[1].save_again);
+    let lab = SwarmState {
+        save_again: false,
+        ..read.swarms[4].clone()
+    };
+    assert_eq!(doubted.swarms[4], lab);
     let site = SwarmState {
         swarm: Some("site".into()),
         ..Default::default()

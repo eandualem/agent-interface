@@ -1816,10 +1816,15 @@ nothing set, only swarms that still have something, or may, are listed.
 - **Waiting**: some members get the rest by their next pause or start.
 - **Has it**: every member has all of it.
 
-The closed row says the most pressing of these before what is set. A swarm that
-ran before Core counted the setting for running swarms gets it once you change
-it. What the members of such a swarm were given at their start or one by one
-stays, whatever is set here, and its line says so. It ends with the swarm.
+The closed row says the most pressing of these before what is set.
+
+A swarm that ran before Core counted the setting for running swarms gets it once
+you change it, or choose **Apply again** beside **Running swarms**. That button
+is there while Core says that it would give a swarm more. It sends the setting
+as it is, for all of the agent's swarms at once. Their members get it at their
+next pause, restarted with their conversation kept. What the members of such a
+swarm were given at their start or one by one stays, whatever is set here, and
+its line says so. It ends with the swarm.
 
 When Agent Interface Core refuses a change, the row says why, shows what is
 still saved and keeps what you typed. If the agent's access changed elsewhere

@@ -112,7 +112,7 @@ pub(super) fn refusal(refused: &Refusal, sent: &SwarmAccess, typed: Option<&str>
 
 /// What stands at a line's end: at its right, and below, still at the right,
 /// where there is too little room beside the rest.
-fn at_end() -> Div {
+pub(super) fn at_end() -> Div {
     let t = tokens();
     div()
         .ml_auto()
@@ -389,7 +389,7 @@ impl Pane {
 }
 
 /// A click on the control `key` makes `to` the Swarm access of `agent`.
-fn set(
+pub(super) fn set(
     key: String,
     agent: &str,
     to: SwarmAccess,

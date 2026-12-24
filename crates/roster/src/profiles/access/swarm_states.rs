@@ -58,6 +58,10 @@ pub struct SwarmState {
     /// counted for running swarms, which the setting never takes away.
     #[serde(deserialize_with = "or_default")]
     pub older_copies: bool,
+    /// Whether saving the setting again, unchanged, would give this swarm more
+    /// than it has now. Only what was just read says so.
+    #[serde(deserialize_with = "or_default")]
+    pub save_again: bool,
     /// Core's reason, for a person.
     #[serde(deserialize_with = "text")]
     pub reason: Option<String>,
@@ -146,7 +150,10 @@ impl SwarmStates {
     /// that names every swarm it speaks of. Without a list, no other swarm is
     /// known to be well, only whether it has older copies.
     pub fn after(self, read: Self) -> Self {
-        let last = self.swarms;
+        let last = self.swarms.into_iter().map(|last| SwarmState {
+            save_again: false,
+            ..last
+        });
         if read.known != Known::Read {
             let doubted = |last: SwarmState| {
                 if last.may_still_have() {
@@ -160,7 +167,7 @@ impl SwarmStates {
             };
             return Self {
                 known: Known::InDoubt,
-                swarms: last.into_iter().map(doubted).collect(),
+                swarms: last.map(doubted).collect(),
             };
         }
         let mut swarms = read.swarms;

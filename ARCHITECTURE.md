@@ -1076,9 +1076,11 @@ the settings and for the warning on the closed row. While a line is ending,
 waiting or unknown, or the list is in doubt, the chosen agent's record is read
 again with the agents list, and so it is for an `agent.access` event at the same
 revision. An unknown swarm with older copies stays so for good and waits for the
-event. All of it asks for the token first: an older Core never gives the list,
-and would be asked for the record with every poll. `state_row.rs` lays out these
-lines and the rows of **What a new member gets**.
+event. **Apply again** sends the setting as it was read, as any other change,
+while an entry just read has `save_again`; neither the state nor the reason
+decides it. All of it asks for the token first: an older Core never gives the
+list, and would be asked for the record with every poll. `state_row.rs` lays out
+these lines and the rows of **What a new member gets**.
 
 `views/access/swarms.rs` draws it as **Swarm access** in the detail of any agent
 that is not itself a swarm's. Each control sends the whole setting it was drawn

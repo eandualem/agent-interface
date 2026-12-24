@@ -38,6 +38,9 @@ fn docs() -> Value {
 
 const OLDER: &str =
     "What its members were given at their start or one by one stays, whatever is set here.";
+const APPLY: &str = "access-swarm-apply";
+const AGAIN: &str = "Some swarms get this only once it is applied again. Their members then get \
+                     it at their next pause, restarted with their conversation kept.";
 /// The texts of the swarm `lab` of [`each_state`].
 const LAB: [&str; 5] = [
     "lab",
@@ -99,7 +102,10 @@ fn each_running_swarm_has_a_line_and_what_one_still_has_comes_first(cx: &mut gpu
         "web",
         "Has it",
     ];
-    assert_eq!(said(&h), [&docs[..], &LAB[..], &others[..]].concat());
+    assert_eq!(
+        said(&h),
+        [&[AGAIN][..], &docs[..], &LAB[..], &others[..]].concat()
+    );
     // The closed row says the first of these that applies.
     let mut swarms = each_state();
     for (state, warning) in [
@@ -347,6 +353,67 @@ fn until_its_record_is_read_an_agent_just_chosen_shows_only_what_is_still_there(
 }
 
 #[gpui::test]
+fn apply_again_sends_the_setting_as_it_is_and_stands_only_where_core_says_it_helps(
+    cx: &mut gpui::TestAppContext,
+) {
+    let swarm = |state: &str, again: Value| {
+        with(&json!([{"swarm": "old", "state": state, "save_again": again}]))
+    };
+    let helps = swarm("unknown", json!(true));
+    let mut h = open_from(cx, "lines-apply", &LIVE, &helps);
+    assert_eq!((h.drawn(APPLY), h.lines(AGAIN)), (true, 1));
+
+    let mut now = swarm("waiting", json!(null));
+    now["revision"] = json!(9);
+    serve(&mut h, &now);
+    let grants = &helps["swarm_access"]["grants"];
+    assert_eq!(
+        change(&mut h, APPLY, FakeReply::ok(&now)),
+        json!({"expected_revision": 8, "development_access": true, "grants": grants})
+    );
+    assert_eq!((h.drawn(APPLY), h.lines(AGAIN)), (false, 0));
+
+    // Not by the state, nor for a record that can't be written, nor in doubt.
+    let newer = |mut record: Value, revision: u64| {
+        record["revision"] = json!(revision);
+        record
+    };
+    read(&mut h, &newer(swarm("refused", json!(null)), 10));
+    assert!(!h.drawn(APPLY));
+    read(&mut h, &newer(swarm("has_it", json!(true)), 11));
+    assert!(h.drawn(APPLY));
+    read(&mut h, &newer(with(&json!(null)), 12));
+    assert!(!h.drawn(APPLY));
+    let mut later = newer(helps, 13);
+    later["schema_version"] = json!(3);
+    read(&mut h, &later);
+    assert_eq!((h.lines("old"), h.drawn(APPLY)), (1, false));
+    h.finish();
+}
+
+#[gpui::test]
+fn a_setting_changed_elsewhere_is_shown_and_not_applied_again(cx: &mut gpui::TestAppContext) {
+    let list = json!([{"swarm": "old", "state": "refused", "save_again": true}]);
+    let mut h = open_from(cx, "lines-apply-stale", &LIVE, &with(&list));
+    let mut current = with(&list);
+    current["revision"] = json!(9);
+    current["swarm_access"]["grants"] = json!([
+        {"kind": "folder", "entry": "folder", "path": "/work/rules", "access": "read",
+         "external_read_only": false}]);
+    serve(&mut h, &current);
+    let refusal = json!({"detail": {
+        "code": "stale_revision", "message": "stale",
+        "current_revision": 9, "current_access": current
+    }});
+    let cursor = h.core.request_cursor();
+    change(&mut h, APPLY, FakeReply::json(409, refusal));
+    assert_eq!((h.lines("/work/rules"), h.lines(SET)), (1, 0));
+    h.read_list();
+    assert_eq!(changes_sent(&h, cursor).len(), 1);
+    h.finish();
+}
+
+#[gpui::test]
 fn an_event_at_the_same_revision_has_the_lines_read_again(cx: &mut gpui::TestAppContext) {
     let core = FakeCore::start_listing("lines-event", &LIVE);
     core.enable_peer_stream();
@@ -466,6 +533,8 @@ fn the_lines_and_the_warning_stay_inside_where_there_is_little_room(cx: &mut gpu
                 "{text} is cut off at {width}: {bounds:?}"
             );
         }
+        let apply = h.visual.debug_bounds(APPLY).unwrap();
+        assert!(apply.right() <= edge, "{apply:?}");
         // Beside the label while the list is there, on a line of its own else.
         let own = h.visual.debug_bounds("access-fold-warning");
         assert_eq!(own.is_some(), width == 300.0);

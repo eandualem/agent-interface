@@ -50,12 +50,12 @@ def fixture(path):
 RECORD = fixture("access/fixtures/agent-access-swarm-access.json")
 LEAD = f"/api/agents/{RECORD['name']}"
 # What the usual answer says that members have, or lack, from Swarm access.
+FOLDER = dict(kind="folder", entry="folder", machine=HERE["id"], machine_name=HERE["name"], path="/Users/alice/work/docs",
+              access="read", external_read_only=False)
+REPOSITORY = dict(kind="repository", repo="example/tracker", access="read_issues")
 RECORD.update(consequences={name: "What it may do." for name in RECORD["capabilities"]},
-              # A swarm in each state, until their pictures are taken.
-              swarm_access=dict(development_access=False, swarms=fixture("access/fixtures/swarm-states.json"), grants=[
-                  dict(kind="folder", entry="folder", machine=HERE["id"], machine_name=HERE["name"], path="/Users/alice/work/docs",
-                       access="read", external_read_only=False),
-                  dict(kind="repository", repo="example/tracker", access="read_issues")]))
+              # A swarm in each state, until their pictures are taken: with the folder alone, so the whole card is in sight.
+              swarm_access=dict(development_access=False, swarms=fixture("access/fixtures/swarm-states.json"), grants=[FOLDER]))
 # What Core answers, press by press; the first waits for the picture of the check.
 AWAY, NO_COMMAND, USUAL = (fixture(f"swarm_preflight/fixtures/swarm-preflight{kind}.json") for kind in ("-away", "-no-command", ""))
 TRIED = [AWAY, NO_COMMAND, USUAL]
@@ -204,7 +204,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             ui.shot("11-each-state-little-room", rest=False)
 
             # None runs any more: the lines go with the next read, which the app makes by itself.
-            RECORD["swarm_access"] = dict(RECORD["swarm_access"], swarms=[])
+            RECORD["swarm_access"] = dict(RECORD["swarm_access"], swarms=[], grants=[FOLDER, REPOSITORY])
             came(ended, "a read of the lines")
             ui.resize(W, H)
             if not ui.poll(lambda: not ui.find("Running", min_x=left), 30):

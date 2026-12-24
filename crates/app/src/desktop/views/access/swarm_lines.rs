@@ -2,7 +2,13 @@
 //! set: a line for each, and a warning on the closed row. Only a Core that has
 //! the setting count for those too says so. What stays known when an answer
 //! fails is `SwarmStates::after`'s to judge; the order and the words are here.
-use super::{Pane, agents::repository_label, fold_note, line, state_row::state_row};
+use super::{
+    Pane,
+    agents::repository_label,
+    fold_note, line,
+    state_row::state_row,
+    swarms::{at_end, set},
+};
 use crate::desktop::{
     command_requests::core_text,
     components::{self as ui, Tone},
@@ -13,7 +19,7 @@ use agent_interface_roster::profiles::access::{
     Agent, Grant,
     swarm_states::{Known, State, StillHas, SwarmState, SwarmStates},
 };
-use gpui::{Context, Div, div, prelude::*};
+use gpui::{Context, Div, div, prelude::*, px};
 
 /// Said when it can't be told what every running swarm has.
 const NOT_KNOWN: &str = "What its running swarms have isn't known.";
@@ -23,6 +29,11 @@ const NAMELESS: &str = "One of its swarms";
 /// running swarms: what is taken away here is not taken away there.
 const OLDER: &str =
     "What its members were given at their start or one by one stays, whatever is set here.";
+
+const APPLY: &str = "access-swarm-apply";
+/// What pressing it does, said wherever it can be pressed.
+const AGAIN: &str = "Some swarms get this only once it is applied again. Their members then get \
+                     it at their next pause, restarted with their conversation kept.";
 
 /// Whether some of what the list should say can't be told: it is in doubt, or
 /// has an entry whose swarm can't be told.
@@ -195,12 +206,34 @@ impl Pane {
         }
         let setting = agent.access.swarm_access.as_deref();
         let states = &agent.access.swarm_states;
+        // Saved again as it is, the setting reaches a swarm from before it
+        // counted for running ones. Only Core knows whom that helps.
+        let again = setting.filter(|_| {
+            agent.access.writable()
+                && states.known == Known::Read
+                && states.swarms.iter().any(|swarm| swarm.save_again)
+        });
+        let (t, c) = (tokens(), colors());
+        let head = line(false)
+            .pr(px(t.space.s12))
+            .child(div().text_color(c.text).child("Running swarms"))
+            .children(again.map(|setting| {
+                let button = ui::text_action_if(self.sending.is_none(), APPLY, "Apply again")
+                    .debug_selector(|| APPLY.to_owned())
+                    .on_click(set(APPLY.to_owned(), &agent.name, setting.clone(), cx));
+                at_end().child(self.busy(button))
+            }));
+        let what = again.map(|_| {
+            ui::text(div().text_color(c.muted), &t.text.meta)
+                .px(px(t.space.s12))
+                .pb(px(t.space.s4))
+                .child(selection::text(self, AGAIN, cx))
+        });
         let mut lines: Vec<Div> = shown(states)
             .into_iter()
             .map(|(name, swarm)| self.running_swarm(name, swarm, cx))
             .collect();
         if in_doubt(states) {
-            let c = colors();
             let words = self.swarm_words(NOT_KNOWN, cx);
             lines.push(state_row("circle-help", c.muted, [words], None, []));
         }
@@ -211,13 +244,13 @@ impl Pane {
         if lines.is_empty() {
             return None;
         }
-        let head = line(false).child(div().text_color(colors().text).child("Running swarms"));
         Some(
             div()
                 .flex()
                 .flex_shrink_0()
                 .flex_col()
                 .child(head)
+                .children(what)
                 .children(lines),
         )
     }
