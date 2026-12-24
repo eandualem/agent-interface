@@ -266,10 +266,9 @@ pub fn show(cx: &mut App) {
                     cx.notify();
                 }
             });
-            let _ = host.update(cx, |_, window, cx| {
+            let _ = host.update(cx, |browser, window, cx| {
                 window.activate_window();
-                let focus = view.read(cx).focus_handle();
-                window.focus(&focus, cx);
+                browser.focus_settings(&view, window, cx);
             });
             return;
         }
@@ -311,13 +310,7 @@ impl Browser {
                 .focused(cx)
                 .map(|focus| (focus.downgrade(), self.selected_pane_id()));
         }
-        let focus = view.read(cx).focus_handle();
-        window.focus(&focus, cx);
-        // Settings lies over pages that stay shown: one may hold the
-        // native keyboard, which a GPUI focus alone does not take back.
-        for (view, _) in self.views.values() {
-            view.read(cx).focus_native();
-        }
+        self.focus_settings(&view, window, cx);
         if let Some(host) = window.window_handle().downcast::<Browser>() {
             cx.set_global(Open {
                 host,
@@ -326,6 +319,21 @@ impl Browser {
         }
         self.settings = Some((view, dismiss));
         cx.notify();
+    }
+
+    /// Give the keyboard to Settings. It lies over pages that stay shown: one
+    /// may hold the native keyboard, which a GPUI focus alone does not take back.
+    fn focus_settings(
+        &self,
+        view: &Entity<SettingsWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = view.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        for (view, _) in self.views.values() {
+            view.read(cx).focus_native();
+        }
     }
 
     pub(super) fn selected_pane_id(&self) -> Option<String> {
@@ -2827,6 +2835,46 @@ mod tests {
             assert_eq!(text(&vcx), None, "{place}: a press of its own closes it");
         }
         assert!(dropped.is_empty(), "a double click dropped it: {dropped:?}");
+        harness.close(&mut vcx);
+    }
+
+    /// Settings with unsaved theme edits stays open when a page beside it is
+    /// pressed. Asked for again, it takes the keyboard back from that page.
+    #[gpui::test]
+    fn settings_asked_for_again_takes_the_keyboard_from_a_page(cx: &mut gpui::TestAppContext) {
+        use agent_interface_model::{View, ViewKind};
+        let (harness, mut vcx) = crate::desktop::tests::BrowserHarness::start(
+            Some("settings-again"),
+            true,
+            agent_interface_roster::Snapshot::default(),
+            cx,
+        );
+        let leaf = harness.reload_model().pane().unwrap().id.clone();
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let view = View {
+                    feed: Some(crate::desktop::views::Section::Documents),
+                    ..View::of(ViewKind::Reports)
+                };
+                assert!(browser.open_view(&leaf, view, window, cx));
+                let origin = super::super::settings_profiles::Origin::capture(cx);
+                browser.open_settings(origin, window, cx);
+            })
+            .unwrap();
+        harness.wait_until(&mut vcx, |browser| browser.views.contains_key(&leaf));
+        let page = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.views[&leaf].0.clone())
+            .unwrap();
+        page.read_with(&vcx, |pane, _| pane.focus_page_for_test());
+
+        vcx.update(|_, cx| cx.defer(show));
+        vcx.run_until_parked();
+        assert!(
+            !page.read_with(&vcx, |pane, _| pane.page_focused_for_test()),
+            "asked for again, Settings left the keyboard to the page"
+        );
         harness.close(&mut vcx);
     }
 

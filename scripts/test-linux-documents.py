@@ -228,8 +228,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             wait_for(lambda: find('DOCUMENTREADY'), 'rendered HTML with translucent background')
             wait_for(lambda: find('ISOLATIONPASSED'), 'native WebRTC restriction and CSP')
             if SCALE == 100 and DPI == 96:
-                # The pointer rests where it pressed the card, now over the page, so
-                # X gives the key to the page's window and not to the app's.
+                # The pointer rests where it pressed the card, now over a page nobody
+                # pressed, so X gives the key to the app's window.
                 command('xdotool', 'key', 'Escape')
                 wait_for(back_in_the_list, 'Escape over the page leads back to the list')
                 click('Renderer')

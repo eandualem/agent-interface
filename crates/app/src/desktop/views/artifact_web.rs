@@ -269,6 +269,9 @@ impl Page {
 thread_local! {
     static SANDBOX_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The page pressed last, with its [`Surface::focused`].
+    static PRESSED: std::cell::RefCell<Option<(gtk::glib::WeakRef<webkit2gtk::WebView>, Parked)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// A page's view, and whether it is parked: a parked view is not live.
@@ -488,7 +491,8 @@ pub(super) struct Surface {
     /// Hidden while its pane is not laid out; shown again when painted.
     parked: Parked,
     /// Whether the page was given keyboard focus, by a press in it or by
-    /// [`Self::focus`], since focus last went back to its window.
+    /// [`Self::focus`], since focus last went back to its window or, on Linux,
+    /// to another page pressed.
     focused: Parked,
     /// Monotonic counter incremented on every WebView creation and `clear()`,
     /// isolating lazy figure polls, results, and card pictures across rebuilds.
@@ -1101,8 +1105,10 @@ impl Surface {
                     .with_download_started_handler(|_, _| false)
                     // The only bridge is a focus notification, never a command channel.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
-                    // A parked page's late notice must not take focus.
-                    .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_notice(Notice::Focus); } } })
+                    // A parked page's late notice must not take focus. On Linux
+                    // the press itself set `focused`: a notice may come after
+                    // another page was pressed, or without a press.
+                    .with_ipc_handler({ let parked = self.parked.clone(); #[cfg(target_os = "macos")] let focused = self.focused.clone(); move |request| { if request.body() == "focus" && !parked.get() { #[cfg(target_os = "macos")] focused.set(true); on_notice(Notice::Focus); } } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
@@ -1466,14 +1472,25 @@ fn give_keys(view: &webkit2gtk::WebView, given: bool) {
 
 /// Leave the keys to the app until the page in `view` is pressed. The press
 /// itself counts, not the page's notice of it: a busy page sends that late.
-/// `focused` is set with it, so a page hidden in between gives them back.
+/// `focused` is set with it, so a page hidden in between gives them back. The
+/// page pressed before loses both here, since GPUI does not hear this press. X's
+/// focus is not touched: the press has just brought it to this page.
 #[cfg(target_os = "linux")]
 fn give_keys_once_pressed(view: &wry::WebView, focused: Parked) {
-    use gtk::prelude::WidgetExt;
+    use gtk::prelude::{ObjectExt, WidgetExt};
     use wry::WebViewExtUnix;
     let native = view.webview();
     give_keys(&native, false);
     native.connect_button_press_event(move |native, _| {
+        let before = PRESSED.replace(Some((native.downgrade(), focused.clone())));
+        if let Some((before, its_focused)) = before
+            && !std::rc::Rc::ptr_eq(&its_focused, &focused)
+        {
+            its_focused.set(false);
+            if let Some(before) = before.upgrade() {
+                give_keys(&before, false);
+            }
+        }
         focused.set(true);
         give_keys(native, true);
         gtk::glib::Propagation::Proceed

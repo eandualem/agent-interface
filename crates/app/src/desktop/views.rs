@@ -1064,6 +1064,16 @@ impl ViewPane {
                 .is_some_and(|share| share.read(cx).is_open())
     }
 
+    #[cfg(test)]
+    pub(super) fn focus_page_for_test(&self) {
+        self.documents.surface.borrow().set_focused_for_test(true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn page_focused_for_test(&self) -> bool {
+        self.documents.surface.borrow().is_focused_for_test()
+    }
+
     /// Whether a menu of its own is open: drawn over everything, it can
     /// reach past the pane or panel it belongs to.
     pub(super) fn menu_open(&self, cx: &gpui::App) -> bool {
