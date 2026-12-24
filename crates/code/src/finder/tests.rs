@@ -1,4 +1,5 @@
 use super::*;
+use crate::tree::FileTree;
 
 fn found<'a>(typed: &str, texts: &[&'a str]) -> Vec<&'a str> {
     let places = rank(typed, texts.iter().copied());
@@ -26,6 +27,21 @@ fn equally_good_ones_stay_in_the_order_given() {
     for typed in ["tree", "", "  "] {
         assert_eq!(found(typed, &texts), texts, "{typed:?}");
     }
+}
+
+#[test]
+fn of_equally_good_ones_the_one_in_fewer_folders_is_first() {
+    let paths = [
+        "Cargo.toml",
+        "crates/app/Cargo.toml",
+        "crates/code/Cargo.toml",
+    ];
+    // The tree puts folders before files, so the top one comes last from it.
+    let tree = FileTree::from_paths(paths.map(str::to_owned).to_vec());
+    let texts: Vec<_> = tree.files().collect();
+    assert_eq!(texts, [paths[1], paths[2], paths[0]]);
+    assert_eq!(found("cargo.toml", &texts), paths);
+    assert_eq!(found("", &texts), texts);
 }
 
 #[test]
