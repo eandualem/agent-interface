@@ -288,11 +288,13 @@ impl Store {
             target: target.clone(),
         };
         let file = self.folder.join(new_name(target, head.kind.ending()));
-        write(
-            &self.folder,
-            &file,
-            &[head.to_bytes().as_slice(), text].concat(),
-        )?;
+        let bytes = [head.to_bytes().as_slice(), text].concat();
+        let folder = make_folder(&self.folder)?;
+        write_profile_file(&file, Some(&bytes))?;
+        // It stands there now, and written once more it would only be there twice.
+        if let Err(error) = folder.sync_all() {
+            tracing::warn!(event = "code_kept_not_synced", error_kind = ?error.kind(), "A kept text may not outlast a power failure");
+        }
         Ok(Kept {
             file,
             target: head.target,

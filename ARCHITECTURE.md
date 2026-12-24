@@ -3997,24 +3997,24 @@ number. One with a higher number, and one that is cut short or broken, are two
 errors, and the app keeps the file in both cases.
 
 The app's place for them is `views/code/saving/store.rs`: a folder `code-drafts`
-beside the settings, `0700` with files of `0600`, as these texts can hold
-secrets. There is one draft for each path, and a path is the worktree and the
-path in it. The name of the file is a hash of both, and the file says them
-itself, as bytes, so that all of them are found after a restart. `Store::put`
-never waits. One thread writes, for each path only the newest draft, beside the
-old one and renamed, with file and folder synced. What could not be written
-stays in memory, and `Store::read` answers from that and not with the older
-draft on the disk. `Store::retry` puts it once more, but not where something newer
-waits or is being written. A file that cannot be read is never written over or deleted,
-so the thread looks at the one there before each `put`. The store is also told which
-one the person could not be shown: that one can be read again a moment later, but
-nobody has seen it, so it is neither written over nor deleted before somebody goes on
-with it. The line that names it goes in the same call. A new draft moves it
-aside first, and what comes of the `put` says where to. `Store::keep` gives a
-text a file of its own for 30 days: what the person gave up for the text of the
-disk, and what another program wrote into a file that had given way. Two copies
-of the app share the folder without a lock, and for one path the last one that
-writes wins.
+beside the settings, `0700` with files of `0600`, as these texts can hold secrets.
+There is one draft for each path, and a path is the worktree and the path in it. The
+name of the file is a hash of both, and the file says them itself, as bytes, so that
+all of them are found after a restart. `Store::put` never waits. One thread writes,
+for each path only the newest draft, beside the old one and renamed, with file and
+folder synced. What could not be written stays in memory, and `Store::read` answers
+from that and not with the older draft on the disk. `Store::retry` puts it once
+more, but not where something newer waits or is being written. A file that cannot be
+read is never written over or deleted, so the thread looks at the one there before
+each `put`. The store is also told which one the person could not be shown: that one
+can be read again a moment later, but nobody has seen it, so it is neither written
+over nor deleted before somebody goes on with it. The line that names it goes in the
+same call. A new draft moves it aside first, and what comes of the `put` says where
+to. `Store::keep` gives a text a file of its own for 30 days: what the person gave
+up for the text of the disk, and what another program wrote into a file that had
+given way. Once it stands under its name it is kept: that the folder could not be
+synced after it is only for the log, as after a save. Two copies of the app share
+the folder without a lock, and for one path the last one that writes wins.
 
 In the app the first change in a view claims the file, in the same call
 (`views/code/saving/holders.rs`). While the claim stands no other view of it takes
