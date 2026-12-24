@@ -24,7 +24,7 @@
     "reason": "The machine desk can't give it.", "older_copies": false
   },
   {
-    "swarm": "lab", "state": "unknown", "members": 3, "members_with_access": 3,
+    "swarm": "lab", "state": "unknown", "members": 3, "members_with_access": 1,
     "reason": "Made before the update.",
     "still_has": {
       "development_access": false,
