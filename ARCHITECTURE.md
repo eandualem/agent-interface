@@ -2807,6 +2807,10 @@ panel meets only the card's outer bottom corner and handles that one; only a
 view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
+Under the page lies the theme's page colour, which shows through the track of
+its scroll bar. WebKitGTK lays its own white or near-black there each time a
+page turns light or dark, so `Surface::ground_last` lays the theme's again
+after it: once a page has loaded, and after the script of another theme has run.
 The view is hidden while native overlays or pane dragging need that space. A
 saved view pane lives while its pane is in the layout (quick views live in
 `QuickViews`, and Access is dropped whenever hidden so its browser stream ends):

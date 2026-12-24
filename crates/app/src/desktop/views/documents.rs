@@ -743,6 +743,7 @@ fn on_page_loaded(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Contex
     if let Some(figures) = &mut pane.documents.figures {
         figures.bind_generation(generation);
     }
+    pane.documents.surface.borrow().ground_last();
     arm_figures(pane, cx);
     picture(pane, id, generation, cx);
 }
