@@ -42,8 +42,9 @@ impl LiveTerminal {
     }
 
     /// Note whose session it shows, and on which machine, whatever state the
-    /// roster gives the agent. Once a session: a name that changes hands
-    /// meanwhile is not its agent's.
+    /// roster gives the agent. The machine once a session, the agent only once:
+    /// a name that changes hands is not its agent's, and a person says when the
+    /// pane goes on with the other.
     pub(super) fn note_session(&mut self, agents: &LiveAgents, name: &str, cx: &gpui::App) {
         if !self.attached(cx) || self.placed_here(agents, name) != Some(true) {
             return;

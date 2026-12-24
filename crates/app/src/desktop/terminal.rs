@@ -1193,9 +1193,10 @@ impl LiveTerminal {
         if let Some(lost) = &self.view {
             view.update(cx, |view, cx| view.replace(lost.read(cx)));
         }
-        // Another window of a session still shown is no new session.
-        if !self.attached(cx) {
-            self.registration = None;
+        // The next roster read says where a new session runs. Until it has sent
+        // its own screen, the last one on it is of the machine before. Another
+        // window of a session still shown is no new session.
+        if !self.attached(cx) && !view.read(cx).shows_last_screen() {
             self.machine = None;
         }
         self.view = Some(view);
@@ -1237,8 +1238,9 @@ impl LiveTerminal {
                 let Some(roster) = &terminal.roster else {
                     return Route::Unavailable;
                 };
-                // A copy goes by the name, which is another agent's now.
-                if terminal.another_agent().is_some() {
+                // A copy goes by the name, which is another agent's now, or
+                // to the machine that this one runs on since.
+                if terminal.another_agent().is_some() || terminal.runs_elsewhere() {
                     return Route::Unavailable;
                 }
                 if !remote && roster.absent(&name) {

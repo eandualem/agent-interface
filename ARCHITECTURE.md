@@ -133,7 +133,9 @@ session's own: nothing selected in it is kept, and the first screen is reported
 only once the session has sent one. Once the last session is known to be over
 (its process exited, an open found none, or the agent stopped, restarted, moved
 or gave its name to another), the next one is another program: its view stays
-blank and refuses keys until its own screen is there.
+blank and refuses keys until its own screen is there. The pane knows its agent's
+registration over every session, and the machine of the last screen for as long as
+it shows that, also if a session ends before a roster was read.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal, or an end that waits for a person, leaves the reason and an explicit
@@ -146,7 +148,7 @@ the source, until its machine has reported it, and of a machine out of reach it
 lists what it last heard. `silence.rs` decides for `LiveAgents` what such a read is
 worth. Said by any other source, the agent has stopped. By `default`, it has only
 once its machine's `last_seen` differs from the one in the first read that listed
-it so, and five seconds have passed for the machine's report. A failed read begins
+it so (while the machines could never be read, it has not), and five seconds have passed for the machine's report. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on
@@ -1418,7 +1420,7 @@ through the verified profile socket. A worker reads one regular file at a
 time, limits each to 32 MiB, and sends raw bytes with their media type and
 a percent-encoded basename. Clipboard image data uses the same path without
 a temporary file. A lost reply, 503 or 504 gets one retry with identical bytes
-and the same per-file UUIDv7. Other refusals stay in the terminal notice.
+and the same per-file UUIDv7, if the destination is still the same by then. Other refusals stay in the terminal notice.
 
 The service owns placement and launch lifetime. It exposes no launch ID on
 this request. The client checks the original terminal view, pane, profile
@@ -4581,7 +4583,8 @@ by `Confinement::for_files()`, not by the mode it starts in next: the running
 mode, and sandboxed whenever that is not known for sure (a `live_mode` this
 version does not know, or a pending change with no running mode named), so
 only a session known to be unsandboxed is handed a local path. An upload goes by
-the agent's name, so nothing is taken while the roster lists another agent under it. Assignment follows `capabilities.pin`
+the agent's name, so nothing is taken while the roster lists another agent under it,
+or the agent on another machine than the session the file was dropped on. Assignment follows `capabilities.pin`
 independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of
