@@ -4134,7 +4134,7 @@ base. Right after a save that answer can be older than the save, and the marks o
 what was just saved would go. So the text that was saved here is the base only once
 Git was asked after the end of that save (`holders::knows_last_save`). What Git says
 of a worktree or a file, as that it is deleted, does not stand in the place of
-something unsaved. An error of Git or of the tree says nothing of the file, so it
+something unsaved, nor that of a file which was saved since Git was asked. An error of Git or of the tree says nothing of the file, so it
 takes the place of no such view.
 
 Two texts of one version are the same, and two of different length are not. Only

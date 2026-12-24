@@ -14,7 +14,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle, point, px, s
 
 use super::*;
 use crate::desktop::views::{
-    code::{files::FILE_ROW_HEIGHT, surface::SurfaceEvent, test_support::*, *},
+    code::{files::FILE_ROW_HEIGHT, saving::holders, surface::SurfaceEvent, test_support::*, *},
     test_core,
 };
 
@@ -277,6 +277,35 @@ impl Pane {
             let rows = (0..tree.visible_len()).filter_map(|at| tree.visible_row(at));
             rows.map(words).collect()
         })
+    }
+
+    /// Press keys with the keyboard in the open file.
+    fn keys(&mut self, keys: &str) {
+        let focus = self.code(|code, cx| code.file.focus_handle(cx));
+        self.visual.update(|window, cx| window.focus(&focus, cx));
+        self.visual.simulate_keystrokes(keys);
+    }
+
+    /// Save something in `a.rs`, which was deleted and is back, while the changes that
+    /// are there still name it as deleted. The next read of them is held by what this
+    /// gives back.
+    fn save_what_was_deleted(&mut self, cx: &mut TestAppContext) -> Arc<TestGate> {
+        self.keys("enter x");
+        fs::remove_file(self.top.join("a.rs")).unwrap();
+        self.tell(&["a.rs"]);
+        self.settle(cx);
+        self.write("a.rs", &lines(&[90]));
+        let gate = self.hold();
+        self.tell(&["a.rs"]);
+        gate.wait_entered(cx);
+        wait_code_cx(cx, &self.window, |code, cx| code.file.read(cx).is_idle());
+        self.keys("secondary-s");
+        wait_code_cx(cx, &self.window, |code, cx| {
+            fs::read_to_string(self.top.join("a.rs")).unwrap() != lines(&[90])
+                && !holders::is_unsaved(&self.top, "a.rs", cx)
+                && code.file.read(cx).is_idle()
+        });
+        gate
     }
 
     fn make_forty_files(&mut self) {
@@ -890,6 +919,43 @@ fn a_click_on_the_open_file_that_was_deleted_finds_it_again(cx: &mut TestAppCont
     pane.settle(cx);
     let text = Some(lines(&[90, 91]));
     assert_eq!((pane.words(), pane.text()), (None, text));
+}
+
+/// All that could be taken back would go with the view.
+#[gpui::test]
+fn a_file_that_was_saved_is_not_called_deleted_by_the_changes_of_before(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    let view = pane.view();
+    let gate = pane.save_what_was_deleted(cx);
+    // Something else of the repositories is known by now.
+    pane.repos.update(cx, |_, cx| cx.notify());
+    assert_eq!(pane.words(), None);
+    gate.release();
+    pane.settle(cx);
+    assert_eq!((pane.words(), pane.view()), (None, view));
+}
+
+#[gpui::test]
+fn a_file_that_was_saved_is_not_called_deleted_by_a_read_that_began_before(
+    cx: &mut TestAppContext,
+) {
+    let mut pane = Pane::new(cx);
+    let (view, before) = (pane.view(), Instant::now());
+    let gate = pane.save_what_was_deleted(cx);
+    let (common, top) = (pane.common.clone(), pane.top.clone());
+    pane.repos.update(cx, |repos, cx| {
+        let seq = repos.next_read_seq();
+        let state = &repos.repos[&common];
+        let repo = state.repo.clone().unwrap();
+        let changes = state.changes[&top].changes.clone();
+        let read = Arc::new(WorktreeRead::from_changes(changes));
+        assert!(repos.apply_worktree_changes(None, seq, &common, top, repo, read, before));
+        cx.notify();
+    });
+    assert_eq!(pane.words(), None);
+    gate.release();
+    pane.settle(cx);
+    assert_eq!((pane.words(), pane.view()), (None, view));
 }
 
 #[gpui::test]
