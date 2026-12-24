@@ -19,7 +19,6 @@ members = [
     "crates/native-fs",
     "crates/test-support",
     "crates/bench",
-    "crates/video-trial",
 ]
 
 [workspace.package]
