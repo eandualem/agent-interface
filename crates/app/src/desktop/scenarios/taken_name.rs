@@ -25,12 +25,13 @@ use crate::{
         agent_status::AgentState,
         tests::{FakeCore, FakeReply, HeldReply},
     },
-    view::{Settled, remote::CONNECTION_LOST},
+    view::{Settled, TerminalView, remote::CONNECTION_LOST},
 };
 
 const CHECKS: &[&str] = &["terminal_registration_v1"];
 const CHECKS_NOTHING: &[&str] = &[];
 const ANOTHER: &str = "another-registration";
+const THIRD: &str = "third-registration";
 const NO_LONGER: &str = "This pane's agent is no longer registered as worker.";
 
 /// The registration that each open of a terminal expected, if any.
@@ -127,6 +128,16 @@ impl Lost {
         terminal_screen_text(self.window, &self.vcx, &self.pane)
     }
 
+    /// What `read` finds in the terminal it shows.
+    fn view<T>(&self, read: impl FnOnce(&TerminalView) -> T) -> T {
+        self.window
+            .read_with(&self.vcx, |browser, cx| {
+                let view = browser.terminals[&self.pane].read(cx).terminal_view();
+                read(view.expect("a terminal").read(cx))
+            })
+            .unwrap()
+    }
+
     fn error(&self) -> Option<String> {
         pane_error(self.window, &self.vcx, &self.pane)
     }
@@ -186,24 +197,27 @@ fn a_pane_shows_nothing_of_the_agent_that_took_its_name_until_a_person_asks(
     let mut lost = Lost::once_the_name_is(Some(ANOTHER), "name-taken", cx);
     let screen = lost.screen();
     assert!(!screen.contains("SOMEONE_ELSE"), "{screen:?}");
-    let said = lost.window.read_with(&lost.vcx, |browser, cx| {
-        let view = browser.terminals[&lost.pane].read(cx).terminal_view();
-        view.unwrap().read(cx).input_error()
-    });
-    let said = said.unwrap().unwrap_or_default();
+    let said = lost.view(|view| view.input_error()).unwrap_or_default();
     assert!(said.contains("was not sent"), "of the key: {said:?}");
     type_terminal_text(&mut lost.vcx, "b");
     pass_a_minute(&mut lost.vcx);
+    let shown = lost.screen().contains("SOMEONE_ELSE");
+    let got = typed(lost.theirs.as_ref().unwrap());
+    assert_eq!(
+        (shown, got),
+        (false, Vec::new()),
+        "their screen, and our keys"
+    );
     assert_eq!(terminal_opens(&lost.core), lost.opens + 1, "by itself");
     assert_eq!(lost.error().as_deref(), Some(NO_LONGER));
     assert!(!lost.names_another(), "no roster says who has the name");
-    assert!(typed(lost.theirs.as_ref().unwrap()).is_empty());
 
     let received = lost
         .core
         .enable_remote_terminal("worker", "type", 80, 20, Vec::new());
     press_open_again(&mut lost.vcx);
     lost.wait_for_a_session();
+    assert!(!lost.view(|view| view.shows_last_screen()));
     type_terminal_text(&mut lost.vcx, "b");
     lost.core.repaint_remote_terminal(b"SOMEONE_ELSE");
     wait_for_terminal_text(lost.window, &mut lost.vcx, &lost.pane, "SOMEONE_ELSE");
@@ -213,12 +227,7 @@ fn a_pane_shows_nothing_of_the_agent_that_took_its_name_until_a_person_asks(
         typed(&received).last().is_some_and(|last| last == "c")
     });
     assert_eq!(typed(&received), ["c"]);
-    lost.vcx.simulate_keystrokes("shift-home");
-    lost.vcx.run_until_parked();
-    lost.vcx.refresh().unwrap();
-    let screen = lost.screen();
-    assert!(!screen.contains("OLD_LINE") && !screen.contains("FIRST_SCREEN"));
-    lost.vcx.simulate_keystrokes("shift-end");
+    assert_eq!(lost.view(|view| view.screen_top()), Some(0), "lines above");
 
     // Its agent is the one that a later read lists, not the one still listed.
     lost.read_until_listed(Some(ANOTHER));
@@ -262,21 +271,26 @@ fn a_pane_says_that_another_agent_has_its_name_only_once_a_roster_does(cx: &mut 
 }
 
 /// An agent is stopped to be renamed, so the roster may still list it as stopped
-/// when Core refuses the open. The card that offers its start says so then.
+/// when Core refuses the open. Its card would start whichever agent has the name.
 #[gpui::test]
 #[cfg_attr(
     not(debug_assertions),
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
-fn the_card_of_a_stopped_agent_says_that_it_lost_its_name(cx: &mut TestAppContext) {
+fn a_pane_offers_no_start_of_an_agent_that_lost_its_name(cx: &mut TestAppContext) {
     let core = FakeCore::start_listing("name-lost-stopped", CHECKS);
     let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     place_worker(&core, "other-machine", "offline");
     wait_until(&mut vcx, window, |browser, _| {
         browser.active_agents().unwrap().get("worker").state == AgentState::Offline
     });
+    let stopped = worker_listed(&core, "other-machine", "offline", None);
+    let read = core.enqueue_held("GET", "/api/agents", stopped);
+    let other = worker_listed(&core, "other-machine", "offline", Some(ANOTHER));
+    core.route("GET", "/api/agents", other);
+    read.wait_arrived();
     core.withdraw_remote_terminal("worker");
-    core.register("worker", None);
+    core.register("worker", Some(ANOTHER));
     end_session(window, &mut vcx, &pane, || {
         core.end_remote_terminal("connection_lost");
     });
@@ -284,42 +298,103 @@ fn the_card_of_a_stopped_agent_says_that_it_lost_its_name(cx: &mut TestAppContex
         let terminal = browser.terminals[&pane].read(cx);
         terminal.error() == Some(NO_LONGER) && terminal.shows_stopped_agent()
     });
+    assert!(!drawn("stopped-card", window, &mut vcx, &pane).0);
+    assert!(drawn("reopen-remote", window, &mut vcx, &pane).0);
+
+    // The other one can be started, and the card says that it is another.
+    read.release();
+    wait_until(&mut vcx, window, |browser, _| {
+        let agents = browser.active_agents().unwrap();
+        agents.registration_id("worker").as_deref() == Some(ANOTHER)
+    });
     assert!(drawn("stopped-card", window, &mut vcx, &pane).0);
-    let reason = drawn("terminal-launch-result", window, &mut vcx, &pane).0;
-    assert!(reason, "the card says why");
+    assert!(drawn("terminal-launch-result", window, &mut vcx, &pane).0);
     close_browser(window, &mut vcx);
 }
 
-/// A person opened the agent that has the name, and no roster has named it yet. If
-/// that session is lost, a third agent may have the name by then.
+/// A person opened the agent that took the name, which no roster ever names. A
+/// third agent has the name by now.
+fn taken_twice(label: &str, cx: &mut TestAppContext) -> Lost {
+    let mut lost = Lost::once_the_name_is(Some(ANOTHER), label, cx);
+    unlist_worker(&lost.core);
+    press_open_again(&mut lost.vcx);
+    wait_for_terminal_text(lost.window, &mut lost.vcx, &lost.pane, "SOMEONE_ELSE");
+    lost.core.register("worker", Some(THIRD));
+    let third = b"THE_THIRD".to_vec();
+    lost.core
+        .enable_remote_terminal("worker", "type", 80, 20, third);
+    lost
+}
+
+impl Lost {
+    fn lose_the_connection(&mut self) {
+        end_session(self.window, &mut self.vcx, &self.pane, || {
+            self.core.end_remote_terminal("connection_lost");
+        });
+        self.stays_shut();
+    }
+
+    /// The pane says that the connection was lost, and opens nothing by itself.
+    fn stays_shut(&mut self) {
+        pass_a_minute(&mut self.vcx);
+        assert_eq!(terminal_opens(&self.core), self.opens + 2, "by itself");
+        assert_eq!(self.error().as_deref(), Some(CONNECTION_LOST));
+        assert!(!self.screen().contains("THE_THIRD"));
+    }
+}
+
 #[gpui::test]
 #[cfg_attr(
     not(debug_assertions),
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn a_lost_session_of_an_agent_that_no_roster_named_is_left_to_a_person(cx: &mut TestAppContext) {
-    const THIRD: &str = "third-registration";
-    let mut lost = Lost::once_the_name_is(Some(ANOTHER), "name-taken-twice", cx);
-    press_open_again(&mut lost.vcx);
-    wait_for_terminal_text(lost.window, &mut lost.vcx, &lost.pane, "SOMEONE_ELSE");
+    let mut lost = taken_twice("name-taken-twice", cx);
+    lost.lose_the_connection();
     list_another(&lost.core, THIRD);
-    lost.core.register("worker", Some(THIRD));
-    let third = b"THE_THIRD".to_vec();
-    lost.core
-        .enable_remote_terminal("worker", "type", 80, 20, third);
-    end_session(lost.window, &mut lost.vcx, &lost.pane, || {
-        lost.core.end_remote_terminal("connection_lost");
-    });
-    pass_a_minute(&mut lost.vcx);
-    assert_eq!(terminal_opens(&lost.core), lost.opens + 2, "by itself");
-    assert_eq!(lost.error().as_deref(), Some(CONNECTION_LOST));
-
     lost.read_until_listed(Some(THIRD));
-    assert!(lost.names_another());
-    pass_a_minute(&mut lost.vcx);
-    assert_eq!(terminal_opens(&lost.core), lost.opens + 2, "after a read");
+    lost.stays_shut();
     press_open_again(&mut lost.vcx);
     wait_for_terminal_text(lost.window, &mut lost.vcx, &lost.pane, "THE_THIRD");
+    close_browser(lost.window, &mut lost.vcx);
+}
+
+/// A roster that lists nobody has not named the agent either.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_roster_that_lists_nobody_names_no_agent(cx: &mut TestAppContext) {
+    let mut lost = taken_twice("name-taken-twice-unlisted", cx);
+    lost.read_until_listed(None);
+    lost.lose_the_connection();
+    list_another(&lost.core, THIRD);
+    lost.read_until_listed(Some(THIRD));
+    lost.stays_shut();
+    close_browser(lost.window, &mut lost.vcx);
+}
+
+/// Nor does the pane follow the name to another machine then.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_left_to_a_person_does_not_move(cx: &mut TestAppContext) {
+    let mut lost = taken_twice("name-taken-twice-here", cx);
+    lost.lose_the_connection();
+    let here = lost.core.connection().identity().installation_id.clone();
+    let third = worker_listed(&lost.core, &here, "busy", Some(THIRD));
+    lost.core.route("GET", "/api/agents", third);
+    lost.read_until_listed(Some(THIRD));
+    lost.stays_shut();
+    let remote = lost.window.read_with(&lost.vcx, |browser, cx| {
+        let terminal = browser.terminals[&lost.pane].read(cx);
+        let attachment = terminal.target.leaf.attachment.as_ref().unwrap();
+        attachment.remote_profile.is_some()
+    });
+    assert!(remote.unwrap());
     close_browser(lost.window, &mut lost.vcx);
 }
 
