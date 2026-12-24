@@ -1344,12 +1344,13 @@ impl Pane {
                 ))
                 .child(self.new_limits(new, detail, cx));
         }
-        card.children(new.error.clone().map(|error| {
-            div()
-                .px(px(t.space.s20))
-                .pb(px(t.space.s12))
-                .child(super::super::inline_error(error))
-        }))
+        let said = made.then(|| self.refused_line(&about, cx)).flatten();
+        let error = new.error.clone().map(super::super::inline_error);
+        card.children(
+            said.into_iter()
+                .chain(error)
+                .map(|line| line.px(px(t.space.s20)).pb(px(t.space.s12))),
+        )
         .child(
             card_footer()
                 .child(div().flex_1().min_w_0().child(if made {

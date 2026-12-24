@@ -304,10 +304,9 @@ impl Pane {
     }
 
     /// Take what Core refused: what changed elsewhere since is shown as it is
-    /// now, or waits for a read. Why is said in the new browser's sheet, if it
-    /// was sent from the one still open, once that is in sight, or in another
-    /// form it was sent from while that is drawn here; else where it stands
-    /// already: at the browser or request it is about.
+    /// now, or waits for a read. Why is said in the form it was sent from while
+    /// that is drawn here; else where it stands already: at the browser, on its
+    /// card or in the new browser's sheet, or at the request it is about.
     fn refused(
         &mut self,
         settled: &Settled,
@@ -351,12 +350,6 @@ impl Pane {
         let form = match change {
             // Nowhere else would say it: the browser is not made yet.
             BrowserChange::Create(_) if sheet => browsing.new.as_mut().map(|new| &mut new.error),
-            _ if sheet => {
-                if let Some(new) = &mut browsing.new {
-                    new.unsaid = Some(number);
-                }
-                None
-            }
             // Not a first site's, whose words go to its browser's card once
             // that is made; until then they stand above the line. Nor words
             // that the sign-in may have begun: the line isn't drawn while one
@@ -382,29 +375,19 @@ impl Pane {
         }
     }
 
-    /// What is said on the cards in sight has been seen, and the new browser's
-    /// sheet takes what it has yet to say. No card is in sight before the
-    /// browsers were read.
-    pub(in crate::desktop::views::access) fn see(&mut self, cx: &mut Context<Self>) {
+    /// What is said on the cards in sight, and in the new browser's sheet, has
+    /// been seen. No card is in sight before the browsers were read.
+    pub(in crate::desktop::views::access) fn see(&self, cx: &mut Context<Self>) {
         if !self.visible.get() || self.shown != Shown::Browsers {
             return;
         }
-        if let Some(new) = &mut self.browsing.new
-            && let Some(number) = new.unsaid.take()
-            && let Some(about) = new.id.clone().map(About::Browser)
-            && let Some(words) = self
-                .orders
-                .update(cx, |orders, cx| orders.take(&about, number, cx))
-        {
-            new.error = Some(words);
+        let sheet = self.browsing.new.iter();
+        let mut seen: Vec<&str> = sheet.filter_map(|new| new.id.as_deref()).collect();
+        if let Some(model) = self.model.as_ref().filter(|model| model.browsers_read) {
+            seen.extend(self.listed_cards(model).map(|b| b.id.as_str()));
+            seen.extend(self.offers_first_site(model).then_some(THIS_MACHINE));
         }
-        let Some(model) = self.model.as_ref().filter(|model| model.browsers_read) else {
-            return;
-        };
-        let first = self.offers_first_site(model).then_some(THIS_MACHINE);
-        let cards = self.listed_cards(model).map(|b| b.id.as_str());
-        let cards: Vec<&str> = cards.chain(first).collect();
-        self.orders.update(cx, |orders, cx| orders.see(&cards, cx));
+        self.orders.update(cx, |orders, cx| orders.see(&seen, cx));
     }
 
     /// Tell the orders what Core lists now, if it could be read: the browsers,

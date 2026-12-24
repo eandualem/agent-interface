@@ -134,11 +134,9 @@ pub(super) struct NewBrowser {
     pub offered: Vec<String>,
     /// Keep agents on its sites.
     pub keep_on_sites: bool,
-    /// Inline refusal from the last action on the sheet.
+    /// Why it was not made, or what Save waits for. What is said of a browser
+    /// that is made stands with its orders, as for its card.
     pub error: Option<String>,
-    /// The sheet's order, by its number, whose refusal it has yet to say, as
-    /// it wasn't in sight.
-    pub unsaid: Option<u64>,
 }
 
 /// Which of a browser's lists an agent is being added to.
@@ -417,7 +415,6 @@ impl Pane {
             chosen: Vec::new(),
             keep_on_sites: true,
             error: None,
-            unsaid: None,
         });
         self.set_browser_name_field("", cx);
         self.opens_field.update(cx, |field, cx| field.clear(cx));
@@ -468,7 +465,6 @@ impl Pane {
             chosen: Vec::new(),
             keep_on_sites: true,
             error: None,
-            unsaid: None,
         });
         let (name, opens) = (browser.name.clone(), host(&browser.opens_at).to_owned());
         if let Some(new) = &mut self.browsing.new {
