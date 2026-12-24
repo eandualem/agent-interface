@@ -178,12 +178,21 @@ fn the_button_goes_as_the_file_is_shown_the_other_way(cx: &mut TestAppContext) {
 /// The next change can have come under the pointer by then.
 #[gpui::test]
 fn the_second_click_of_two_puts_nothing_back(cx: &mut TestAppContext) {
-    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let line = |n: usize| format!("let value_{n} = {n};\n");
+    let base: String = (0..40).map(line).collect();
+    let one = base.replace(&line(14), "other();\n");
+    let two = one.replace(&line(10), "other();\n");
+    let open = compared(Text::new(&base), Text::new(&two), Mode::Changed);
+    let (surface, cx) = shown(open, cx);
     put_back(0, &surface, cx);
+    assert_eq!(whole(&surface, cx), one);
     let button = point_to(0, &surface, cx);
     press(button, 2, cx);
     release(button, cx);
-    assert_eq!(changes(&surface, cx), 8);
+    assert_eq!(whole(&surface, cx), one);
+    // It is the one of the other change, and a click of its own does it.
+    click(button, cx);
+    assert_eq!(whole(&surface, cx), base);
 }
 
 #[gpui::test]
