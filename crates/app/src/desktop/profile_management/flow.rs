@@ -445,18 +445,29 @@ impl Flow {
         }
     }
 
-    /// The deepest focusable part of the current screen.
+    /// What takes the keys on the current screen: its field, or the screen
+    /// itself where it shows none.
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         if let Some((setup, _)) = &self.setup {
             return setup.read(cx).focus.clone();
         }
         if let Some((form, _)) = &self.form {
-            return form.read(cx).name_focus(cx);
+            return form.read(cx).focus_handle(cx);
         }
-        if self.screen == Screen::Name {
-            return self.name.read(cx).focus.clone();
+        match self.pro_shown(cx) {
+            None if self.screen == Screen::Name => self.name.read(cx).focus.clone(),
+            Some(pro_gate::Shown::Pasting { .. }) => self.code_focus(cx),
+            _ => self.focus.clone(),
         }
-        self.focus.clone()
+    }
+
+    /// Whether the keys are on the current screen, in any of its fields.
+    pub fn has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        match (&self.setup, &self.form) {
+            (Some((setup, _)), _) => setup.read(cx).focus.contains_focused(window, cx),
+            (None, Some((form, _))) => form.read(cx).has_keys(window, cx),
+            (None, None) => self.focus.contains_focused(window, cx),
+        }
     }
 
     pub fn profile_id(&self) -> Option<&str> {
@@ -911,7 +922,11 @@ impl Flow {
         if let Some((library, profile)) = self.pending_guide.take() {
             self.show_guide(library, profile, window, cx);
         }
-        if let Some(parts) = self.pro_parts(window, cx) {
+        if let Some(mut parts) = self.pro_parts(window, cx) {
+            // Most of these have no field: the screen takes the keys, so the
+            // window's shortcuts go on working.
+            let body = div().w_full().track_focus(&self.focus).child(parts.body);
+            parts.body = body.into_any_element();
             return parts;
         }
         match self.screen {
@@ -1264,7 +1279,23 @@ impl Flow {
     }
 
     /// Return and esc on the name screen: continue, and for New profile, cancel.
-    fn key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    /// While its profile waits for Pro, esc does what Cancel there does, and
+    /// Return is the code field's.
+    fn key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(shown) = self.pro_shown(cx) {
+            let cancels = event.keystroke.key == "escape"
+                && !matches!(shown, pro_gate::Shown::Creating)
+                && !self.pro.composing(cx);
+            if cancels {
+                self.back_to_name(window, cx);
+            }
+            return cancels;
+        }
         if self.screen != Screen::Name
             || [&self.name, &self.git.name, &self.git.email]
                 .iter()
@@ -1303,7 +1334,7 @@ impl Flow {
     }
 
     fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.screen != Screen::Name {
+        if self.screen != Screen::Name || self.pro_shown(cx).is_some() {
             return false;
         }
         let mut fields = vec![self.name.read(cx).focus.clone()];
@@ -1337,12 +1368,17 @@ impl Flow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> crate::desktop::components::Scrolls {
+        let keyed = self.focus.contains_focused(window, cx);
         let Parts {
             key,
             title,
             line,
             body,
         } = self.parts(window, cx);
+        // A field that went with the screen before can't keep the keys.
+        if keyed && self.arrived.is_some_and(|(shown, _)| shown != key) {
+            window.focus(&self.focus_handle(cx), cx);
+        }
         // A screen fades in as it arrives; the first one is already there.
         let step = tokens().motion.step_ms;
         let now = std::time::Instant::now();
@@ -1380,7 +1416,7 @@ impl Flow {
         .capture_key_down(cx.listener(|flow, event: &gpui::KeyDownEvent, window, cx| {
             let tab = event.keystroke.key == "tab"
                 && flow.tab(event.keystroke.modifiers.shift, window, cx);
-            if tab || flow.key(event, cx) {
+            if tab || flow.key(event, window, cx) {
                 cx.stop_propagation();
             }
         }))
@@ -2431,13 +2467,14 @@ exit 2
         free_plan_new_profile(cx, false);
     }
 
-    /// New profile on the Free plan, with one profile `listed` or with a
-    /// list that can't be read, which says of none.
-    fn free_plan_new_profile(cx: &mut gpui::TestAppContext, listed: bool) {
-        use crate::desktop::pro;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let server = crate::desktop::tests::FakeCore::start("flow-pro");
+    /// The service on the Free plan, with one profile `listed` or with a list
+    /// that can't be read, which says of none.
+    fn free_plan(
+        label: &str,
+        root: &std::path::Path,
+        listed: bool,
+    ) -> (crate::desktop::tests::FakeCore, Client) {
+        let server = crate::desktop::tests::FakeCore::start(label);
         let tmux = server.connection().tmux_socket().to_path_buf();
         let entry = serde_json::json!({
             "state": "serving",
@@ -2457,7 +2494,16 @@ exit 2
             let list = serde_json::json!({ "profiles": [entry] });
             std::fs::write(root.join("list.json"), list.to_string()).unwrap();
         }
-        let client = flow_cli(&root, &entry, Some(&entry));
+        let client = flow_cli(root, &entry, Some(&entry));
+        (server, client)
+    }
+
+    /// New profile on the [`free_plan`].
+    fn free_plan_new_profile(cx: &mut gpui::TestAppContext, listed: bool) {
+        use crate::desktop::pro;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (_server, client) = free_plan("flow-pro", &root, listed);
         let (flow, cx) = cx.add_window_view(|window, cx| {
             pro::use_session(client.clone(), cx);
             Flow::for_test(
@@ -2509,6 +2555,255 @@ exit 2
                 "the name is no longer held"
             );
         });
+    }
+
+    /// A window whose second workspace shows the New profile `made`.
+    fn beside_a_workspace(
+        label: &str,
+        made: impl FnOnce(&mut Window, &mut Context<Flow>) -> Flow,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        crate::desktop::tests::BrowserHarness,
+        gpui::VisualTestContext,
+        Entity<Flow>,
+    ) {
+        let (harness, mut vcx) =
+            crate::desktop::tests::BrowserHarness::start(Some(label), true, Default::default(), cx);
+        let flow = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                window.activate_window();
+                let model = browser.layout.as_mut().unwrap().model_mut();
+                model.add_workspace("Second".into());
+                let home = model.workspace().map(|space| space.id.clone());
+                browser.save(cx);
+                let flow = cx.new(|cx| {
+                    let mut flow = made(window, cx);
+                    flow.home = home;
+                    flow
+                });
+                let events = cx.subscribe(&flow, |browser, _, event: &Event, _| {
+                    if matches!(event, Event::Close) {
+                        browser.profile_flow = None;
+                    }
+                });
+                browser.profile_flow = Some((flow.clone(), events));
+                flow
+            })
+            .unwrap();
+        harness.wait_for_save(&mut vcx);
+        settle(&mut vcx);
+        assert!(vcx.update(|window, cx| flow.read(cx).has_keys(window, cx)));
+        (harness, vcx, flow)
+    }
+
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Choose the workspace `number` by its shortcut.
+    fn press_workspace(number: usize, cx: &mut gpui::VisualTestContext) {
+        let keys = if cfg!(target_os = "macos") {
+            "cmd-alt"
+        } else {
+            "ctrl-alt"
+        };
+        cx.simulate_keystrokes(&format!("{keys}-{number}"));
+        settle(cx);
+    }
+
+    /// Go to the first workspace and come back to `flow` in the second, by
+    /// their shortcuts or by their slots in the panel.
+    fn leave_and_return(flow: &Entity<Flow>, slots: bool, cx: &mut gpui::VisualTestContext) {
+        for (number, here) in [(1, false), (2, true)] {
+            if slots {
+                let slot = ["workspace-slot-0", "workspace-slot-1"][number - 1];
+                let at = cx.debug_bounds(slot).unwrap().center();
+                cx.simulate_click(at, gpui::Modifiers::none());
+                settle(cx);
+            } else {
+                press_workspace(number, cx);
+            }
+            cx.update(|window, cx| {
+                let flow = flow.read(cx);
+                assert_eq!(flow.shown.get(), here, "workspace {number}, slots {slots}");
+                assert_eq!(
+                    flow.has_keys(window, cx),
+                    here,
+                    "workspace {number}, slots {slots}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn new_profile_has_the_keys_again_once_its_workspace_is_back(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+        let (harness, mut vcx, flow) = beside_a_workspace(
+            "flow-keys",
+            |window, cx| {
+                let git = (String::new(), String::new());
+                Flow::for_test(client, Some(root), String::new(), None, git, window, cx)
+            },
+            cx,
+        );
+        let cx = &mut vcx;
+        let typed = |cx: &mut gpui::VisualTestContext| {
+            flow.read_with(cx, |flow, cx| {
+                (
+                    flow.name.read(cx).value().to_owned(),
+                    flow.git.email.read(cx).value().to_owned(),
+                )
+            })
+        };
+        leave_and_return(&flow, false, cx);
+        cx.simulate_input("a");
+        leave_and_return(&flow, true, cx);
+        cx.simulate_input("b");
+        assert_eq!(typed(cx), ("ab".into(), String::new()));
+
+        // Attach left open in the other workspace is dropped on the way.
+        press_workspace(1, cx);
+        harness
+            .window
+            .update(cx, |browser, window, cx| {
+                let layout = browser.layout.as_ref().unwrap();
+                let pane = layout.model().pane().unwrap().id.clone();
+                browser.open_attach(&pane, window, cx);
+                assert!(browser.chooser.is_some());
+            })
+            .unwrap();
+        settle(cx);
+        press_workspace(2, cx);
+        cx.simulate_input("c");
+        assert_eq!(typed(cx), ("abc".into(), String::new()));
+
+        // A shortcut that goes nowhere leaves the keys in the field they are in.
+        flow.update_in(cx, |flow, window, cx| {
+            window.focus(&flow.git.email.read(cx).focus.clone(), cx);
+        });
+        settle(cx);
+        press_workspace(9, cx);
+        cx.simulate_input("d");
+        assert_eq!(typed(cx), ("abc".into(), "d".into()));
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn a_sign_in_to_pro_has_the_keys_again_once_its_workspace_is_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::pro;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (_server, client) = free_plan("flow-keys-plan", &root, true);
+        let directory = root.clone();
+        let (harness, mut vcx, flow) = beside_a_workspace(
+            "flow-keys-pro",
+            |window, cx| {
+                pro::use_session(client.clone(), cx);
+                let git = (String::new(), String::new());
+                let directory = Some(directory);
+                Flow::for_test(client, directory, String::new(), None, git, window, cx)
+            },
+            cx,
+        );
+        let cx = &mut vcx;
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            flow.read_with(cx, |flow, _| flow.arrived.map(|(key, _)| key))
+        };
+        cx.simulate_input("Work");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(shown(cx), Some("pro-waiting"));
+
+        // This screen has no field: it takes the keys itself, so the
+        // shortcuts go on working. Escape is its Cancel.
+        leave_and_return(&flow, false, cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert_eq!(shown(cx), Some("name"));
+        cx.simulate_input("s");
+        flow.read_with(cx, |flow, cx| {
+            assert_eq!(flow.name.read(cx).value(), "Works");
+        });
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(shown(cx), Some("pro-waiting"));
+
+        // The one-time code's field takes them, and its own Enter.
+        cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.paste(true, cx)));
+        settle(cx);
+        assert_eq!(shown(cx), Some("pro-pasting"));
+        cx.simulate_input("12");
+        leave_and_return(&flow, false, cx);
+        cx.simulate_input("34");
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let calls = std::fs::read_to_string(root.join("args.log")).unwrap();
+        assert!(calls.contains("pro login complete"), "{calls}");
+        // Refused, so the code is still there to be corrected.
+        cx.update(|window, cx| {
+            let code = flow.read(cx).code_focus(cx);
+            assert!(code.is_focused(window));
+        });
+        cx.dispatch_action(crate::desktop::SelectAll);
+        cx.dispatch_action(crate::desktop::Copy);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("1234"));
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn a_guides_sign_in_has_the_keys_again_once_its_workspace_is_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (_server, profile, connection, client) =
+            choices::tests::profile_without_accounts("flow-keys-tools", &root, true);
+        let (harness, mut vcx, flow) = beside_a_workspace(
+            "flow-keys-guide",
+            |window, cx| {
+                let (directory, git) = (Some(root.clone()), (String::new(), String::new()));
+                let mut flow =
+                    Flow::for_test(client, directory, String::new(), None, git, window, cx);
+                flow.screen = Screen::Guide;
+                flow.connection = Some(connection);
+                flow.show_guide(root, profile, window, cx);
+                flow
+            },
+            cx,
+        );
+        let cx = &mut vcx;
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        leave_and_return(&flow, false, cx);
+        let link = cx.debug_bounds("sign-in-type-code").unwrap().center();
+        cx.simulate_click(link, gpui::Modifiers::none());
+        settle(cx);
+        cx.simulate_input("12");
+        leave_and_return(&flow, false, cx);
+        cx.simulate_input("34");
+        cx.dispatch_action(crate::desktop::SelectAll);
+        cx.dispatch_action(crate::desktop::Copy);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("1234"));
+
+        // Escape closes the field, then the sign-in: the guide has the keys.
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.update(|window, cx| {
+            let form = flow.read(cx).form.as_ref().unwrap().0.read(cx);
+            assert!(form.name_focus(cx).is_focused(window));
+        });
+        harness.close(&mut vcx);
     }
 
     #[gpui::test]

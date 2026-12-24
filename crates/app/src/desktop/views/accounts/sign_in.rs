@@ -1624,6 +1624,12 @@ impl Dialog {
         }
     }
 
+    /// The code field, while it is open.
+    pub(super) fn code_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        let (field, _) = self.typing.as_ref()?;
+        Some(field.read(cx).focus.clone())
+    }
+
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
         if let Some((field, _)) = self.typing.take()
             && self.visible.get()
@@ -2882,6 +2888,7 @@ impl Dialog {
         .when(self.wants_code() && self.typing.is_none(), |el| {
             el.child(
                 ui::link(div().id("sign-in-type-code"))
+                    .debug_selector(|| "sign-in-type-code".into())
                     .child(if self.here() {
                         "Type the code instead"
                     } else {

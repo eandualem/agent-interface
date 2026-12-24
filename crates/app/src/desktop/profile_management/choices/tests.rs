@@ -1125,8 +1125,33 @@ fn usable(account: Value) -> (Value, Value) {
     (account, capabilities)
 }
 
-/// A guide where no tool has an account, and a sign-in to Codex waits for the
-/// person until it is cancelled.
+/// A profile where no tool has an account, and a sign-in to Codex waits for
+/// the person until it is cancelled, or for the code of its `page`.
+pub(in crate::desktop::profile_management) fn profile_without_accounts(
+    label: &str,
+    root: &Path,
+    page: bool,
+) -> (crate::desktop::tests::FakeCore, Profile, Connection, Client) {
+    use crate::desktop::tests::FakeReply;
+    let fixture = setup_guide_fixture(label, root, Some((3, &sandbox_refused())), &[]);
+    let server = &fixture.0;
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!(null)), usable(json!(null))),
+    );
+    let mut waiting = codex_sign_in("waiting", json!(null));
+    if page {
+        waiting["next_action"] = json!("paste_into_app");
+        waiting["url"] = json!("https://example.org/login");
+    }
+    server.route("POST", SIGN_INS, FakeReply::ok(&waiting));
+    server.route("GET", SIGN_IN, FakeReply::ok(&waiting));
+    server.route("DELETE", SIGN_IN, FakeReply::raw(204, ""));
+    fixture
+}
+
+/// A guide on [`profile_without_accounts`], whose sign-in opens no page.
 fn guide_without_accounts<'a>(
     label: &str,
     root: &Path,
@@ -1136,18 +1161,7 @@ fn guide_without_accounts<'a>(
     Entity<Form>,
     &'a mut gpui::VisualTestContext,
 ) {
-    use crate::desktop::tests::FakeReply;
-    let (server, profile, connection, client) =
-        setup_guide_fixture(label, root, Some((3, &sandbox_refused())), &[]);
-    server.route(
-        "GET",
-        ACCOUNTS,
-        pools(usable(json!(null)), usable(json!(null))),
-    );
-    let waiting = codex_sign_in("waiting", json!(null));
-    server.route("POST", SIGN_INS, FakeReply::ok(&waiting));
-    server.route("GET", SIGN_IN, FakeReply::ok(&waiting));
-    server.route("DELETE", SIGN_IN, FakeReply::raw(204, ""));
+    let (server, profile, connection, client) = profile_without_accounts(label, root, false);
     let (form, cx) = opened_guide(root, (profile, connection, client), cx);
     (server, form, cx)
 }

@@ -112,6 +112,12 @@ impl Render for Browser {
             self.chooser = None;
             self.reset_focus = true;
         }
+        // New profile's workspace is shown again, however it was chosen.
+        self.reset_focus |= self.profile_flow_here(cx)
+            && self
+                .profile_flow
+                .as_ref()
+                .is_some_and(|(flow, _)| !flow.read(cx).shown.get());
         // Before anything drawn below asks whether a quick view is open or
         // what the status row counts.
         self.sync_quick(cx);
@@ -1774,13 +1780,20 @@ impl Browser {
 
     /// Give the keys to the selected pane: its chooser or connected
     /// terminal, whose taking them it returns; else to the panel, which
-    /// passes them to a view.
+    /// passes them to a view. New profile's screen over the panes takes
+    /// them itself, and keeps them in the field that has them.
     pub(super) fn focus_selected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.profile_flow_here(cx)
+            && let Some((flow, _)) = &self.profile_flow
+        {
+            let flow = flow.read(cx);
+            if !flow.has_keys(window, cx) {
+                window.focus(&flow.focus_handle(cx), cx);
+            }
+            return false;
+        }
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
-        }
-        if self.profile_flow_here(cx) {
-            return false;
         }
         let Some(leaf) = self.keyboard_pane() else {
             return false;
@@ -1806,7 +1819,8 @@ impl Browser {
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
-    /// pane is still selected and it is still drawn; else the panel.
+    /// pane is still selected and it is still drawn; else New profile's
+    /// screen where it is shown; else the panel.
     pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_pane_id();
         let closed = (self.settings.is_none() && !self.quick.keyed())
@@ -1870,7 +1884,8 @@ impl Browser {
                     .is_some_and(|navigation| navigation.contains_focused(window, cx))
             });
             if !restored {
-                if self.terminal_to_focus.is_some() && self.terminal_to_focus == selected {
+                let waits = self.terminal_to_focus.is_some() && self.terminal_to_focus == selected;
+                if waits || self.profile_flow_here(cx) {
                     // Left selected by a pane that closed: it has the keys
                     // at once when connected, else as it connects.
                     if self.focus_selected(window, cx) {

@@ -756,6 +756,23 @@ impl Form {
         self.name.read(cx).focus.clone()
     }
 
+    /// What takes the keys: a sign-in shown in the choices' place, else the
+    /// name field.
+    pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        match &self.signing_in {
+            Some((sign_in, _)) => sign_in.read(cx).focus_handle(cx),
+            None => self.name_focus(cx),
+        }
+    }
+
+    /// Whether the keys are in it, or in the sign-in shown in its place.
+    pub fn has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        match &self.signing_in {
+            Some((sign_in, _)) => sign_in.read(cx).has_keys(window, cx),
+            None => self.focus.contains_focused(window, cx),
+        }
+    }
+
     /// The guide is starting: its choices wait.
     pub fn busy(&self, cx: &gpui::App) -> bool {
         self.start
@@ -1545,4 +1562,4 @@ fn may_start(saved_open: Option<bool>, held: bool, preparable: impl FnOnce() -> 
     }
 }
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

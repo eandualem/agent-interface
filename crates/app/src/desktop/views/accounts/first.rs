@@ -89,6 +89,15 @@ impl FirstSignIn {
         }
     }
 
+    /// What takes the keyboard: its code field while that is open, else
+    /// itself.
+    pub(in crate::desktop) fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        self.dialog
+            .read(cx)
+            .code_focus(cx)
+            .unwrap_or_else(|| self.focus.clone())
+    }
+
     /// Whether the keyboard is with it, or a field in it.
     pub(in crate::desktop) fn has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
         self.focus.contains_focused(window, cx)
