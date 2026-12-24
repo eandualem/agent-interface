@@ -3,15 +3,18 @@
 //! colour code. The test fails with the table as its message.
 //!
 //! Each number is the contrast of what is seen in a pane with the focus. Text
-//! that lets its ground through is laid over it first. One line of the table is
-//! one line of tabs, and the first of each part names its columns.
+//! that lets its ground through is laid over it first. The fields of a line are
+//! parted by " | ", and the first line of each part names them.
 
 use agent_interface_term::{Attributes, Color, Style, Underline};
+use gpui::Rgba;
 
+use super::contrast::APART_LEAST;
 use crate::{
     desktop::{
-        components::over,
-        reads::contrast,
+        components::{mix, over},
+        design::to_hex,
+        reads::{contrast, distance},
         themes::{BUNDLED, resolve},
     },
     view::{Appearance, seen},
@@ -72,6 +75,36 @@ fn style(foreground: Color, background: Color, letters: &str) -> Style {
 fn reads(theme: &Appearance, style: Style) -> f32 {
     let (text, ground) = seen::cell(theme, style);
     contrast(over(text, ground), ground)
+}
+
+/// `text` as it is where it has the `least` contrast on `ground`, else moved
+/// toward black or white, whichever reads better there, as far as it needs: the
+/// rule whose cost `crates/tmux/examples/readable-cost.rs` measures.
+fn readable(text: Rgba, ground: Rgba, least: f32) -> Rgba {
+    if contrast(text, ground) >= least {
+        return text;
+    }
+    let [black, white] = [0.0, 1.0].map(|part| Rgba {
+        r: part,
+        g: part,
+        b: part,
+        a: 1.0,
+    });
+    let end = if contrast(black, ground) > contrast(white, ground) {
+        black
+    } else {
+        white
+    };
+    let (mut short, mut enough) = (0.0, 1.0);
+    for _ in 0..12 {
+        let middle = (short + enough) / 2.0;
+        if contrast(mix(text, end, middle), ground) >= least {
+            enough = middle;
+        } else {
+            short = middle;
+        }
+    }
+    mix(text, end, enough)
 }
 
 #[test]
@@ -165,17 +198,109 @@ fn table_of_the_terminals_colours() {
         line(&counts, Vec::new());
     }
 
+    let listed: Vec<_> = PROGRAMS
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            let [program, what, text, ground, letters, _] = fields[..] else {
+                panic!("not six fields: {line:?}");
+            };
+            let style = style(colour(text), colour(ground), letters);
+            (line, program, what, style)
+        })
+        .collect();
+    let head = "program\twhat\ttext\tground\tattributes\tcells";
     let names = themes.iter().map(|(id, _)| format!("\t{id}"));
-    let head = "f\tprogram\twhat\ttext\tground\tattributes\tcells";
-    line(&format!("{head}{}", names.collect::<String>()), Vec::new());
-    for listed in PROGRAMS.lines().filter(|line| !line.trim().is_empty()) {
-        let fields: Vec<_> = listed.split('\t').collect();
-        let [_, _, text, ground, letters, _] = fields[..] else {
-            panic!("not six fields: {listed:?}");
-        };
-        let style = style(colour(text), colour(ground), letters);
-        let numbers = themes.iter().map(|(_, theme)| reads(theme, style));
-        line(&format!("f\t{listed}"), numbers.collect());
+    let names = names.collect::<String>();
+    line(&format!("f\t{head}{names}"), Vec::new());
+    for (fields, _, _, style) in &listed {
+        let numbers = themes.iter().map(|(_, theme)| reads(theme, *style));
+        line(&format!("f\t{fields}"), numbers.collect());
     }
-    panic!("\n{}\n", table.join("\n"));
+
+    // The same with a least contrast, given to the colour as it is seen: 4.5, and
+    // for faint text 3.0 beside it.
+    let names = themes
+        .iter()
+        .map(|(id, _)| format!("\t{id} 4.5\t{id} faint 3.0"));
+    let names = names.collect::<String>();
+    line(&format!("g\t{head}{names}"), Vec::new());
+    for (fields, _, _, style) in &listed {
+        let faint = style.attributes.contains(Attributes::FAINT);
+        let cells = themes.iter().map(|(_, theme)| {
+            let (text, ground) = seen::cell(theme, *style);
+            let text = over(text, ground);
+            let left = |least: f32| {
+                let text = readable(text, ground, least);
+                format!("{:.2}", contrast(text, ground))
+            };
+            let faint = if faint { left(3.0) } else { "-".into() };
+            format!("\t{}\t{faint}", left(4.5))
+        });
+        let cells = cells.collect::<String>();
+        line(&format!("g\t{fields}{cells}"), Vec::new());
+    }
+
+    // What a program tells apart by its colour on one ground, and what of it looks
+    // alike: before, with 4.5 for all text, and with 3.0 for what is faint. A
+    // blank shows no text. Under it what falls together at 4.5, the pairs that
+    // were furthest apart first.
+    let alike = "alike before\talike after 4.5\talike after 3.0 for faint";
+    let head = format!("h\tprogram\ttheme\tpairs\t{alike}");
+    line(&head, Vec::new());
+    let head = "h+\tprogram\ttheme\tof a new pair at 4.5\tand\tapart before\tapart after";
+    line(head, Vec::new());
+    let mut programs = Vec::new();
+    for (_, program, ..) in &listed {
+        if !programs.contains(program) {
+            programs.push(*program);
+        }
+    }
+    for program in programs {
+        for (id, theme) in &themes {
+            let its = listed
+                .iter()
+                .filter(|(_, of, what, _)| *of == program && *what != "blank");
+            let texts: Vec<_> = its
+                .map(|(_, _, what, style)| {
+                    let (text, ground) = seen::cell(theme, *style);
+                    let text = over(text, ground);
+                    let faint = style.attributes.contains(Attributes::FAINT);
+                    let least = if faint { 3.0 } else { 4.5 };
+                    let moved = [4.5, least].map(|least| readable(text, ground, least));
+                    (*what, to_hex(ground), [text, moved[0], moved[1]])
+                })
+                .collect();
+            let (mut pairs, mut alike, mut new) = (0, [0; 3], Vec::new());
+            for (at, (one, ground, first)) in texts.iter().enumerate() {
+                for (other, under, second) in &texts[at + 1..] {
+                    if ground != under || to_hex(first[0]) == to_hex(second[0]) {
+                        continue;
+                    }
+                    pairs += 1;
+                    let apart: [f32; 3] = std::array::from_fn(|n| distance(first[n], second[n]));
+                    for (count, apart) in alike.iter_mut().zip(apart) {
+                        *count += usize::from(apart < APART_LEAST);
+                    }
+                    if apart[0] >= APART_LEAST && apart[1] < APART_LEAST {
+                        new.push((apart, one, other));
+                    }
+                }
+            }
+            let [before, after, faint] = alike;
+            let counts = format!("{pairs}\t{before}\t{after}\t{faint}");
+            line(&format!("h\t{program}\t{id}\t{counts}"), Vec::new());
+            if after > before {
+                new.sort_by(|a, b| b.0[0].total_cmp(&a.0[0]));
+                for (apart, one, other) in new.iter().take(3) {
+                    let pair = format!("h+\t{program}\t{id}\t{one}\t{other}");
+                    line(&pair, apart[..2].to_vec());
+                }
+            }
+        }
+    }
+    // What a program wrote can have the mark that parts the fields.
+    let table = table.join("\n").replace('|', "¦").replace('\t', " | ");
+    panic!("\n{table}\n");
 }
