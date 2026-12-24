@@ -920,12 +920,13 @@ calling `tokens()` and `colors()` as before, and a theme switch repaints every
 window. The cost is that each distinct theme applied stays in memory until
 the app quits, a few kilobytes each; the editor applies only on save. Terminals
 take their colours and font from the theme when they are created and when
-appearance changes, never per cell. What a cell's text lacks in contrast with
-its ground is made up where the grid builds a row (`view/readable.rs`), by
-look-ups in place of powers and without a memo, which would not help where every
-colour is new. The cells, what is copied and the accessibility tree keep the
-colours the program sent. The rule adds 1.7 ms to a frame of 29 ms with
-a new colour in every cell, and 0.01 ms to a full redraw of 1.4 ms in a few
+appearance changes, never per cell. They take a see-through colour as it is seen
+on the pane, and tell their programs that ground too. What a cell's text lacks
+in contrast with its ground is made up where the grid builds a row
+(`view/readable.rs`), by look-ups in place of powers and without a memo, which
+would not help where every colour is new. The cells, what is copied and the
+accessibility tree stay as they are. The rule adds 1.7 ms to a frame of 29 ms
+with a new colour in every cell, and 0.01 ms to a full redraw of 1.4 ms in a few
 colours: medians at 240x80 in a release build, frames with and without the rule
 alternating in one loop. Files are saved atomically, and a theme
 that fails to read leaves Dark in use with the reason shown in Settings.

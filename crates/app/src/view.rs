@@ -2750,6 +2750,15 @@ impl PaintStyle<'_> {
             font.style = FontStyle::Italic;
         }
         let (mut color, ground) = self.colors(style);
+        // What covers a cell is the ground of the lines under and through its
+        // text; the text itself has a colour of its own there.
+        let ground = if selected {
+            self.appearance.selection
+        } else if cursor {
+            self.appearance.cursor
+        } else {
+            ground
+        };
         let dim = style.attributes.contains(Attributes::FAINT);
         if dim {
             color.a *= 0.5;
