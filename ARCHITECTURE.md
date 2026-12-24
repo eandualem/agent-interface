@@ -231,7 +231,7 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
-| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
+| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`, which nothing uses yet), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
 | `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
@@ -2834,6 +2834,11 @@ build-time advisory exception are described below.
   `NSWorkspace.accessibilityDisplayShouldReduceMotion` reads macOS Reduce
   Motion without spawning a subprocess. It and the workspace's
   `objc2` 0.6.5 (MIT) were already in the graph through GPUI.
+- **`objc2-core-services` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned
+  exactly, macOS only, with only `FSEvents` of the frameworks it covers.
+  `native-fs` hears of changed files through it. With it `native-fs` uses
+  `dispatch2` 0.3.1 and `objc2-core-foundation` 0.3.2 (each Zlib OR Apache-2.0
+  OR MIT), which were already in the graph through GPUI.
 - **`chrono` 0.4.45:** MIT OR Apache-2.0, pinned exactly with only its `clock`
   feature. It names local days and times for records and messages without
   `unsafe` code in the app. GPUI already builds the same version and feature,
@@ -3404,6 +3409,17 @@ network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 `.git` is a folder of its own or that stands in another submodule. `cargo run
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
+
+For macOS there is `native-fs`'s `fsevents::Stream` so far, and nothing uses it
+yet. It names the files and folders that changed below its roots, says when
+changes were lost or a root was replaced, and reads no file. The system can leave
+up to eight folders out of it, such as `target/`; whatever else Git ignores is
+for the caller to drop. The library `notify` 9.0.1 (CC0-1.0) was tried beside it
+and not taken. Neither missed a change, and neither was steadily told sooner. On
+one Mac (Apple M5, macOS 27.3), each alone, `Stream` took 107 ms of processor
+time for a checkout of 11,000 files and `notify` 184 ms, and for 1,000 ignored
+files 7.0 ms against 13.4 ms. With their folder left out by the system, which
+`notify` does not offer, it was 0.08 ms.
 
 `turn::Turn` says when something is to be read again, for one kind of read. It
 starts nothing and asks no clock. A read has seen every change up to the time
@@ -5860,12 +5876,13 @@ mode bits alone cannot establish privacy there. This deliberately includes
 otherwise restrictive ACLs. Opening an existing journal syncs its parent too,
 so an interrupted directory initialization cannot bypass that durability step.
 
-The MIT `native-fs` workspace crate keeps Darwin ACL FFI, and the
+The MIT `native-fs` workspace crate keeps Darwin ACL and FSEvents FFI, and the
 signal-mask reset for processes the app starts, outside the safe app and
 `code-text` crates. On macOS `code-text` uses it to keep the access list of a
 file it writes: it reads, sets and clears a list and refuses nothing itself.
-It uses the existing MIT/Apache-2.0 `libc` dependency for system types; no
-additional third-party dependency or service is introduced.
+The lists and the reset use the existing MIT/Apache-2.0 `libc` dependency for
+system types; FSEvents adds the one crate `objc2-core-services`. No additional
+service is introduced.
 
 The app's lifecycle controller stores exact request intent before submission and
 syncs a `Submitted` phase before invoking the provider. Recovery asks again
