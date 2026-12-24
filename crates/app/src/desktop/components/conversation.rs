@@ -101,15 +101,15 @@ pub fn conversation_toggle(
     .children(tail)
 }
 
-/// How wide an open conversation is beside a reader in a pane `pane` wide
-/// (0 before it is measured), its least width, which wins, and its most: the
-/// width it was dragged to, else `conversation_wide`, or `conversation_slim`
-/// in a pane narrower than `conversation_slim_pane`; never narrower than
-/// `conversation_width`, or than the pane where that is narrower still. When
-/// `page_min` is given and `pane` is known, the drawn width leaves at least
-/// `page_min` for the page beside it (at most `min(0.75 * pane, pane -
-/// page_min)`), without changing the stored width.
-pub fn conversation_widths(pane: f32, page_min: Option<f32>) -> (f32, f32, Option<f32>) {
+/// Where an open conversation sits beside a reader in a pane `pane` wide
+/// (0 before it is measured): the width it was dragged to, else
+/// `conversation_wide`, or `conversation_slim` in a pane narrower than
+/// `conversation_slim_pane`; never narrower than `conversation_width`, or
+/// than the pane where that is narrower still. When `page_min` is given and
+/// `pane` is known, the drawn width leaves at least `page_min` for the page
+/// beside it (at most `min(0.75 * pane, pane - page_min)`), without changing
+/// the stored width. It holds a [`conversation_card`], inset from the reader's edges.
+pub fn conversation_panel(pane: f32, page_min: Option<f32>) -> Div {
     let t = tokens();
     let width = match super::super::settings::conversation_width() {
         Some(width) => width as f32,
@@ -120,25 +120,14 @@ pub fn conversation_widths(pane: f32, page_min: Option<f32>) -> (f32, f32, Optio
         true => t.size.conversation_width.min(pane),
         false => t.size.conversation_width,
     };
-    let page_min = page_min.filter(|_| pane > 0.0);
-    let most = page_min.map(|min| (pane * 0.75).min((pane - min).max(0.0)));
-    (width, least, most)
-}
-
-/// Where an open conversation sits beside a reader, as wide as
-/// [`conversation_widths`] says. It holds a [`conversation_card`], inset from
-/// the reader's edges.
-pub fn conversation_panel(pane: f32, page_min: Option<f32>) -> Div {
-    let t = tokens();
-    let (width, least, most) = conversation_widths(pane, page_min);
     let panel = div()
         .debug_selector(|| "conversation-panel".into())
         .relative()
         .flex_shrink_0()
         .w(px(width))
         .min_w(px(least));
-    let panel = match most {
-        Some(most) => panel.max_w(px(most)),
+    let panel = match page_min.filter(|_| pane > 0.0) {
+        Some(min) => panel.max_w(px((pane * 0.75).min((pane - min).max(0.0)))),
         None => panel.max_w(gpui::relative(0.75)),
     };
     panel

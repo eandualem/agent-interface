@@ -3,23 +3,19 @@
 use std::path::{Path, PathBuf};
 
 use agent_interface_code::place;
-use agent_interface_roster::{Snapshot, conversations::code::Place};
-use gpui::{EntityInputHandler as _, MouseButton, TestAppContext, point, px, size};
+use agent_interface_roster::conversations::code::Place;
+use gpui::{EntityInputHandler as _, TestAppContext, px, size};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::desktop::{
-    tests::draws,
-    views::{
-        Section,
-        code::{
-            file::Step,
-            surface::Surface,
-            test_support::{fixtures, wait_for},
-        },
-        conversation::ReadCover,
-        test_core::{BoundViewHarness, FakeCore, FakeReply},
+use crate::desktop::views::{
+    Section,
+    code::{
+        file::Step,
+        surface::Surface,
+        test_support::{fixtures, wait_for},
     },
+    test_core::{BoundViewHarness, FakeCore, FakeReply},
 };
 
 const ID: &str = "019b4a10c2f07d138e5a6b7c8d9e0f11";
@@ -27,10 +23,11 @@ const WORKTREES: &str = "/api/code/worktrees";
 const CONVERSATIONS: &str = "/api/conversations/code/";
 const PILL: &str = "conversation-open";
 
-/// The conversation with the agent `builder` as Core keeps it.
-fn page(entries: Value) -> Value {
+/// A Core on which the agent `builder` is asked about code.
+fn core(label: &str) -> FakeCore {
+    let core = FakeCore::start_listing(label, &["code_conversations_v1"]);
     let builder = json!({"agent_id": "id-builder", "name": "builder", "status": "active"});
-    json!({
+    let page = json!({
         "kind": "code",
         "artifact_id": ID,
         "responsible": builder,
@@ -38,15 +35,10 @@ fn page(entries: Value) -> Value {
         "total": 0,
         "unread": 0,
         "read_through": null,
-        "entries": entries,
+        "entries": [],
         "older": null,
         "newer": null
-    })
-}
-
-/// A Core on which `builder` is asked about code.
-fn core(label: &str) -> FakeCore {
-    let core = FakeCore::start_listing(label, &["code_conversations_v1"]);
+    });
     let taken = json!({"result": "accepted", "entry": {
         "id": 11,
         "kind": "message",
@@ -58,7 +50,7 @@ fn core(label: &str) -> FakeCore {
     let registered = json!({"worktree_id": ID});
     core.route("PUT", WORKTREES, FakeReply::ok(registered));
     let read = format!("{CONVERSATIONS}{ID}?limit=50");
-    core.route("GET", &read, FakeReply::ok(page(json!([]))));
+    core.route("GET", &read, FakeReply::ok(page));
     let send = format!("{CONVERSATIONS}{ID}/messages");
     core.route("POST", &send, FakeReply::ok(taken));
     core
@@ -213,48 +205,6 @@ impl Desk {
     fn write(&mut self, text: &str) {
         let chat = self.chat().unwrap();
         self.update(|_, _, cx| chat.update(cx, |chat, cx| chat.set_draft_for_test(text, cx)));
-    }
-
-    /// How often the chat was drawn.
-    fn draws(&mut self) -> usize {
-        draws(self.chat().unwrap().entity_id())
-    }
-
-    /// The same once nothing is still to come that draws it.
-    fn draws_at_rest(&mut self) -> usize {
-        let chat = self.chat().unwrap();
-        self.harness.wait_until(|pane, cx| {
-            let is_read = chat.read(cx).stored_for_test().0 == Some(true);
-            is_read && pane.agents.observed_seq() > 0
-        });
-        // The first of them may be the one that the agents' news draws it in.
-        for _ in 0..2 {
-            self.harness.draw();
-        }
-        self.draws()
-    }
-
-    /// The agent answers, and the chat reads that. The pane may be hidden by then.
-    fn answer(&mut self, is_hidden: bool) {
-        let entry = json!({
-            "id": 12,
-            "kind": "message",
-            "created_at": "2026-12-24T10:01:00Z",
-            "author": {"type": "agent", "agent_id": "id-builder", "name": "builder"},
-            "text": "So that it is read once."
-        });
-        let read = format!("{CONVERSATIONS}{ID}?limit=50");
-        let reply = FakeReply::ok(page(json!([entry])));
-        self.harness.core.route("GET", &read, reply);
-        let chat = self.chat().unwrap();
-        self.harness.update(|pane, _, cx| {
-            chat.update(cx, |chat, cx| chat.read_now(cx));
-            if is_hidden {
-                pane.set_visible(false, false, cx);
-            }
-        });
-        let has_answer = |chat: &Conversation| !chat.stored_for_test().1.is_empty();
-        self.harness.wait_until(|_, cx| has_answer(chat.read(cx)));
     }
 
     /// What the next message points at, and whether lines of it are offered.
@@ -496,111 +446,6 @@ fn the_chat_is_beside_the_code_or_over_it_and_the_bar_keeps_its_room(cx: &mut Te
         assert_eq!(desk.is_there("code-files-column"), has_column, "{pane}");
         assert_eq!(desk.is_there("reader-title"), has_title, "{pane}");
     }
-    desk.close();
-}
-
-#[gpui::test]
-fn the_chat_beside_the_code_is_as_wide_as_its_edge_is_dragged(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(core("ask-drag"), cx);
-    desk.ask();
-    desk.draws_at_rest();
-    let visual = &mut desk.harness.visual;
-    let edge = visual.debug_bounds("conversation-resize").unwrap().center();
-    let to = edge + point(px(60.0), px(0.0));
-    visual.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
-    visual.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-    visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    desk.resize(1400.0);
-    let mut width = |part| desk.harness.visual.debug_bounds(part).unwrap().size.width;
-    assert_eq!(width("conversation-panel"), px(414.0));
-    assert_eq!(width("code-file-area"), px(730.0));
-    desk.close();
-}
-
-#[gpui::test]
-fn only_what_changes_in_the_chat_draws_it_beside_the_code(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(core("ask-kept"), cx);
-    desk.ask();
-    desk.type_a_letter();
-    let before = desk.draws_at_rest();
-    desk.harness.visual.simulate_keystrokes("y");
-    assert_eq!(desk.draws(), before, "a letter in the code");
-    desk.update(|_, _, cx| cx.notify());
-    assert_eq!(desk.draws(), before, "the bar and the files");
-    desk.answer(false);
-    assert!(desk.draws() > before);
-    desk.close();
-}
-
-#[gpui::test]
-fn the_chat_beside_the_code_hears_that_its_agent_works(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(core("ask-works"), cx);
-    desk.ask();
-    let before = desk.draws_at_rest();
-    let busy = json!([{"name": "builder", "online": true, "state": "busy"}]);
-    let agents = FakeReply::ok(json!({"items": busy, "agents": busy}));
-    desk.harness.core.route("GET", "/api/agents", agents);
-    desk.harness
-        .wait_until(|pane, _| pane.agents.get("builder").state.working());
-    assert!(desk.draws() > before);
-    desk.close();
-}
-
-#[gpui::test]
-fn the_chat_is_not_kept_before_it_was_drawn_with_news_of_the_agents(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(core("ask-twice"), cx);
-    desk.ask();
-    desk.draws_at_rest();
-    let is_kept = |desk: &mut Desk| {
-        desk.update(|code, window, cx| {
-            let chat = code.chat().unwrap().read(cx);
-            code.kept_at(chat, window, cx).is_some()
-        })
-    };
-    assert!(is_kept(&mut desk));
-    let mut busy = Snapshot::default();
-    busy.states.insert("builder".into(), "busy".into());
-    assert!(desk.harness.read(|pane, _| pane.agents.update(busy)));
-    assert!(!is_kept(&mut desk));
-    assert!(!is_kept(&mut desk), "a frame can be laid out twice");
-    desk.close();
-}
-
-#[gpui::test]
-fn an_answer_that_came_while_the_pane_was_hidden_is_drawn_as_it_shows(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(core("ask-hidden"), cx);
-    desk.ask();
-    let before = desk.draws_at_rest();
-    desk.answer(true);
-    assert_eq!(desk.draws(), before);
-    desk.harness.update(|pane, _, cx| {
-        pane.set_visible(true, false, cx);
-        pane.wake(cx);
-    });
-    assert!(desk.draws() > before);
-    desk.close();
-}
-
-#[gpui::test]
-fn an_answer_that_came_under_settings_is_read_once_they_are_closed(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(core("ask-covered"), cx);
-    let cover = |desk: &mut Desk, is_covered: bool| {
-        desk.update(|_, window, cx| {
-            let window = window.window_handle().window_id();
-            ReadCover::set(window, is_covered, None, None, cx);
-            cx.notify();
-        });
-    };
-    desk.ask();
-    desk.draws_at_rest();
-    cover(&mut desk, true);
-    desk.answer(false);
-    desk.harness.draw();
-    let read = format!("{CONVERSATIONS}{ID}/read");
-    assert!(!desk.asked(0).contains(&read));
-    cover(&mut desk, false);
-    let marked = desk.harness.drive_until_request(0, "POST", &read).json();
-    assert_eq!(marked, json!({"read_through": 12}));
     desk.close();
 }
 

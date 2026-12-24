@@ -12,8 +12,8 @@ use agent_interface_roster::{
     profiles::Connection,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable as _, Keystroke, Modifiers,
-    StyleRefinement, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable as _, Keystroke, Modifiers, Window,
+    div, prelude::*,
 };
 
 use super::{
@@ -23,7 +23,7 @@ use super::{
 };
 use crate::desktop::{
     agent_status::LiveAgents,
-    components::{self as ui, AgentState},
+    components::AgentState,
     views::conversation::{
         self, Conversation, ConversationEvent, RETAINED_CONVERSATION_CAP, RetainedConversations,
     },
@@ -282,26 +282,6 @@ impl Code {
         self.chat().filter(|chat| is_over(chat.read(cx))).cloned()
     }
 
-    /// The place of the conversation beside the code while it can stay there as it was
-    /// drawn: each letter typed in the code draws this view, and a long thread is slow
-    /// to draw. What changes in the conversation draws it all the same, but nobody tells
-    /// it of the agents. As it was drawn it has nothing for a screen reader, and does not
-    /// learn that nothing lies over it any more, which is when its thread is read.
-    fn kept_at(&self, chat: &Conversation, window: &Window, cx: &App) -> Option<StyleRefinement> {
-        let (width, least, most) = ui::conversation_widths(self.pane.get(), chat.page_min());
-        let width = width.min(most?).max(least);
-        let is_kept = chat.panel_is_open()
-            && chat.knows_agents()
-            && !window.is_a11y_active()
-            && !chat.is_covered(None, cx);
-        is_kept.then(|| {
-            StyleRefinement::default()
-                .w(px(width))
-                .h_full()
-                .flex_shrink_0()
-        })
-    }
-
     /// The open repository with the conversation beside it, or over it in a pane too
     /// narrow for both. The files column goes by the room that is left.
     pub(super) fn beside_chat(
@@ -319,17 +299,18 @@ impl Code {
             // The pane has become too narrow for both. What is typed goes where it is seen.
             chat.update(cx, |chat, cx| chat.take_keys(window, cx));
         }
-        let row = div().relative().flex_1().min_h_0().w_full().flex();
-        let row = row.child(body);
-        if over.is_some() {
-            let chat = div().absolute().inset_0().flex().child(panel);
-            return row.child(chat).into_any_element();
-        }
-        match self.kept_at(panel.read(cx), window, cx) {
-            Some(place) => row.child(panel.cached(place)),
-            None => row.child(panel),
-        }
-        .into_any_element()
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .child(body)
+            .map(|row| match over.is_some() {
+                true => row.child(div().absolute().inset_0().flex().child(panel)),
+                false => row.child(panel),
+            })
+            .into_any_element()
     }
 }
 

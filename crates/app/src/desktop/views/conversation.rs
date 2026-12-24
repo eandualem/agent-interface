@@ -334,8 +334,6 @@ pub(super) struct Conversation {
     /// column, rather than a share of a reader.
     pub(super) fills: bool,
     agents: crate::desktop::agent_status::LiveAgents,
-    /// The revision of the agents that it was last drawn with.
-    drawn_with: u64,
     /// The record messages are about and where to send them; `None` when the
     /// owning view delivers them itself.
     record: Option<(ReportItem, feedback::Client)>,
@@ -1396,7 +1394,6 @@ impl Conversation {
         Self {
             fills: false,
             agents: crate::desktop::agent_status::LiveAgents::default(),
-            drawn_with: 0,
             record: None,
             agent: String::new(),
             anchor: None,
@@ -2995,25 +2992,15 @@ impl Conversation {
         .detach();
     }
 
-    /// Whether it was drawn since the last news of the agents, whose state it shows.
-    pub(super) fn knows_agents(&self) -> bool {
-        self.drawn_with == self.agents.revision()
-    }
-
-    /// Whether something lies over its thread, last drawn at `area`: without one, over
-    /// any part of its window.
-    pub(super) fn is_covered(&self, area: Option<gpui::Bounds<gpui::Pixels>>, cx: &App) -> bool {
-        self.viewing.is_some()
-            || ImageCover::covers(self.window_id, cx)
-            || ReadCover::covers(self.window_id, &self.visible, area, cx)
-    }
-
     /// A painted frame reached this entry; never include a later poll.
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
         // Where the thread was last painted, none before it is.
         let area =
             Some(self.thread.list.viewport_bounds()).filter(|area| area.size.height > px(0.));
-        if !(self.open && self.shown()) || self.is_covered(area, cx) {
+        let covered = self.viewing.is_some()
+            || ImageCover::covers(self.window_id, cx)
+            || ReadCover::covers(self.window_id, &self.visible, area, cx);
+        if !(self.open && self.shown()) || covered {
             return;
         }
         self.painted = self.painted.max(Some(painted_last));
