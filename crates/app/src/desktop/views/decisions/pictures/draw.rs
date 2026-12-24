@@ -188,8 +188,8 @@ fn without(
     }
 }
 
-/// A Video block: its still with a play mark and its length, then its title
-/// and what it shows. The still's room has the Video's own shape from the
+/// A Video block: its still with its length, and a play mark where the app
+/// can open it, then its title and what it shows. The still's room has the Video's own shape from the
 /// first draw. One no longer found is its title and words alone.
 pub(in crate::desktop::views::decisions) fn video(
     pane: &ViewPane,
@@ -237,7 +237,17 @@ pub(in crate::desktop::views::decisions) fn video(
             (held, Some(source)) => without(pane, key, source, held, cx, film),
             (_, None) => film(ground()),
         };
-        let play = matches!(held, Some(Held::Shown { .. })).then(|| {
+        let link = Link {
+            target: Target::Video {
+                video_id: video_id.clone(),
+                revision_id: Some(*revision_id),
+            },
+            title: title.clone(),
+            state: *state,
+        };
+        let opens = opens(&link.target);
+        // Only where a press plays something.
+        let play = (opens && matches!(held, Some(Held::Shown { .. }))).then(|| {
             div()
                 .absolute()
                 .inset_0()
@@ -267,14 +277,6 @@ pub(in crate::desktop::views::decisions) fn video(
             &t.text.meta,
         )
         .child(length(*duration_ms));
-        let link = Link {
-            target: Target::Video {
-                video_id: video_id.clone(),
-                revision_id: Some(*revision_id),
-            },
-            title: title.clone(),
-            state: *state,
-        };
         let id = SharedString::from(format!("waiting-video-{key}"));
         div()
             .id(id.clone())
@@ -287,7 +289,7 @@ pub(in crate::desktop::views::decisions) fn video(
             .child(still)
             .children(play)
             .child(long)
-            .when(opens(&link.target), |el| {
+            .when(opens, |el| {
                 el.cursor_pointer()
                     .role(gpui::accesskit::Role::Button)
                     .aria_label(format!("Open Video: {title}"))

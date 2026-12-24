@@ -2368,7 +2368,8 @@ Each decision card says who asks and what it is about, then the question. The
 first card is open; choose a card's top line to open or fold it. A folded card
 keeps its question and one line of its outline, and a check once it has an
 answer. An open card shows, in order, what the agent wrote: its outline, the
-documents it linked to (choose one to open it in a pane) and the Videos, its background, and
+documents it linked to (choose one to open it in a pane; the Videos it linked to
+stand there too), its background, and
 the options, each with what the agent says it sets in motion; the recommended
 one says so. Choose an option, write a note, or both; a note alone is your own
 answer. Choosing an option again clears it. Enter in a note starts a new line.
