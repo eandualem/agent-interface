@@ -201,6 +201,20 @@ fn new_profile_goes_on_in_another_workspace_once_its_own_is_deleted(cx: &mut gpu
     goes_on_once_its_workspace_is_deleted(
         "flow-home-deleted",
         |harness, home, cx| {
+            // The one left is empty too: no pane of it asks for the keys.
+            harness
+                .window
+                .update(cx, |browser, _, cx| {
+                    let model = browser.layout.as_mut().unwrap().model_mut();
+                    let left = &mut model.workspaces[0];
+                    left.tabs.clear();
+                    left.selected.clear();
+                    left.profile_id = None;
+                    browser.save(cx);
+                })
+                .unwrap();
+            harness.wait_for_save(cx);
+            settle(cx);
             harness
                 .window
                 .update(cx, |browser, window, cx| {
