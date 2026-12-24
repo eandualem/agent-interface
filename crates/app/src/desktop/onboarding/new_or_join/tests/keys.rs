@@ -47,6 +47,27 @@ fn fill_by_keys(folder: &std::path::Path, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn interface_size_never_lies_over_a_screen(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (_view, _bound, cx) = alone(&machine, None, cx);
+    let sizes = |cx: &mut VisualTestContext| cx.debug_bounds("interface-size").unwrap();
+    // The smallest window, and one with room beside the column.
+    for (width, height, corner) in [(640., 420., false), (1200., 800., true)] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        settle(cx);
+        assert_asked(cx);
+        let skip = cx.debug_bounds("first-skip").unwrap();
+        assert!(!sizes(cx).intersects(&skip), "{width}");
+        assert_eq!(sizes(cx).left() > skip.right(), corner);
+        press("enter", cx);
+        let next = cx.debug_bounds("profile-flow-continue").unwrap();
+        assert!(!sizes(cx).intersects(&next), "{width}");
+        assert_eq!(sizes(cx).left() > next.right(), corner);
+        press("escape", cx);
+    }
+}
+
+#[gpui::test]
 fn a_profile_is_joined_with_keys_only(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
     machine.joins(true, &[machine.team(Some(false))]);

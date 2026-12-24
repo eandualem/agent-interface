@@ -1423,12 +1423,14 @@ impl Flow {
         true
     }
 
-    /// A screen's words and body, cross-faded in as the screen arrives.
+    /// A screen's words and body, cross-faded in as the screen arrives, with
+    /// `foot` under them.
     pub fn stage(
         &mut self,
         id: &'static str,
         top: f32,
         mark: impl IntoElement,
+        foot: Option<gpui::Div>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> crate::desktop::components::Scrolls {
@@ -1467,15 +1469,18 @@ impl Flow {
             mark,
             fade(ui::setup_title(title).into_any_element()),
             fade(ui::setup_line(line).into_any_element()),
-            fade(body).relative().when(self.first, |el| {
-                let card = self.card.clone();
-                el.child(
-                    gpui::canvas(move |bounds, _, _| card.set(Some(bounds)), |_, (), _, _| {})
-                        .absolute()
-                        .inset_0()
-                        .size_full(),
-                )
-            }),
+            div()
+                .w_full()
+                .child(fade(body).relative().when(self.first, |el| {
+                    let card = self.card.clone();
+                    el.child(
+                        gpui::canvas(move |bounds, _, _| card.set(Some(bounds)), |_, (), _, _| {})
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                    )
+                }))
+                .children(foot),
         )
         .capture_key_down(cx.listener(|flow, event: &gpui::KeyDownEvent, window, cx| {
             let tab = event.keystroke.key == "tab"
@@ -1872,7 +1877,7 @@ impl Render for Flow {
         };
         crate::desktop::design::with_lifted(|| {
             crate::desktop::design::Lifted(
-                self.stage("profile-flow", top, mark, window, cx)
+                self.stage("profile-flow", top, mark, None, window, cx)
                     .into_any_element(),
             )
         })

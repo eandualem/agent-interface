@@ -41,6 +41,8 @@ use super::{
 use crate::profiles::Client;
 
 const TAGLINE: &str = "Your agents. Working together. On your machine.";
+/// The room Interface size takes in its corner, with a little to spare.
+const CORNER: f32 = 216.;
 /// How often first run checks again while a system installer it opened runs.
 const WATCH: Duration = Duration::from_secs(4);
 /// How long the agent service gets to answer after the app starts it.
@@ -1266,13 +1268,17 @@ impl Onboarding {
         let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
         let flow = self.flow.as_ref().map(|(flow, _)| flow.clone());
         let stops = self.stops.clone();
+        let narrow = !corner_is_clear(window);
+        // The screen, and whether Interface size is in its column.
         let build = |cx: &mut Context<Self>| match (&scene, next, flow) {
             // After the scene, the flow draws its own screens.
-            (None, Some(Stage::Profile), Some(flow)) => flow
-                .update(cx, |flow, cx| {
-                    flow.stage("first-run", setup_top, settled(), window, cx)
-                })
-                .into_any_element(),
+            (None, Some(Stage::Profile), Some(flow)) => {
+                let foot = narrow.then(size_in_column);
+                let stage = flow.update(cx, |flow, cx| {
+                    flow.stage("first-run", setup_top, settled(), foot, window, cx)
+                });
+                (stage.into_any_element(), narrow)
+            }
             (scene, next, flow) => {
                 let parts = match next {
                     Some(Stage::Needs) => self.needs(cx),
@@ -1285,13 +1291,29 @@ impl Onboarding {
                     _ => None,
                 };
                 let scroll = by_keys.then_some(&self.stops.scroll);
-                opening_content("first-run", height, caption, *scene, parts, waiting, scroll)
+                // Over the scene, and with no column, the corner is clear.
+                let inside = narrow && scene.is_none() && parts.is_some();
+                let parts = parts.map(|(title, line, body)| {
+                    let body = if inside {
+                        over_interface_size(body)
+                    } else {
+                        body
+                    };
+                    (title, line, body)
+                });
+                let content =
+                    opening_content("first-run", height, caption, *scene, parts, waiting, scroll);
+                (content, inside)
             }
         };
-        let (content, sizes): (AnyElement, _) = if by_keys {
-            stops.draw(cx, |cx| (build(cx), interface_size()))
+        let draw = |cx: &mut Context<Self>| {
+            let (content, inside) = build(cx);
+            (content, (!inside).then(interface_size))
+        };
+        let (content, sizes) = if by_keys {
+            stops.draw(cx, draw)
         } else {
-            (build(cx), interface_size())
+            draw(cx)
         };
         let skip = scene.map(|s| {
             skip_control(s.controls).on_click(cx.listener(|view, _, _, cx| view.skip(cx)))
@@ -1338,7 +1360,7 @@ impl Onboarding {
             })
             .children(skip)
             .children(back)
-            .child(sizes)
+            .children(sizes)
     }
 }
 
@@ -1472,7 +1494,44 @@ pub(super) fn skip_control(shown: f32) -> gpui::Stateful<gpui::Div> {
         .child(ui::keycap("esc"))
 }
 
+/// Interface size, in the corner beside the column.
 pub(super) fn interface_size() -> gpui::Div {
+    size_steps(corner(false).occlude())
+}
+
+/// Whether the corner is clear of the column: in a narrower window what stands
+/// there would lie over it.
+pub(super) fn corner_is_clear(window: &Window) -> bool {
+    let beside = f32::from(window.viewport_size().width) - tokens().size.setup_column;
+    beside / 2. >= CORNER
+}
+
+/// `body` with Interface size under it, at the column's end.
+pub(super) fn over_interface_size(body: AnyElement) -> AnyElement {
+    div()
+        .w_full()
+        .child(body)
+        .child(size_in_column())
+        .into_any_element()
+}
+
+fn size_in_column() -> gpui::Div {
+    let t = tokens();
+    size_steps(ui::text(
+        div()
+            .w_full()
+            .pt(px(t.space.s16))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(t.space.s10))
+            .text_color(colors().muted),
+        &t.text.status,
+    ))
+}
+
+/// Interface size's words and steps, in `row`.
+fn size_steps(row: gpui::Div) -> gpui::Div {
     let t = tokens();
     let percent = super::zoom::percent();
     let sizes = super::zoom::SIZES;
@@ -1502,24 +1561,26 @@ pub(super) fn interface_size() -> gpui::Div {
                     })
             })
     };
-    corner(false).occlude().child("Interface size").child(
-        div()
-            .flex()
-            .items_center()
-            .bg(ui::wash(false))
-            .rounded(px(t.radius.icon_button))
-            .child(step(
-                "setup-smaller",
-                "minus",
-                at.checked_sub(1).map(|i| sizes[i]),
-            ))
-            .child(
-                ui::mono(format!("{percent}%"))
-                    .w(px(t.space.s24 * 2.))
-                    .text_center(),
-            )
-            .child(step("setup-larger", "plus", sizes.get(at + 1).copied())),
-    )
+    row.debug_selector(|| "interface-size".into())
+        .child("Interface size")
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .bg(ui::wash(false))
+                .rounded(px(t.radius.icon_button))
+                .child(step(
+                    "setup-smaller",
+                    "minus",
+                    at.checked_sub(1).map(|i| sizes[i]),
+                ))
+                .child(
+                    ui::mono(format!("{percent}%"))
+                        .w(px(t.space.s24 * 2.))
+                        .text_center(),
+                )
+                .child(step("setup-larger", "plus", sizes.get(at + 1).copied())),
+        )
 }
 
 /// Set this computer up with a first profile named `name`, or keep the one

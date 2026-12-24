@@ -788,7 +788,8 @@ canvas as rows of round dots; the open eye is a quad with a glow.
 
 Any key, a click or Skip (bottom left, with its `esc` keycap) jumps to the
 handoff. Replay the opening appears at the bottom left of the first Terms
-screen after the scene finishes. Interface size stays at the bottom right.
+screen after the scene finishes. Interface size stays at the bottom right;
+where the window has no room for it beside the column, it ends the column.
 
 ## First-run screens
 
@@ -814,8 +815,9 @@ under it, then one `meta` line says that joining takes a join code. The footer
 holds Skip for now. The name screen that follows has Back with its `esc`
 keycap at the bottom left, where the scene has Skip, until Continue is pressed.
 Join shows the page of Settings › Profiles in the same shape: the stage has its
-title and line, the card its fields, with Join as the main button under them
-and Back in the footer. A joined profile that can't be opened yet has the
+title and line, the card its fields under the label Join code, with Join as the
+main button under them and Back in the footer, whose steps are Terms and
+Profile alone, as a joined profile has its orchestrator. A joined profile that can't be opened yet has the
 reason as the line, Try again as the button and Continue with terminals as a
 text action.
 

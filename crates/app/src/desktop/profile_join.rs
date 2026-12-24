@@ -854,6 +854,11 @@ impl Pane {
             Stage::Asking => {
                 if let Some((field, _)) = &self.code {
                     let ready = !field.read(cx).value().trim().is_empty();
+                    // Settings has the page's title right over the field.
+                    page = page.when(self.first_run, |page| {
+                        let label = ui::text(div().text_color(c.muted), &t.text.meta);
+                        page.child(label.child("Join code"))
+                    });
                     page = page.child(
                         div()
                             .flex()
@@ -1053,11 +1058,7 @@ impl Pane {
                 .on_click(cx.listener(|pane, _, _, cx| pane.back(cx)))
         });
         ui::setup_card(page)
-            .child(ui::setup_footer(
-                true,
-                ui::SetupStep::Profile,
-                div().children(back),
-            ))
+            .child(ui::setup_join_footer(div().children(back)))
             .into_any_element()
     }
 }

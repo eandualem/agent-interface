@@ -37,15 +37,17 @@ with tempfile.TemporaryDirectory(prefix="ai-first-run-") as d:
         asked = ui.wait("another", tries=60)
         ui.shot("1-the-question")
         if asked:
-            ui.key("Return")
-            ui.wait("Continue")
+            ui.key("Return", settle=4)
             ui.shot("2-a-new-profile")
-            ui.key("Escape")
-            if ui.click("another"):
-                ui.wait("Folder")
-                ui.shot("3-join-a-profile")
-                # Further down, where the window is shorter than the page.
-                ui.scroll(SIZE[0] // 2, SIZE[1] // 2)
-                ui.shot("4-join-a-profile-below")
+            # Back, and with keys alone to the second answer.
+            ui.key("Escape", settle=2)
+            ui.key("Tab", "Tab")
+            ui.shot("3-the-question-by-keys", rest=False)
+            ui.key("Return")
+            ui.wait("Folder")
+            ui.shot("4-join-a-profile")
+            # Further down, where the window is shorter than the page.
+            ui.scroll(SIZE[0] // 2, SIZE[1] // 2)
+            ui.shot("5-join-a-profile-below")
         print("done")
     sys.exit(0 if asked else 1)
