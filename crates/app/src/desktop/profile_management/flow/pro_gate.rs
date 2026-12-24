@@ -223,7 +223,7 @@ impl Flow {
         if self.pro.creating && self.busy {
             let line = pro::read(cx)
                 .and_then(pro::Session::status)
-                .map(|status| match pro::copy::welcome(status, false) {
+                .map(|status| match pro::copy::welcome(status) {
                     (title, line) if line.is_empty() => format!("{title}."),
                     (title, line) => format!("{title}. {line}"),
                 })

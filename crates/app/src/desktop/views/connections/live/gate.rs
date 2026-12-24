@@ -4,7 +4,7 @@
 //! session, in memory only; this pane keeps the name it carries.
 use super::*;
 use crate::desktop::{name::NameField, pro};
-use agent_interface_roster::pro::Feature;
+use agent_interface_roster::pro::{Feature, Plan};
 use gpui::{AnyElement, App};
 
 /// A request held at the Pro gate, and what became of it.
@@ -227,12 +227,14 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let plan = pro::read(cx).and_then(pro::Session::status).map(|status| {
             let until = status.expires_at.as_deref().map(pro::copy::day);
-            match (status.founding_member, until) {
-                (Some(true), Some(until)) => {
+            // A Founding Member who pays for Pro has the free month behind them.
+            let free = status.plan == Plan::ProTrial && status.founding_member == Some(true);
+            match (free, until) {
+                (true, Some(until)) => {
                     format!("You are a Founding Member. Your first month is free, until {until}.")
                 }
-                (Some(true), None) => "You are a Founding Member. Your first month is free.".into(),
-                _ => pro::copy::welcome(status, false).1,
+                (true, None) => "You are a Founding Member. Your first month is free.".into(),
+                _ => pro::copy::welcome(status).1,
             }
         });
         let done = ui::button("connect-sent-done", "Done", ui::Button::Secondary).on_click(

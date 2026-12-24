@@ -435,10 +435,10 @@ pub(in crate::desktop) fn sign_in(
 /// 06: signed in, the held action runs.
 fn resuming(status: &Status, gate: &Gate) -> Div {
     let c = colors();
-    let (title, welcome) = copy::welcome(status, false);
+    let (title, welcome) = copy::welcome(status);
     frame(Tone::Pro)
         .child(head("sparkles", c.accent, title))
-        .child(line(welcome))
+        .children((!welcome.is_empty()).then(|| line(welcome)))
         .children(gate.resuming.clone().map(|text| {
             row()
                 .child(ui::spinner("pro-card-resuming", c.accent))
@@ -449,7 +449,7 @@ fn resuming(status: &Status, gate: &Gate) -> Div {
 /// 07: signed in, the held action one click away.
 fn ready(status: &Status, gate: &Gate, actions: &Actions) -> Div {
     let c = colors();
-    let (title, welcome) = copy::welcome(status, false);
+    let (title, welcome) = copy::welcome(status);
     let (sentence, label) = gate
         .ready
         .clone()
