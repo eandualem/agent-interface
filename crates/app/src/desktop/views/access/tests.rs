@@ -4377,17 +4377,20 @@ fn a_browser_taken_back_stays_so_while_another_is(cx: &mut gpui::TestAppContext)
 #[cfg(debug_assertions)]
 const TAKE_BACK: &str = "access-browser-take-back-instagram";
 
-/// The browsers as listed, on a Core that is told which hold a take-back is
-/// of, and where Instagram's can be pressed.
+/// The browsers as listed, Instagram held on this machine, on a Core that is
+/// told which hold a take-back is of; and where Instagram's can be pressed.
 #[cfg(debug_assertions)]
 fn open_with_a_hold(
     cx: &mut gpui::TestAppContext,
     label: &str,
 ) -> (AccessHarness, Value, gpui::Bounds<gpui::Pixels>) {
     let core = FakeCore::start_listing(label, &["browser_release_expected_holder_v1"]);
-    let list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    let machine = json!(core.connection().identity().installation_id);
+    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    list["items"][0]["machine"] = machine.clone();
     let mut h = AccessHarness::open_on(cx, core, &list.to_string(), |_| {});
-    let detail = browser_detail_for("instagram", "Instagram", "in_use", "https://example.com/");
+    let mut detail = browser_detail_for("instagram", "Instagram", "in_use", "https://example.com/");
+    detail["browser"]["machine"] = machine;
     h.core
         .route("GET", "/api/browsers/instagram", FakeReply::ok(&detail));
     h.window
@@ -4398,6 +4401,41 @@ fn open_with_a_hold(
     h.settle();
     let button = h.visual.debug_bounds(TAKE_BACK).expect("its hold can end");
     (h, list, button)
+}
+
+/// Core can take two minutes to end a hold. The hold says so from the press on
+/// and offers nothing meanwhile; refused, it stands as before.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_hold_says_from_the_press_on_that_it_is_taken_back(cx: &mut gpui::TestAppContext) {
+    let (mut h, list, _) = open_with_a_hold(cx, "browser-take-back-slow");
+    let since = list["items"][0]["holder"]["since"].as_str().unwrap();
+    let shown = |h: &mut AccessHarness| {
+        // Drawn without running what was sent: no answer is in yet.
+        h.visual.update(|window, _| window.refresh());
+        [
+            TAKE_BACK,
+            "access-browser-watch-instagram",
+            "access-browser-ending-instagram",
+        ]
+        .map(|part| h.visual.debug_bounds(part).is_some())
+    };
+    assert_eq!(shown(&mut h), [true, true, false]);
+
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::refused(409, "conflict", "Not now."),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back("instagram", since, cx)
+        })
+        .unwrap();
+    assert_eq!(shown(&mut h), [false, false, true]);
+    h.settle();
+    assert_eq!(shown(&mut h), [true, true, false]);
+    h.finish();
 }
 
 /// A press begun on one hold's Take it back and let go once the next hold
@@ -4551,6 +4589,14 @@ fn a_site_added_without_a_sign_in_closes_its_field(cx: &mut gpui::TestAppContext
     h.window
         .update(&mut h.visual, |pane, _, cx| pane.add_site(cx))
         .unwrap();
+    // Drawn before what was sent is run: Core can take three minutes.
+    h.visual.update(|window, _| window.refresh());
+    #[cfg(debug_assertions)]
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-add-site-opening")
+            .is_some()
+    );
     let sent = drive_until_request(
         &h.core,
         &mut h.visual,
@@ -4590,9 +4636,25 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
+            let requests = pane.model.as_mut().unwrap().requests.as_mut().unwrap();
+            for request in &mut requests[..2] {
+                request.state = agent_interface_roster::profiles::browsers::RequestState::Pending;
+            }
             pane.sign_in_request(request, cx)
         })
         .unwrap();
+    // Drawn before what was sent is run: Core can take three minutes. Only the
+    // request pressed says so.
+    h.visual.update(|window, _| window.refresh());
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        [
+            "access-request-opening-019a7c105c407a108b203c40d5e60001",
+            "access-request-opening-019a7c105c407a108b203c40d5e60002",
+        ]
+        .map(|opening| h.visual.debug_bounds(opening).is_some()),
+        [false, true]
+    );
     let sent = drive_until_request(
         &h.core,
         &mut h.visual,
