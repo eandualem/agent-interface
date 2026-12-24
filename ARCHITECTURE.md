@@ -3520,6 +3520,13 @@ stays where it is. If none that was in sight is left, the next one below comes t
 the top. A column at its very top stays there, so that new rows are seen, and All
 files begins at the top when it shows because nothing is changed any more.
 
+`Code::files_away` says that the person put the column away, for the pane and
+whatever is open in it, until the pane closes. `Code::shows_files` alone says
+whether it is drawn: with no file open there would be nothing to choose one from, so
+then it is there all the same. How far down it is belongs to `Opened`, so it comes
+back where it was, and steps to another file scroll it also while it is away. The
+bar names the open file meanwhile (`reader_bar::Reader::file`).
+
 What is written in the open worktree is followed by `desktop::views::code::watch`.
 A thread finds the worktree and has it watched (`watch::Watch`). If another
 repository is in its folder by now, or nothing, that counts as a change of
