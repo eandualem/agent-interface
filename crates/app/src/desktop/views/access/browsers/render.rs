@@ -1438,10 +1438,11 @@ impl Pane {
 }
 
 /// What a card's head says of a browser nobody is using: how many agents
-/// may use it, or that it is signing in or signed out, which warns.
+/// may use it, that it is signing in, or that the last check found no
+/// sign-in, which warns.
 fn state_label(browser: &Browser, detail: Option<&Detail>) -> (String, bool) {
     match browser.state {
-        State::SignedOut => ("signed out".into(), true),
+        State::SignedOut => ("no sign-in found".into(), true),
         State::SigningIn if !unsaved(browser, detail) => {
             ("you are signing in to a site".into(), false)
         }
