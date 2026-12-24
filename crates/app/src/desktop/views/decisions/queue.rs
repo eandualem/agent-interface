@@ -1287,6 +1287,9 @@ fn submit_button(label: impl Into<SharedString>, enabled: bool) -> Stateful<gpui
     .when(enabled, |el| {
         el.bg(c.accent).text_color(c.on_accent).cursor_pointer()
     })
-    .when(!enabled, |el| el.bg(c.hover).text_color(c.muted))
+    // Wider than other buttons: the line is taken from its own padding.
+    .when(!enabled, |el| {
+        ui::button_off(el, ui::Button::Primary).px(px(t.space.s18 - t.size.hairline))
+    })
     .child(label.into())
 }
