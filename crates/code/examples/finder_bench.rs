@@ -25,7 +25,7 @@ const WAYS: &[(&str, Find)] = &[
     }),
 ];
 
-/// What Jump does today: all that hold the whole text, in the order given.
+/// What Jump did before: all that hold the whole text, in the order given.
 fn contains(typed: &str, texts: &[&str]) -> Vec<usize> {
     let typed = typed.to_lowercase();
     (0..texts.len())

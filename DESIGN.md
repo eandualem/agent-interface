@@ -778,7 +778,8 @@ shows the same screens across the content area.
 - Double-click renames the selected tab or the workspace in place; the status
   row shows the editing keys.
 - Command-K opens Jump: tabs, attached panes, agents and commands across every
-  workspace; Up and Down move, Enter goes, Escape closes.
+  workspace, found by parts of words in any order, the best first in each group;
+  Up and Down move, Enter goes, Escape closes.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
 - Settings (Command-comma or the switcher's gear) apply at once to every

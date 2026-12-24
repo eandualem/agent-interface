@@ -3402,10 +3402,12 @@ then at the start of a word in it, then elsewhere in it, and after that in the
 same three steps for the whole path. The steps of all parts are added up. Of
 equally good ones those come first whose whole name was typed, with or without
 its ending, then those in fewer folders, since the tree lists a folder's files
-after its folders, and then it is the order given. No view uses it yet: it is on
-trial for Jump and for going to a file. `cargo run --release -p
-agent-interface-code --example finder_bench` compares it with what Jump does
-today and with the library `frizbee` 0.13.0 (MIT, pinned exactly, a
+after its folders, and then it is the order given. `desktop::jump` gives it each
+of its groups alone, in the order the group has with nothing typed. An agent is
+`machine/name` there and Access is `Browsers/Access`, so both words find it and
+the name counts first. No view goes to a file with it yet. `cargo run --release
+-p agent-interface-code --example finder_bench` compares it with what Jump did
+before and with the library `frizbee` 0.13.0 (MIT, pinned exactly, a
 dev-dependency for this alone): by twenty searches, by every file of this
 repository typed in three ways, and among up to 200,000 paths.
 
