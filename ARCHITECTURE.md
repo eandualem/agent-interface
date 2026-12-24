@@ -3821,7 +3821,8 @@ draft on the disk. `Store::retry` puts it once more, but not where something new
 waits or is being written. A file that cannot be read is never written over or deleted,
 so the thread looks at the one there before each `put`. It also remembers which one
 `Store::read` could not give: that one can be read again a moment later, but nobody
-has seen it, so it is neither written over nor deleted. A new draft moves it
+has seen it, so it is neither written over nor deleted before somebody goes on with
+it. A new draft moves it
 aside first, and what comes of the `put` says where to. `Store::keep` gives a
 text a file of its own for 30 days: what the person gave up for the text of the
 disk, and what another program wrote into a file that had given way. Two copies

@@ -216,6 +216,12 @@ impl Store {
         read
     }
 
+    /// Somebody has the text of this draft now. It goes as any other from here on, also
+    /// if it could not be read at first.
+    pub(super) fn taken(&self, target: &Target) {
+        self.queue.lock().unread.remove(target);
+    }
+
     /// All paths that have a draft, and the files that do not tell theirs. A path
     /// is no promise that its draft can be read. In the background.
     pub(super) fn list(&self) -> io::Result<(Vec<Target>, Vec<Unreadable>)> {

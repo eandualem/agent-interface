@@ -164,6 +164,13 @@ impl Earlier {
     }
 }
 
+/// Somebody goes on with the draft that was read of this file.
+pub(in super::super) fn taken(target: &Target, cx: &App) {
+    if let Some(store) = holders::opened_store(cx) {
+        store.taken(target);
+    }
+}
+
 /// The store has no draft of this file that could be used, or one that nobody can
 /// read, in this file.
 pub(in super::super) fn answered(target: &Target, unreadable: Option<PathBuf>, cx: &mut App) {

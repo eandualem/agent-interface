@@ -176,6 +176,8 @@ impl File {
             }
         };
         if job.changes == holders::changes(&target, cx) {
+            // Not where it was read: an answer that is given up is seen by nobody.
+            left::taken(&target, cx);
             self.go_on_with(target, draft.into(), cx);
         } else {
             // Somebody has typed in the file since this read began, and can have

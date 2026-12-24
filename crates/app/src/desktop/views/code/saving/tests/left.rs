@@ -230,6 +230,39 @@ fn a_draft_that_cannot_be_read_is_named_and_never_written_over(cx: &mut TestAppC
     assert!(aside.exists());
 }
 
+/// The person has it by then, so nothing is to be kept for them any more.
+#[gpui::test]
+fn a_draft_that_could_be_read_at_last_goes_once_it_is_given_up_or_saved(cx: &mut TestAppContext) {
+    for is_gone in [true, false] {
+        let mut desk = Desk::new(cx);
+        desk.store_in(desk.folder.path().join(DRAFTS));
+        desk.keys(0, "enter x");
+        desk.restart();
+        let draft = desk.stored_files("draft").pop().unwrap();
+        let allow = |mode| fs::set_permissions(&draft, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o000);
+        desk.open(0);
+        assert_eq!(desk.text(0), "one\n");
+        allow(0o600);
+        desk.close(0);
+        desk.open(0);
+        assert_eq!(desk.text(0), "xone\n");
+
+        // Within the second in which it would be stored again.
+        if is_gone {
+            fs::remove_file(desk.folder.path().join("a")).unwrap();
+            desk.refresh(&Base::Same);
+            desk.click(0, "Discard");
+        } else {
+            desk.keys(0, "secondary-s");
+            assert_eq!(desk.disk(), "xone\n");
+        }
+        assert_eq!(desk.draft(), None);
+        desk.restart();
+        assert!(!desk.is_unsaved(), "it does not come back");
+    }
+}
+
 /// The read that asked the store is given up for it.
 #[gpui::test]
 fn a_draft_is_found_also_if_git_answers_before_the_store(cx: &mut TestAppContext) {
