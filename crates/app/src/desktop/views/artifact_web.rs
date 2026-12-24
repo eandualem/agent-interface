@@ -271,7 +271,7 @@ thread_local! {
     static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The page pressed last, with its [`Surface::focused`] and its window.
     static PRESSED: std::cell::RefCell<
-        Option<(gtk::glib::WeakRef<webkit2gtk::WebView>, Parked, gpui::AnyWindowHandle)>,
+        Option<(std::rc::Weak<NativeView>, Parked, gpui::AnyWindowHandle)>,
     > = const { std::cell::RefCell::new(None) };
 }
 
@@ -453,8 +453,10 @@ pub(super) fn canvas<V: 'static>(
 
 #[derive(Default)]
 pub(super) struct Surface {
+    /// The page has no other owner: without it here, it is torn down at once. A
+    /// weak pointer to it is upgraded for one question or one call, never kept.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    view: Option<NativeView>,
+    view: Option<std::rc::Rc<NativeView>>,
     bounds: Option<Bounds<Pixels>>,
     /// The page zoom, including any difference between GPUI and GTK display scale.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -533,8 +535,9 @@ impl Surface {
     #[cfg(target_os = "linux")]
     pub fn focus_again(&self) {
         if let Some(view) = &self.view {
+            use wry::WebViewExtUnix;
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
-            let _ = wry::WebViewExtUnix::focus_window(&**view);
+            let _ = view.focus_window();
         }
     }
 
@@ -653,17 +656,27 @@ impl Surface {
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             #[cfg(target_os = "linux")]
-            give_keys(&wry::WebViewExtUnix::webview(&**view), false);
+            take_keys(view);
             let _ = view.focus_parent();
         }
     }
 
-    /// Give focus back to the window only if the page may hold it: a hidden
-    /// page in an inactive window must not pull focus to that window.
+    /// Take the keyboard back from the page if it was pressed. On Linux a page
+    /// stays pressed while another window is in front, another program's too: its
+    /// own window gets X's focus from the page alone, never from that one.
     pub fn release_focus(&self) {
-        if self.focused.get() {
-            self.focus_parent();
+        if !self.focused.replace(false) {
+            return;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(view) = &self.view
+            && !has_focus(view)
+        {
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            take_keys(view);
+            return;
+        }
+        self.focus_parent();
     }
 
     /// The content policy its page is served with, once one is painted.
@@ -1180,8 +1193,6 @@ impl Surface {
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
                 #[cfg(target_os = "linux")]
-                give_keys_once_pressed(&view, self.focused.clone(), window.window_handle());
-                #[cfg(target_os = "linux")]
                 on_unused_escape(&view, {
                     let handle = window.window_handle();
                     let context = cx.to_async();
@@ -1218,7 +1229,10 @@ impl Surface {
                 view.zoom(f64::from(zoom))
                     .map_err(|error| (generation, error.to_string()))?;
                 self.zoom = zoom;
-                self.view = Some(NativeView::new(view, self.parked.clone()));
+                let view = std::rc::Rc::new(NativeView::new(view, self.parked.clone()));
+                #[cfg(target_os = "linux")]
+                give_keys_once_pressed(&view, self.focused.clone(), window.window_handle());
+                self.view = Some(view);
                 created = true;
             }
             #[cfg(target_os = "macos")]
@@ -1525,25 +1539,36 @@ fn give_keys(view: &webkit2gtk::WebView, given: bool) {
     }
 }
 
+/// Leave the keys to the app again.
+#[cfg(target_os = "linux")]
+fn take_keys(view: &NativeView) {
+    use wry::WebViewExtUnix;
+    give_keys(&view.webview(), false);
+}
+
 /// Leave the keys to the app until the page in `view` is pressed. The press
 /// itself counts, not the page's notice of it: a busy page sends that late.
 /// `focused` is set with it, so a page hidden in between gives them back. The
 /// page pressed before loses both here, since GPUI does not hear this press. X's
 /// focus is not touched: the press has just brought it to this page.
 #[cfg(target_os = "linux")]
-fn give_keys_once_pressed(view: &wry::WebView, focused: Parked, window: gpui::AnyWindowHandle) {
-    use gtk::prelude::{ObjectExt, WidgetExt};
+fn give_keys_once_pressed(
+    view: &std::rc::Rc<NativeView>,
+    focused: Parked,
+    window: gpui::AnyWindowHandle,
+) {
+    use gtk::prelude::WidgetExt;
     use wry::WebViewExtUnix;
-    let native = view.webview();
-    give_keys(&native, false);
-    native.connect_button_press_event(move |native, _| {
-        let before = PRESSED.replace(Some((native.downgrade(), focused.clone(), window)));
+    take_keys(view);
+    let pressed = std::rc::Rc::downgrade(view);
+    view.webview().connect_button_press_event(move |native, _| {
+        let before = PRESSED.replace(Some((pressed.clone(), focused.clone(), window)));
         if let Some((before, its_focused, _)) = before
             && !std::rc::Rc::ptr_eq(&its_focused, &focused)
         {
             its_focused.set(false);
             if let Some(before) = before.upgrade() {
-                give_keys(&before, false);
+                take_keys(&before);
             }
         }
         focused.set(true);
@@ -1552,16 +1577,25 @@ fn give_keys_once_pressed(view: &wry::WebView, focused: Parked, window: gpui::An
     });
 }
 
+/// Whether the page in `view` has X's focus. X is asked, not GTK: that counts the
+/// focus as gone while a window manager holds a key grab, as for Alt+F4, though X
+/// leaves it at the page.
+#[cfg(target_os = "linux")]
+fn has_focus(view: &NativeView) -> bool {
+    use wry::WebViewExtUnix;
+    let _trap = LinuxXErrorTrap::new("document_update_x_error");
+    view.has_focus()
+}
+
 /// The window whose page has X's focus. The page holds it in a window of its own
 /// that GPUI does not know, so to GPUI no window is the active one. None while
 /// another program has the focus, whichever page was pressed last.
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) fn window_of_focused_page() -> Option<gpui::AnyWindowHandle> {
-    use gtk::prelude::{Cast, GtkWindowExt, WidgetExt};
     PRESSED.with_borrow(|pressed| {
         let (view, _, window) = pressed.as_ref()?;
-        let toplevel = view.upgrade()?.toplevel()?.downcast::<gtk::Window>().ok()?;
-        toplevel.has_toplevel_focus().then_some(*window)
+        let view = view.upgrade()?;
+        has_focus(&view).then_some(*window)
     })
 }
 

@@ -4623,7 +4623,10 @@ One page in the whole app is the pressed one: whoever presses a page in a second
 window and goes back to the first by the keyboard types for the app there.
 While a page has X's focus GPUI knows no active window: the platform wrapper then
 names the page's (`window_of_focused_page`), so Close pane, Close tab, Detach
-session, Close window and Settings act on it. A pressed page has Escape too. WebKit
+session, Close window and Settings act on it. X itself is asked which has it, as
+it is before the keyboard is taken back from a pressed page (`release_focus`):
+with another program in front, that page is no longer the pressed one and nothing
+else changes. A pressed page has Escape too. WebKit
 passes a key its page did not use on to the view's parent widget, where
 `on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
 since it may close the page. WebKit also calls the Escape unused that closes a

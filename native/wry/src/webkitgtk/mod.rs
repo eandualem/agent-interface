@@ -1228,6 +1228,22 @@ impl InnerWebView {
     Ok(())
   }
 
+  /// Whether the view's own X11 window has the keyboard focus, as X tells it.
+  pub fn has_focus(&self) -> bool {
+    #[cfg(feature = "x11")]
+    if let Some(data) = &self.x11
+      && let Some(window) = data.gtk_window.window()
+    {
+      let (mut focus, mut revert_to) = (0, 0);
+      return unsafe {
+        (data.xlib.XGetInputFocus)(data.x11_display as _, &mut focus, &mut revert_to);
+        focus == gdkx11::ffi::gdk_x11_window_get_xid(window.as_ptr() as _)
+      };
+    }
+
+    false
+  }
+
   fn cookie_from_soup_cookie(mut cookie: soup::Cookie) -> cookie::Cookie<'static> {
     let name = cookie.name().map(|n| n.to_string()).unwrap_or_default();
     let value = cookie.value().map(|n| n.to_string()).unwrap_or_default();
