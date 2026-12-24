@@ -586,7 +586,7 @@ fn typed_before_the_new_screen(
 }
 
 /// Every input a remote session `received`.
-fn typed(received: &Mutex<Vec<Value>>) -> Vec<String> {
+pub(super) fn typed(received: &Mutex<Vec<Value>>) -> Vec<String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let frames = received.lock().unwrap();
     let inputs = frames.iter().filter_map(|frame| frame["data_b64"].as_str());
