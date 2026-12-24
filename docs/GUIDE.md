@@ -2932,13 +2932,15 @@ remembers its mode, file, line, and open folders.
 Beside the files column, Code shows the chosen file, read-only and in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
-lines to open it. **All files** shows the whole file. **F7** and **Shift+F7**
+lines to open it. **All files** shows the whole file. The lines of Markdown and
+plain text wrap to the width of the pane; long lines of code go on past its
+edge. **F7** and **Shift+F7**
 go to the next change and the one before, and past the last or the first one to
 the next changed file or the one before. Under **Changed** they also lead on from
 a file whose changes were taken back while you read it, and a row below the last
 change names the next file; click it to go there. After a click on a file the
 keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
-scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
+scroll, the left and right arrows along a long line of code, and Cmd+A and Cmd+C (Ctrl
 on Linux) select all of it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. On Linux it follows the

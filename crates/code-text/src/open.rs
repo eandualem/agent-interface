@@ -4,19 +4,24 @@
 //! Every edit goes through here, so the rows, the reader's place and the
 //! cursor always speak of the same text.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
     colour::Language,
     coloured::Coloured,
     diff,
-    motion::{self, Motion},
+    motion::{self, Aimed, Motion},
     pairs::Pairs,
     place::{Heights, Place},
-    rows::{Hunk, Mode, Row, Rows},
+    rows::{Hunk, Mode, Row, Rows, Wrapped},
     syntax::Syntax,
     text::{Edited, Selection, Text},
     undo::{Steps, Typed, Unmade},
+    walk::{
+        End, Part, Walk,
+        sight::{Kept, Sight},
+    },
+    wraps::{Room, Side, Wraps},
 };
 
 /// One open file.
@@ -33,10 +38,18 @@ pub struct Open {
     /// which of them are to be folded away.
     rows: Rows,
     mode: Mode,
+    /// What lines are broken for. This is the only one there is, for the place
+    /// as for the drawing. `None` where no line is broken.
+    room: Option<Room>,
+    /// The text and the room that the screen lines were counted for last.
+    counted: Option<(u64, Room)>,
+    end: End,
+    sight: Kept,
     place: Place,
     selection: Selection,
-    /// The column Up and Down keep to, until the person does something else.
-    aimed: Option<usize>,
+    /// What the last motion left to the next one, until the person does
+    /// something else.
+    aimed: Aimed,
     steps: Steps,
     pairs: Pairs,
     /// The person has put the cursor where it is.
@@ -66,7 +79,12 @@ struct Left {
 /// A new text of the file from the disk, prepared in the background.
 #[derive(Debug)]
 pub struct Arrived {
-    edited: Edited,
+    /// What the steps are taken back past: one change for all lines that
+    /// changed together.
+    for_steps: Edited,
+    /// What the place, the selection and the colours go by: a change at each
+    /// place. Both lead from the same text to the same one.
+    for_places: Edited,
     changes: Vec<Hunk>,
 }
 
@@ -76,9 +94,44 @@ impl Arrived {
     /// comparison for the same file: [`Open::arrived`] knows the text it was
     /// made from, but not which of two answers for that text is the newer one.
     pub fn new(base: &Text, left: &Text, text: &Text) -> Self {
+        let (for_steps, for_places) = diff::between(left, text);
         Self {
-            edited: diff::between(left, text),
+            for_steps,
+            for_places,
             changes: diff::compare(base, text),
+        }
+    }
+}
+
+/// What the background is to count, from [`Open::wants_counting`]: the screen
+/// lines that every line of both texts takes.
+#[derive(Clone, Debug)]
+pub struct Counting {
+    base: Text,
+    text: Text,
+    room: Room,
+    /// Those of the base text, which stays as it is, if they are counted.
+    of_base: Option<Arc<Wraps>>,
+}
+
+/// The screen lines, for [`Open::counted`].
+#[derive(Debug)]
+pub struct Counted {
+    text: u64,
+    room: Room,
+    screen_lines: Wrapped,
+}
+
+impl Counting {
+    /// Count them. This looks at all of both texts.
+    pub fn count(self) -> Counted {
+        let count = |text: &Text| Arc::new(Wraps::new(text, &self.room));
+        let base = self.of_base.unwrap_or_else(|| count(&self.base));
+        let current = count(&self.text);
+        Counted {
+            text: self.text.version(),
+            screen_lines: Wrapped { base, current },
+            room: self.room,
         }
     }
 }
@@ -94,11 +147,15 @@ impl Open {
             colours: language.map(|language| Coloured::new(language, &text)),
             rows: Rows::new(Mode::Whole, Vec::new(), text.lines()),
             mode,
+            room: None,
+            counted: None,
+            end: End::default(),
+            sight: Kept::default(),
             base,
             text,
             place: Place::default(),
             selection,
-            aimed: None,
+            aimed: Aimed::default(),
             steps: Steps::default(),
             pairs: Pairs::default(),
             placed: false,
@@ -178,6 +235,74 @@ impl Open {
         &self.place
     }
 
+    /// Its screen lines, as a view of these heights has them.
+    pub fn walk(&self, heights: Heights) -> Walk<'_> {
+        Walk {
+            rows: &self.rows,
+            base: &self.base,
+            text: &self.text,
+            room: self.room.as_ref(),
+            heights,
+            end: Some(&self.end),
+        }
+    }
+
+    /// What is in a view of these heights. Those who ask for the same one get
+    /// what was found for the first of them.
+    pub fn sight(&self, heights: Heights) -> Arc<Sight> {
+        self.sight.of(&self.walk(heights), &self.place)
+    }
+
+    /// Break lines that have more columns than this, or none. What is read
+    /// stays at the top. The thumb goes by the lines, or by what was counted
+    /// for another room, until the background has counted again.
+    pub fn set_room(&mut self, room: Option<Room>) {
+        match (&self.room, &room) {
+            (None, None) => return,
+            (Some(before), Some(room)) if before.is(room) => return,
+            (Some(_), Some(_)) => {}
+            (None, Some(_)) => self.rows.wrap(Some(Wrapped::default())),
+            (Some(_), None) => {
+                self.rows.wrap(None);
+                self.counted = None;
+            }
+        }
+        self.room = room;
+    }
+
+    /// What is to be counted in the background, for [`Open::counted`]. As with
+    /// [`Open::wants_comparison`], never more than once at a time.
+    pub fn wants_counting(&self) -> Option<Counting> {
+        let room = self.room.as_ref()?;
+        let (version, same_room) = match &self.counted {
+            Some((version, counted)) => (Some(*version), counted.is(room)),
+            None => (None, false),
+        };
+        (!same_room || version != Some(self.text.version())).then(|| Counting {
+            base: self.base.clone(),
+            text: self.text.clone(),
+            room: room.clone(),
+            of_base: self.rows.wrapped_base().filter(|_| same_room),
+        })
+    }
+
+    /// Take the screen lines that were counted. Returns `false` if they are of
+    /// another text or room by now.
+    pub fn counted(&mut self, counted: Counted) -> bool {
+        let Counted {
+            text,
+            room,
+            screen_lines,
+        } = counted;
+        let is_room = self.room.as_ref().is_some_and(|now| now.is(&room));
+        if text != self.text.version() || !is_room {
+            return false;
+        }
+        self.rows.wrap(Some(screen_lines));
+        self.counted = Some((text, room));
+        true
+    }
+
     /// What is selected, and the cursor.
     pub fn selection(&self) -> Selection {
         self.selection
@@ -214,7 +339,8 @@ impl Open {
         let in_sight = self.cursor_in_sight();
         self.take_changes(changes, 0, in_sight);
         if keep && !self.cursor_in_view(heights) {
-            self.place.show(&self.rows, heights, self.cursor_row());
+            let cursor = self.cursor_part(heights);
+            self.move_place(heights, |place, walk| place.show_part(walk, cursor));
         }
         true
     }
@@ -271,15 +397,14 @@ impl Open {
 
     /// Show the text after an edit of the one there is.
     fn take(&mut self, heights: Heights, edited: &Edited, selection: Selection) {
-        self.place.settle(&self.rows, heights);
-        self.place.hold(&self.rows, heights);
+        self.hold_place(heights);
         self.text = edited.after().clone();
         if let Some(colours) = &mut self.colours {
             colours.follow(edited);
         }
         self.place.follow(self.rows.mode(), edited);
         self.selection = selection.within(&self.text);
-        self.aimed = None;
+        self.aimed = Aimed::default();
         self.pairs.follow(edited, self.selection.head);
         self.placed = true;
         self.left = None;
@@ -306,14 +431,17 @@ impl Open {
     /// One with the bytes of that text is the same one again and keeps its
     /// version, so ask [`Open::text`] for the version that is on the disk.
     pub fn arrived(&mut self, heights: Heights, arrived: Arrived) -> bool {
-        let Arrived { edited, changes } = arrived;
+        let Arrived {
+            for_steps,
+            for_places: edited,
+            changes,
+        } = arrived;
         if edited.before().version() != self.left().version() {
             return false;
         }
-        self.steps.arrived(&edited, self.left.is_some());
+        self.steps.arrived(&for_steps, self.left.is_some());
         let left = self.left.take().unwrap_or_else(|| {
-            self.place.settle(&self.rows, heights);
-            self.place.hold(&self.rows, heights);
+            self.hold_place(heights);
             Left {
                 text: self.text.clone(),
                 colours: self.colours.clone(),
@@ -342,39 +470,62 @@ impl Open {
 
     /// Scroll by some pixels, down if positive.
     pub fn scroll(&mut self, heights: Heights, pixels: f64) {
-        let before = self.place;
-        self.place.scroll(&self.rows, heights, pixels);
-        self.left_from(before);
+        if self.move_place(heights, |place, walk| place.scroll(walk, pixels)) {
+            self.left = None;
+        }
     }
 
-    /// Start the view some pixels down.
-    pub fn scroll_to(&mut self, heights: Heights, top: f64) {
-        self.place.set(&self.rows, heights, top);
+    /// Start the view so that a row begins some pixels below its edge, or as
+    /// near to that as there is text. Of a line that is broken this is the
+    /// screen line that holds `byte`, which is 0 for the first one.
+    pub fn scroll_to(&mut self, heights: Heights, row: usize, byte: usize, below: f64) {
+        self.move_place(heights, |place, walk| {
+            place.put_part(walk, walk.part(row, byte, Side::After), below);
+        });
+        self.left = None;
+    }
+
+    /// Start the view where it was before, in the same text.
+    pub fn scroll_back(&mut self, heights: Heights, place: Place) {
+        self.place = place;
+        self.hold_place(heights);
         self.left = None;
     }
 
     /// Bring a row into sight.
     pub fn show(&mut self, heights: Heights, row: usize) {
-        let before = self.place;
-        self.place.show(&self.rows, heights, row);
-        self.left_from(before);
+        if self.move_place(heights, |place, walk| place.show(walk, row)) {
+            self.left = None;
+        }
     }
 
     /// Select something, or put the cursor somewhere.
     pub fn select(&mut self, heights: Heights, selection: Selection) {
-        self.place.settle(&self.rows, heights);
+        self.move_place(heights, Place::settle);
         self.selection = selection.within(&self.text);
-        self.aimed = None;
+        self.aimed = Aimed::default();
         self.pairs.keep_around(self.selection.head);
         self.placed = true;
         self.left = None;
+    }
+
+    /// Which screen line the cursor is on, where a line is broken right at it.
+    pub fn side(&self) -> Side {
+        self.aimed.side
+    }
+
+    /// Say so after [`Open::select`], for a pointer that was to the right of a
+    /// break. Anything else puts the cursor on the screen line that starts
+    /// there.
+    pub fn set_side(&mut self, side: Side) {
+        self.aimed.side = side;
     }
 
     /// Move the cursor. With `extend` the selection is drawn along. A fold the
     /// cursor goes into opens.
     pub fn go(&mut self, heights: Heights, motion: Motion, extend: bool) {
         let from = (self.selection, self.aimed);
-        let (selection, aimed) = motion::go(&self.text, &self.rows, motion, from, extend);
+        let (selection, aimed) = motion::go(&self.walk(heights), motion, from, extend);
         self.select(heights, selection);
         self.aimed = aimed;
         if self.mode == Mode::Changed {
@@ -408,18 +559,38 @@ impl Open {
         (self.compared, self.settled) = (true, true);
     }
 
-    fn left_from(&mut self, before: Place) {
-        if self.place != before {
-            self.left = None;
-        }
+    /// Move the place by the screen lines there are now. Returns whether it is
+    /// another one.
+    fn move_place(&mut self, heights: Heights, to: impl FnOnce(&mut Place, &Walk)) -> bool {
+        let mut place = self.place;
+        to(&mut place, &self.walk(heights));
+        let moves = place != self.place;
+        self.place = place;
+        moves
+    }
+
+    /// Take what is in sight as the place, before the text changes.
+    fn hold_place(&mut self, heights: Heights) {
+        self.move_place(heights, |place, walk| {
+            place.settle(walk);
+            place.hold(walk);
+        });
     }
 
     fn cursor_row(&self) -> usize {
         self.rows.row_of(self.text.line_of(self.selection.head))
     }
 
+    /// The screen line the cursor is on, by its side: at the end of one, that is
+    /// not the one below.
+    fn cursor_part(&self, heights: Heights) -> Part {
+        let walk = self.walk(heights);
+        walk.part(self.cursor_row(), self.selection.head, self.aimed.side)
+    }
+
     fn cursor_in_view(&self, heights: Heights) -> bool {
-        self.place.sees(&self.rows, heights, self.cursor_row())
+        let cursor = self.cursor_part(heights);
+        self.place.sees_part(&self.walk(heights), &cursor)
     }
 
     fn cursor_in_sight(&self) -> bool {
@@ -435,6 +606,9 @@ impl Open {
         }
     }
 }
+
+#[cfg(test)]
+mod broken;
 
 #[cfg(test)]
 mod tests {
@@ -471,7 +645,7 @@ mod tests {
 
     /// The text of the line at the top, and the pixels of it above the edge.
     fn top(open: &Open) -> (String, f64) {
-        let (row, above) = open.place().at(open.rows(), HEIGHTS);
+        let (row, above) = open.place().at(&open.walk(HEIGHTS));
         let (text, line) = match open.rows().row(row).unwrap() {
             Row::Same { current, .. } | Row::Added { current, .. } => (open.text(), current),
             Row::Removed { base, .. } => (open.base(), base),
@@ -488,7 +662,7 @@ mod tests {
     fn reading(mode: Mode) -> Open {
         // All of it is new, so that no fold hides a line.
         let mut open = open("", &numbered(0..200), mode);
-        open.scroll_to(HEIGHTS, 150.0 * 20.0 + 5.0);
+        open.scroll_to(HEIGHTS, 150, 0, -5.0);
         let line = open.text().line(160);
         let head = line.start;
         open.select(
@@ -561,7 +735,7 @@ mod tests {
         let text = numbered(1..100);
         for clicks in [true, false] {
             let mut open = open(&numbered(0..100), &text, Mode::Changed);
-            open.scroll_to(HEIGHTS, 0.0);
+            open.scroll_to(HEIGHTS, 0, 0, 0.0);
             // A look at the whole file and back changes nothing.
             for _ in 0..2 {
                 open.set_mode(Mode::Changed);
@@ -592,19 +766,20 @@ mod tests {
                 open.select(HEIGHTS, cursor);
             }
             if scrolls {
-                open.scroll_to(HEIGHTS, 120.0 * 20.0);
+                open.scroll_to(HEIGHTS, 120, 0, 0.0);
             }
             let changes = diff::compare(open.base(), open.text());
             let version = open.text().version();
             assert!(open.compared(HEIGHTS, version, changes));
             // The twenty lines taken out stand above it now.
             assert_eq!(open.rows().row_of(2), 22);
-            let sees = open.place().sees(open.rows(), HEIGHTS, 22);
+            let sight = open.sight(HEIGHTS);
+            let sees = sight.lines.iter().any(|line| line.part.row == 22);
             assert_eq!(sees, clicks && !scrolls);
             if scrolls {
                 assert_eq!(top(&open), ("ferry".to_owned(), 0.0));
             } else if !clicks {
-                assert_eq!(open.place().at(open.rows(), HEIGHTS), (0, 0.0));
+                assert_eq!(open.place().at(&open.walk(HEIGHTS)), (0, 0.0));
             }
         }
     }
@@ -633,7 +808,7 @@ mod tests {
             })
         );
         compare(&mut open);
-        assert_eq!(open.place().at(open.rows(), HEIGHTS), (0, 0.0));
+        assert_eq!(open.place().at(&open.walk(HEIGHTS)), (0, 0.0));
         assert_eq!(open.rows().row(0), Some(Row::Fold(0..47)));
 
         // Someone typed already: they go on in a line they see.
