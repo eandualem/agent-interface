@@ -452,21 +452,21 @@ fn quick_presses_on_not_now_never_reach_the_page(cx: &mut TestAppContext) {
 
     press_at(&mut vcx, offer, 1);
     let not_now = drawn(&mut vcx, "browser-put-away").center();
-    for count in 1..=3 {
+    let typing = [1, 2, 3].map(|count| {
         press_at(&mut vcx, not_now, count);
         assert!(vcx.debug_bounds("browser-put-away").is_none());
-    }
-    let typing = window
-        .update(&mut vcx, |browser, window, cx| {
-            let mut views = browser.browser_views.values();
-            views.any(|view| view.read(cx).has_focus(window))
-        })
-        .expect("read the view");
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                let mut views = browser.browser_views.values();
+                views.any(|view| view.read(cx).has_focus(window))
+            })
+            .expect("read the view")
+    });
     // The page does lie there now: a click of its own is the next it hears.
     press_at(&mut vcx, not_now, 1);
     assert_eq!(
         (hears(1), typing),
-        (clicks(1..=1), false),
+        (clicks(1..=1), [false; 3]),
         "a quick press on Not now went to the page"
     );
     press_at(&mut vcx, not_now, 2);
