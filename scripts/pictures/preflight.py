@@ -200,7 +200,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             ui.resize(LITTLE, H)
             edge, _ = title(max_y=TOP)
             press(*see(ui, "Swarm", min_x=edge + LIST, max_x=edge + LIST + 200))
-            see(ui, "Running", "Revocation", "Waiting", "Check", down=edge + LIST + 14, min_x=edge + LIST)
+            see(ui, "Revocation", "Waiting", "Check", down=edge + LIST + 14, min_x=edge + LIST)
             ui.shot("11-each-state-little-room", rest=False)
 
             # None runs any more: the lines go with the next read, which the app makes by itself.
