@@ -16,6 +16,15 @@ pub struct Plan {
     pub label: String,
 }
 
+/// A list written as null is none, as the sign-in's other fields are when
+/// there is nothing to say. Not `crate::lenient`: an agent's sign-in is read
+/// flattened, where that can't read.
+pub(super) fn or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Plan>, D::Error> {
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// A sign-in that asks for a plan without a list to choose one from is not
 /// read: nothing could answer it.
 impl<'de> Deserialize<'de> for SignIn {

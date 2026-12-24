@@ -587,7 +587,7 @@ pub struct SignIn {
     pub code_format: Option<CodeFormat>,
     /// The plans to choose from, for [`NextAction::ChoosePlan`]; empty
     /// otherwise.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "plans::or_none")]
     pub plans: Vec<Plan>,
     /// Until when it can be finished, in RFC 3339.
     #[serde(default)]

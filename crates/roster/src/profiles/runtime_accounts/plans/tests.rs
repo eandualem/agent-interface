@@ -72,6 +72,7 @@ fn a_question_with_no_plans_to_choose_from_is_not_read() {
     assert_eq!(with(many(1)).unwrap().plans.len(), 1);
     assert_eq!(with(many(50)).unwrap().plans.len(), 50);
     for plans in [
+        json!(null),
         json!([]),
         many(51),
         json!([{"number": 1, "label": "One"}, {"number": 1, "label": "Two"}]),
@@ -88,13 +89,18 @@ fn a_question_with_no_plans_to_choose_from_is_not_read() {
     );
     server.join().unwrap();
 
-    // Any other reply has none, and an action this version does not know
-    // is still read as none.
+    // Any other reply has none, left out or null, and an action this version
+    // does not know is still read as none.
     let after: SignIn = serde_json::from_value(chosen()).unwrap();
     assert_eq!(
         (after.state, after.plans.len()),
         (SignInState::SigningIn, 0)
     );
+    let mut null = chosen();
+    null["plans"] = json!(null);
+    let agents: AgentSignIn = serde_json::from_value(null.clone()).unwrap();
+    assert_eq!(agents.sign_in, after);
+    assert_eq!(serde_json::from_value::<SignIn>(null).unwrap(), after);
     missing["next_action"] = "choose_region".into();
     let later: SignIn = serde_json::from_value(missing).unwrap();
     assert_eq!(later.next_action, NextAction::None);
