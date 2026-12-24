@@ -97,7 +97,7 @@ fn each_running_swarm_has_a_line_and_what_one_still_has_comes_first(cx: &mut gpu
         "The machine desk has no such folder.",
         "app",
         "Waiting",
-        "3 of 5 members have it, the others get it by their next pause or start.",
+        "3 of 5 members have all of it.",
         "app-coder has no session.",
         "web",
         "Has it",
@@ -157,7 +157,7 @@ fn what_is_not_settled_is_read_again_with_the_list(cx: &mut gpui::TestAppContext
         h.read_list();
         assert_eq!(h.reads_of_worker(cursor) > 0, again, "{state}");
     }
-    // That stays so for good, and an event says when it doesn't.
+    // That can last as long as the swarm runs, and an event says when it ends.
     let older = json!([{"swarm": "web", "state": "unknown", "older_copies": true}]);
     read(&mut h, &with(&older));
     let cursor = h.core.request_cursor();
@@ -462,42 +462,17 @@ fn a_count_is_said_in_words_and_left_out_when_it_cannot_be() {
         let sentence = format!("{who} still has {away}, until its next pause.");
         assert_eq!(said("ending", json!(1), json!(all)), sentence);
     }
-    for (state, some, all, sentence) in [
-        (
-            "waiting",
-            0,
-            5,
-            "No member has it yet, they get it by their next pause or start.",
-        ),
-        (
-            "waiting",
-            0,
-            1,
-            "Its one member gets it by its next pause or start.",
-        ),
-        (
-            "waiting",
-            4,
-            5,
-            "4 of 5 members have it, the other one gets it by its next pause or start.",
-        ),
-        (
-            "waiting",
-            1,
-            5,
-            "1 of 5 members has it, the others get it by their next pause or start.",
-        ),
-        (
-            "waiting",
-            5,
-            5,
-            "Some members get it by their next pause or start.",
-        ),
-        ("partly", 0, 5, "No member has all of it."),
-        ("partly", 0, 1, "Its one member doesn't have all of it."),
-        ("partly", 5, 5, "Some members don't have all of it."),
-    ] {
-        assert_eq!(said(state, json!(some), json!(all)), sentence);
+    // Core's reason says who gets the rest, and when.
+    for state in ["partly", "waiting"] {
+        for (some, all, sentence) in [
+            (0, 5, "No member has all of it."),
+            (0, 1, "Its one member doesn't have all of it."),
+            (1, 5, "1 of 5 members has all of it."),
+            (4, 5, "4 of 5 members have all of it."),
+            (5, 5, "Some members don't have all of it."),
+        ] {
+            assert_eq!(said(state, json!(some), json!(all)), sentence);
+        }
     }
 
     // Lowered to Read, its members keep the repository: it is the level that ends.

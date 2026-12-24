@@ -142,26 +142,12 @@ pub(super) fn sentence(swarm: &SwarmState) -> Option<String> {
         }
         State::Ending => format!("{} still have {}", who(), what(", until their next pause")),
         State::Unknown if names.is_some() => format!("{} may still have {}", who(), what("")),
-        State::Partly => match count {
+        // Who gets the rest, and when, is for Core's reason to say.
+        State::Partly | State::Waiting => match count {
             None => "Some members don't have all of it.".to_owned(),
             Some((0, 1)) => "Its one member doesn't have all of it.".to_owned(),
             Some((0, _)) => "No member has all of it.".to_owned(),
             Some((some, all)) => format!("{some} of {all} members {} all of it.", have(some)),
-        },
-        State::Waiting => match count {
-            None => "Some members get it by their next pause or start.".to_owned(),
-            Some((0, 1)) => "Its one member gets it by its next pause or start.".to_owned(),
-            Some((0, _)) => {
-                "No member has it yet, they get it by their next pause or start.".to_owned()
-            }
-            Some((some, all)) => {
-                let others = if all - some == 1 {
-                    "the other one gets it by its next pause or start"
-                } else {
-                    "the others get it by their next pause or start"
-                };
-                format!("{some} of {all} members {} it, {others}.", have(some))
-            }
         },
         State::Unknown | State::Refused | State::HasIt => return None,
     })
@@ -177,7 +163,8 @@ impl Pane {
 
     /// Whether `agent`'s record is to be read again with the list: what its
     /// running swarms have changes at their members' pauses and starts, or
-    /// isn't known. That a swarm may keep older copies stays so for good.
+    /// isn't known. An unknown one with older copies can stay so as long as it
+    /// runs, so it waits for Core's event.
     pub(super) fn swarms_unsettled(&self, agent: &Agent) -> bool {
         let states = &agent.access.swarm_states;
         let unsettled = |swarm: &SwarmState| match swarm.state {

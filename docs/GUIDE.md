@@ -1808,12 +1808,13 @@ nothing set, only swarms that still have something, or may, are listed.
 
 - **Revocation pending**: members still have something you took away. The line
   says what, and how many of them, as far as Agent Interface Core says. It stays
-  until Core says that it is gone, also when Core doesn't answer.
+  also when Core doesn't answer. When it turns into **Not known**, something may
+  still be there, and the line says what.
 - **Not known**: Core can't say that nothing more is there, for example because
   a machine is away. The line says what may still be there, if Core can tell.
 - **Doesn't have it** and **Has a part**: the rest doesn't come by itself. The
   line says why, as far as Core says.
-- **Waiting**: some members get the rest by their next pause or start.
+- **Waiting**: at least one member gets the rest by its next pause or start.
 - **Has it**: every member has all of it.
 
 The closed row says the most pressing of these before what is set.
