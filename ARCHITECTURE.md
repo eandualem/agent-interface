@@ -3107,6 +3107,10 @@ build-time advisory exception are described below.
 - **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
   GPUI already brings. `code-text` estimates with it where the pieces of a long
   line stand before they are shaped, and breaks lines by it.
+- **`unicode-linebreak` 0.1.5:** Apache-2.0, on Linux only, pinned exactly to the
+  version `cosmic-text` brings. The code view cuts a line into words with it as
+  `cosmic-text` does, to add up their widths. With two versions the cuts could
+  differ, so `cargo deny` allows only one.
 - **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
   line ends than a line feed. Holds the text of the file open in `code-text`:
   an edit, a line and a UTF-16 offset are found without walking the file, and
@@ -3981,8 +3985,25 @@ text and colours. So an edit
 has the lines in sight read again but shapes only those that look different, and
 a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
-stands, so only those in sight are shaped. In other text the shaped pieces
-before it say so, for the first 8 of a line, and an estimate past those.
+stands, so only those in sight are shaped. In other text the widths of the
+pieces before it say so, for the first 8 of a line, and an estimate past those.
+Those with only Chinese, Japanese, Korean and ASCII characters are not shaped for
+that while they are out of sight. On Linux they are cut into words as
+`cosmic-text` does, which shapes each by itself, so every word is measured once
+(`surface/widths.rs`) and a piece is as wide as its words together. macOS shapes a
+line as a whole, and a character can come from the font of one before it there: a
+sign is narrower behind a Korean syllable than alone. So each character is
+measured instead, and a piece adds up only if all in it but ASCII come from the
+same font alone. If not, it is still shaped, and so is one with Japanese kana
+there. So are all with other characters.
+A jump down far to the right, in lines of 1,500 different Chinese characters and
+with 351 font faces, took 52 ms in the middle, and 112 ms when all those pieces
+were shaped: in one process, on one of GitHub's Linux machines. That is no bound,
+as over four runs there the same jump took 36 to 52 ms in the middle. In two of
+those runs a jump sideways took 5 to 8 percent longer than it did then.
+The font of the code has kerning off, so on Linux each character keeps its full
+width: other fonts may move letters closer together that this one lacks, such as
+Japanese kana. On macOS kana stand closer together all the same.
 The changed words of a change in sight are found once and kept until the file
 changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts, and `surface/pictures.rs` draws pictures to look at
