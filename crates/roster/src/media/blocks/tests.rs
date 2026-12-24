@@ -127,15 +127,17 @@ fn small_ranges_get_their_bytes_out_of_blocks_that_are_read_once() {
         size - 3..size,
         5 * BLOCK - 1..size,
     ] {
-        assert_eq!(
-            blocks.read(asked.clone(), &cancel).unwrap(),
-            file[asked.start as usize..asked.end as usize],
-            "{asked:?}"
-        );
+        let (given, bytes) = blocks.read(asked.clone(), &cancel).unwrap();
+        assert_eq!(given, asked);
+        assert_eq!(bytes, file[asked.start as usize..asked.end as usize]);
     }
-    // All of it reaches over more blocks than are kept: the first four come.
-    let given = blocks.read(0..size, &cancel).unwrap();
-    assert!(given == file[..4 * BLOCK as usize], "{}", given.len());
+    // All of it reaches over more blocks than are kept: the first four come,
+    // up to the edge of the last also from within the first.
+    for start in [0, 9] {
+        let (given, bytes) = blocks.read(start..size, &cancel).unwrap();
+        assert_eq!(given, start..Blocks::WHOLE);
+        assert!(bytes == file[start as usize..4 * BLOCK as usize]);
+    }
     // These are kept, and the one unused for longest made place.
     blocks.read(0..2, &cancel).unwrap();
     blocks.read(size - 1..size, &cancel).unwrap();
@@ -163,7 +165,7 @@ fn a_block_that_broke_off_is_an_error_and_is_read_again() {
         Err(Error::Incomplete)
     );
     assert_eq!(
-        blocks.read(over_both, &cancel).unwrap(),
+        blocks.read(over_both, &cancel).unwrap().1,
         file[BLOCK as usize - 4..BLOCK as usize + 4]
     );
     assert_eq!(server.stop().len(), 3);
@@ -212,7 +214,7 @@ fn perf_r2_load3_video_ranges() {
             let start = Instant::now();
             let mut blocks = Blocks::new(media.clone());
             for range in &ranges {
-                let bytes = blocks.read(range.clone(), &cancel).unwrap();
+                let (_, bytes) = blocks.read(range.clone(), &cancel).unwrap();
                 assert_eq!(bytes, expected(range));
             }
             let blocks = start.elapsed().as_secs_f64() * 1000.0;

@@ -23,6 +23,9 @@ pub struct Blocks {
 }
 
 impl Blocks {
+    /// An object up to this long can be had in one [`Self::read`].
+    pub const WHOLE: u64 = KEPT as u64 * BLOCK;
+
     /// Read `media` through blocks. Nothing is read yet.
     pub fn new(media: Media) -> Self {
         Self {
@@ -36,10 +39,15 @@ impl Blocks {
         self.media.size()
     }
 
-    /// The bytes of `asked`: all of them, or, of a range that reaches over
-    /// more blocks than are kept, those in the first of these. Bytes that
-    /// could not be read are an error, never a shorter answer.
-    pub fn read(&mut self, asked: Range<u64>, cancel: &StreamCancel) -> Result<Vec<u8>, Error> {
+    /// The bytes of `asked`, with the range they are: all of it, or, when it
+    /// reaches over more blocks than are kept, the part in the first of
+    /// these. Bytes that could not be read are an error, never a shorter
+    /// range.
+    pub fn read(
+        &mut self,
+        asked: Range<u64>,
+        cancel: &StreamCancel,
+    ) -> Result<(Range<u64>, Vec<u8>), Error> {
         if asked.start >= asked.end || asked.end > self.size() {
             return Err(Error::Unsatisfiable);
         }
@@ -53,7 +61,7 @@ impl Blocks {
             let stop = block.len().min((end - from) as usize);
             bytes.extend_from_slice(&block[start..stop]);
         }
-        Ok(bytes)
+        Ok((asked.start..end, bytes))
     }
 
     /// Block `number`, read when it isn't kept.
