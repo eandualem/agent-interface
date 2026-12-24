@@ -1569,7 +1569,7 @@ on cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
 when it holds grants this version can't change). **ITS NEW SWARMS** holds
 **Swarm access**, when Agent Interface Core offers it, and is called **ITS
-SWARMS** when the setting holds for running swarms too. Each row says what it
+SWARMS** when the setting counts for running swarms too. Each row says what it
 holds, with a note beside it: **Folders** names the first folder with its level
 and how many more there are, a folder whose grant doesn't hold yet first,
 **Browsers** the first browser with its sites. A note is
@@ -1796,25 +1796,30 @@ above the settings says it. The agent itself gets nothing by it.
 - Under **ITS NEW SWARMS**, it reaches only the swarms the agent starts after it.
   Swarms already running keep what they have, and only the profile owner can
   change it.
-- Under **ITS SWARMS**, it holds for all of the agent's swarms, running ones too.
-  A running member gets what you add by its next start, and has what you take
-  away until its next pause: nothing is stopped in the middle of a turn. An
-  orchestrator can change it as well, for the agents below it.
+- Under **ITS SWARMS**, it counts for all of the agent's swarms, running ones
+  too. A change reaches a running member by its next pause, unless its swarm's
+  line says otherwise, and nothing is stopped in the middle of a turn. The
+  profile owner can change it for every agent. A top-level orchestrator can for
+  the agents below it, never for itself, and only with folders and repositories
+  it could grant them directly.
 
-Under **ITS SWARMS**, each running swarm has a line below the settings, unless
-nothing is set and there is nothing else to say of it:
+Under **ITS SWARMS**, each running swarm has a line below the settings. With
+nothing set, only swarms that still have something, or may, are listed.
 
 - **Revocation pending**: members still have something you took away. The line
   says what, and how many of them, as far as Agent Interface Core says. It stays
   until Core says that it is gone, also when Core doesn't answer.
-- **Not known**: Core can't say, for example because a machine didn't answer.
-- **Refused** and **Partly**: a swarm didn't get it, or not all of it, and why,
-  as far as Core says.
-- **Waiting**: some members get it only by their next start.
-- **Has it**: every member has it.
+- **Not known**: Core can't say that nothing more is there, for example because
+  a machine is away. The line says what may still be there, if Core can tell.
+- **Doesn't have it** and **Has a part**: the rest doesn't come by itself. The
+  line says why, as far as Core says.
+- **Waiting**: some members get the rest by their next pause or start.
+- **Has it**: every member has all of it.
 
 The closed row says the most pressing of these before what is set. A swarm that
-was running before Core had this may keep what it was given at its start.
+ran before Core counted the setting for running swarms gets it once you change
+it. What the members of such a swarm were given at their start or one by one
+stays, whatever is set here, and its line says so. It ends with the swarm.
 
 When Agent Interface Core refuses a change, the row says why, shows what is
 still saved and keeps what you typed. If the agent's access changed elsewhere

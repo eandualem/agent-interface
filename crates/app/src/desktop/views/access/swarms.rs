@@ -1,4 +1,5 @@
-//! What the swarms an agent starts from now on begin with. The setting is on
+//! What the swarms an agent starts from now on begin with, and what the running
+//! ones have where Core has it count for them (`swarm_lines`). The setting is on
 //! the agent that starts them, never on a swarm or its members, which are gone
 //! with their work. Core replaces all of it at once, so each control sends the
 //! whole setting it is drawn from, with its one part changed.
@@ -39,7 +40,7 @@ fn known(grant: &Grant) -> bool {
     )
 }
 
-/// What the closed row says they begin with.
+/// What the closed row says is set.
 pub(super) fn summary(access: &AgentAccess) -> Said {
     let Some(setting) = &access.swarm_access else {
         return Said::new("Not known", Summary::Quiet);
@@ -75,7 +76,7 @@ pub(super) fn summary(access: &AgentAccess) -> Said {
     }
 }
 
-/// Why Core refused to have an agent's swarms begin with `sent`, in its own
+/// Why Core refused `sent` as an agent's Swarm access, in its own
 /// words: only they name the grant it refuses the whole setting for. One of
 /// them names a field of the request, so a folder outside the Dedicated
 /// Workspace Root is said in the pane's words. `typed` is the folder just
@@ -125,13 +126,13 @@ fn at_end() -> Div {
 }
 
 impl Pane {
-    /// Whether `agent` shows what its swarms begin with: from a Core that
+    /// Whether `agent` shows its Swarm access: from a Core that
     /// keeps the setting, and not for a member of a swarm.
     pub(super) fn swarm_access_shown(&self, agent: &Agent) -> bool {
         self.connection.swarm_access_listed() && !agent.is_swarm_agent()
     }
 
-    /// Say why Core did not make a change to what `agent`'s swarms begin with:
+    /// Say why Core did not make a change to `agent`'s Swarm access:
     /// in its row, or as a notice when that is no longer drawn.
     pub(super) fn swarm_refused(&mut self, agent: &str, message: String) {
         let drawn = self.shown == Shown::Agents
@@ -184,8 +185,8 @@ impl Pane {
         let whom = if self.follows_swarms(agent) {
             format!(
                 "For each member of {name}'s swarms, running and new, even if {name} runs \
-                 unsandboxed. The agent itself gets nothing by it. A running member gets what \
-                 you add by its next start, and has what you take away until its next pause."
+                 unsandboxed. The agent itself gets nothing by it. A change reaches a running \
+                 member by its next pause, unless its swarm's line below says otherwise."
             )
         } else {
             format!(
@@ -387,7 +388,7 @@ impl Pane {
     }
 }
 
-/// A click on the control `key` makes `to` what `agent`'s swarms begin with.
+/// A click on the control `key` makes `to` the Swarm access of `agent`.
 fn set(
     key: String,
     agent: &str,

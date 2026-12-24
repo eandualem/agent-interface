@@ -2376,7 +2376,7 @@ pub(super) fn meta(text: String) -> Div {
 }
 
 /// A repository access level in words.
-fn repository_label(access: RepositoryAccess) -> &'static str {
+pub(super) fn repository_label(access: RepositoryAccess) -> &'static str {
     match access {
         RepositoryAccess::Read => "Read",
         RepositoryAccess::ReadIssues => "Read + issues",
@@ -2508,13 +2508,13 @@ pub(super) enum Fold {
     Other,
     Manages,
     Role,
-    /// What the swarms it starts begin with.
+    /// What its swarms get.
     Swarms,
 }
 
 impl Fold {
     /// An agent's rows on their cards: what it may do as itself and for
-    /// others, what it can reach, and what its swarms begin with, which gives
+    /// others, what it can reach, and what its swarms get, which gives
     /// the agent itself nothing.
     const CARDS: [(&'static str, &'static [Self]); 3] = [
         ("AUTHORITY", &[Self::Role, Self::Manages, Self::Runs]),

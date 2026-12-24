@@ -674,28 +674,28 @@ What the agent's swarms begin with is a card of its own, **ITS NEW SWARMS**, as
 the agent itself reaches nothing by it; its row, **Swarm access**, opens on a
 sentence that says whom it is for, and adds with the forms that Folders and
 GitHub have. Both settings have the names that Core's commands and documentation
-use. With a Core that has the setting hold for running swarms too, the card is **ITS
-SWARMS**, and below the settings each running swarm has a line in the shape of a
-`state_row`: a mark, its name, a word at the right and a sentence, as far as
-Core says more. Where nothing is set, a swarm with nothing else to say of it has
-none. An access that was taken away and is still there comes first and is called
-**Revocation pending**, as everywhere in Access. The closed row says the most
-pressing of the lines, warm and before what is set; in a pane too narrow for the
-list it has a line of its own. No line has a control, as one change holds for
-all. Its last part, **What a new member gets**, follows from the settings above
-it and is empty until its button is pressed. The answer goes from what a member
-lacks to what is not known to what it has. A mark leads each row, and a word or
-Core's reason goes with every mark of something missing or unknown, so neither
-rests on colour. Not known never looks like missing. Tools with one answer and
-one reason share a row. An answer from before a change is dimmed and says so in
-place of its age. A card with no row to show is not drawn. The Browsers tab
-draws as the detail does: `group_card`s under uppercase headings (**NEEDS YOU**,
-then **BROWSERS** with this machine's name), each open card's parts labelled in
-the `access_label` column, and a quiet **New browser** after the cards. The
-GitHub tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as
-the agent's: a label in the `access_label` column, what it holds and a muted
-note, opening in place one at a time. A step under way, a form, or a problem
-holds its row open.
+use. With a Core that has the setting count for running swarms too, the card is
+**ITS SWARMS**, and below the settings each running swarm has a line in the
+shape of a `state_row`: a mark, its name, a word at the right and a sentence, as
+far as Core says more. With nothing set, only swarms that still have something,
+or may, are listed. An access that was taken away and is still there comes first
+and is called **Revocation pending**, as everywhere in Access. The closed row
+says the most pressing of the lines, warm and before what is set; in a pane too
+narrow for the list it has a line of its own. No line has a control, as one
+change counts for all. Its last part, **What a new member gets**, follows from
+the settings above it and is empty until its button is pressed. The answer goes
+from what a member lacks to what is not known to what it has. A mark leads each
+row, and a word or Core's reason goes with every mark of something missing or
+unknown, so neither rests on colour. Not known never looks like missing. Tools
+with one answer and one reason share a row. An answer from before a change is
+dimmed and says so in place of its age. A card with no row to show is not drawn.
+The Browsers tab draws as the detail does: `group_card`s under uppercase
+headings (**NEEDS YOU**, then **BROWSERS** with this machine's name), each open
+card's parts labelled in the `access_label` column, and a quiet **New browser**
+after the cards. The GitHub tab is two such cards, **ON GITHUB** and **GIT
+AUTHOR**, of rows drawn as the agent's: a label in the `access_label` column,
+what it holds and a muted note, opening in place one at a time. A step under
+way, a form, or a problem holds its row open.
 
 ## Independent reviews
 

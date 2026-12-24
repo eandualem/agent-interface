@@ -118,7 +118,7 @@ enum Change {
     /// Allow an agent one of its CLI's extras, or not.
     RuntimeExtra(String, Extra, bool),
     DevelopmentAccess(String, bool),
-    /// All of what the swarms an agent starts from now on begin with.
+    /// All of an agent's Swarm access.
     SwarmAccess(String, SwarmAccess),
     Mode(String, Mode),
     /// Whether an unsandboxed agent skips its CLI's permission prompts.
@@ -299,7 +299,7 @@ pub(super) struct Pane {
     bulk: Option<bulk::Bulk>,
     restart: restart::State,
     notice: Option<Notice>,
-    /// Why the last change to what an agent's swarms begin with was refused,
+    /// Why the last change to an agent's Swarm access was refused,
     /// with that agent.
     swarm_error: Option<(String, String)>,
     /// What a new member of each agent's swarms gets, as far as the person
@@ -1290,7 +1290,7 @@ impl Pane {
     fn has_launch_settings(&self) -> bool {
         self.connection.runtime_extras_listed()
             || self.connection.development_access_listed()
-            || self.connection.swarm_access_live_listed()
+            || self.connection.swarm_access_running_listed()
     }
 
     fn settings_missing(&self, name: &str) -> bool {
@@ -1687,7 +1687,7 @@ impl Pane {
             _ => record_for.clone(),
         };
         let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
-        // What the change would have an agent's swarms begin with.
+        // The Swarm access that the change would give an agent.
         let swarms_sent = match &change {
             Change::SwarmAccess(_, to) => Some(to.clone()),
             _ => None,

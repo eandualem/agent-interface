@@ -14,7 +14,7 @@
       "development_access": true,
       "members": 2,
       "grants": [
-        {"kind": "folder", "machine": "M1", "path": "/home/user/work/docs", "access": "read"}
+        {"kind": "folder", "machine": "M1", "path": "/work/docs", "access": "read"}
       ]
     },
     "older_copies": false
@@ -30,7 +30,7 @@
       "development_access": false,
       "members": 3,
       "grants": [
-        {"kind": "folder", "machine": "M1", "path": "/home/user/work/archive", "access": "read"}
+        {"kind": "folder", "machine": "M1", "path": "/work/archive", "access": "read"}
       ]
     },
     "older_copies": true

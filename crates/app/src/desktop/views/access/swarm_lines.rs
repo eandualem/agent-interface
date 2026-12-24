@@ -1,8 +1,8 @@
 //! How an agent's Swarm access stands in the swarms it runs now, below what is
 //! set: a line for each, and a warning on the closed row. Only a Core that has
-//! the setting hold for those too says so. What stays known when an answer
+//! the setting count for those too says so. What stays known when an answer
 //! fails is `SwarmStates::after`'s to judge; the order and the words are here.
-use super::{Pane, fold_note, line, state_row::state_row};
+use super::{Pane, agents::repository_label, fold_note, line, state_row::state_row};
 use crate::desktop::{
     command_requests::core_text,
     components::{self as ui, Tone},
@@ -11,7 +11,7 @@ use crate::desktop::{
 };
 use agent_interface_roster::profiles::access::{
     Agent, Grant,
-    swarm_states::{Known, State, SwarmState, SwarmStates},
+    swarm_states::{Known, State, StillHas, SwarmState, SwarmStates},
 };
 use gpui::{Context, Div, div, prelude::*};
 
@@ -19,6 +19,10 @@ use gpui::{Context, Div, div, prelude::*};
 const NOT_KNOWN: &str = "What its running swarms have isn't known.";
 /// A swarm that still has something though it can't be told which it is.
 const NAMELESS: &str = "One of its swarms";
+/// Said of a swarm with access of its own from before the setting counted for
+/// running swarms: what is taken away here is not taken away there.
+const OLDER: &str =
+    "What its members were given at their start or one by one stays, whatever is set here.";
 
 /// Whether some of what the list should say can't be told: it is in doubt, or
 /// has an entry whose swarm can't be told.
@@ -31,14 +35,13 @@ fn in_doubt(states: &SwarmStates) -> bool {
 }
 
 /// The swarms with a line, by name and in the order they are shown in. Of a
-/// list not read since the agent was chosen, only what is still there is said.
-fn shown(states: &SwarmStates, nothing_set: bool) -> Vec<(&str, &SwarmState)> {
+/// list not read since the agent was chosen, only what may still be there is
+/// said.
+fn shown(states: &SwarmStates) -> Vec<(&str, &SwarmState)> {
     let mut shown: Vec<_> = states
         .swarms
         .iter()
-        .filter(|swarm| states.known != Known::NotReadYet || swarm.state == State::Ending)
-        // With nothing set there is nothing to have.
-        .filter(|swarm| !nothing_set || swarm.state != State::HasIt || swarm.reason.is_some())
+        .filter(|swarm| states.known != Known::NotReadYet || swarm.may_still_have())
         .filter_map(|swarm| match swarm.swarm.as_deref() {
             None if swarm.state != State::Ending => None,
             name => Some((name.unwrap_or(NAMELESS), swarm)),
@@ -51,7 +54,7 @@ fn shown(states: &SwarmStates, nothing_set: bool) -> Vec<(&str, &SwarmState)> {
 /// What the closed row warns of: the first that applies, as something that may
 /// still be there comes before something that isn't there yet.
 fn warning(states: &SwarmStates) -> Option<&'static str> {
-    let shown = shown(states, false);
+    let shown = shown(states);
     let any = |state| shown.iter().any(|(_, swarm)| swarm.state == state);
     if any(State::Ending) {
         Some("Revocation pending")
@@ -60,26 +63,25 @@ fn warning(states: &SwarmStates) -> Option<&'static str> {
     } else if any(State::Refused) || any(State::Partly) {
         Some("Not in every swarm")
     } else if any(State::Waiting) {
-        Some("Waiting for a start")
+        Some("Waiting for members")
     } else {
         None
     }
 }
 
-/// What a swarm still has, by name; empty when Core did not say.
-fn still(swarm: &SwarmState) -> Vec<&str> {
-    let Some(had) = &swarm.still_have else {
-        return Vec::new();
-    };
-    let mut names = Vec::new();
-    if had.development_access {
-        names.push("Development Access");
-    }
+/// What `had` names, a repository with its level, as another one may stay.
+fn named(had: &StillHas) -> Vec<String> {
+    let tools = had
+        .development_access
+        .then(|| "Development Access".to_owned());
+    let mut names: Vec<String> = tools.into_iter().collect();
     for grant in &had.grants {
-        let name: &str = match grant.grant() {
-            Grant::Folder { path, .. } => path,
-            Grant::Repository { repo, .. } => repo,
-            _ => "something this version can't read",
+        let name = match grant.grant() {
+            Grant::Folder { path, .. } => path.clone(),
+            Grant::Repository { repo, access } => {
+                format!("{repo} ({})", repository_label(*access).to_lowercase())
+            }
+            _ => "something this version can't read".to_owned(),
         };
         if !names.contains(&name) {
             names.push(name);
@@ -88,15 +90,18 @@ fn still(swarm: &SwarmState) -> Vec<&str> {
     names
 }
 
-/// How many of a swarm's members have it, of how many: none when Core did not
-/// say, or says what can't be in this state.
+/// How many of a swarm's members it is about, of how many: none when Core did
+/// not say, or says what can't be in this state.
 fn count(swarm: &SwarmState) -> Option<(u64, u64)> {
-    let (some, all) = (swarm.members_with_it?, swarm.members?);
-    let can_be = match swarm.state {
-        // Members are there that still have it.
-        State::Ending => some > 0 && some <= all,
+    let all = swarm.members?;
+    let (some, can_be) = if swarm.may_still_have() {
+        // Members are there that have it.
+        let some = swarm.still_has.as_ref()?.members?;
+        (some, some > 0 && some <= all)
+    } else {
         // Members are there that don't.
-        _ => some < all,
+        let some = swarm.members_with_access?;
+        (some, some < all)
     };
     can_be.then_some((some, all))
 }
@@ -106,30 +111,26 @@ fn count(swarm: &SwarmState) -> Option<(u64, u64)> {
 pub(super) fn sentence(swarm: &SwarmState) -> Option<String> {
     let have = |some: u64| if some == 1 { "has" } else { "have" };
     let count = count(swarm);
+    // Those who have, or may have, what the setting doesn't give.
+    let who = || match count {
+        None => "Some members".to_owned(),
+        Some((_, 1)) => "Its one member".to_owned(),
+        Some((some, all)) if some == all => format!("All {all} members"),
+        Some((some, all)) => format!("{some} of {all} members"),
+    };
+    let names = swarm.still_has.as_deref().map(named);
+    // What it is, with `until` before a list of several things.
+    let what = |until: &str| match names.as_deref() {
+        None | Some([]) => format!("access that was taken away{until}."),
+        Some([name]) => format!("{name}{until}."),
+        Some(names) => format!("some of this{until}: {}.", names.join(", ")),
+    };
     Some(match swarm.state {
-        State::Ending => {
-            let who = match count {
-                None => "Some members".to_owned(),
-                Some((_, 1)) => "Its one member".to_owned(),
-                Some((some, all)) if some == all => format!("All {all} members"),
-                Some((some, all)) => format!("{some} of {all} members"),
-            };
-            let one = matches!(count, Some((1, _)));
-            let (have, their) = if one {
-                ("has", "its")
-            } else {
-                ("have", "their")
-            };
-            let until = format!("until {their} next pause");
-            match still(swarm)[..] {
-                [] => format!("{who} still {have} access that was taken away, {until}."),
-                [name] => format!("{who} still {have} {name}, {until}."),
-                ref names => format!(
-                    "{who} still {have} some of this, {until}: {}.",
-                    names.join(", ")
-                ),
-            }
+        State::Ending if matches!(count, Some((1, _))) => {
+            format!("{} still has {}", who(), what(", until its next pause"))
         }
+        State::Ending => format!("{} still have {}", who(), what(", until their next pause")),
+        State::Unknown if names.is_some() => format!("{} may still have {}", who(), what("")),
         State::Partly => match count {
             None => "Some members don't have all of it.".to_owned(),
             Some((0, 1)) => "Its one member doesn't have all of it.".to_owned(),
@@ -137,14 +138,16 @@ pub(super) fn sentence(swarm: &SwarmState) -> Option<String> {
             Some((some, all)) => format!("{some} of {all} members {} all of it.", have(some)),
         },
         State::Waiting => match count {
-            None => "Some members get it by their next start.".to_owned(),
-            Some((0, 1)) => "Its one member gets it by its next start.".to_owned(),
-            Some((0, _)) => "No member has it yet, they get it by their next start.".to_owned(),
+            None => "Some members get it by their next pause or start.".to_owned(),
+            Some((0, 1)) => "Its one member gets it by its next pause or start.".to_owned(),
+            Some((0, _)) => {
+                "No member has it yet, they get it by their next pause or start.".to_owned()
+            }
             Some((some, all)) => {
                 let others = if all - some == 1 {
-                    "the other one gets it by its next start"
+                    "the other one gets it by its next pause or start"
                 } else {
-                    "the others get it by their next start"
+                    "the others get it by their next pause or start"
                 };
                 format!("{some} of {all} members {} it, {others}.", have(some))
             }
@@ -155,22 +158,24 @@ pub(super) fn sentence(swarm: &SwarmState) -> Option<String> {
 
 impl Pane {
     /// Whether it is shown how `agent`'s running swarms stand: from a Core that
-    /// has the setting hold for them too. An older one never gives the list,
+    /// has the setting count for them too. An older one never gives the list,
     /// and is not asked for it again and again.
     pub(super) fn follows_swarms(&self, agent: &Agent) -> bool {
-        self.connection.swarm_access_live_listed() && self.swarm_access_shown(agent)
+        self.connection.swarm_access_running_listed() && self.swarm_access_shown(agent)
     }
 
     /// Whether `agent`'s record is to be read again with the list: what its
-    /// running swarms have changes with their members' starts and pauses, or
-    /// isn't known.
+    /// running swarms have changes at their members' pauses and starts, or
+    /// isn't known. That a swarm may keep older copies stays so for good.
     pub(super) fn swarms_unsettled(&self, agent: &Agent) -> bool {
         let states = &agent.access.swarm_states;
-        let settles = |swarm: &SwarmState| {
-            matches!(swarm.state, State::Ending | State::Waiting | State::Unknown)
+        let unsettled = |swarm: &SwarmState| match swarm.state {
+            State::Ending | State::Waiting => true,
+            State::Unknown => !swarm.older_copies,
+            State::Refused | State::Partly | State::HasIt => false,
         };
         self.follows_swarms(agent)
-            && (states.known != Known::Read || states.swarms.iter().any(settles))
+            && (states.known != Known::Read || states.swarms.iter().any(unsettled))
     }
 
     /// What the closed row warns of, if anything.
@@ -189,10 +194,8 @@ impl Pane {
             return None;
         }
         let setting = agent.access.swarm_access.as_deref();
-        let nothing_set =
-            setting.is_some_and(|set| !set.development_access && set.grants.is_empty());
         let states = &agent.access.swarm_states;
-        let mut lines: Vec<Div> = shown(states, nothing_set)
+        let mut lines: Vec<Div> = shown(states)
             .into_iter()
             .map(|(name, swarm)| self.running_swarm(name, swarm, cx))
             .collect();
@@ -239,8 +242,8 @@ impl Pane {
                 Tone::Attention,
             ),
             State::Unknown => ("circle-help", c.muted, "Not known", Tone::Quiet),
-            State::Refused => ("x", c.attention_text, "Refused", Tone::Attention),
-            State::Partly => ("x", c.attention_text, "Partly", Tone::Attention),
+            State::Refused => ("x", c.attention_text, "Doesn't have it", Tone::Attention),
+            State::Partly => ("x", c.attention_text, "Has a part", Tone::Attention),
             State::Waiting => ("clock", c.muted, "Waiting", Tone::Quiet),
             State::HasIt => ("check", c.muted, "Has it", Tone::Quiet),
         };
@@ -248,7 +251,9 @@ impl Pane {
         let name = self.swarm_words(name, cx);
         let word = ui::tag_with(selection::text(self, word, cx), tone);
         let reason = swarm.reason.as_deref().map(core_text);
-        let below = sentence(swarm).into_iter().chain(reason).map(|words| {
+        let older = swarm.older_copies.then(|| OLDER.to_owned());
+        let said = sentence(swarm).into_iter().chain(reason).chain(older);
+        let below = said.map(|words| {
             ui::text(div().text_color(c.muted), &t.text.meta)
                 .whitespace_normal()
                 .child(selection::text(self, &words, cx))
