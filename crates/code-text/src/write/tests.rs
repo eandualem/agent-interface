@@ -89,7 +89,7 @@ impl Disk {
             _ => None,
         };
         let late = written.late.as_mut().and_then(|late| late.look().unwrap());
-        let late = late.map(|bytes| String::from_utf8(bytes).unwrap());
+        let late = late.map(|start| String::from_utf8(start.bytes).unwrap());
         for (_, deed, text) in others {
             let is_there = texts.iter().any(|(_, there)| there == text)
                 || said.as_deref() == Some(*text)

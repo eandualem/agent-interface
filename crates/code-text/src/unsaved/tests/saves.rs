@@ -605,7 +605,7 @@ fn a_look_says_whether_a_file_goes_on_behind_what_it_hands_out() {
 #[test]
 fn a_file_that_was_cut_and_stored_is_not_found_again_as_it_grows() {
     let (folder, mut file) = opened("a\n");
-    let agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
     file.save_letter(&folder, "b");
     for size in [MOST, MOST + 1] {
         agent.set_len(size).unwrap();
@@ -615,6 +615,11 @@ fn a_file_that_was_cut_and_stored_is_not_found_again_as_it_grows() {
     }
     agent.set_len(MOST + 2).unwrap();
     assert!(file.look().is_empty());
+    // It is still kept: its first letter becomes another one.
+    agent.write_all(b"x").unwrap();
+    let found = file.look();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].is_cut());
 }
 
 /// The agent has the file open since the first save, so it writes into the one

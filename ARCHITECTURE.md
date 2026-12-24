@@ -3616,12 +3616,12 @@ the last one is asked for before `Unsaved::new` and run if that gives nothing,
 once the look before it is through and what it found is stored: a save can end
 between the two calls, and nobody else has the file that gave way to it. A look
 hands out bytes, which need not be text. Once they are stored in a file of their
-own they are known, and no look finds them again. But the old file does not go
-with that: the program may only have paused, and what it writes next is found
-with all that stood before it. Only looks let a file go. The last one is kept as
-long as the file is open. One before it goes once two looks have found nothing in
-it. Which one is the last is told by the number that the end of its save took, as
-looks can come back in any order.
+own they are known, and no look finds them again as long as the file holds just
+these. But the old file does not go with that: the program may only have paused,
+and what it writes next is found with all that stood before it. Only looks let a
+file go. The last one is kept as long as the file is open. One before it goes
+once two looks have found nothing in it. Which one is the last is told by the
+number that the end of its save took, as looks can come back in any order.
 
 A program can write into such a file without an end, a log for one. So a look
 reads the first 16 MiB and says whether the file goes on behind them. What stands
