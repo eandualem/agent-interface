@@ -136,7 +136,8 @@ pub(in crate::desktop) struct Flow {
     directory: Option<PathBuf>,
     /// The name the person gave the workspace, empty for the profile's own.
     pub workspace: String,
-    /// The workspace it was opened from, where it shows until its profile exists.
+    /// The workspace it was opened from, where it shows until it has connected
+    /// to its profile.
     pub home: Option<String>,
     name: Entity<NameField>,
     /// The folder the profile's work lives in on this computer, which every
@@ -474,6 +475,12 @@ impl Flow {
         self.profile
             .as_ref()
             .map(|profile| profile.item().profile_id.as_str())
+    }
+
+    /// Its profile once connected to, which is when that gets its workspace.
+    /// It is made before that, and connecting to it can fail.
+    pub fn connected_profile(&self) -> Option<&str> {
+        self.connection.as_ref().and_then(|_| self.profile_id())
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -2651,6 +2658,96 @@ exit 2
                 );
             });
         }
+    }
+
+    /// Where it was opened, New profile stays until it has connected to its
+    /// profile, also when that fails: the reason and Try again are there.
+    /// Then it goes on in the profile's workspace, and only there.
+    #[gpui::test]
+    fn new_profile_stays_where_it_was_opened_until_it_has_connected(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = crate::desktop::tests::FakeCore::start("flow-made");
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let mut entry = server.identity_json();
+        entry["state"] = "serving".into();
+        entry["socket"] = serde_json::json!(tmux.parent().unwrap().join("api.sock"));
+        entry["tmux_socket"] = serde_json::json!(tmux);
+        entry["credential_reference"] = serde_json::json!({"type": "socket"});
+        entry["accounts"] = "own".into();
+        let failed = serde_json::json!({
+            "state": "failed",
+            "profile_id": server.profile_id(),
+            "display_name": "Staging",
+            "code": "start_failed",
+            "reason": "The profile's folder cannot be read."
+        });
+        let client = flow_cli(&root, &failed, Some(&entry));
+
+        let (harness, mut vcx) = crate::desktop::tests::BrowserHarness::start(
+            Some("flow-stays"),
+            true,
+            Default::default(),
+            cx,
+        );
+        let flow = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                window.activate_window();
+                browser.profile_client = Some(Ok(client));
+                browser.open_profile_flow(String::new(), window, cx);
+                browser.profile_flow.as_ref().unwrap().0.clone()
+            })
+            .unwrap();
+        settle(&mut vcx);
+        // Whatever Git says on the computer that runs this.
+        flow.update(&mut vcx, |flow, _| {
+            flow.git.computer = Some(Default::default());
+            flow.git.open = false;
+        });
+        vcx.simulate_input("Staging");
+        vcx.simulate_keystrokes("enter");
+        settle(&mut vcx);
+        flow.read_with(&vcx, |flow, _| {
+            assert_eq!(flow.profile_id(), Some(server.profile_id()));
+            assert!(matches!(flow.stalled, Some(Stalled::NotStarted)));
+            assert!(flow.error.is_some());
+            assert!(flow.shown.get(), "its reason is not drawn");
+        });
+
+        std::fs::write(root.join("show.json"), entry.to_string()).unwrap();
+        vcx.simulate_keystrokes("enter");
+        settle(&mut vcx);
+        harness.wait_for_save(&mut vcx);
+        settle(&mut vcx);
+        assert!(flow.read_with(&vcx, |flow, _| flow.screen == Screen::Guide));
+        let shown_in = |vcx: &gpui::VisualTestContext| {
+            let shown = flow.read_with(vcx, |flow, _| flow.shown.get());
+            let model = harness.window.read_with(vcx, |browser, _| {
+                browser.layout.as_ref().unwrap().model().clone()
+            });
+            let space = model.unwrap().workspace().unwrap().profile_id.clone();
+            (space.as_deref() == Some(server.profile_id()), shown)
+        };
+        assert_eq!(shown_in(&vcx), (true, true));
+        press_workspace(1, &mut vcx);
+        assert_eq!(shown_in(&vcx), (false, false));
+        // Its guide acts in the profile's workspace: without that, it is not
+        // shown over another one.
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                let model = browser.layout.as_mut().unwrap().model_mut();
+                let made = Some(server.profile_id());
+                model
+                    .workspaces
+                    .retain(|space| space.profile_id.as_deref() != made);
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut vcx);
+        assert_eq!(shown_in(&vcx), (false, false));
+        harness.close(&mut vcx);
     }
 
     #[gpui::test]
