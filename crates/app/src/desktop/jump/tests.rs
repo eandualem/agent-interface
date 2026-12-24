@@ -3,7 +3,7 @@ use crate::{
     desktop::agent_status::LiveAgents, library::WindowLayout,
     roster::content::tests::provider_joined,
 };
-use agent_interface_model::{Attachment, Layout};
+use agent_interface_model::Attachment;
 use agent_interface_roster::Snapshot;
 use agent_interface_store::Document;
 
@@ -15,8 +15,7 @@ fn browser(tabs: &[(&str, &str)]) -> Browser {
         path,
     )
     .unwrap();
-    let mut model = Layout::initial("/".into());
-    model.workspaces[0].tabs.clear();
+    let mut model = base.model().clone();
     for &(name, session) in tabs {
         model.add_tab(Some(name.into()), "/".into(), true);
         model.attach(Some(Attachment {
@@ -96,14 +95,14 @@ fn an_agent_is_found_by_its_machine_too_but_first_by_its_name() {
     let _folder = join(
         &mut browser,
         r#"{"items":[
-            {"name":"lint-helper","state":"idle"},
+            {"name":"lint-aide","state":"idle"},
             {"name":"lint-bot","state":"waiting_for_human","machine":{"id":"other","name":"desk/studio"}},
             {"name":"studio-notes","state":"idle"}
         ]}"#,
     );
     for (query, names) in [
         // As good as each other, so the one that needs you stays first.
-        ("lint", &["lint-bot", "lint-helper"][..]),
+        ("lint", &["lint-bot", "lint-aide"][..]),
         ("studio", &["studio-notes", "lint-bot"]),
         ("lint studio", &["lint-bot"]),
     ] {
