@@ -4156,6 +4156,76 @@ fn the_signed_in_part_opens_the_browser_unless_an_agent_uses_it(cx: &mut gpui::T
     h.finish();
 }
 
+/// Two browsers taken back one after the other, while the list still shows
+/// both holds: neither is offered or sent again, as Core would end whatever
+/// hold is there by then. The next hold of one can be taken back.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_browser_taken_back_stays_so_while_another_is(cx: &mut gpui::TestAppContext) {
+    const FIRST: &str = "access-browser-take-back-instagram";
+    const SECOND: &str = "access-browser-take-back-youtube";
+    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    list["items"][1]["holder"] = list["items"][0]["holder"].clone();
+    list["items"][1]["state"] = json!("in_use");
+    let since = "2026-11-27T10:12:00Z";
+    assert_eq!(list["items"][0]["holder"]["since"], since);
+    let mut h = AccessHarness::open(cx, "browsers-taken-back", &list.to_string());
+    let hold = |id: &str| format!("/api/browsers/{id}/hold");
+    for (id, name) in [("instagram", "Instagram"), ("youtube", "YouTube")] {
+        let detail = browser_detail_for(id, name, "in_use", "https://example.com/");
+        h.core.route(
+            "GET",
+            &format!("/api/browsers/{id}"),
+            FakeReply::ok(&detail),
+        );
+        h.core.route(
+            "DELETE",
+            &hold(id),
+            FakeReply::ok(json!({"revocation": "confirmed"})),
+        );
+    }
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.settle();
+    let offered = |h: &mut AccessHarness| {
+        [FIRST, SECOND].map(|button| h.visual.debug_bounds(button).is_some())
+    };
+    assert_eq!(offered(&mut h), [true, true]);
+    let take_back = |h: &mut AccessHarness, id: &str, since: &str| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.take_back(id, since, cx))
+            .unwrap();
+        h.settle();
+    };
+    let sent = |h: &AccessHarness| {
+        let asked = h.core.requests().into_iter();
+        let ended = asked.filter(|asked| asked.method == "DELETE");
+        ended.map(|asked| asked.path).collect::<Vec<_>>()
+    };
+
+    take_back(&mut h, "instagram", since);
+    take_back(&mut h, "youtube", since);
+    assert_eq!(offered(&mut h), [false, false], "offered once more");
+    take_back(&mut h, "instagram", since);
+    assert_eq!(sent(&h), [hold("instagram"), hold("youtube")]);
+
+    let next = "2026-11-27T10:20:00Z";
+    list["items"][0]["holder"]["since"] = json!(next);
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    assert_eq!(offered(&mut h), [true, false], "its next hold");
+    take_back(&mut h, "instagram", next);
+    assert_eq!(sent(&h).len(), 3);
+    h.finish();
+}
+
 /// The person's own use of a browser is ended on its row, which else would
 /// keep it from every agent, and once: Core would end the next agent's.
 #[gpui::test]
@@ -6643,7 +6713,7 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
             holder.as_mut().unwrap().agent = None;
             // The take-back above is over: a hold being taken back is not
             // watched.
-            pane.browsing.taking_back = None;
+            pane.browsing.taking_back.clear();
             pane.watch_browser("instagram", &since, cx);
             pane.keep_browser();
         })
