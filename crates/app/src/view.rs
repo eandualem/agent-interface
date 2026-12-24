@@ -3613,6 +3613,41 @@ mod tests {
             assert_eq!(next.read_with(vcx, |next, _| next.message()), None);
         }
 
+        /// The session can refuse one too, that waited in vain for a slow
+        /// screen. This is said until the next input arrives, the files longer.
+        #[gpui::test]
+        fn a_key_the_session_refuses_is_said_beside_the_files(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let (lost, vcx) = mount_terminal(TestBackend::with_text(pane, b"$ "), cx);
+            let session = TestBackend::with_text(pane, b"$ ");
+            let (next, vcx) = mount_terminal(Arc::clone(&session), vcx);
+            lost.update(vcx, |lost, _| lost.transferring = true);
+            next.update(vcx, |next, cx| next.replace(lost.read(cx)));
+            assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+
+            let (release, released) = std::sync::mpsc::channel();
+            *session.refuses.lock().unwrap() = Some(released);
+            release.send(()).unwrap();
+            let said = ["a", "c"].map(|key| {
+                vcx.simulate_keystrokes(key);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !next.read_with(vcx, |next, _| next.input_answered()) {
+                    assert!(Instant::now() < deadline, "{key} was not answered");
+                    std::thread::sleep(Duration::from_millis(1));
+                    vcx.run_until_parked();
+                }
+                next.read_with(vcx, |next, _| next.message())
+            });
+            let both = format!("{} {NOT_PASTED}", remote::NOT_SENT);
+            assert_eq!(
+                said,
+                [both.as_str(), NOT_PASTED].map(|said| Some(until_clicked(said))),
+                "after a refused key, then after one that arrived"
+            );
+            assert_eq!(session.sent.lock().unwrap().len(), 1);
+        }
+
         #[gpui::test]
         fn mouse_drag_selection_and_copy_puts_selected_cells_on_clipboard(cx: &mut TestAppContext) {
             let backend = TestBackend::with_text(PaneId(1), b"hello world");
