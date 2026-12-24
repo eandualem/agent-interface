@@ -651,7 +651,7 @@ impl Pane {
     }
 
     /// Close the new browser sheet; once Core has made the browser, this
-    /// signs it out and deletes it.
+    /// signs it out and deletes it, but not one saved elsewhere since.
     pub(super) fn cancel_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // While a browser sheet change is under way, wait for it to finish.
         if self.browser_sheet_in_flight(cx) {
@@ -661,7 +661,12 @@ impl Pane {
             .browsing
             .new
             .as_ref()
-            .and_then(|new| new.id.clone().map(|id| (id, new.draft_id)));
+            .and_then(|new| new.id.clone().map(|id| (id, new.draft_id)))
+            .filter(|(id, _)| {
+                let mut listed = self.model.iter().flat_map(|m| &m.browsers.items);
+                let detail = self.browsing.detail.as_ref();
+                listed.any(|browser| &browser.id == id && unsaved(browser, detail))
+            });
         self.leave_field(window, cx);
         match made {
             Some((id, draft_id)) => {

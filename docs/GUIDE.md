@@ -1832,8 +1832,9 @@ What is said of an agent's request also stands in
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
-and deletes that Chrome, and a browser left signing in offers **Finish signing
-in** on its card later.
+and deletes that Chrome, unless it was saved in another window or on another
+computer meanwhile: then it only closes the card. A browser left signing in
+offers **Finish signing in** on its card later.
 
 ### Give an agent's swarms tools and folders
 

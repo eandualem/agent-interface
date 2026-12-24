@@ -501,6 +501,56 @@ fn a_request_is_declined_while_its_machine_is_at_work(cx: &mut gpui::TestAppCont
     h.finish();
 }
 
+/// A new browser's sheet whose Save was refused stays open. The browser can be
+/// saved from another window meanwhile: leaving the sheet keeps it.
+#[gpui::test]
+fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext) {
+    const SAVE: &str = "/api/browsers/signed-in-browser/save";
+    let opens = "https://billing.example/";
+    let made = browser_detail_for(DEFAULT_ID, "Billing", "signing_in", opens);
+    let mut h =
+        AccessHarness::open_listed_browser(cx, "orders-sheet", &made.to_string(), &made["browser"]);
+    let busy = FakeReply::refused(409, "conflict", "The machine is busy. Try again.");
+    h.core.route("POST", SAVE, busy);
+    h.core
+        .route("DELETE", DEFAULT_PATH, FakeReply::raw(204, ""));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let made = pane.model.as_ref().unwrap().browsers.items[0].clone();
+            pane.resume_new(&made, window, cx);
+            pane.save_new(window, cx);
+        })
+        .unwrap();
+    h.settle();
+
+    let saved = browser_detail_for(DEFAULT_ID, "Billing", "nobody", opens);
+    let listed = json!({ "items": [saved["browser"]] });
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&listed));
+    h.core.route("GET", DEFAULT_PATH, FakeReply::ok(&saved));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    let sheet = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| pane.browsing.new.is_some())
+            .unwrap()
+    };
+    let stayed = sheet(&h);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.key(&Keystroke::parse("escape").unwrap(), window, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(
+        (stayed, sent(&h.core, cursor), sheet(&h)),
+        (true, vec![SAVE.to_owned()], false)
+    );
+    h.finish();
+}
+
 /// A Save can take minutes. Refused once the person went on to the agents, it is
 /// counted beside Access until the sheet, in sight again, says why.
 #[gpui::test]
