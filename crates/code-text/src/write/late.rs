@@ -6,11 +6,7 @@ use std::{
     io::{self, BufReader, ErrorKind, Read, Seek as _},
 };
 
-use crate::text::Text;
-
-/// The most bytes of such a file that are handed out. A program can write into
-/// it without an end.
-const MOST: u64 = 16 << 20;
+use crate::{reading::MOST, text::Text};
 
 /// A file that stood at the path of a saved one and has no name any more. A
 /// program that had opened it can still write into it, and only this finds
