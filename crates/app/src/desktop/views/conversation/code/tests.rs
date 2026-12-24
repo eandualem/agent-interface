@@ -185,6 +185,36 @@ fn a_place_is_called_by_its_file_and_its_lines() {
     assert_eq!(label(&one), "render.rs, old line 40");
 }
 
+#[test]
+fn changed_files_have_the_shortest_names_that_tell_them_apart() {
+    let paths = [
+        "src/render.rs",
+        "tests/render.rs",
+        "lib.rs",
+        "a/ui/lib.rs",
+        "src/my_lib.rs",
+    ];
+    let files = paths.map(str::to_owned);
+    let (shown, others) = named(&files);
+    let names = [
+        "src/render.rs",
+        "tests/render.rs",
+        "lib.rs",
+        "ui/lib.rs",
+        "my_lib.rs",
+    ];
+    assert_eq!(shown, names.into_iter().zip(paths).collect::<Vec<_>>());
+    assert_eq!(others, None);
+
+    // One that is left out takes no name from those shown.
+    let many: Vec<_> = (1..=13).map(|n| format!("{n}/{}.rs", n % 12)).collect();
+    let (shown, others) = named(&many);
+    let names = shown.into_iter().map(|(name, _)| name.to_owned());
+    let wanted = (1..=12).map(|n| format!("{}.rs", n % 12));
+    assert_eq!(names.collect::<Vec<_>>(), wanted.collect::<Vec<_>>());
+    assert_eq!(others.as_deref(), Some("and 1 more"));
+}
+
 #[gpui::test]
 fn the_first_question_tells_core_of_the_worktree_and_names_the_lines(cx: &mut TestAppContext) {
     let core = core_with("code-ask", &page(Some("builder"), &["builder"], json!([])));

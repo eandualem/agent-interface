@@ -23,6 +23,7 @@ use super::{
     Code,
     file::{Chosen, File},
     open::{FilesMode, Opened},
+    surface::GoTo,
 };
 use crate::desktop::{
     agent_status::LiveAgents,
@@ -303,8 +304,8 @@ impl Code {
         }
     }
 
-    /// Show what a message points at. The keys stay in the conversation, unless it lies
-    /// over the code and closes for that.
+    /// Show what a message points at, or a file that the agent changed. The keys stay in
+    /// the conversation, unless it lies over the code and closes for that.
     fn go_to_place(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
         let read = self.open.as_ref().and_then(|open| open.read.as_ref());
         let changes = read.map(|read| &read.changes);
@@ -324,12 +325,20 @@ impl Code {
                 None => {}
             }
         }
+        let open = self.open.as_ref().and_then(|open| open.file.as_ref());
+        let is_open = open == Some(&path);
         self.select_file(path, cx);
         self.close_files_over(cx);
         if self.chat_over(cx).is_some() {
             self.focus_file(window, cx);
         }
-        self.file.update(cx, |file, cx| file.point_at(&place, cx));
+        self.file.update(cx, |file, cx| {
+            if place.first_line.is_some() {
+                file.point_at(&place, cx);
+            } else if !is_open {
+                file.begin_at(GoTo::First);
+            }
+        });
     }
 
     // --------------------------------------------------------- Where it stands

@@ -3174,6 +3174,9 @@ with the same commit; otherwise the file opens at its top. The numbers are those
 you asked, so once the file has changed other text can stand there. Where the chat lies
 over the code, it closes for this.
 
+Under an answer, **Changed** names the files that the agent says it changed, up to 12 of
+them. Click one to open it at its first change; one that is open already stays where it is.
+
 The agent reads the file on the disk. While it has unsaved changes, line 40 can be
 another line there, so your message is about the file only, and **Save** above the
 message box saves it and points at the lines. Old lines need no save.

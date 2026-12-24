@@ -189,7 +189,7 @@ impl Desk {
 
     /// Open the chat, where a message about this place was sent before.
     fn ask_again(&mut self, place: &Place) {
-        let sent = json!({
+        self.ask_after(json!({
             "id": 12,
             "kind": "message",
             "created_at": "2026-12-24T10:01:00Z",
@@ -197,9 +197,26 @@ impl Desk {
             "text": "Why?",
             "delivery": "delivered",
             "anchor": {"label": "a place", "code": place}
-        });
+        }));
+    }
+
+    /// Open the chat, where the agent said before that it changed these files.
+    fn ask_after_changes(&mut self, files: [&str; 2]) {
+        self.ask_after(json!({
+            "id": 12,
+            "kind": "message",
+            "created_at": "2026-12-24T10:01:00Z",
+            "author": {"type": "agent", "agent_id": "id-builder", "name": "builder"},
+            "text": "Done.",
+            "anchor": null,
+            "changed_files": files
+        }));
+    }
+
+    /// Open the chat, which has this message.
+    fn ask_after(&mut self, message: Value) {
         let read = format!("{CONVERSATIONS}{ID}?limit=50");
-        let reply = FakeReply::ok(page(json!([sent])));
+        let reply = FakeReply::ok(page(json!([message])));
         self.harness.core.route("GET", &read, reply);
         self.ask();
         let chat = self.chat().unwrap();
@@ -211,7 +228,12 @@ impl Desk {
     /// Press what stands above that message. Gives the file that is open then, and how
     /// the files are listed.
     fn go_back_there(&mut self) -> (Option<String>, FilesMode) {
-        self.harness.click("conversation-reference");
+        self.press("conversation-reference")
+    }
+
+    /// Press a part of the chat, and see the same.
+    fn press(&mut self, part: &'static str) -> (Option<String>, FilesMode) {
+        self.harness.click(part);
         self.settle();
         self.update(|code, _, _| {
             let open = code.open.as_ref().unwrap();
@@ -648,6 +670,53 @@ fn it_leads_to_the_line_also_to_an_old_one_that_is_back(cx: &mut TestAppContext)
         assert_eq!(first, line, "{place:?}");
         desk.close();
     }
+}
+
+#[gpui::test]
+fn a_file_that_the_agent_changed_opens_at_its_first_change(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-changed"), cx);
+    desk.update(|code, _, cx| code.set_files_mode(FilesMode::AllFiles, cx));
+    desk.open("b.rs");
+    // The second one is drawn last, and so it is the one pressed.
+    desk.ask_after_changes(["a.rs", "long.rs"]);
+    let there = (Some("long.rs".to_owned()), FilesMode::AllFiles);
+    let first = |desk: &mut Desk| desk.update(|code, _, cx| code.file.read(cx).position(cx));
+    assert_eq!(desk.press("conversation-changed"), there);
+    assert_eq!(first(&mut desk), 0, "it has no change");
+    assert!(desk.is_open());
+    assert!(desk.update(|code, window, cx| code.is_in_chat(window, cx)));
+
+    let mut lines = ["let long = 0;\n"; 200];
+    lines[150] = "let long = 1;\n";
+    std::fs::write(desk.top.join("long.rs"), lines.concat()).unwrap();
+    desk.read_again();
+    desk.settle();
+    assert_eq!(first(&mut desk), 0, "nobody waits for a change any more");
+
+    desk.open("b.rs");
+    assert_eq!(desk.press("conversation-changed"), there);
+    let line = first(&mut desk);
+    assert!((120..=150).contains(&line), "{line}");
+
+    desk.update(|code, _, cx| code.file.update(cx, |file, cx| file.go_to_line(20, cx)));
+    assert_eq!(desk.press("conversation-changed"), there);
+    assert_eq!(first(&mut desk), 20, "it was open");
+    desk.close();
+}
+
+#[gpui::test]
+fn a_changed_file_with_a_long_name_is_no_wider_than_the_chat(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-long-name"), cx);
+    let long = format!("src/{}.rs", "a_long_name_".repeat(12));
+    desk.ask_after_changes(["a.rs", &long]);
+    for pane in [1400.0, 700.0] {
+        desk.resize(pane);
+        let mut part = |part| desk.harness.visual.debug_bounds(part).unwrap();
+        let (chip, card) = (part("conversation-changed"), part("conversation-card"));
+        assert!(chip.left() >= card.left(), "{pane}");
+        assert!(chip.right() <= card.right(), "{pane}");
+    }
+    desk.close();
 }
 
 #[test]

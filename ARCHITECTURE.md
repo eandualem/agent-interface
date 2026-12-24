@@ -2221,7 +2221,9 @@ the place until the changes of the file are known, as no fold can open before: a
 is there sooner is shown from the line on, and goes there once more with its marks, also
 if the reader has scrolled meanwhile. An old line is gone to only in the base text it was
 counted in, or in the current one if the file is as it was in that commit again. In any
-other the file begins at its top.
+other the file begins at its top. The `changed_files` of an agent's message lead there in
+the same way, as places without lines. A file that such a place opens begins at its first
+change, as after a step to the next file, and one that is open already stays where it is.
 
 An open conversation is drawn with every frame of the code beside it. With 200 messages
 in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it

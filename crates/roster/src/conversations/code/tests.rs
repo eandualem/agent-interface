@@ -102,6 +102,17 @@ fn a_message_names_lines_as_core_takes_and_returns_them() {
     );
 }
 
+#[test]
+fn an_answer_names_the_files_that_the_agent_changed() {
+    let page: Conversation = parse(include_bytes!("../fixtures/conversation-code.json")).unwrap();
+    let changed = page.entries.iter().map(|entry| match &entry.body {
+        Body::Message { changed_files, .. } => changed_files.join(" "),
+        body => panic!("{body:?}"),
+    });
+    let changed: Vec<_> = changed.collect();
+    assert_eq!(changed, ["", "src/render.rs tests/render.rs"]);
+}
+
 /// The entry is still read, with its label.
 #[test]
 fn a_place_of_a_form_not_known_yet_hides_no_conversation() {

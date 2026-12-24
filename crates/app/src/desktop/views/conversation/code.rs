@@ -44,6 +44,9 @@ const TOO_OLD: &str = "This profile's Core can't keep conversations about code y
 pub(super) const GONE: &str = "This worktree's folder is gone, so nothing can be sent.";
 const NOBODY: &str = "No agent works in this worktree.";
 
+/// How many of the files that an agent changed stand under its answer.
+const FILES: usize = 12;
+
 impl Conversation {
     /// The conversation about the code in `worktree`, closed. Core is asked for
     /// nothing before it is open.
@@ -283,6 +286,35 @@ impl Conversation {
         }
     }
 
+    /// Under an answer about code: the files that the agent says it changed. A press on
+    /// one shows it.
+    pub(super) fn changed_files(
+        &self,
+        id: &str,
+        files: &[String],
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        self.code.as_ref().filter(|_| !files.is_empty())?;
+        let (named, others) = named(files);
+        let chips = named.into_iter().enumerate().map(|(index, (name, path))| {
+            let place = Place {
+                path: path.to_owned(),
+                first_line: None,
+                last_line: None,
+                side: Side::Current,
+                commit: None,
+            };
+            let anchor = stored::Anchor {
+                code: Some(Box::new(place)),
+                ..stored::Anchor::default()
+            };
+            ui::changed_chip(format!("{id}-{index}"), name.to_owned(), path).on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Show(anchor.clone()))),
+            )
+        });
+        Some(ui::message_changes(chips).children(others))
+    }
+
     /// Above the message box: the lines of a file with unsaved changes, which a
     /// message can point at once it is saved.
     pub(super) fn save_offer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -305,6 +337,29 @@ impl Conversation {
                 .child(format!("to point at {}", lines(first, last))),
         )
     }
+}
+
+/// The first of the files that an agent changed, each with the name it is shown by and
+/// its path, and words for the others.
+fn named(files: &[String]) -> (Vec<(&str, &str)>, Option<String>) {
+    let shown = &files[..files.len().min(FILES)];
+    let named = shown.iter().map(|path| (name_among(path, shown), &**path));
+    let others = files.len() - shown.len();
+    let words = (others > 0).then(|| format!("and {others} more"));
+    (named.collect(), words)
+}
+
+/// The shortest end of `path`, from its file's name on, that no other one of `paths` has.
+fn name_among<'a>(path: &'a str, paths: &[String]) -> &'a str {
+    let is_of_another = |end: &str| {
+        let mut others = paths.iter().filter(|other| *other != path);
+        others.any(|other| {
+            let before = other.strip_suffix(end);
+            before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
+        })
+    };
+    let mut ends = path.rmatch_indices('/').map(|(at, _)| &path[at + 1..]);
+    ends.find(|end| !is_of_another(end)).unwrap_or(path)
 }
 
 /// "line 40" or "lines 40–52".

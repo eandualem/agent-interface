@@ -519,8 +519,8 @@ pub fn message_reply(
         .child(meta)
 }
 
-/// Under an agent's reply that made a revision: **Changed**, then a
-/// [`changed_chip`] for each place it changed.
+/// Under an agent's reply that made a revision, or that names files: **Changed**, then
+/// a [`changed_chip`] for each place or file it changed.
 pub fn message_changes(chips: impl IntoIterator<Item = Stateful<Div>>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -538,14 +538,20 @@ pub fn message_changes(chips: impl IntoIterator<Item = Stateful<Div>>) -> Div {
     .children(chips)
 }
 
-/// One place a revision changed, as a round-ended button that shows it.
-pub fn changed_chip(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+/// One place a revision changed, or one file an agent did, as a round-ended button that
+/// shows it, never wider than the thread. A screen reader says the `whole` of it.
+pub fn changed_chip(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    whole: &str,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    let label = label.into();
     text(
         div()
             .id(id.into())
             .flex()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .h(px(t.size.conversation_chip))
             .px(px(t.space.s10))
@@ -563,9 +569,16 @@ pub fn changed_chip(id: impl Into<SharedString>, label: impl Into<SharedString>)
         &t.text.body,
     )
     .role(gpui::accesskit::Role::Button)
-    .aria_label(format!("Show {label}"))
+    .aria_label(format!("Show {whole}"))
     .debug_selector(|| "conversation-changed".into())
-    .child(label)
+    .child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(label.into()),
+    )
 }
 
 /// What a message refers to, such as a revision or a cell range.
