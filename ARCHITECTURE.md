@@ -2833,7 +2833,8 @@ build-time advisory exception are described below.
   bound values; serialization writes the initial database through an open file handle.
 - **`libc` 0.2.191:** Unix constants for nonblocking configuration reads in the app,
   the existing process integration, and resident-memory readings in
-  the terminal tests and the benchmark; `native-fs` uses its system types.
+  the terminal tests and the benchmark; `native-fs` uses its system types, and
+  on a Mac the bench of `crates/code`'s watch its clock and counters.
   MIT OR Apache-2.0.
 - **`wry` 0.57.1:** system WebKit child views for HTML Documents on macOS
   and Linux, pinned exactly. MIT OR Apache-2.0.
@@ -3593,7 +3594,11 @@ goes on listening and keeps up to 4,096 names, past which it tells `all`. By
 Apple's kernel source a file that a program writes and keeps open is told when it
 is closed, so on a Mac the app also reads an old worktree again when it is shown.
 Not noticed, as on Linux, are another machine's writes on a network folder and a
-changed `core.excludesFile`.
+changed `core.excludesFile`. A pull request runs no tests on a Mac, so
+`python3 scripts/watch_on_mac.py` runs those that need one, and measures the
+watch in a process of its own (`watch_bench --mac-run`): the time from each kind
+of change to its call, what an ignored build costs, and what Apple's
+documentation leaves open. It ends by itself within five minutes after the build.
 
 The library `notify` 9.0.1 (CC0-1.0) was tried beside it
 and not taken. Neither missed a change, and neither was steadily told sooner. On
