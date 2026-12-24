@@ -885,16 +885,17 @@ pub(super) fn detail_prose<'a>(
     prose
 }
 
-/// The Documents the agent links to as its context, each opening from the
-/// question: what the person is to judge by stands neither behind the
-/// context nor among its sources. Nothing without one that can be opened.
+/// The Documents and Videos the agent links to as its context, each opening
+/// from the question where the app can open it: what the person is to judge
+/// by stands neither behind the context nor among its sources. Nothing
+/// without one that is still there.
 fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Option<gpui::Div> {
     let (t, c) = (tokens(), colors());
     let links: Vec<&Link> = decision
         .context
         .iter()
         .filter(|link| {
-            matches!(link.target, Target::Document { .. })
+            matches!(link.target, Target::Document { .. } | Target::Video { .. })
                 && link.state != decisions::LinkState::Missing
         })
         .collect();
@@ -902,12 +903,7 @@ fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Op
         return None;
     }
     let rows = ui::text(
-        div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(t.space.s6))
-            .text_color(c.info),
+        div().flex().flex_col().items_start().gap(px(t.space.s6)),
         &t.text.row,
     );
     Some(
@@ -915,25 +911,34 @@ fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Op
             let id = &decision.decision_id;
             let title = row_text(pane, &link_text(link), cx);
             let link = link.clone();
+            let icon = match link.target {
+                Target::Video { .. } => "film",
+                _ => "file-text",
+            };
+            let opens = opens(&link.target);
+            let color = if opens { c.info } else { c.text_2 };
             div()
                 .id(SharedString::from(format!("waiting-document-{id}-{i}")))
                 .debug_selector(|| format!("waiting-document-{id}-{i}"))
                 .flex()
                 .max_w_full()
                 .gap(px(t.space.s6))
-                .cursor_pointer()
-                .hover(|el| el.underline())
+                .text_color(color)
                 // On the first line of a title that wraps.
-                .child(ui::icon("file-text", t.size.icon - 1.0, c.info).mt(px(t.space.s4)))
+                .child(ui::icon(icon, t.size.icon - 1.0, color).mt(px(t.space.s4)))
                 .child(title.min_w_0())
-                .on_click(
-                    cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
-                        if pane.selection.borrow().dragged(event) {
-                            return;
-                        }
-                        open_link(pane, &link, window, cx);
-                    }),
-                )
+                .when(opens, |el| {
+                    el.cursor_pointer()
+                        .hover(|el| el.underline())
+                        .on_click(
+                            cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                                if pane.selection.borrow().dragged(event) {
+                                    return;
+                                }
+                                open_link(pane, &link, window, cx);
+                            }),
+                        )
+                })
         })),
     )
 }

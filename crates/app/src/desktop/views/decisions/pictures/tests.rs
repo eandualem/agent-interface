@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::Held;
 use crate::desktop::views::{
-    Section,
+    Section, ViewEvent,
     test_core::{BoundViewHarness, FakeCore, FakeReply},
 };
 
@@ -188,5 +188,27 @@ fn a_still_has_the_shape_of_its_video(cx: &mut gpui::TestAppContext) {
     h.wait_until(|pane, _| pane.reports.waiting.pictures.held.len() == 2);
     h.draw();
     assert_eq!(h.visual.debug_bounds(SCREEN), Some(before));
+    h.finish();
+}
+
+/// A Video linked as context stands at the question, context or not, and
+/// answers no press while the app can't open it.
+#[gpui::test]
+fn a_linked_video_stands_at_the_question(cx: &mut gpui::TestAppContext) {
+    const LINK: &str = "waiting-document-019b0d4e000004077a108b203c40d5e6-0";
+    let mut h = open("dec-video-link", FakeReply::raw(200, DECISIONS), |_| (), cx);
+    h.update(|pane, _, cx| {
+        let hidden = &mut pane.reports.waiting.context_hidden;
+        hidden.insert(DECISION.into());
+        cx.notify();
+    });
+    h.draw();
+    h.click(LINK);
+    assert!(
+        !h.events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, ViewEvent::OpenLinkBeside(_)))
+    );
     h.finish();
 }
