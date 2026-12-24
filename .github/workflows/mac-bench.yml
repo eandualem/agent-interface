@@ -1,0 +1,94 @@
+# Builds the app's tests as a release on a Mac, shows that the binary needs
+# nothing but the system, and hands it out, to run the two timing benchmarks on
+# a Mac that is quiet. For one push of a commit that never lands, right on top
+# of the commit to measure, to a branch of any name but develop and main: no
+# other workflow starts for that.
+#
+# On the other Mac, with `mac-bench` from the artifact:
+#
+#   chmod +x mac-bench
+#   xattr -d com.apple.quarantine mac-bench   # only if a browser fetched it
+#   ./mac-bench --exact desktop::views::markdown::bench::frames --ignored --nocapture
+#   ./mac-bench --exact desktop::views::code::surface::bench::frames --ignored --nocapture
+#
+# Every Action is pinned by full commit SHA, with its tag and licence beside it.
+name: Mac benchmarks
+
+on: push
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  ZIG_VERSION: 0.15.2
+  LIBGHOSTTY_VT_SYS_CPU: baseline
+  LIBGHOSTTY_VT_SYS_OPTIMIZE: ReleaseSafe
+
+jobs:
+  build:
+    name: Build and try
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+
+      - name: Prepare patched terminal source
+        run: python3 scripts/prepare-native.py
+
+      - name: Build the app's tests as a release
+        run: |
+          binary=$(cargo test --release -p agent-interface-app --lib --no-run --locked \
+            --message-format=json-render-diagnostics | jq -r '.executable // empty')
+          mkdir "$RUNNER_TEMP/bench"
+          cp "$binary" "$RUNNER_TEMP/bench/mac-bench"
+
+      # The oldest macOS it starts on is the `minos` this prints.
+      - name: Only libraries of the system
+        working-directory: ${{ runner.temp }}/bench
+        run: |
+          shasum -a 256 mac-bench
+          otool -l mac-bench | grep -A 4 LC_BUILD_VERSION
+          otool -L mac-bench
+          if otool -L mac-bench | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+            echo "::error::It needs the libraries above, which another Mac may not have"
+            exit 1
+          fi
+
+      # The folder it was built in is away while it runs, so it can read nothing
+      # there. It comes back in any case, as later steps start in it.
+      - name: Run both benchmarks without the checkout
+        working-directory: ${{ runner.temp }}/bench
+        run: |
+          mv "$GITHUB_WORKSPACE" "$RUNNER_TEMP/away"
+          trap 'mv "$RUNNER_TEMP/away" "$GITHUB_WORKSPACE"' EXIT
+          try() {
+            ./mac-bench --exact "$2" --ignored --nocapture | tee "first-look-$1.txt"
+            grep -q '^test result: ok\. 1 passed' "first-look-$1.txt"
+          }
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          try reader desktop::views::markdown::bench::frames
+          try code desktop::views::code::surface::bench::frames
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        with:
+          name: mac-bench
+          path: ${{ runner.temp }}/bench
+          if-no-files-found: error
+          retention-days: 7
