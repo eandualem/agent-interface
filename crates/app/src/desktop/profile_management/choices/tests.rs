@@ -1277,6 +1277,7 @@ fn a_sign_in_behind_another_workspace_opens_no_page_and_takes_no_keys(
 
     // The person goes to another workspace before Core has answered.
     let elsewhere = form.update_in(cx, |view, window, cx| {
+        window.activate_window();
         let ticket = view.ticket.0.clone();
         view.go_on(&ticket, window, cx);
         view.shown.set(false);
