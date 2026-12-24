@@ -884,6 +884,51 @@ fn a_key_refused_while_a_file_is_on_its_way_is_said_beside_it(cx: &mut TestAppCo
     }
 }
 
+/// A key that waited in vain for a slow screen is said until the next input
+/// arrives. That is so for a file too, which would else seem to have failed.
+#[gpui::test]
+fn a_file_that_was_pasted_ends_what_is_said_of_the_key_before_it(cx: &mut TestAppContext) {
+    let core = FakeCore::start("key-then-file");
+    let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    wait_for_the_next_open(window, &mut vcx, &pane);
+    let view = window
+        .read_with(&vcx, |browser, cx| {
+            browser.terminals[&pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    type_terminal_text(&mut vcx, "a");
+    wait_until(&mut vcx, window, |_, cx| {
+        // The screen goes on coming, so the session stays.
+        core.print_to_remote_terminal(b"\r");
+        view.read(cx).input_error().is_some()
+    });
+    core.repaint_remote_terminal(b"SECOND_SCREEN");
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, b"abc").unwrap();
+    let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
+    let path = "/api/agents/worker/files?name=a.txt";
+    core.route("POST", path, FakeReply::json(201, copy));
+    let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    let position = bounds.center();
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    vcx.update(|window, cx| assert!(drop_file(window, cx, position, &file)));
+    wait_until(&mut vcx, window, |_, cx| {
+        let view = view.read(cx);
+        !view.transferring() && view.input_answered() && !typed(&received).is_empty()
+    });
+    assert_eq!(typed(&received), ["'/copy/a.txt'"]);
+    let said = view.read_with(&vcx, |view, _| view.message());
+    assert_eq!(said, None, "beside the pasted file");
+    close_browser(window, &mut vcx);
+}
+
 /// A connected terminal takes the keys when Jump goes to it, and when closing
 /// another pane leaves it selected.
 #[gpui::test]

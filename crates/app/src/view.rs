@@ -666,11 +666,22 @@ impl TerminalView {
     pub(crate) fn replace(&mut self, lost: &Self) {
         self.focus = lost.focus.clone();
         self.refused_typing = lost.leaves_a_gap();
-        let said = lost.input_rejection.as_ref();
-        let files = lost.transferring || said.is_some_and(|said| said.contains(NOT_PASTED));
-        let said = lost.unsent().into_iter().chain(files.then_some(NOT_PASTED));
-        let said = said.collect::<Vec<_>>().join(" ");
+        let files = lost.transferring.then_some(NOT_PASTED);
+        self.say_undelivered(lost.unsent(), files.or_else(|| lost.unpasted()));
+    }
+
+    /// Say what did not reach the program, `typed` input or `files` or both,
+    /// until the terminal is clicked.
+    fn say_undelivered(&mut self, typed: Option<&str>, files: Option<&str>) {
+        let said = typed.into_iter().chain(files).collect::<Vec<_>>().join(" ");
         self.input_rejection = (!said.is_empty()).then(|| until_clicked(&said));
+    }
+
+    /// Say that typed input was not sent, beside what is said of files.
+    fn refuse_typed(&mut self, cx: &mut Context<Self>) {
+        let typed = self.unsent().unwrap_or(remote::NOT_SENT);
+        self.say_undelivered(Some(typed), self.unpasted());
+        cx.notify();
     }
 
     /// Show the screen of the `lost` view, at its size, until this session has
@@ -740,6 +751,13 @@ impl TerminalView {
                 .any(|shown| shown.starts_with(*said))
         };
         UNSENT.into_iter().find(shown)
+    }
+
+    /// What it says of files that were not pasted.
+    fn unpasted(&self) -> Option<&'static str> {
+        let said = self.input_rejection.as_ref();
+        said.is_some_and(|said| said.contains(NOT_PASTED))
+            .then_some(NOT_PASTED)
     }
 
     /// Use another font or colours. A new font size changes the cell size, so
@@ -1134,10 +1152,8 @@ impl TerminalView {
             // that takes no typing has nothing to say of it.
             let typed = paste || (!scrolls && input_key(key, event.is_held).is_some());
             if typed && !self.panes().read_only() {
-                let said = self.unsent().unwrap_or(remote::NOT_SENT);
-                self.input_rejection = Some(until_clicked(said));
+                self.refuse_typed(cx);
                 self.refused_typing |= self.ended();
-                cx.notify();
             }
             return;
         };
@@ -1225,9 +1241,7 @@ impl TerminalView {
         // screen is seen.
         let typed = matches!(operation, Input::Key(_) | Input::Paste(_) | Input::Place(_));
         if typed && self.refused_typing && !self.has_own_screen() {
-            let said = self.unsent().unwrap_or(remote::NOT_SENT);
-            self.input_rejection = Some(until_clicked(said));
-            cx.notify();
+            self.refuse_typed(cx);
             return false;
         }
         // Scrolling keeps the selection: it follows its rows.
@@ -1913,9 +1927,10 @@ const UNSENT: [&str; 2] = [remote::SENT_IN_PART, remote::NOT_SENT];
 /// What a transfer that outlived its session says of its files (`files.rs`).
 const NOT_PASTED: &str = "The agent or pane changed. No paths were pasted.";
 
-/// A message that stays until the terminal is clicked.
+/// A message that stays until the terminal is clicked. It may say so already.
 fn until_clicked(said: &str) -> String {
-    format!("{said} Click the terminal to dismiss.")
+    const CLICK: &str = " Click the terminal to dismiss.";
+    format!("{}{CLICK}", said.strip_suffix(CLICK).unwrap_or(said))
 }
 
 /// The message painted over a terminal, if any. `finished` is whether its

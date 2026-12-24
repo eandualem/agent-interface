@@ -1447,7 +1447,8 @@ connection, registration, mode and machine before queuing the quoted paths from
 validated 201 replies. It never redirects a result to the new focus or
 falls back to a local path on failure. Watch-only views cannot upload.
 The next view of a pane that is opened again says that files still on their
-way were not pasted, until it is clicked.
+way were not pasted, until it is clicked. Neither that nor what the pane says of
+typed input that was not sent hides the other.
 Ordinary shells and local unsandboxed agents retain local paths.
 An agent needs a recent roster observation. A local path requires a known
 local placement and unsandboxed mode. An upload requires the registration

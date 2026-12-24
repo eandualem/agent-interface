@@ -1,7 +1,7 @@
 //! Terminal file input. The live terminal identifies the destination. The
 //! background worker never chooses another pane or follows a new connection.
 
-use super::{Input, PaneId, TerminalView, backend::Backend, clipboard};
+use super::{Input, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard};
 use agent_interface_roster::profiles::{
     AddError, Connection, Error,
     files::{Bytes, LIMIT},
@@ -287,19 +287,30 @@ impl TerminalView {
             }
             let _ = this.update(cx, |view, cx| {
                 view.transferring = false;
+                // What it says of typed input stays, as of a key refused meanwhile.
+                let mut typed = view.unsent();
                 view.take_update();
                 if view.ended()
                     || !view.grid.borrow().screens.contains_key(&pane)
                     || !route.same_upload(&view.destination(cx))
                 {
-                    errors.push("The agent or pane changed. No paths were pasted.".into());
-                } else if let Some(text) = clipboard::paths(&paths)
-                    && !view.send_input(pane, Input::Paste(text), cx)
-                    && let Some(error) = view.input_rejection.take()
-                {
-                    errors.push(error);
+                    errors.push(NOT_PASTED.into());
+                } else if let Some(text) = clipboard::paths(&paths) {
+                    if view.send_input(pane, Input::Paste(text), cx) {
+                        // Only what the view refused itself: the answer to this
+                        // paste takes the place of the one before it.
+                        let said = view.input_rejection.take().unwrap_or_default();
+                        typed = typed.filter(|typed| said.starts_with(typed));
+                    } else {
+                        // Refused as a key is, or there was no room for it.
+                        match view.unsent() {
+                            Some(refused) => typed = Some(refused),
+                            None => errors.extend(view.input_rejection.take()),
+                        }
+                    }
                 }
-                view.input_rejection = (!errors.is_empty()).then(|| errors.join(" · "));
+                let files = (!errors.is_empty()).then(|| errors.join(" · "));
+                view.say_undelivered(typed, files.as_deref());
                 cx.notify();
             });
         })
