@@ -185,7 +185,9 @@ fn merge(shown: &mut AgentAccess, mut record: AgentAccess, newer_or_equal: bool)
         }
         record.revision = record.revision.max(shown.revision);
         preserve_safer_statuses(shown, &mut record, true);
-        follow_swarms(shown, &mut record);
+        // Nor is its list certain.
+        doubt_swarms(shown);
+        record.swarm_states = std::mem::take(&mut shown.swarm_states);
         if record.consequences.is_empty() {
             record.consequences = std::mem::take(&mut shown.consequences);
             record.warning = record.warning.or_else(|| shown.warning.take());

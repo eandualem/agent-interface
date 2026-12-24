@@ -207,6 +207,37 @@ fn what_is_still_there_outlives_every_answer_that_says_nothing_certain(
     h.finish();
 }
 
+/// `reply`, whose list is empty, to a read of the worker's record leaves what
+/// is still there, and the next right record is taken.
+fn says_nothing_certain(cx: &mut gpui::TestAppContext, label: &str, reply: &Value) {
+    let right = with(&json!([docs()]));
+    let mut h = open_from(cx, label, &LIVE, &right);
+    h.core.route("GET", RECORD, FakeReply::ok(reply));
+    h.read_worker();
+    assert_eq!(said(&h)[..], [&DOCS[..], &[NOT_KNOWN]].concat());
+    assert_eq!(warned(&h), Some("Revocation pending"));
+
+    h.core.route("GET", RECORD, FakeReply::ok(&right));
+    h.read_worker();
+    assert_eq!(said(&h), DOCS);
+    h.finish();
+}
+
+#[gpui::test]
+fn the_record_of_another_agent_ends_nothing(cx: &mut gpui::TestAppContext) {
+    let mut other = with(&json!([]));
+    other["name"] = json!("reviewer");
+    other["restart_context"]["registration_id"] = json!("019c0000000070008000000000000999");
+    says_nothing_certain(cx, "lines-other-agent", &other);
+}
+
+#[gpui::test]
+fn a_record_that_cannot_be_read_whole_ends_nothing(cx: &mut gpui::TestAppContext) {
+    let mut part = with(&json!([]));
+    part["capabilities"] = json!("none");
+    says_nothing_certain(cx, "lines-incomplete", &part);
+}
+
 #[gpui::test]
 fn the_lines_do_not_hang_on_the_setting(cx: &mut gpui::TestAppContext) {
     let mut now = with(&json!([

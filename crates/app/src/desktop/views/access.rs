@@ -1152,7 +1152,9 @@ impl Pane {
                 // Recheck same-name detail context registration before merging.
                 // Never recursively re-read detail against a still-old overview:
                 // invalidate the obsolete record and refresh overview once.
+                // Another agent's record says nothing of this one's.
                 if let Ok(ref rec) = record
+                    && rec.name == name
                     && let Some(Some(expected_reg)) = current.as_ref()
                     && rec.restart_context.as_deref().is_some_and(|ctx| {
                         !ctx.registration_id.is_empty() && ctx.registration_id != *expected_reg

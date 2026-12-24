@@ -1801,13 +1801,15 @@ above the settings says it. The agent itself gets nothing by it.
   away until its next pause: nothing is stopped in the middle of a turn. An
   orchestrator can change it as well, for the agents below it.
 
-Under **ITS SWARMS**, each running swarm has a line below the settings:
+Under **ITS SWARMS**, each running swarm has a line below the settings, unless
+nothing is set and there is nothing else to say of it:
 
 - **Revocation pending**: members still have something you took away. The line
-  says what, and how many of them. It stays until Agent Interface Core says that
-  it is gone, also when Core doesn't answer.
+  says what, and how many of them, as far as Agent Interface Core says. It stays
+  until Core says that it is gone, also when Core doesn't answer.
 - **Not known**: Core can't say, for example because a machine didn't answer.
-- **Refused** and **Partly**: a swarm didn't get it, or not all of it, and why.
+- **Refused** and **Partly**: a swarm didn't get it, or not all of it, and why,
+  as far as Core says.
 - **Waiting**: some members get it only by their next start.
 - **Has it**: every member has it.
 
