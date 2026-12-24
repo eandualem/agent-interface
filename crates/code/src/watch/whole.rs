@@ -18,7 +18,7 @@ mod tests;
 use std::{
     fs::{self, FileType},
     io, mem,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
     thread,
     time::Instant,
