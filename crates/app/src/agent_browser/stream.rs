@@ -2415,6 +2415,99 @@ mod tests {
         }
     }
 
+    /// A start brings a picture even of a page that stands still. When none
+    /// comes, the view has an old one or none at all: it says so, and what the
+    /// person does to a page they don't see as it is goes nowhere, until a
+    /// picture comes.
+    #[test]
+    fn a_page_that_answers_a_start_with_no_picture_takes_no_input_until_one_comes() {
+        // Silent from the first start on, and from the one after a picture.
+        let pages = [0, 1].map(|answered| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (typed, received) = mpsc::channel();
+            let draw = Arc::new(AtomicBool::new(false));
+            let drawing = draw.clone();
+            thread::spawn(move || {
+                let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+                let wait = Some(Duration::from_millis(20));
+                socket.get_ref().set_read_timeout(wait).unwrap();
+                let (mut starts, mut format) = (0, image::ImageFormat::Jpeg);
+                loop {
+                    let drawn = match socket.read() {
+                        Ok(Message::Text(text)) => {
+                            let message: Value = serde_json::from_str(&text).unwrap();
+                            let params = &message["params"];
+                            match message["method"].as_str().unwrap() {
+                                "Page.startScreencast" => {
+                                    format = match params["format"].as_str() {
+                                        Some("png") => image::ImageFormat::Png,
+                                        _ => image::ImageFormat::Jpeg,
+                                    };
+                                    starts += 1;
+                                    starts <= answered
+                                }
+                                "Input.insertText" => {
+                                    let _ = typed.send(params["text"].as_str().unwrap().to_owned());
+                                    false
+                                }
+                                _ => false,
+                            }
+                        }
+                        Ok(_) => false,
+                        Err(tungstenite::Error::Io(error))
+                            if matches!(
+                                error.kind(),
+                                ErrorKind::WouldBlock | ErrorKind::TimedOut
+                            ) =>
+                        {
+                            drawing.swap(false, Ordering::Relaxed)
+                        }
+                        Err(_) => return,
+                    };
+                    if drawn {
+                        let sent = frame(starts, &picture(4, 2, format));
+                        let _ = socket.send(Message::text(sent));
+                    }
+                }
+            });
+            let stream = Stream::open_on(
+                Source::Port {
+                    port: Box::new(move || Some((port, None))),
+                    target: Box::new(|_| Some("PAGE".into())),
+                },
+                || {},
+            );
+            (stream, received, draw)
+        });
+        let until = |stale: bool| {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                // As a view that paints does.
+                for (stream, ..) in &pages {
+                    stream.take_frame();
+                }
+                let said = pages.each_ref().map(|(stream, ..)| stream.stale_picture());
+                if said == [stale; 2] {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "wanted {stale}, said {said:?}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(true);
+        for (stream, _, draw) in &pages {
+            stream.send(Input::Text("unseen".into()));
+            draw.store(true, Ordering::Relaxed);
+        }
+        until(false);
+        for (stream, received, _) in &pages {
+            stream.send(Input::Text("seen".into()));
+            let typed = received.recv_timeout(Duration::from_secs(5));
+            assert_eq!(typed.as_deref(), Ok("seen"));
+        }
+    }
+
     #[test]
     fn a_hidden_page_takes_no_input_until_a_live_frame_is_drawn() {
         let stream = Stream {
