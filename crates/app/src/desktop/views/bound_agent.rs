@@ -109,11 +109,6 @@ pub(super) struct Opened {
 /// The session of a run's view the person chose, to open beside the card.
 pub(super) struct RunView(pub agent_interface_model::Attachment);
 
-/// The agent's state as the card last read it.
-fn state(agent: &Agent) -> AgentState {
-    AgentState::from_runtime(&agent.state)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Removal {
     None,
@@ -644,10 +639,10 @@ impl Card {
                         }),
                     ),
                 };
-                // An agent read as offline or gone has nothing left to stop.
+                // An agent that stopped or is gone has nothing left to stop.
                 card.confirming_stop &= snapshot
                     .as_ref()
-                    .is_some_and(|agent| state(agent) != AgentState::Offline);
+                    .is_some_and(|agent| card.status(agent).state != AgentState::Offline);
                 // An unchanged read must not redraw the window.
                 // Kept while hidden; showing the pane draws it.
                 if card.snapshot != snapshot || card.error != error {
@@ -694,6 +689,19 @@ impl Render for Card {
 }
 
 impl Card {
+    /// How the agent is as the card last read it, as far as anybody knows.
+    fn status(&self, agent: &Agent) -> Rc<Status> {
+        let state = AgentState::from_runtime(&agent.state);
+        let source = agent.state_source.as_deref();
+        let status = Rc::new(Status::from_stale(state, source, &agent.evidence));
+        // The roster may know only of another agent that has the name now.
+        let listed = self.agents.registration_id(&self.name);
+        if listed.as_ref() != Some(&self.registration) {
+            return status;
+        }
+        self.agents.judged(&self.name, status)
+    }
+
     fn draw(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let mut body = list("bound-agent-card").gap(px(t.space.s8));
@@ -794,10 +802,18 @@ impl Card {
                 None => "Never started".into(),
             });
 
+            let status = self.status(agent);
+            body = body.children(status.silence.as_ref().map(|why| {
+                ui::text(div().text_color(c.muted), &t.text.body)
+                    .debug_selector(|| "bound-agent-silence".into())
+                    .px(px(t.space.s18))
+                    .pt(px(t.space.s16))
+                    .child(super::selection::text(self, why, cx))
+            }));
             body = body.child(agent::overview(
                 self,
                 agent,
-                state(agent),
+                status.state,
                 &runs,
                 machine_label,
                 cx,
@@ -858,21 +874,18 @@ impl Card {
                         .as_ref()
                         .map(|agent| ui::badge(agent.runtime.clone())),
                 )
-                .children(self.snapshot.as_ref().map(|agent| {
-                    ui::agent_status(&Status::from_stale(
-                        state(agent),
-                        agent.state_source.as_deref(),
-                        &agent.evidence,
-                    ))
-                }))
+                .children(
+                    self.snapshot
+                        .as_ref()
+                        .map(|agent| ui::agent_status(&self.status(agent))),
+                )
                 .when_some(
                     self.snapshot
                         .as_ref()
                         .filter(|_| self.removal == Removal::None),
                     |header, agent| {
-                        let agent_state = state(agent);
                         let ready = !self.action_in_flight;
-                        if agent_state == AgentState::Offline {
+                        if self.status(agent).state == AgentState::Offline {
                             header
                                 .child(
                                     ui::segment_if(ready, "bound-agent-resume", "Resume", false)

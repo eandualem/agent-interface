@@ -583,7 +583,12 @@ impl LiveAgents {
     /// known, and the status says why. A stale state stays, with the reason
     /// beside it while the agent's machine is out of reach.
     pub fn known(&self, name: &str) -> Rc<Status> {
-        let status = self.get(name);
+        self.judged(name, self.get(name))
+    }
+
+    /// What [`Self::known`] makes of a `status` of the agent `name`, also of one
+    /// that was read apart from the roster.
+    pub fn judged(&self, name: &str, status: Rc<Status>) -> Rc<Status> {
         let explained = if status.stale {
             let silences = &self.0.current.borrow().silences;
             let machine = self.machine(name);
