@@ -921,8 +921,8 @@ window. The cost is that each distinct theme applied stays in memory until
 the app quits, a few kilobytes each; the editor applies only on save. Terminals
 take their colours and font from the theme when they are created and when
 appearance changes, never per cell. They take a see-through colour as it is seen
-on the pane, and tell their programs that ground too. What a cell's text lacks
-in contrast with its ground is made up where the grid builds a row
+on the pane; local ones tell their programs that ground too. What a cell's text
+lacks in contrast with its ground is made up where the grid builds a row
 (`view/readable.rs`), by look-ups in place of powers and without a memo, which
 would not help where every colour is new. The cells, what is copied and the
 accessibility tree stay as they are. The rule adds 1.7 ms to a frame of 29 ms
