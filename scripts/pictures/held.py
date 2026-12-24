@@ -48,7 +48,9 @@ HOLDS = [
          handover=None if HANDOVER else "with_person"),
     dict(agent="moss", on=LONG, browser="Studio"),
     dict(agent="scout", on=BUILD, browser="Signed-in browser", handover="asked", reason="The sign-in needs the code from your phone."),
-    dict(agent="docs-coder", on=LONG, browser="Signed-in browser", lead="scout"),
+    # Only the rows show it: in Waiting on You two cards are enough.
+    dict(agent="docs-coder", on=LONG, browser="Signed-in browser", lead="scout",
+         handover=None if HANDOVER else "asked"),
 ]
 
 
@@ -211,7 +213,7 @@ def handover(ui):
     ui.wait("screen", tries=30, **notice)
     shot("2-refused")
     # One whose agent asks, in a tab of its own.
-    ui.click("Changelog", tries=60, max_x=USUAL)
+    need(ui.click("Changelog", tries=60, max_x=USUAL), "3-asked")
     ui.wait("asks", tries=60, **notice)
     shot("3-asked")
     ui.resize(900, 480)
