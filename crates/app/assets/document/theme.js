@@ -544,27 +544,17 @@
       solid(document.body, 'backgroundColor') ??
       solid(document.documentElement, 'backgroundColor') ??
       (text > 0.6 ? black : white);
-    const sheets = holders();
-    // A body whose own text could not be read on it, as a dark one that names no
-    // text colour, says nothing about the document's text. The fill behind most of
-    // the text does then, and the colours that can be read on it: a button's or a
-    // badge's cannot.
-    const under =
-      contrast(fill, ink ?? black) < 3 &&
-      behind(sheets[0] ?? document.body, new Map([[document.documentElement, fill]]));
-    const inks = under ? texts().map((part) => solid(part, 'color')) : [];
-    const words = inks.filter((color) => color && contrast(under, color) >= 3);
-    const from = oklch(words.length ? under : fill).l;
-    // Text too close to its page says nothing about which end is which.
-    page = words.length
-      ? { from, span: oklch(words[words.length >> 1]).l - from }
-      : Math.abs(text - from) < 0.2
-        ? text > 0.5
-          ? { from: 0, span: 1 }
-          : { from: 1, span: -1 }
-        : { from, span: text - from };
+    const from = oklch(fill).l;
+    // Text too close to its page says nothing about which end is which, nor does
+    // text darker than a dark page: the black of a body that names no text colour.
+    const unread = text < from && from < 0.5 && contrast(fill, ink ?? black) < 3;
+    page = unread || Math.abs(text - from) < 0.2
+      ? text > 0.5
+        ? { from: 0, span: 1 }
+        : { from: 1, span: -1 }
+      : { from, span: text - from };
     // The sheet lies beyond the page, seen from the text.
-    const at = sheets.map((element) => {
+    const at = holders().map((element) => {
       const own = solid(element, 'backgroundColor');
       return own ? (oklch(own).l - page.from) / page.span : 0;
     });
