@@ -36,6 +36,7 @@ use crate::desktop::{
 };
 
 mod card;
+pub(super) use card::length;
 mod player;
 mod stills;
 pub(super) use player::Pressed;
@@ -226,7 +227,7 @@ impl Videos {
             view.placing.borrow_mut().clear();
         })
         .detach();
-        let mut view = Self {
+        Self {
             selection: Default::default(),
             focus: cx.focus_handle(),
             source,
@@ -251,10 +252,7 @@ impl Videos {
             placing: Default::default(),
             plays: cfg!(target_os = "macos"),
             _searched: searched,
-        };
-        view.read_page(cx);
-        view.read_authors(cx);
-        view
+        }
     }
 
     fn read_authors(&mut self, cx: &mut Context<Self>) {
@@ -345,14 +343,21 @@ impl Videos {
         f32::from(self.reveal.handle().offset().y) >= 0.0
     }
 
-    /// Read what the list needs next, one page at a time: at its top the
-    /// first again after a change, else the next once the cards near the last
-    /// one held were built.
+    /// Read what the list needs next, one page at a time: the first as it is
+    /// first drawn, since a video opened from a Document needs no list; at its
+    /// top that one again after a change; else the next once the cards near
+    /// the last one held were built.
     fn read_on(&mut self, cx: &mut Context<Self>) {
         if self.reading.is_some() {
             return;
         }
-        if self.stale && self.at_top() && self.next != Next::First {
+        if self.next == Next::First {
+            self.stale = false;
+            self.read_page(cx);
+            if self.reading_authors.is_none() {
+                self.read_authors(cx);
+            }
+        } else if self.stale && self.at_top() {
             self.stale = false;
             self.read(None, true, cx);
         } else if !self.held.records.is_empty() && self.built + AHEAD >= self.held.records.len() {
@@ -722,7 +727,7 @@ impl Videos {
             ("up", Some(at)) => listing::step_line(&groups, columns, at, true),
             ("down", Some(at)) => listing::step_line(&groups, columns, at, false),
             ("enter", Some(at)) => {
-                self.open(self.held.records[at].clone(), window, cx);
+                self.open(self.held.records[at].clone(), true, window, cx);
                 return true;
             }
             _ => return false,

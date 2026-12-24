@@ -48,7 +48,7 @@ mod images;
 mod news;
 /// Image reading shared with Notes.
 pub(in crate::desktop) use images::{
-    Source as ImageSource, THUMBNAIL, load as load_image, read as read_image,
+    Source as ImageSource, THUMBNAIL, jpeg as image_jpeg, load as load_image, read as read_image,
     sources as image_sources, still as image_still,
 };
 mod render;
