@@ -58,6 +58,7 @@ sudo dnf install curl git tmux dejavu-sans-fonts dejavu-sans-mono-fonts fontconf
 ```
 
 For Chinese, Japanese or Korean text, also install a CJK font such as Noto CJK.
+Without one its characters show as boxes, and a page full of them makes Code slow.
 
 Keep your desktop's portal backend and GPU driver installed. A headless server
 needs a graphical session to use the app. Each Linux package includes
