@@ -105,8 +105,9 @@ fn a_line_that_was_cut_goes_in_above_the_one_of_the_cursor() {
     for (before, words, without, again) in [
         ("a\nb|b\nc\n", "bb\n", "a\nc|\n", "a\nbb\nc|\n"),
         ("a\nb|\n", "b\n", "a\n|", "a\nb\n|"),
-        // The file has no ending to go by any more.
-        ("a\r\nb|", "b\r\n", "a|", "b\na|"),
+        // The file has no ending to go by any more, but the line has.
+        ("a\r\nb|", "b\r\n", "a|", "b\r\na|"),
+        ("b|\r\n", "b\r\n", "|", "b\r\n|"),
         ("|a", "a\n", "|", "a\n|"),
         ("\u{feff}a|\nb", "a\n", "\u{feff}b|", "\u{feff}a\nb|"),
     ] {

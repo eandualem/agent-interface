@@ -88,6 +88,22 @@ fn pasted_lines_end_as_those_of_the_file() {
     }
 }
 
+/// As after all of a file was cut, to be put in again.
+#[test]
+fn pasted_lines_end_as_the_first_of_them_where_the_file_has_no_ending() {
+    for (before, pasted, expected) in [
+        ("|", "a\r\nb\r\n", "a\r\nb\r\n|"),
+        ("|", "a\nb\r\n", "a\nb\n|"),
+        ("a|c", "b\r\n\n", "ab\r\n\r\n|c"),
+        ("|", "a\rb\r\n", "a\nb\n|"),
+        // What is replaced says how the lines end.
+        ("¦a\r\nb|", "c\nd", "c\r\nd|"),
+    ] {
+        let paste = |text: &Text, selection| paste(text, selection, pasted);
+        assert_eq!(after(before, paste), expected, "{pasted:?}");
+    }
+}
+
 #[test]
 fn letters_and_single_characters_are_taken_back_together_and_words_are_not() {
     let heights = Heights {
