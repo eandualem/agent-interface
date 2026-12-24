@@ -486,6 +486,14 @@ impl Edited {
         &self.after
     }
 
+    /// The bytes taken out and those put in their place, if this is one edit alone.
+    pub(crate) fn only(&self) -> Option<(Range<usize>, Range<usize>)> {
+        match self.changes.as_slice() {
+            [Change { before, after }] => Some((before.clone(), after.clone())),
+            _ => None,
+        }
+    }
+
     /// Where a byte of the text before is now. In text that was replaced it
     /// stays as many lines down and as far into its line, as near as the new
     /// text allows: that is where the person was looking.

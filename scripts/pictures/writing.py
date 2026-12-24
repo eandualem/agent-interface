@@ -130,6 +130,7 @@ DOC2_TITLE = "January homepage: two directions"
 DOC3_TITLE = "Menu overlay verification"
 MENUS_MODE = len(sys.argv) > 3 and sys.argv[3] == "menus"
 SHARE_MODE = len(sys.argv) > 3 and sys.argv[3] == "share"
+THEMES_MODE = len(sys.argv) > 3 and sys.argv[3] == "themes"
 STYLE = """<style>
 body { font: 16px/1.6 sans-serif; max-width: 760px; margin: 40px auto; padding: 0 24px; }
 h1 { font-size: 34px; line-height: 1.2; } h2 { margin-top: 40px; }
@@ -237,12 +238,32 @@ setInterval(() => {{ n += 1; el.textContent = 'tick ' + n; }}, 1000);
 </body></html>"""
 
 
+def page_html(title, style):
+    """A page as agents write them, with its own colours."""
+    cards = "".join(f"<div class=card><b>{n}</b><p>{w}</p></div>" for n, w in (("12", "Open"), ("4", "In review"), ("31", "Closed")))
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+body {{ font: 16px/1.6 sans-serif; margin: 0; }} .cards {{ display: flex; gap: 12px; }} .card {{ flex: 1; padding: 12px; }}
+{style}</style></head><body><main><h1>{title}</h1><p>What is open, what waits and what is done, in one place.</p>
+<div class=cards>{cards}</div>{"".join(f"<h2>Part {n}</h2><p>What this part holds, in a sentence or two of plain text.</p>" for n in range(1, 9))}
+</main></body></html>"""
+
+
 REVISIONS = {}  # revision id -> (document id, title, html, created_at)
 for rev, when in ((1, on_day(4, 16, 10)), (2, on_day(3, 20, 30)), (3, ago(24))):
     REVISIONS[rev] = (DOC1, DOC1_TITLE, doc1_html(rev), when)
 REVISIONS[4] = (DOC2, DOC2_TITLE, DOC2_HTML, on_day(1, 9, 40))
 for rev, when in ((5, on_day(3, 11, 15)), (6, on_day(1, 14, 20)), (7, ago(12))):
     REVISIONS[rev] = (DOC3, DOC3_TITLE, doc3_html(rev), when)
+
+
+if THEMES_MODE:
+    # One takes the reader's page colour, one draws a white sheet over a grey page.
+    for rev, style in ((4, "body { background: var(--ai-background, #fff); color: var(--ai-text, #1b2b34); }"
+                           " .card { background: var(--ai-surface, #f2f6f9); }"),
+                       (3, "body { background: #f1f5f9; color: #0f172a; } main { background: #ffffff; padding: 24px; }"
+                           " .card { background: #f8fafc; border: 1px solid #e2e8f0; }")):
+        document, title, _, created = REVISIONS[rev]
+        REVISIONS[rev] = (document, title, page_html(title, style), created)
 
 
 def doc_metadata(rev):
@@ -1090,6 +1111,24 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 ui.wait("Sharing", **menu)
                 ui.shot("43-share-sending")
 
+    # --- Run I: Documents that bring colours of their own, in the theme, and
+    # after the theme was changed over an open one. ---
+
+    def themes_run(ui):
+        ui.feed("/api/documents?", "Documents")
+        if ui.open_record("sandboxed", "/api/documents/3", exact=True):
+            ui.shot("50-white-sheet-on-grey")
+            ui.key("Escape")
+        if not ui.open_record("homepage", "/api/documents/4", exact=True):
+            return
+        ui.shot("51-page-of-the-theme")
+        for name in (("Light", "Dark") if THEME == "dark" else ("Dark", "Light")):
+            ui.key("ctrl+comma", settle=3)
+            ui.shot(f"52-settings-before-{name.lower()}")
+            ui.click(name, min_x=W // 3, min_y=120)
+            ui.key("Escape", settle=4)
+            ui.shot(f"53-changed-to-{name.lower()}")
+
     try:
         with window_manager(env, OUT):
             session("documents", layout(leaf("000000000003", "documents"), "000000000003"), documents_run)
@@ -1107,6 +1146,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                     else layout(leaf("000000000003", "documents"), "000000000003")
                 )
                 session("narrow", narrow_model, narrow_run)
+            if THEMES_MODE:
+                session("themes", layout(leaf("000000000003", "documents"), "000000000003"), themes_run)
             if SHARE_MODE:
                 session("share", layout(leaf("000000000003", "documents"), "000000000003"), share_run)
     finally:

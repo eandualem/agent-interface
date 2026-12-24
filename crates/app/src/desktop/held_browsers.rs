@@ -178,6 +178,12 @@ impl Browser {
             .map_or(&[], |(_, requests, _)| requests.read(cx).held.as_slice())
     }
 
+    /// Those of them whose agent asks the person to take the browser over.
+    pub(super) fn asking_browsers<'a>(&self, cx: &'a gpui::App) -> impl Iterator<Item = &'a Held> {
+        let held = self.held_browsers(cx).iter();
+        held.filter(|held| held.asking().is_some())
+    }
+
     /// Show the signed-in browser `id` that an agent of the active
     /// workspace's profile holds, through the DevTools endpoint the service
     /// gives the owner while its Chrome runs: in the empty pane `pane` when

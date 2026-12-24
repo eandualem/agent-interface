@@ -90,6 +90,7 @@ fn finds_a_tracked_name_among_those_that_stand_beside_it() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn finds_the_folders_that_hold_files_but_not_other_repositories() {
     let root = tempfile::tempdir().unwrap();
@@ -128,4 +129,31 @@ fn a_question_git_cannot_answer_is_an_error() {
     let rules = Rules::read(&top, &later()).unwrap();
     let beyond = paths(&["target", "link/below"]);
     assert!(rules.ignored(&beyond, &later()).is_err());
+}
+
+#[test]
+fn lists_the_outermost_folders_that_are_ignored_as_a_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let top = root.path().canonicalize().unwrap();
+    git(&top, &["init", "-q"]);
+    fs::write(top.join(".gitignore"), "target/\n*.log\n").unwrap();
+    write(&top, "target/kept/file");
+    git(&top, &["add", "-f", ".gitignore", "target/kept/file"]);
+    write(&top, "target/debug/deep/out");
+    write(&top, "new/deep/target/debug/out");
+    // Each file in there is ignored, but the next one may not be.
+    write(&top, "logs/run.log");
+    // The rules in a folder are not about the folder.
+    write(&top, "own/file");
+    fs::write(top.join("own/.gitignore"), "*\n").unwrap();
+    // What is ignored in another repository is for that one to say.
+    write(&top, "other/target/out");
+    git(&top.join("other"), &["init", "-q"]);
+
+    let rules = Rules::read(&top, &later()).unwrap();
+    let ignored = rules.ignored_folders(&later()).unwrap();
+    assert_eq!(
+        ignored.into_iter().collect::<Vec<_>>(),
+        paths(&["new/deep/target", "target/debug"])
+    );
 }

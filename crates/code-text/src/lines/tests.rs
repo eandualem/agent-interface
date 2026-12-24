@@ -98,6 +98,35 @@ fn deleting_a_line_leaves_the_cursor_in_its_column() {
     );
 }
 
+/// What is put back without a move of the cursor gives the same file again, but where
+/// the line had no ending: it is above the other one then.
+#[test]
+fn a_line_that_was_cut_goes_in_above_the_one_of_the_cursor() {
+    for (before, words, without, again) in [
+        ("a\nb|b\nc\n", "bb\n", "a\nc|\n", "a\nbb\nc|\n"),
+        ("a\nb|\n", "b\n", "a\n|", "a\nb\n|"),
+        // The file has no ending to go by any more, but the line has.
+        ("a\r\nb|", "b\r\n", "a|", "b\r\na|"),
+        ("b|\r\n", "b\r\n", "|", "b\r\n|"),
+        ("|a", "a\n", "|", "a\n|"),
+        ("\u{feff}a|\nb", "a\n", "\u{feff}b|", "\u{feff}a\nb|"),
+    ] {
+        let mut line = None;
+        let command = |text: &Text, selection: Selection| {
+            let (words, typed) = cut(text, selection.head).unwrap();
+            line = Some(words);
+            typed
+        };
+        assert_eq!(after(before, command), without);
+        let line = line.unwrap();
+        assert_eq!(line, words, "{before:?}");
+        let command = |text: &Text, selection: Selection| paste(text, selection.head, &line);
+        assert_eq!(after(without, command), again);
+    }
+    let text = Text::new("a\n");
+    assert!(cut(&text, text.end()).is_none(), "there is no line");
+}
+
 #[test]
 fn joined_lines_have_one_blank_between_them() {
     check(

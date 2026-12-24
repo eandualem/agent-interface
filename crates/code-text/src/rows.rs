@@ -153,6 +153,16 @@ impl Rows {
         self.wrapped.as_ref().map(|wrapped| wrapped.base.clone())
     }
 
+    /// Let go what was kept in lines of the base text, as another one takes its
+    /// place: the folds that were opened, and its count. The changes from the
+    /// new one are to be put in next.
+    pub(crate) fn forget_base(&mut self) {
+        self.opened.clear();
+        if let Some(wrapped) = &mut self.wrapped {
+            wrapped.base = Arc::default();
+        }
+    }
+
     /// Rows of the same version are the same.
     pub(crate) fn version(&self) -> u64 {
         self.version

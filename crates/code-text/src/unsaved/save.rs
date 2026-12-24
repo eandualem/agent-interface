@@ -7,10 +7,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Disk, GaveWay, News, OnDisk, Stand, State, lock};
+use super::{Companion, Disk, GaveWay, News, OnDisk, Question, Stand, State, lock};
 use crate::{
     text::Text,
-    write::{Late, Saved, Stop, Unwritten, write_with},
+    write::{Late, Saved, Stop, Unwritten, write_anew_with, write_with},
 };
 
 /// A save that has not ended.
@@ -22,8 +22,8 @@ pub(super) struct Running {
     next: Option<Text>,
 }
 
-/// A save that was begun, see [`Disk::save`]. One that is dropped without having
-/// run to its end, as by a panic, has failed.
+/// A save that was begun, see [`Disk::save`] and [`Disk::save_anew`]. One that is
+/// dropped without having run to its end, as by a panic, has failed.
 #[derive(Debug)]
 pub struct Save {
     state: Arc<Mutex<State>>,
@@ -31,7 +31,11 @@ pub struct Save {
     shown: Text,
     /// What the person had when they asked for this. They type on meanwhile.
     text: Text,
+    /// The file is gone and is to be made anew, for its owner to run or not.
+    anew: Option<bool>,
     has_ended: bool,
+    /// See [`Disk::accompany`]. It goes after all that this does at its end.
+    _companion: Option<Companion>,
 }
 
 /// What a save that has run leaves for the log. The person is told none of it.
@@ -55,21 +59,38 @@ impl Disk {
             running.next = is_other.then(|| text.clone());
             return None;
         }
-        if !matches!(self.weigh(text), Stand::Unsaved) {
+        matches!(self.weigh(text), Stand::Unsaved).then(|| self.begin(text, None))
+    }
+
+    /// Begin to save what the person has into a file made anew: they were asked, and
+    /// the file is gone. `None` if that is not what they are asked by now. Nothing is
+    /// ever replaced: what another program puts there first is news like any other.
+    pub fn save_anew(&mut self, text: &Text) -> Option<Save> {
+        if !matches!(self.weigh(text), Stand::Ask(Question::Gone)) {
             return None;
         }
+        let mut state = lock(&self.state);
+        state.drop_news();
+        let is_executable = state.is_executable;
+        drop(state);
+        Some(self.begin(text, Some(is_executable)))
+    }
+
+    fn begin(&mut self, text: &Text, anew: Option<bool>) -> Save {
         let mut state = lock(&self.state);
         state.wants_read = false;
         state.save = Some(Running {
             version: text.version(),
             next: None,
         });
-        Some(Save {
+        Save {
             state: self.state.clone(),
             shown: state.shown.text.clone(),
             text: text.clone(),
+            anew,
             has_ended: false,
-        })
+            _companion: self.companion.clone(),
+        }
     }
 }
 
@@ -88,7 +109,12 @@ impl Save {
             is_synced: true,
         };
         loop {
-            let written = write_with(worktree, path, &self.shown, &self.text, stop);
+            let written = match self.anew.take() {
+                Some(is_executable) => {
+                    write_anew_with(worktree, path, &self.text, is_executable, stop)
+                }
+                None => write_with(worktree, path, &self.shown, &self.text, stop),
+            };
             ran.left.extend(written.left);
             if let Ok(saved) = &written.result {
                 ran.is_synced &= saved.is_synced;
@@ -125,12 +151,7 @@ impl Save {
         }));
         match said {
             Ok(None) => {
-                let shown = OnDisk {
-                    text: self.text.clone(),
-                    damaged: false,
-                    compared: Vec::new(),
-                };
-                state.deal_with(reading, shown);
+                state.deal_with(reading, self.text.clone().into());
                 if let Some(running) = &mut state.save
                     && let Some(next) = running.next.take()
                 {
@@ -140,7 +161,7 @@ impl Save {
             }
             // It looked last, so this alone leaves nothing owed. What was owed
             // before stays so.
-            Ok(Some(news)) => state.news = Some((reading, news.map_err(Arc::new))),
+            Ok(Some(news)) => state.hear(reading, news),
             Err(why) => {
                 (state.dealt, state.is_owed) = (reading, true);
                 state.failures.push(why);

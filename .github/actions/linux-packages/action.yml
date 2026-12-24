@@ -9,10 +9,12 @@
 # still installs offline. A set with no entry of its own takes this week's
 # lists from another set's entry, if there is one. Updating and downloading
 # stop within 60 s and 120 s. An entry is saved only with lists that every
-# source served this week. When a download fails, what it fetched is saved
-# anyway, with lists renewed in that run, unless an older entry of the set
-# still installs, so a slow mirror fills a new entry over a few runs. Two sets
-# with the same packages should share one name.
+# source served this week. When this week's lists name an archive that the
+# mirror has replaced, they are renewed and the download is tried once more.
+# When a download fails for good, what it fetched is saved anyway, with lists
+# renewed in that run, unless an older entry of the set still installs, so a
+# slow mirror fills a new entry over a few runs. Two sets with the same
+# packages should share one name.
 name: Install Linux packages
 description: apt-get install from package lists and archives kept in the Actions cache
 inputs:
@@ -93,8 +95,23 @@ runs:
         fi
         # Only the download is time-limited, never dpkg. A set with an older
         # entry of its own goes offline as soon as the network fails.
-        if { $complete || ! $own; } &&
-          sudo timeout 120 apt-get install -y --download-only "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}; then
+        download() { sudo timeout 120 apt-get install -y --download-only "${apt[@]}" "${net[@]}" ${{ inputs.arguments }}; }
+        status=1
+        if $complete || ! $own; then
+          status=0
+          download || status=$?
+          if [ $status != 0 ] && $complete && ! $updated && update; then
+            # This week's lists may name archives the mirror no longer has, so
+            # the renewed ones get a try. One that ran out of time (124) does
+            # not: the next run goes on from what it fetched.
+            updated=true
+            if [ $status != 124 ]; then
+              status=0
+              download || status=$?
+            fi
+          fi
+        fi
+        if [ $status = 0 ]; then
           offline
           sudo apt-get autoclean "${apt[@]}"
           ! $complete || echo "save=true" >> "$GITHUB_OUTPUT"
@@ -110,10 +127,6 @@ runs:
           # The older entry cannot install either, so it is not kept.
           sudo rm -rf ~/apt-lists
           sudo mv ~/apt-lists.new ~/apt-lists
-        elif $complete && ! $updated && update; then
-          # This week's lists may name archives the mirror no longer has:
-          # the next run downloads from renewed ones.
-          updated=true
         fi
         # Keep what was downloaded, with lists renewed in this run, so that
         # the next run goes on from there.

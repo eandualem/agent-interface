@@ -3,7 +3,7 @@
 # direction between them.
 [workspace]
 resolver = "3"
-exclude = ["native/gpui-macos", "native/glib", "native/libghostty-vt-sys", "native/wry"]
+exclude = ["native/cosmic-text", "native/gpui-macos", "native/glib", "native/libghostty-vt-sys", "native/wry"]
 members = [
     "crates/core",
     "crates/store",
@@ -109,6 +109,8 @@ glib = { path = "native/glib" }
 # Enable WebKitGTK process isolation before constructing any web view.
 wry = { path = "native/wry" }
 gpui-pre-macos = { path = "native/gpui-macos" }
+# Lay out text on Linux; PATCH.md says what this copy is for.
+cosmic-text = { path = "native/cosmic-text" }
 # Keep Zig's build cache for Ghostty's core outside target/.
 libghostty-vt-sys = { path = "native/libghostty-vt-sys" }
 

@@ -66,6 +66,14 @@ impl Watched {
         self.watch.as_ref().is_some_and(Watch::complete)
     }
 
+    /// Write down why nothing can be watched, if that is so and new.
+    fn log_refusal(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(why) = self.watch.as_ref().and_then(Watch::refused) {
+            tracing::warn!(event = "code_worktree_not_watched", %why);
+        }
+    }
+
     fn set_active(&mut self, active: bool) {
         #[cfg(test)]
         if let Some(hand) = &mut self.by_hand {
@@ -138,6 +146,7 @@ impl Code {
         let open = self.open.as_mut();
         if let Some(open) = open.filter(|open| open.watched.token == token) {
             open.watched.watch = Some(watch);
+            open.watched.log_refusal();
         }
     }
 
@@ -154,6 +163,7 @@ impl Code {
         let Some(open) = open.filter(|open| open.watched.token == token) else {
             return;
         };
+        open.watched.log_refusal();
         // Also while nobody looks: a read can still be under way, and if it
         // fails this says why.
         open.watched.turn.changed(at);
@@ -219,8 +229,10 @@ impl Code {
         if open.watched.turn.is_behind() {
             return open.watched.turn.due();
         }
-        // Then it does not matter how old they are. An error is tried again.
-        let is_told = open.watched.is_complete()
+        // Then it does not matter how old they are. An error is tried again. A
+        // Mac may tell of a file that a program keeps open only once it is closed.
+        let is_told = !cfg!(target_os = "macos")
+            && open.watched.is_complete()
             && read_at.is_some()
             && repos.open_worktree_error(&open.common, &open.top).is_none();
         let stays = is_told || repos.worktree_is_fresh(&open.common, &open.top);

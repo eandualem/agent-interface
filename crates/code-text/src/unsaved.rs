@@ -15,6 +15,7 @@ mod save;
 mod tests;
 
 use std::{
+    any::Any,
     mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -40,6 +41,8 @@ pub struct OnDisk {
     /// The file is not UTF-8, so some signs stand for bytes that are none. It
     /// is never typed in and never written back.
     damaged: bool,
+    /// The owner may run the file.
+    is_executable: bool,
     /// The versions of texts this one was compared with, and whether they read
     /// the same.
     compared: Vec<(u64, bool)>,
@@ -47,19 +50,35 @@ pub struct OnDisk {
 
 impl OnDisk {
     /// Take a text as it was read. It is compared with `others`, for
-    /// [`Disk::weigh`]: the one the person has and [`Disk::shown`]. After a save
-    /// all three are the same, and that takes a look at every byte, so this
-    /// belongs in the background.
+    /// [`Disk::weigh`]: the one the person has, [`Disk::shown`] and any that the
+    /// caller goes by. The first of them with the same bytes is taken in its
+    /// place, so that its version says that nothing is new. After a save all are
+    /// the same, and that takes a look at every byte, so this belongs in the
+    /// background.
     pub fn new(working: &Working, others: &[&Text]) -> Self {
-        let text = Text::new(&working.text);
+        let read = Text::new(&working.text);
+        let same = others.iter().copied().find(|other| read.is_same(other));
+        let text = same.cloned().unwrap_or(read);
         let compared = others
             .iter()
             .map(|other| (other.version(), text.is_same(other)));
         Self {
             compared: compared.collect(),
             damaged: working.damaged,
+            is_executable: working.is_executable,
             text,
         }
+    }
+
+    /// What is shown of it.
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
+    /// Whether the file is not UTF-8, so that some signs stand for bytes that are
+    /// none.
+    pub fn is_damaged(&self) -> bool {
+        self.damaged
     }
 
     fn reads_like(&self, other: &Text) -> bool {
@@ -67,6 +86,18 @@ impl OnDisk {
         match compared.find(|(version, _)| *version == other.version()) {
             Some((_, is_same)) => *is_same,
             None => self.text.is_same(other),
+        }
+    }
+}
+
+/// A text that was read whole and is UTF-8.
+impl From<Text> for OnDisk {
+    fn from(text: Text) -> Self {
+        Self {
+            text,
+            damaged: false,
+            is_executable: false,
+            compared: Vec::new(),
         }
     }
 }
@@ -104,7 +135,7 @@ pub enum Question {
     /// Another program has written this text. [`Disk::keep_mine`] and
     /// [`Disk::use_new`] are the answers.
     Changed(OnDisk, Reading),
-    /// The file is gone.
+    /// The file is gone. [`Disk::save_anew`] makes it anew.
     Gone,
     /// It cannot be read any more or is not UTF-8. Nobody knows what a save
     /// would write over, so there is no answer to this but another text.
@@ -140,7 +171,12 @@ impl Prepared {
 #[derive(Debug)]
 pub struct Disk {
     state: Arc<Mutex<State>>,
+    /// Not in the state: a [`Look`] shares that and would keep this.
+    companion: Option<Companion>,
 }
+
+/// See [`Disk::accompany`].
+type Companion = Arc<dyn Any + Send + Sync>;
 
 /// Locked only to move values, never while a text is read, written or compared:
 /// the next key would wait for that.
@@ -156,6 +192,8 @@ struct State {
     dealt: Reading,
     /// The read that began last, or the save that ended last.
     last: Reading,
+    /// The owner could run the file when it was read last. Not in a [`Draft`].
+    is_executable: bool,
     /// A save ended without a word on what the disk holds, or this comes from a
     /// [`Draft`]. What the person has stays theirs until that is known, also
     /// where it reads like the text that was shown: the one they had when the
@@ -209,6 +247,13 @@ impl State {
         }
     }
 
+    fn hear(&mut self, reading: Reading, news: News) {
+        if let Ok(on_disk) = &news {
+            self.is_executable = on_disk.is_executable;
+        }
+        self.news = Some((reading, news.map_err(Arc::new)));
+    }
+
     /// Let the news go that waits. It counts as dealt with, or a read that is
     /// older would be taken after it, also one from before the last save ended.
     fn drop_news(&mut self) {
@@ -223,6 +268,7 @@ impl Disk {
     pub fn new(shown: OnDisk) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
+                is_executable: shown.is_executable,
                 shown,
                 news: None,
                 dealt: Reading(0),
@@ -233,6 +279,17 @@ impl Disk {
                 failures: Vec::new(),
                 lates: Vec::new(),
             })),
+            companion: None,
+        }
+    }
+
+    /// Have something go along with this from now on, unless something does already:
+    /// into an [`Unsaved`] and back, and with each [`Save`] that begins, until that has
+    /// run. It is dropped after the last of them. So whoever puts it there learns when
+    /// the last [`Disk::look`] is due, and no way that a file is left can be forgotten.
+    pub fn accompany<T: Any + Send + Sync>(&mut self, with: impl FnOnce(&Self) -> Option<T>) {
+        if self.companion.is_none() {
+            self.companion = with(self).map(|it| Arc::new(it) as Companion);
         }
     }
 
@@ -257,7 +314,7 @@ impl Disk {
         if state.save.is_some() || reading <= taken || matches!(news, Err(Unread::Cancelled)) {
             return false;
         }
-        state.news = Some((reading, news.map_err(Arc::new)));
+        state.hear(reading, news);
         state.wants_read = false;
         true
     }
