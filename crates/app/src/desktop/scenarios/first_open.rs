@@ -41,6 +41,9 @@ struct Unopened {
     vcx: VisualTestContext,
 }
 
+/// How a person opens the agent.
+type Way = fn(&mut Unopened);
+
 impl Unopened {
     fn start(label: &str, capabilities: &[&str], cx: &mut TestAppContext) -> Self {
         let core = FakeCore::start_listing(label, capabilities);
@@ -177,7 +180,7 @@ impl Unopened {
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
 fn whichever_way_a_person_opens_an_agent_they_get_that_one_or_none(cx: &mut TestAppContext) {
-    let ways: [(&str, fn(&mut Unopened)); 5] = [
+    let ways: [(&str, Way); 5] = [
         ("row", Unopened::press_its_row),
         ("menu", Unopened::open_from_its_menu),
         ("jump", Unopened::open_from_jump),
