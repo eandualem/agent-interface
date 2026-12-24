@@ -24,6 +24,8 @@ use crate::{
 
 /// The longest wait for anything a player tells.
 const PATIENCE: Duration = Duration::from_secs(8);
+/// The longest wait for the end of a clip's first second, from its picture on.
+const SECOND: Duration = Duration::from_secs(3);
 /// How often memory is read while a clip plays.
 const SAMPLE: Duration = Duration::from_millis(250);
 /// How many of a clip's reads are printed.
@@ -124,13 +126,14 @@ impl Open {
     }
 
     /// Hand `take` what the player tells, and when, until it returns
-    /// something.
+    /// something, for as long as `patience`.
     fn wait<T>(
         &self,
+        patience: Duration,
         what: &str,
         mut take: impl FnMut(Instant, Event) -> Option<T>,
     ) -> Result<T, String> {
-        let until = Instant::now() + PATIENCE;
+        let until = Instant::now() + patience;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match self.told.recv_timeout(left) {
@@ -143,7 +146,7 @@ impl Open {
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(format!(
                         "no {what} within {} s; {}",
-                        PATIENCE.as_secs(),
+                        patience.as_secs(),
                         self.reads(self.at..Instant::now())
                     ));
                 }
@@ -153,14 +156,14 @@ impl Open {
     }
 
     fn playing(&self) -> Result<(), String> {
-        self.wait("start of the clip", |_, event| {
+        self.wait(PATIENCE, "start of the clip", |_, event| {
             matches!(event, Event::Playing).then_some(())
         })
     }
 
     fn counts(&self) -> Result<(Instant, Counts), String> {
         with_player(|player| player.count())?;
-        self.wait("count of frames", |at, event| match event {
+        self.wait(PATIENCE, "count of frames", |at, event| match event {
             Event::Counts(counts) => Some((at, counts)),
             _ => None,
         })
@@ -193,34 +196,57 @@ fn with_player(
     })?
 }
 
+/// The moments of an opening that were told, in whatever order they came.
+#[derive(Default)]
+struct Moments {
+    loaded: Option<Instant>,
+    picture: Option<Instant>,
+    second: Option<Instant>,
+}
+
+impl Moments {
+    fn keep(&mut self, at: Instant, event: Event) {
+        let moment = match event {
+            Event::Loaded => &mut self.loaded,
+            Event::Picture => &mut self.picture,
+            Event::Second => &mut self.second,
+            _ => return,
+        };
+        moment.get_or_insert(at);
+    }
+}
+
 /// From opening a clip to its first picture, and on until its first second
 /// was played. Only a clip without a picture is a failure.
 fn first(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String> {
     let open = Open::new(case, clip, true)?;
-    // They come in any order.
-    let (mut loaded, mut picture, mut second) = (None, None, None);
-    let all = open.wait("picture or no first second", |at, event| {
-        match event {
-            Event::Loaded => loaded = loaded.or(Some(at)),
-            Event::Picture => picture = picture.or(Some(at)),
-            Event::Second => second = second.or(Some(at)),
-            _ => {}
-        }
-        (picture.is_some() && second.is_some()).then_some(())
-    });
+    let mut told = Moments::default();
+    let all = open
+        .wait(PATIENCE, "picture", |at, event| {
+            told.keep(at, event);
+            told.picture
+        })
+        .and_then(|_| match told.second {
+            Some(second) => Ok(second),
+            None => open.wait(SECOND, "first second", |at, event| {
+                told.keep(at, event);
+                told.second
+            }),
+        });
     let moments = [
-        ("picture", picture),
-        ("loadeddata", loaded),
-        ("second", second),
+        ("picture", told.picture),
+        ("loadeddata", told.loaded),
+        ("second", told.second),
     ];
     for (name, at) in moments {
         if let Some(at) = at {
             lines.push(format!("{name} {:.1}", milliseconds(open.at, at)));
         }
     }
-    let Some(picture) = picture else {
+    let Some(picture) = told.picture else {
         // A case that fails prints no lines, so the error names them.
-        return all.map_err(|why| format!("{why}; told before: {}", lines.join(", ")));
+        let why = all.err().unwrap_or_default();
+        return Err(format!("{why}; told before: {}", lines.join(", ")));
     };
     if let Err(why) = all {
         lines.push(format!("missing {}", why.replace('\n', " ")));
@@ -305,7 +331,7 @@ fn seek(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String>
     for place in PLACES {
         let asked = Instant::now();
         with_player(move |player| player.seek(place))?;
-        let at = open.wait("place", |at, event| {
+        let at = open.wait(PATIENCE, "place", |at, event| {
             matches!(event, Event::Seeked).then_some(at)
         })?;
         let took = milliseconds(asked, at);

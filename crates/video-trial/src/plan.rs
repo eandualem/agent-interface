@@ -94,7 +94,8 @@ impl Kind {
     fn limit(self) -> Duration {
         Duration::from_secs(match self {
             Self::Cold => 20,
-            Self::Idle | Self::Warm => 60,
+            Self::Idle => 60,
+            Self::Warm => 75,
             Self::Seek => 100,
             Self::Play => 115,
         })

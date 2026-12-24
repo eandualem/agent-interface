@@ -6,7 +6,11 @@ use std::{
     ffi::c_void,
     ops::Range,
     ptr,
-    sync::{Arc, mpsc::Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
     time::Instant,
 };
 
@@ -86,6 +90,7 @@ impl Native {
                 tell: tell.clone(),
                 layer: layer.clone(),
                 player: player.clone(),
+                played: AtomicBool::new(false),
             });
             for (object, name) in observed(&layer, &player, &item) {
                 object.addObserver_forKeyPath_options_context(
@@ -235,6 +240,8 @@ struct Watch {
     tell: Sender<Told>,
     layer: Retained<AVPlayerLayer>,
     player: Retained<AVPlayer>,
+    /// Whether [`Event::Playing`] was told.
+    played: AtomicBool,
 }
 
 define_class!(
@@ -254,10 +261,8 @@ define_class!(
             _change: Option<&NSDictionary>,
             _context: *mut c_void,
         ) {
-            let at = Instant::now();
-            let watch = self.ivars();
-            for event in object.into_iter().flat_map(|object| watch.news(object)) {
-                let _ = watch.tell.send((at, event));
+            if let Some(object) = object {
+                self.ivars().look(object);
             }
         }
     }
@@ -272,32 +277,49 @@ impl Observer {
 }
 
 impl Watch {
-    /// What there is to tell after a change of an `observed` object.
-    fn news(&self, object: &AnyObject) -> Vec<Event> {
-        // SAFETY: getters of objects that just told of a change, or that are
-        // observed too.
+    fn tell(&self, event: Event) {
+        let _ = self.tell.send((Instant::now(), event));
+    }
+
+    /// Tell what is new after a change of an `observed` object.
+    fn look(&self, object: &AnyObject) {
+        // SAFETY: the player and its item tell on the main queue. Apple doesn't
+        // say where the layer does; from macOS 13 on all of this may be called
+        // on any thread.
         unsafe {
             if let Some(item) = object.downcast_ref::<AVPlayerItem>() {
-                if item.status() != AVPlayerItemStatus::Failed {
-                    return Vec::new();
+                if item.status() == AVPlayerItemStatus::Failed {
+                    self.tell(Event::Failed(item.error().map_or_else(
+                        || "the player doesn't say why it failed".to_owned(),
+                        |error| error.localizedDescription().to_string(),
+                    )));
                 }
-                return vec![Event::Failed(item.error().map_or_else(
-                    || "the player doesn't say why it failed".to_owned(),
-                    |error| error.localizedDescription().to_string(),
-                ))];
+                return;
             }
-            let shown = self.layer.isReadyForDisplay();
-            let mut news = Vec::new();
-            if shown && object.downcast_ref::<AVPlayerLayer>().is_some() {
-                news.push(Event::Picture);
+            if !self.layer.isReadyForDisplay() {
+                return;
+            }
+            let picture = object.downcast_ref::<AVPlayerLayer>().is_some();
+            if picture {
+                self.tell(Event::Picture);
             }
             // It may say that it plays while it has no picture yet. A web
             // view's `playing` means that there is one, so this does too,
             // whichever of the two comes last.
-            if shown && self.player.timeControlStatus() == AVPlayerTimeControlStatus::Playing {
-                news.push(Event::Playing);
+            let status = self.player.timeControlStatus();
+            if status == AVPlayerTimeControlStatus::Playing {
+                self.played.store(true, Ordering::SeqCst);
+                self.tell(Event::Playing);
+            } else if picture
+                && status == AVPlayerTimeControlStatus::Paused
+                && !self.played.load(Ordering::SeqCst)
+            {
+                // The first `play` came before there was any data, and Apple
+                // doesn't promise that it counts then. Once the clip played,
+                // a pause is the case's own. This may call the observer
+                // again before it returns.
+                self.player.play();
             }
-            news
         }
     }
 }
