@@ -41,8 +41,12 @@ use agent_interface_roster::profiles::agent_browser::BrowserPage;
 
 use crate::agent_browser::{
     self, Session, Viewport,
-    stream::{ALT, Button, CTRL, Frame, Input, Key, KeyKind, META, Pointer, SHIFT, State, Stream},
+    stream::{ALT, Button, CTRL, Frame, Input, Key, KeyKind, META, SHIFT, State, Stream},
 };
+
+mod pointing;
+
+use pointing::Pointing;
 
 pub(super) struct BrowserView {
     pub agent: String,
@@ -1143,91 +1147,6 @@ fn wheel(delta: ScrollDelta, shown: Bounds<Pixels>, page: (f32, f32)) -> (f32, f
     }
 }
 
-/// The mouse as the page last heard of it: the buttons pressed in the frame,
-/// as bits, and the last point and buttons sent. The view sends only the
-/// left button (see [`button`]); the right and middle ones are tracked as
-/// groundwork for right-click.
-#[derive(Default)]
-struct Pointing {
-    held: u8,
-    last: Option<(f32, f32, u8)>,
-}
-
-impl Pointing {
-    /// The press of `button` at `at`, a point of the page.
-    fn press(&mut self, at: (f32, f32), button: Button, clicks: usize) -> Input {
-        self.held |= button.bit();
-        self.last = Some((at.0, at.1, self.held));
-        Input::Pressed(Pointer {
-            x: at.0,
-            y: at.1,
-            button,
-            buttons: self.held,
-            clicks,
-            modifiers: CLICK,
-        })
-    }
-
-    /// The release of `button` at `at`, if it was pressed in the frame;
-    /// the other buttons stay held.
-    fn release(&mut self, at: (f32, f32), button: Button, clicks: usize) -> Option<Input> {
-        if self.held & button.bit() == 0 {
-            return None;
-        }
-        self.held &= !button.bit();
-        self.last = Some((at.0, at.1, self.held));
-        Some(Input::Released(Pointer {
-            x: at.0,
-            y: at.1,
-            button,
-            buttons: self.held,
-            clicks,
-            modifiers: CLICK,
-        }))
-    }
-
-    /// A move to `at`, a point of the page, or beside the frame, with
-    /// `pressed` when the platform reports a button down. Buttons released
-    /// while no frame was drawn are released in the page first. A pointer
-    /// that leaves the frame with no button held moves just outside the page,
-    /// so its hover ends; a drag that began elsewhere is not the page's, and
-    /// a point sent already is not sent again, as the platform repeats a
-    /// drag held still.
-    fn moved(&mut self, at: Option<(f32, f32)>, pressed: bool, modifiers: u8) -> Vec<Input> {
-        let mut sent = Vec::new();
-        if !pressed && self.held != 0 {
-            let point = at.or(self.last.map(|(x, y, _)| (x, y))).unwrap_or_default();
-            for button in [Button::Left, Button::Right, Button::Middle] {
-                sent.extend(self.release(point, button, 1));
-            }
-        }
-        let (x, y) = match at {
-            Some(_) if self.held == 0 && pressed => return sent,
-            Some(at) => at,
-            None if self.held == 0 && self.last.is_some_and(|(x, y, _)| x >= 0. && y >= 0.) => {
-                (-1., -1.)
-            }
-            None => return sent,
-        };
-        if self.last.replace((x, y, self.held)) == Some((x, y, self.held)) {
-            return sent;
-        }
-        let button = [Button::Left, Button::Right, Button::Middle]
-            .into_iter()
-            .find(|button| self.held & button.bit() != 0)
-            .unwrap_or(Button::None);
-        sent.push(Input::Moved(Pointer {
-            x,
-            y,
-            button,
-            buttons: self.held,
-            clicks: 0,
-            modifiers,
-        }));
-        sent
-    }
-}
-
 /// The page's name for a mouse button the view sends: the left one only. A
 /// right or middle press could open Chrome's own menu, or a link in a new
 /// tab, in a browser window the view never shows.
@@ -1241,11 +1160,6 @@ fn button(button: MouseButton) -> Option<Button> {
 fn pressable(pressed: MouseButton, held: &Modifiers) -> Option<Button> {
     button(pressed).filter(|_| !(held.control || held.platform))
 }
-
-/// The modifier keys a press or release carries: none, since a Shift-click
-/// opens a link in a new window and an Option-click downloads it, outside the
-/// view. The wheel carries Shift only, which scrolls across.
-const CLICK: u8 = 0;
 
 /// The page's bits for the modifier keys held while the mouse moves: Shift
 /// and Option only, as a press with Ctrl or Cmd is not sent.
@@ -2602,54 +2516,6 @@ mod tests {
             page_point(gpui::point(px(0.0), px(10.0)), empty, page, true),
             None
         );
-    }
-
-    #[test]
-    fn pointing_deduplicates_moves_and_tracks_pressed_drag_state() {
-        let mut pointing = Pointing::default();
-
-        let press = pointing.press((50.0, 60.0), Button::Left, 1);
-        assert!(matches!(
-            press,
-            Input::Pressed(Pointer { x, y, button: Button::Left, buttons, clicks: 1, .. })
-                if x == 50.0 && y == 60.0 && buttons == Button::Left.bit()
-        ));
-
-        // Identical coordinates are deduplicated.
-        assert!(pointing.moved(Some((50.0, 60.0)), true, 0).is_empty());
-
-        let drag = pointing.moved(Some((70.0, 80.0)), true, SHIFT);
-        assert_eq!(drag.len(), 1);
-        assert!(matches!(
-            drag[0],
-            Input::Moved(Pointer { x, y, button: Button::Left, modifiers, .. })
-                if x == 70.0 && y == 80.0 && modifiers == SHIFT
-        ));
-    }
-
-    #[test]
-    fn pointing_ignores_outside_drag_and_synthesizes_release_on_leave() {
-        let mut pointing = Pointing::default();
-
-        // A drag that started outside the frame is ignored.
-        assert!(pointing.moved(Some((10.0, 10.0)), true, 0).is_empty());
-
-        let _ = pointing.press((50.0, 60.0), Button::Left, 1);
-        // Leaving with no button held synthesizes a release followed by off-page (-1, -1) hover end.
-        let left = pointing.moved(None, false, 0);
-        assert_eq!(left.len(), 2);
-        assert!(matches!(
-            left[0],
-            Input::Released(Pointer {
-                button: Button::Left,
-                ..
-            })
-        ));
-        assert!(matches!(
-            left[1],
-            Input::Moved(Pointer { x, y, button: Button::None, buttons: 0, .. })
-                if x == -1.0 && y == -1.0
-        ));
     }
 
     #[test]
