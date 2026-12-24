@@ -2094,8 +2094,7 @@ pub(super) fn appearance() -> Appearance {
 
 /// The terminal font and colours in the theme `tokens`, as they are seen: a
 /// theme may write its ground see-through on the pane, which itself counts as
-/// opaque, and the colours that lie on that ground too. The grid lays
-/// see-through text over a cell's ground itself.
+/// opaque, and the colours that lie on that ground too.
 pub(crate) fn appearance_in(tokens: &design::Design) -> Appearance {
     let terminal = &tokens.terminal;
     let pane = gpui::Rgba {
@@ -2107,7 +2106,7 @@ pub(crate) fn appearance_in(tokens: &design::Design) -> Appearance {
     Appearance {
         font_family: tokens.font.mono.clone().into(),
         font_size: super::settings::font_size(),
-        foreground: terminal.text,
+        foreground: seen(terminal.text),
         background,
         cursor: seen(terminal.cursor),
         selection: seen(terminal.selection),
