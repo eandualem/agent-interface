@@ -133,12 +133,6 @@ const APART_LEAST: f32 = 5.0;
 /// count while its word is lit. Nord's red stays the one of its palette: a disc,
 /// a bar or a dot in it shows by its hue, and words stand beside it.
 const KEPT: &str = "
-    dark attention_text: menu 4.39, quick attention tint 4.22
-    dark muted: added word 2.97
-    light accent_text: tint in status row 3.37
-    light attention_text: tint in status row 3.11, status row hover 2.99
-    light attention_text: quick attention tint on panel 4.37
-    light ok: quick panel 4.34
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.47
 ";
 
