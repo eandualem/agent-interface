@@ -136,14 +136,6 @@ impl Render for Browser {
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
-        // The banner's field for a one-time code went with its sign-in. The
-        // panel has its keys: a code meant for it reaches no other field.
-        if self.code_has_keys(window, cx)
-            && !pro::pasting(cx)
-            && let Some(focus) = &self.navigation
-        {
-            window.focus(focus, cx);
-        }
         self.show_requested_profile_picker(window, cx);
         // A new entity owns each connection generation. Results from a removed
         // leaf cannot install a view or accept keys in its replacement.
@@ -1886,8 +1878,8 @@ impl Browser {
         {
             // A name being typed keeps the keys: losing them cancels it.
         } else if self.code_has_keys(window, cx) {
-            // So does the one-time code in Pro's banner: no other field may be
-            // given it.
+            // So does the one-time code in Pro's banner, also just after its
+            // sign-in ended and the field went: nothing else may be given it.
         } else if let Some(terminal) = waiting {
             // The panel holds the keyboard until the terminal can.
             if let Some(focus) = &self.navigation {

@@ -2905,14 +2905,17 @@ exit 2
         cx.simulate_input("34");
         // Nor does the window take them, as when another copy of the app
         // changed the layout.
-        harness
-            .window
-            .update(cx, |browser, _, cx| {
-                browser.reset_focus = true;
-                cx.notify();
-            })
-            .unwrap();
-        settle(cx);
+        let changed = |cx: &mut gpui::VisualTestContext| {
+            harness
+                .window
+                .update(cx, |browser, _, cx| {
+                    browser.reset_focus = true;
+                    cx.notify();
+                })
+                .unwrap();
+            settle(cx);
+        };
+        changed(cx);
         cx.simulate_input("5");
         harness
             .window
@@ -2923,8 +2926,7 @@ exit 2
         assert_eq!(name(cx), "");
 
         // The picker's own sign-in ends as the picker goes, and with it the
-        // field pressed: what is typed for it goes nowhere, and the shortcuts
-        // still work.
+        // field pressed: what is typed for it goes nowhere.
         picker(cx);
         press(
             code,
@@ -2933,8 +2935,10 @@ exit 2
         );
         assert!(cx.debug_bounds("pro-banner-code").is_none());
         cx.simulate_input("6");
+        changed(cx);
+        cx.simulate_input("6");
         assert_eq!(name(cx), "");
-        leave_and_return(&flow, false, cx);
+        leave_and_return(&flow, true, cx);
 
         // Change opens the Git name, which was not drawn before, and gives it
         // the keys.

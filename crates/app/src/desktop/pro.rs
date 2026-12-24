@@ -163,11 +163,6 @@ pub(super) fn read(cx: &App) -> Option<&Session> {
     Some(cx.try_global::<Shared>()?.0.read(cx))
 }
 
-/// Whether a sign-in shows the field for its one-time code.
-pub(super) fn pasting(cx: &App) -> bool {
-    read(cx).is_some_and(|s| matches!(&s.step, Step::Waiting(login) if login.pasting))
-}
-
 /// Gives up the sign-in held for `key`, if one is.
 pub(super) fn let_go(key: &str, cx: &mut App) {
     if read(cx).is_some_and(|s| s.holds(key)) {
