@@ -658,6 +658,52 @@ fn a_hidden_repaint_refuses_input_after_its_time_and_keeps_the_stream() {
 }
 
 #[test]
+fn a_slow_repaint_goes_on_but_a_key_waits_only_for_its_own_limit() {
+    let (go_tx, go) = mpsc::channel::<()>();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        for piece in ["\x1bcone\r\n", "two\r\n"] {
+            go.recv_timeout(WAIT).unwrap();
+            output(&mut stream, piece);
+        }
+        go.recv_timeout(WAIT).unwrap();
+        repaint(&mut stream, &["three"]);
+        let data = STANDARD.encode(b"c");
+        assert_eq!(
+            command(&mut stream),
+            json!({"type": "input", "data_b64": data})
+        );
+    });
+    let (remote, woken) = open(&profile);
+    let typing = Arc::clone(&remote);
+    let (answer_tx, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = answer_tx.send(typing.send_reserved_input(PANE, key("a"), None));
+    });
+    // Each piece comes within the limit of the one before it, but all of them
+    // together take longer than one.
+    for _ in 0..2 {
+        go_tx.send(()).unwrap();
+        thread::sleep(REPAINT_TIMEOUT * 2 / 3);
+    }
+    assert_eq!(remote.failure(), None, "the repaint was cut off on its way");
+    let refused = answer
+        .try_recv()
+        .expect("the key waited longer than its own limit")
+        .unwrap_err();
+    assert!(refused.to_string().contains("not sent"), "{refused}");
+    // Nor does a later one go out without it.
+    let refused = remote
+        .send_reserved_input(PANE, key("b"), None)
+        .unwrap_err();
+    assert!(refused.to_string().contains("not sent"), "{refused}");
+    go_tx.send(()).unwrap();
+    let shown = next_screen(&remote, &woken);
+    assert_eq!(rows(&shown)[..3], ["one", "two", "three"]);
+    remote.send_reserved_input(PANE, key("c"), None).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn a_scroll_during_a_repaint_costs_no_key_typed_after_it() {
     let (seen_tx, seen) = mpsc::channel();
     let (_dir, profile, server) = fixture("type", move |mut stream| {
