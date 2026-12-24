@@ -914,6 +914,7 @@ impl Card {
                         } else {
                             let header = header.child(
                                 ui::segment_if(ready, "bound-agent-restart", "Restart", false)
+                                    .debug_selector(|| "bound-agent-restart".into())
                                     .when(self.action_in_flight, |el| el.opacity(0.4))
                                     .tooltip(|_, cx| {
                                         cx.new(|_| ui::Tip::new("Starts a new session")).into()

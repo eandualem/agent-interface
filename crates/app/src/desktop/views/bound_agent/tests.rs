@@ -217,12 +217,22 @@ mod view_tests {
         }
     }
 
+    /// The registration of another agent that has the name by now.
+    #[cfg(debug_assertions)]
+    const ANOTHER: &str = "019a7b201f007a528b136c4d2e9f0a99";
+
     /// The roster's reply listing the card's agent in `state`.
     #[cfg(debug_assertions)]
     fn roster_builder(state: &str) -> FakeReply {
+        roster_of(Some(REG), state)
+    }
+
+    /// The same of an agent of its name with that `registration`, if it is given.
+    #[cfg(debug_assertions)]
+    fn roster_of(registration: Option<&str>, state: &str) -> FakeReply {
         let list = json!([{
             "name": "builder",
-            "registration_id": REG,
+            "registration_id": registration,
             "runtime": "claude",
             "dir": "/repo/builder",
             "tags": [],
@@ -359,18 +369,40 @@ mod view_tests {
         list(&harness.core, REG, "push", "offline");
         harness.wait_until(|pane, _| pane.agents.silence("builder").is_some());
         assert_eq!(drawn(&mut harness), MAY_RUN, "its machine is out of reach");
-        // What is not known is how the agent is that has the name now.
-        let another = "019a7b201f007a528b136c4d2e9f0a99";
-        list(&harness.core, another, "push", "offline");
+        // Neither the reason nor a start is for the agent that had the name.
+        list(&harness.core, ANOTHER, "push", "offline");
         harness.wait_until(|pane, _| {
-            pane.agents.registration_id("builder").as_deref() == Some(another)
+            pane.agents.registration_id("builder").as_deref() == Some(ANOTHER)
         });
-        assert_eq!(
-            drawn(&mut harness),
-            STOPPED,
-            "as the card read its own agent"
-        );
+        assert_eq!(drawn(&mut harness), [false; 5], "another has the name");
         assert_eq!(reads(&harness), before);
+        harness.finish();
+    }
+
+    /// Core starts and restarts whoever has the name, so nothing is offered once
+    /// that is another. A roster that does not say whose it is changes nothing.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_card_offers_nothing_once_another_agent_has_its_agents_name(cx: &mut gpui::TestAppContext) {
+        let mut harness = open_running_card("bound-agent-name-taken", cx);
+        let mut drawn = |listed: FakeReply, registered: bool, registration: Option<&str>| {
+            harness.core.route("GET", "/api/agents", listed);
+            harness.wait_until(|pane, _| {
+                pane.agents.registered("builder") == Some(registered)
+                    && pane.agents.registration_id("builder").as_deref() == registration
+            });
+            ["bound-agent-restart", "bound-agent-stop"]
+                .map(|selector| harness.visual.debug_bounds(selector).is_some())
+        };
+        let nobody = FakeReply::ok(json!({ "items": [], "agents": [] }));
+        assert_eq!(drawn(nobody, false, None), [true; 2], "nobody is listed");
+        let unnamed = roster_of(None, "idle");
+        assert_eq!(drawn(unnamed, true, None), [true; 2], "no ID is given");
+        let another = roster_of(Some(ANOTHER), "idle");
+        assert_eq!(drawn(another, true, Some(ANOTHER)), [false; 2]);
+        // It has the name again.
+        let own = roster_builder("idle");
+        assert_eq!(drawn(own, true, Some(REG)), [true; 2]);
         harness.finish();
     }
 
