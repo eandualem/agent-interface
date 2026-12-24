@@ -3,7 +3,7 @@
 new one, and the page that joins one.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
-         python3 first_run.py ROOT OUT - [THEME] [WIDTH HEIGHT]
+         python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
 HOME, XDG and tmux are private to this run. The service lists no profile, and
 nothing is sent to it: the page is drawn without a join code.
 """
