@@ -6,6 +6,7 @@ use crate::{
     rows::Mode,
     typing::Reach,
     undo::{Kind, Typed},
+    wraps::{Room, Widths},
 };
 
 const HEIGHTS: Heights = Heights {
@@ -342,4 +343,193 @@ fn nothing_is_put_before_the_mark_a_file_starts_with() {
     let arrived = Arrived::new(open.base(), open.left(), &Text::new("\u{feff}ferry\n"));
     assert!(open.arrived(HEIGHTS, arrived));
     assert_eq!(open.selection(), Selection::at(3));
+}
+
+const ROOM: usize = 20;
+
+/// Some words of four letters, each with a space behind it. Four of them fit
+/// on a screen line.
+fn words(numbers: Range<usize>) -> String {
+    numbers.map(|n| format!("w{n:03} ")).collect()
+}
+
+fn broken(base: &str, text: &str, mode: Mode) -> Open {
+    let mut open = open(base, text, mode);
+    open.set_room(Some(Room {
+        columns: ROOM,
+        wide: 2.0,
+        widths: Widths::default(),
+    }));
+    open
+}
+
+/// What stands on the screen line the cursor is on.
+fn on(open: &Open) -> String {
+    let (byte, walk) = (open.selection().head, open.walk(HEIGHTS));
+    let on = screen_line(open.text(), walk.room, byte, open.side());
+    open.text().slice(on).into_owned()
+}
+
+/// The screen lines the cursor comes to until it moves no more.
+fn way(open: &mut Open, motion: Motion) -> Vec<String> {
+    let place = |open: &Open| (open.selection().head, open.side());
+    let mut way = vec![on(open)];
+    loop {
+        let before = place(open);
+        go(open, motion);
+        if place(open) == before {
+            return way;
+        }
+        way.push(on(open));
+    }
+}
+
+/// Through lines of different lengths, from the longest column as well.
+#[test]
+fn up_and_down_stop_once_at_every_screen_line() {
+    let lines = [
+        "above".to_owned(),
+        words(0..30),
+        String::new(),
+        "\tw w w w w w w w w w".to_owned(),
+        "漢字".repeat(20),
+        words(30..42).trim_end().to_owned(),
+        words(90..94),
+    ];
+    let text = lines.join("\n") + "\n";
+    let mut open = broken(&text, &text, Mode::Whole);
+    // All of them, by asking for one after the other.
+    let mut all = Vec::new();
+    for line in 0..=open.text().lines() {
+        let (text, room) = (open.text(), open.walk(HEIGHTS).room);
+        let line = text.line(line);
+        let mut on = screen_line(text, room, line.start, Side::Before);
+        all.push(text.slice(on.clone()).into_owned());
+        while on.end < line.end {
+            on = screen_line(text, room, on.end, Side::After);
+            all.push(text.slice(on.clone()).into_owned());
+        }
+    }
+    assert_eq!(all.len(), 1 + 8 + 1 + 2 + 4 + 3 + 1 + 1, "{all:?}");
+    for column in [0, 3, 11, ROOM] {
+        let start = open.text().start_of(1);
+        open.select(HEIGHTS, Selection::at(start + column));
+        if column == ROOM {
+            // As a click to the right of the break.
+            open.set_side(Side::Before);
+        }
+        assert_eq!(way(&mut open, Motion::Down(1)), all[1..], "from {column}");
+
+        let start = open.text().start_of(6);
+        open.select(HEIGHTS, Selection::at(start + column));
+        let mut wanted = all[..all.len() - 1].to_vec();
+        wanted.reverse();
+        if column > 0 {
+            // At the first one there is still its start to go to.
+            wanted.push("above".to_owned());
+        }
+        assert_eq!(way(&mut open, Motion::Up(1)), wanted, "from {column}");
+        assert_eq!(open.selection(), Selection::at(0));
+    }
+}
+
+/// Four screen lines: `w000` to `w002`, up to `w006`, up to `w010`, and `w011`.
+fn indented() -> Open {
+    let text = "  ".to_owned() + &words(0..12) + "\n";
+    broken(&text, &text, Mode::Whole)
+}
+
+fn find(open: &Open, word: &str) -> usize {
+    let text = open.text().slice(0..open.text().end());
+    text.find(word).unwrap()
+}
+
+#[test]
+fn home_and_end_stay_on_the_screen_line() {
+    let mut open = indented();
+    let middle = find(&open, "w005") + 2;
+    open.select(HEIGHTS, Selection::at(middle));
+    let second = "w003 w004 w005 w006 ";
+    for (motion, word) in [(Motion::LineEnd, "w007"), (Motion::LineStart, "w003")] {
+        for _ in 0..2 {
+            let head = go(&mut open, motion);
+            assert_eq!((head, on(&open).as_str()), (find(&open, word), second));
+        }
+    }
+    // Only the first one starts with the blanks of the line.
+    let word = find(&open, "w001");
+    open.select(HEIGHTS, Selection::at(word));
+    for (motion, wanted) in [
+        (Motion::LineEnd, find(&open, "w003")),
+        (Motion::LineStart, 2),
+        (Motion::LineStart, 0),
+        (Motion::LineStart, 2),
+    ] {
+        assert_eq!(go(&mut open, motion), wanted, "{motion:?}");
+        assert_eq!(on(&open), "  w000 w001 w002 ");
+    }
+}
+
+#[test]
+fn the_side_of_a_break_is_kept_until_something_else_happens() {
+    let mut open = indented();
+    let place = find(&open, "w007");
+    let (second, third) = ("w003 w004 w005 w006 ", "w007 w008 w009 w010 ");
+    let click = |open: &mut Open| {
+        open.select(HEIGHTS, Selection::at(place));
+        assert_eq!(on(open), third, "the side is gone");
+        open.set_side(Side::Before);
+        assert_eq!(on(open), second);
+    };
+    click(&mut open);
+    assert_eq!(go(&mut open, Motion::LineEnd), place);
+    assert_eq!(on(&open), second);
+    go(&mut open, Motion::Up(1));
+    assert_eq!(on(&open), "  w000 w001 w002 ");
+    for wanted in [second, third] {
+        go(&mut open, Motion::Down(1));
+        assert_eq!(on(&open), wanted);
+    }
+    click(&mut open);
+    // Up from the start of a screen line is to the start of the one above.
+    open.set_side(Side::After);
+    assert_eq!(go(&mut open, Motion::Up(1)), find(&open, "w003"));
+
+    click(&mut open);
+    let typed = Typed {
+        edits: vec![(place..place, "x".to_owned())],
+        selection: Selection::at(place + 1),
+        kind: Kind::Typing,
+    };
+    open.change(HEIGHTS, &typed);
+    assert_eq!(open.side(), Side::After);
+    assert!(on(&open).starts_with("xw007 "), "{}", on(&open));
+}
+
+#[test]
+fn up_and_down_cross_lines_taken_out_and_a_page_counts_their_screen_lines() {
+    let text = words(0..8) + "\n" + &words(20..28) + "\n";
+    let base = words(0..8) + "\n" + &words(40..52) + "\n" + &words(20..28) + "\n";
+    let mut open = broken(&base, &text, Mode::Changed);
+    assert!(matches!(open.rows().row(1), Some(Row::Removed { .. })));
+    open.select(HEIGHTS, Selection::at(2));
+    let (above, below) = ("w004 w005 w006 w007 ", "w020 w021 w022 w023 ");
+    for (motion, wanted) in [
+        (Motion::Down(1), above),
+        (Motion::Down(1), below),
+        (Motion::Up(1), above),
+        (Motion::Up(1), "w000 w001 w002 w003 "),
+        // One of the line itself and two of the three taken out.
+        (Motion::Down(3), below),
+        (Motion::Down(1), "w024 w025 w026 w027 "),
+        // One of the line itself and all three.
+        (Motion::Up(4), above),
+    ] {
+        go(&mut open, motion);
+        assert_eq!(on(&open), wanted, "{motion:?}");
+        assert_eq!(
+            open.text().stop(open.selection().head),
+            open.selection().head
+        );
+    }
 }

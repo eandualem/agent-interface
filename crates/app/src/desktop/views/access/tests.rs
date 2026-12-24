@@ -4064,7 +4064,7 @@ fn a_check_says_its_day_after_midnight_without_a_new_read() {
         detail: Some(detail),
         ..Default::default()
     };
-    let drawn = |now: &str| age_digest(None, &browsing, &at(now));
+    let drawn = |now: &str| age_digest(None, &browsing, &HashMap::new(), &at(now));
     assert_eq!(drawn("2026-11-27T12:00:00Z"), drawn("2026-11-27T23:59:00Z"));
     assert_ne!(drawn("2026-11-27T23:59:00Z"), drawn("2026-11-28T00:01:00Z"));
 }
@@ -4075,7 +4075,17 @@ impl AccessHarness {
     /// Core serves as `detail`, with the agents' requests listed.
     fn open_default_browser(cx: &mut gpui::TestAppContext, label: &str, detail: &str) -> Self {
         let held: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
-        let list = json!({ "items": [held["browser"]] }).to_string();
+        Self::open_listed_browser(cx, label, detail, &held["browser"])
+    }
+
+    /// As [`Self::open_default_browser`], with `listed` in Core's list.
+    fn open_listed_browser(
+        cx: &mut gpui::TestAppContext,
+        label: &str,
+        detail: &str,
+        listed: &Value,
+    ) -> Self {
+        let list = json!({ "items": [listed] }).to_string();
         let mut h = Self::open(cx, label, &list);
         h.core.route(
             "GET",
@@ -4114,6 +4124,87 @@ impl AccessHarness {
         });
         draw_window(&mut self.visual);
     }
+}
+
+/// What a browser is signed in to offers opening it, also where Core keeps
+/// its sites, but not while an agent is using it.
+#[gpui::test]
+fn the_signed_in_part_opens_the_browser_unless_an_agent_uses_it(cx: &mut gpui::TestAppContext) {
+    let line = "access-browser-sign-in";
+    let mut h = AccessHarness::open_default_browser(cx, "browser-held", DEFAULT_HELD_FIXTURE);
+    assert!(h.visual.debug_bounds(line).is_none());
+    h.finish();
+
+    let mut free: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    assert!(free["sites_revision"].is_u64());
+    free["browser"]["state"] = json!("given");
+    free["browser"]["holder"] = Value::Null;
+    // The list says that an agent took it since its detail was read.
+    let mut h = AccessHarness::open_default_browser(cx, "browser-taken", &free.to_string());
+    assert!(h.visual.debug_bounds(line).is_none());
+    h.finish();
+
+    let listed = free["browser"].clone();
+    let mut h = AccessHarness::open_listed_browser(cx, "browser-free", &free.to_string(), &listed);
+    let opens = format!("{DEFAULT_PATH}/window");
+    h.core.enqueue("POST", &opens, FakeReply::ok(&free));
+    let at = h.visual.debug_bounds(line).expect("it can be opened here");
+    let cursor = h.core.request_cursor();
+    h.visual
+        .simulate_click(at.center(), gpui::Modifiers::none());
+    drive_until_request(&h.core, &mut h.visual, cursor, "POST", &opens, TEST_TIMEOUT);
+    h.finish();
+}
+
+/// The person's own use of a browser is ended on its row, which else would
+/// keep it from every agent, and once: Core would end the next agent's.
+#[gpui::test]
+fn done_ends_the_persons_own_use_of_a_browser(cx: &mut gpui::TestAppContext) {
+    let mut mine: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    mine["browser"]["holder"]["agent"] = Value::Null;
+    let listed = mine["browser"].clone();
+    let mut h = AccessHarness::open_listed_browser(cx, "browser-done", &mine.to_string(), &listed);
+    let hold = format!("{DEFAULT_PATH}/hold");
+    h.core.enqueue(
+        "DELETE",
+        &hold,
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    let button = "access-browser-take-back-signed-in-browser";
+    let done = h
+        .visual
+        .debug_bounds(button)
+        .expect("one's own use can be ended");
+    let cursor = h.core.request_cursor();
+    h.visual
+        .simulate_click(done.center(), gpui::Modifiers::none());
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &hold,
+        TEST_TIMEOUT,
+    );
+    // Core still lists the hold in the read that follows.
+    h.settle();
+    assert!(h.visual.debug_bounds(button).is_none());
+    let since = listed["holder"]["since"].as_str().unwrap();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back(DEFAULT_ID, since, cx);
+            assert!(pane.sending.is_none());
+
+            let browser = &mut pane.model.as_mut().unwrap().browsers.items[0];
+            let holder = browser.holder.as_mut().unwrap();
+            holder.agent = Some("writer".into());
+            holder.since = "2026-11-27T10:20:00Z".into();
+            pane.keep_browser();
+            pane.take_back(DEFAULT_ID, since, cx);
+            assert!(pane.sending.is_none());
+        })
+        .unwrap();
+    h.finish();
 }
 
 #[gpui::test]

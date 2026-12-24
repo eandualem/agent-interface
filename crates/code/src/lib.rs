@@ -5,6 +5,7 @@
 
 pub mod blob;
 pub mod changes;
+pub mod finder;
 pub mod git;
 pub mod known;
 pub mod matcher;

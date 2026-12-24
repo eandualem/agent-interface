@@ -814,8 +814,8 @@ impl Pane {
                 .map_or_else(|| id.to_owned(), |b| b.name.clone());
             return Some(Notice {
                 text: format!(
-                    "{name} was taken back, but its machine hasn't confirmed that the \
-                     agent's Chrome stopped. Agent Interface Core keeps trying."
+                    "Nobody has {name} any more, but its machine hasn't confirmed that its \
+                     Chrome stopped. Agent Interface Core keeps trying."
                 ),
                 refused: true,
             });
@@ -1089,14 +1089,26 @@ pub(super) enum Unwatched {
 }
 
 impl Pane {
-    /// Take the browser `id` back from the hold begun at `since`. Sending
+    /// End the hold of the browser `id` begun at `since`, an agent's or the
+    /// person's own, which closes its Chrome. Sending
     /// it ends a Watch of that hold still being read, as any change does.
     pub(super) fn take_back(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
         // As `send` does: one change at a time.
         if self.sending.is_some() {
             return;
         }
-        self.browsing.pending_take_back = Some((id.to_owned(), since.to_owned()));
+        // Core ends whatever hold the browser has by then, the next agent's
+        // too: nothing is sent unless this one is still listed and not
+        // ended already.
+        let hold = Some((id.to_owned(), since.to_owned()));
+        let listed = self.model.as_ref().is_some_and(|model| {
+            let mut items = model.browsers.items.iter();
+            items.any(|b| b.id == id && held_since(b).is_some_and(|held| held == since))
+        });
+        if !listed || self.browsing.taking_back == hold {
+            return;
+        }
+        self.browsing.pending_take_back = hold;
         self.send(
             "access-browser-take-back".into(),
             Change::Browser(BrowserChange::TakeBack(id.to_owned())),
@@ -1283,13 +1295,16 @@ pub(super) fn open_requests(requests: &[Request]) -> Vec<&Request> {
 /// is made, in place of a browser's ID.
 pub(super) const THIS_MACHINE: &str = "";
 
-/// Since when the browser's agent holds it; none while no agent does.
+/// Since when an agent or the person holds the browser; none while nobody
+/// does.
 pub(super) fn held_since(browser: &Browser) -> Option<&String> {
-    browser
-        .holder
-        .as_ref()
-        .filter(|holder| holder.agent.is_some())
-        .map(|holder| &holder.since)
+    browser.holder.as_ref().map(|holder| &holder.since)
+}
+
+/// Whether the person is signing in in its window, as the list or its own
+/// detail says: either can be the older one.
+pub(super) fn signing_in(browser: &Browser, detail: Option<&Detail>) -> bool {
+    browser.state == State::SigningIn || detail.is_some_and(|d| d.sign_in.is_some())
 }
 
 /// Whether agents are given the browser of `detail` site by site, as the

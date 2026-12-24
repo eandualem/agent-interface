@@ -2025,6 +2025,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let reader = super::reader_bar::Reader {
         title: metadata.title.clone(),
         writer: metadata.author().to_owned(),
+        file: None,
         controls,
     };
     super::reader_bar::frame(pane, reader, page, cx)

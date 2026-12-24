@@ -1,5 +1,13 @@
-//! Adapt GPUI's XCB window identity to the Xlib identity WebKitGTK expects.
+//! What embedding a document's web view needs from the system. On Linux: adapt
+//! GPUI's XCB window identity to the Xlib identity WebKitGTK expects. On macOS:
+//! configure, round and picture a `WKWebView`.
 //! This crate owns no windows, connections, document content or application state.
+
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub use macos::{artifact_configuration, page_picture, round_bottom_corners};
 
 use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,

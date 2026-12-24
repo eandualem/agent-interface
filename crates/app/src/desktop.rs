@@ -26,9 +26,11 @@ mod components;
 mod connections;
 mod design;
 mod earlier_folders;
+mod ended_code;
 mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
+mod giving_up;
 mod handover_requests;
 mod held_browsers;
 mod icons;
@@ -739,6 +741,9 @@ struct Browser {
     terminal_to_focus: Option<String>,
     resize: Option<split_resize::Drag>,
     pane_drag: Option<pane_drag::Drag>,
+    /// The press going through the window is the second of a double click in
+    /// its pane's top strip, and expands the pane if no control there ends it.
+    pane_double_click: bool,
     /// Panes easing to their places during and just after a pane drag.
     pane_motion: Option<pane_motion::Motion>,
     pane_bounds: Rc<RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
@@ -807,6 +812,8 @@ struct Browser {
     status_measure: status::MeasureCache,
     /// The one-time code field of the Pro banner, once a sign-in waits.
     pro_code: Option<gpui::Entity<name::NameField>>,
+    /// What has the keys after that field is gone, once it was needed.
+    ended_code: Option<gpui::FocusHandle>,
     /// The quick views the status row opens over the panes.
     quick: quick::QuickViews,
 }

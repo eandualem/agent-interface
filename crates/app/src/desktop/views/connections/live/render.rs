@@ -312,7 +312,6 @@ impl Pane {
                     if pane.live.retry.is_some() {
                         pane.send_live(cx);
                     } else {
-                        pane.connect_failure = None;
                         pane.change(Change::Invite(again.clone(), pane.typed_name(cx)), cx);
                     }
                 },

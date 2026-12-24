@@ -13,8 +13,12 @@ use super::{
     layout_edit::Create,
     name::{NameEvent, NameField},
 };
+use agent_interface_code::finder;
 use agent_interface_model::Direction;
 use ui::AgentState;
+
+#[cfg(test)]
+mod tests;
 
 /// The open jump popover.
 pub(super) struct Jump {
@@ -142,7 +146,8 @@ impl Browser {
         }
     }
 
-    /// Every result matching the query, in group order.
+    /// Every result the query finds, in group order and the best of each group
+    /// first.
     pub(super) fn jump_hits(&self) -> Vec<Hit> {
         let query = self
             .jump
@@ -152,48 +157,52 @@ impl Browser {
         self.jump_hits_for(&query)
     }
 
-    pub(super) fn jump_hits_for(&self, query: &str) -> Vec<Hit> {
-        let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(query);
+    /// [`Self::jump_hits`] for a query in small letters. Each group is given to
+    /// the finder in the order it has with nothing typed, which stays between
+    /// equally good ones.
+    fn jump_hits_for(&self, query: &str) -> Vec<Hit> {
         let mut hits = Vec::new();
         let states = self.agent_states();
         if let Some(layout) = &self.layout {
-            for space in &layout.model().workspaces {
-                for tab in &space.tabs {
-                    if matches(&tab.name) {
-                        hits.push(Hit {
-                            group: "TABS",
-                            label: tab.name.clone(),
-                            meta: space.name.clone(),
-                            agent: None,
-                            target: Target::Tab {
-                                origin: self.origin_of(space),
-                                tab: tab.id.clone(),
-                            },
-                        });
+            let spaces = layout.model().workspaces.iter();
+            let tabs: Vec<_> = spaces
+                .flat_map(|space| space.tabs.iter().map(move |tab| (space, tab)))
+                .collect();
+            for at in finder::rank(query, tabs.iter().map(|(_, tab)| tab.name.as_str())) {
+                let (space, tab) = tabs[at];
+                hits.push(Hit {
+                    group: "TABS",
+                    label: tab.name.clone(),
+                    meta: space.name.clone(),
+                    agent: None,
+                    target: Target::Tab {
+                        origin: self.origin_of(space),
+                        tab: tab.id.clone(),
+                    },
+                });
+            }
+            let mut panes = Vec::new();
+            for (space, tab) in tabs {
+                for leaf in tab.tree.leaves() {
+                    if let Some(attachment) = &leaf.attachment {
+                        panes.push((space, tab, leaf, attachment));
                     }
                 }
             }
-            for space in &layout.model().workspaces {
-                for tab in &space.tabs {
-                    for leaf in tab.tree.leaves() {
-                        let Some(attachment) = &leaf.attachment else {
-                            continue;
-                        };
-                        if matches(&attachment.session) {
-                            hits.push(Hit {
-                                group: "PANES",
-                                label: attachment.session.clone(),
-                                meta: format!("{} · {}", tab.name, space.name),
-                                agent: self.attachment_state_in(space, attachment),
-                                target: Target::Pane {
-                                    origin: self.origin_of(space),
-                                    tab: tab.id.clone(),
-                                    pane: leaf.id.clone(),
-                                },
-                            });
-                        }
-                    }
-                }
+            let sessions = panes.iter().map(|(.., shown)| shown.session.as_str());
+            for at in finder::rank(query, sessions) {
+                let (space, tab, leaf, attachment) = panes[at];
+                hits.push(Hit {
+                    group: "PANES",
+                    label: attachment.session.clone(),
+                    meta: format!("{} · {}", tab.name, space.name),
+                    agent: self.attachment_state_in(space, attachment),
+                    target: Target::Pane {
+                        origin: self.origin_of(space),
+                        tab: tab.id.clone(),
+                        pane: leaf.id.clone(),
+                    },
+                });
             }
         }
         if let Some(states) = &states {
@@ -201,102 +210,105 @@ impl Browser {
             let local_machine = active.and_then(|agents| agents.local_machine_id());
             let mut agents: Vec<_> = states.iter().collect();
             agents.sort_by_key(|(name, state)| (!state.needs_you(), name.to_lowercase()));
-            for (name, state) in agents {
-                let remote_machine = active.and_then(|agents| {
-                    let machine = agents.machine(name)?;
-                    local_machine
-                        .as_deref()
-                        .is_some_and(|local| local != machine.id.as_str())
-                        .then(|| agents.machine_display_name(&machine))
-                });
-                let stale = active.is_some_and(|agents| agents.get(name).stale);
-                let matched = matches(name) || remote_machine.as_deref().is_some_and(matches);
-                if matched && let Some(target) = self.agent_target(name) {
-                    let word = if stale {
-                        if *state == AgentState::Unknown {
-                            "stale".to_owned()
-                        } else {
-                            format!("{} · stale", state.word())
-                        }
-                    } else {
-                        state.word().to_owned()
-                    };
-                    let meta = match remote_machine {
-                        Some(machine) => format!("{word} · {machine}"),
-                        None => word,
-                    };
-                    hits.push(Hit {
-                        group: "AGENTS",
-                        label: name.clone(),
-                        meta,
-                        agent: Some(ui::shown_state(*state, stale)),
-                        target: Target::Agent(target),
+            let agents: Vec<_> = agents
+                .into_iter()
+                .map(|(name, state)| {
+                    let remote_machine = active.and_then(|agents| {
+                        let machine = agents.machine(name)?;
+                        local_machine
+                            .as_deref()
+                            .is_some_and(|local| local != machine.id.as_str())
+                            .then(|| agents.machine_display_name(&machine))
                     });
-                }
-            }
-        }
-        if matches("Connections")
-            && self.connections_workspace().is_some()
-            && let Some(target) = self.creation_target()
-        {
-            let hit = Hit {
-                group: "COMMANDS",
-                label: "Connections".into(),
-                meta: String::new(),
-                agent: None,
-                target: Target::Connections(target),
-            };
-            if query == "connections" {
-                hits.insert(0, hit);
-            } else {
-                hits.push(hit);
-            }
-        }
-        // Access holds the named browsers too, so either word finds it.
-        if (matches("Access") || matches("Browsers"))
-            && self.connections_workspace().is_some()
-            && let Some(target) = self.creation_target()
-        {
-            let hit = Hit {
-                group: "COMMANDS",
-                label: "Access".into(),
-                meta: "agents and browsers".into(),
-                agent: None,
-                target: Target::Access(target),
-            };
-            if query == "access" || query == "browsers" {
-                hits.insert(0, hit);
-            } else {
-                hits.push(hit);
-            }
-        }
-        for (label, target) in [
-            (
-                "New tab",
-                Target::Command(Create::Tab, self.creation_target()),
-            ),
-            (
-                "Split right",
-                Target::Command(Create::Split(Direction::Right), self.creation_target()),
-            ),
-            (
-                "Split below",
-                Target::Command(Create::Split(Direction::Below), self.creation_target()),
-            ),
-            ("New workspace", Target::NewWorkspace),
-            ("Settings", Target::Settings),
-        ] {
-            if matches(label) {
+                    (name, state, remote_machine)
+                })
+                .collect();
+            let paths: Vec<_> = agents
+                .iter()
+                .map(|(name, _, machine)| agent_path(name, machine.as_deref()))
+                .collect();
+            for at in finder::rank(query, paths.iter().map(String::as_str)) {
+                let (name, state, remote_machine) = &agents[at];
+                let Some(target) = self.agent_target(name) else {
+                    continue;
+                };
+                let stale = active.is_some_and(|agents| agents.get(name).stale);
+                let word = if stale {
+                    if **state == AgentState::Unknown {
+                        "stale".to_owned()
+                    } else {
+                        format!("{} · stale", state.word())
+                    }
+                } else {
+                    state.word().to_owned()
+                };
+                let meta = match remote_machine {
+                    Some(machine) => format!("{word} · {machine}"),
+                    None => word,
+                };
                 hits.push(Hit {
-                    group: "COMMANDS",
-                    label: label.into(),
-                    meta: String::new(),
-                    agent: None,
-                    target,
+                    group: "AGENTS",
+                    label: (*name).clone(),
+                    meta,
+                    agent: Some(ui::shown_state(**state, stale)),
+                    target: Target::Agent(target),
                 });
+            }
+        }
+        let commands = self.jump_commands();
+        let texts = commands.iter().map(|hit| match hit.target {
+            // Access holds the named browsers too, so either word finds it.
+            Target::Access(_) => "Browsers/Access",
+            _ => hit.label.as_str(),
+        });
+        for at in finder::rank(query, texts) {
+            let hit = commands[at].clone();
+            let whole = matches!(
+                (&hit.target, query),
+                (Target::Connections(_), "connections")
+                    | (Target::Access(_), "access" | "browsers")
+            );
+            if whole {
+                hits.insert(0, hit);
+            } else {
+                hits.push(hit);
             }
         }
         hits
+    }
+
+    /// Every command there is now.
+    fn jump_commands(&self) -> Vec<Hit> {
+        let command = |label: &str, meta: &str, target| Hit {
+            group: "COMMANDS",
+            label: label.into(),
+            meta: meta.into(),
+            agent: None,
+            target,
+        };
+        let here = self.creation_target();
+        let mut commands = Vec::new();
+        if self.connections_workspace().is_some()
+            && let Some(here) = &here
+        {
+            commands.extend([
+                command("Connections", "", Target::Connections(here.clone())),
+                command(
+                    "Access",
+                    "agents and browsers",
+                    Target::Access(here.clone()),
+                ),
+            ]);
+        }
+        let split = |direction| Target::Command(Create::Split(direction), here.clone());
+        commands.extend([
+            command("New tab", "", Target::Command(Create::Tab, here.clone())),
+            command("Split right", "", split(Direction::Right)),
+            command("Split below", "", split(Direction::Below)),
+            command("New workspace", "", Target::NewWorkspace),
+            command("Settings", "", Target::Settings),
+        ]);
+        commands
     }
 
     /// Go to the highlighted result.
@@ -477,4 +489,12 @@ impl Browser {
                 ),
         )
     }
+}
+
+/// What an agent is found by: its machine if that is another one, as a folder,
+/// so that its name counts first. Without a machine it is in one folder all the
+/// same, or an agent elsewhere would come after every equally good one here.
+fn agent_path(name: &str, machine: Option<&str>) -> String {
+    let machine = machine.unwrap_or_default().replace('/', " ");
+    format!("{machine}/{name}")
 }

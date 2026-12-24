@@ -276,6 +276,7 @@ mod peers;
 mod preview_browser;
 mod ssh;
 mod swarm_access;
+mod swarm_preflight;
 
 #[test]
 fn connection_agent_controls_reject_invalid_name_and_registration_without_requests() {
