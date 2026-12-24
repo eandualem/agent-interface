@@ -96,7 +96,7 @@ cannot receive files. Plain terminals and local unsandboxed agents continue
 to use local paths. If the app can’t confirm the agent’s destination,
 check the profile and machine, then drop or paste again.
 
-Keys follow the destination pane's application cursor and extended-key modes. Large text pastes and dropped notes stream in chunks, with one paste over 4 MiB queued or in flight per terminal view at a time; ordinary keys typed afterward wait in order behind an in-flight paste, and excess input when the queue is full is reported visibly.
+Keys follow the destination pane's application cursor and extended-key modes. Large text pastes and dropped notes stream in chunks, with one paste over 4 MiB queued or in flight per terminal view at a time; ordinary keys typed afterward wait in order behind an in-flight paste, and excess input when the queue is full is reported visibly; a scroll is only dropped.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the layout. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;
@@ -981,11 +981,17 @@ waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
 another machine retries in the same way after a dropped connection, after its
 access ended, and while its agent restarts, and opens again once Agent Interface
-Core lists its agent running. If Agent Interface Core refuses the access, the pane
-shows the reason and waits for **Open again**. On a machine that is not the
-profile's home, it does so whenever its access ended, also in a new pane or window
-for the same agent, and no terminal of another machine opens before the home
-answers. When Agent Interface Core moves an
+Core lists its agent running. Meanwhile it keeps its last screen, and shows
+**Reconnecting…** at its top right once that takes more than a moment. When the
+agent's machine is out of reach, it says that there, and when the machine was last
+seen. **No report from its machine yet** means that Agent Interface Core has
+restarted and has not heard from that machine since. In both cases nobody knows
+whether the agent runs, so the pane does not call it stopped.
+If Agent Interface Core refuses the access, or fails
+five times in a row to open the terminal, the pane shows the reason and waits for
+**Open again**. On a machine that is not the profile's home, it does so whenever
+its access ended, also in a new pane or window for the same agent, and no terminal
+of another machine opens before the home answers. When Agent Interface Core moves an
 agent to another machine, its open panes follow it there, and back, and show its
 last screen until then. What you type while a pane has no session is not sent, and
 the pane says so. After a dropped connection to an agent on another machine, the last
@@ -1127,9 +1133,11 @@ without the old machine's CLI history. The old session may still be running.
 
 A remote agent's pane is drawn natively like any other terminal. It shows
 **Remote terminal · Watch only** or **Remote terminal · Can type**, depending on
-what the profile allows. In a watch-only pane, dragging selects text and the
-wheel scrolls its history, even when the agent's program uses the mouse. While it connects the pane shows **Connecting…**; after
-a failure it shows the reason with **Open again** and **Detach**.
+what the profile allows, and only **Remote terminal** while it has no session.
+In a watch-only pane, dragging selects text and the
+wheel scrolls its history, even when the agent's program uses the mouse. While it
+first connects the pane shows **Connecting…**. When it cannot open, it shows the
+reason with **Open again** and **Detach**.
 
 ### Join a profile from this machine
 

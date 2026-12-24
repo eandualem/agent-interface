@@ -224,6 +224,21 @@ extending an existing component to drawing a similar one in a view.
   first, ticked (**Current CLI**, unmarked and unticked, when Core does not
   name it), then the others, each by its `cli_mark`; otherwise it
   starts the agent's own. The age is redrawn only when it reads otherwise.
+- **Reconnecting pane** (`terminal/calm.rs`): a remote pane that opens its
+  session again by itself, or whose agent exited and the roster has not been
+  read since, is no error. Its last screen stays as it is, with no line and no
+  button; after 1.5 s a plain `tag`, **Reconnecting…**, lies over its top right,
+  where **Restart pending** does, until the session has sent its own screen.
+  With no last screen the reason stands in `muted` with **Open again** and
+  **Detach**, neither filled. It stands so under the last screen of an agent
+  that exited while the roster cannot say what became of it. When nothing is
+  known of the agent because of its machine (`silence.rs`), the tag, or that
+  reason, says so: **build-box is out of reach, last seen 5m ago**, or **No
+  report from its machine yet**. It ends in an ellipsis where the pane is too
+  narrow, and no card calls such an agent stopped. Only what needs a person is said in
+  `attention_text` with a filled **Open again**, at once, and once: under the
+  terminal, not over it too. What was typed and not sent is still said over it.
+  The bar says **Can type** or **Watch only** only while there is a session.
 - **Status row** (`status.rs`): under the panes only, a well (`well`,
   `status_row` high, its own radius, `s4` inside its ends) `pane_gap` below
   them and `window_inset` from the window's right and foot. Its words, in

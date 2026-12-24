@@ -49,7 +49,9 @@ fn local_agents_fixture(core: &FakeCore, state: &str) -> Value {
     parsed
 }
 
-fn retained_run(core: &FakeCore) -> (String, String) {
+/// Keep a finished run's output at `core`, and give the path that looks it up and
+/// the session of its view.
+pub(super) fn retained_run(core: &FakeCore) -> (String, String) {
     let run: Value = serde_json::from_str(include_str!(
         "../../../../roster/src/profiles/runs/fixtures/run-stop-confirmed.json"
     ))
@@ -68,7 +70,7 @@ fn refuse_remote_terminal(core: &FakeCore, agent: &str) -> &'static str {
         "/api/terminals/open",
         FakeReply::refused(403, "forbidden", "This terminal is not shared with you."),
     );
-    "This terminal is not shared with you. (forbidden)"
+    "This terminal is not shared with you."
 }
 
 /// Let a minute pass: longer than a shown pane waits between two tries.
@@ -251,12 +253,8 @@ fn a_pane_at_the_home_outlasts_a_restart_of_its_agents_machine(cx: &mut TestAppC
 /// A home that is stopping ends every terminal and takes a machine that asks for
 /// one then for a machine that was removed from the profile, which costs that
 /// machine all its agents. So a pane asks for nothing while the home does not
-/// answer, not even when it is shown again or a person presses Open again.
+/// answer, not even when it is shown again.
 #[gpui::test]
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "debug_bounds is recorded only with debug assertions"
-)]
 fn a_pane_away_from_the_home_asks_for_its_terminal_once_the_home_answers(cx: &mut TestAppContext) {
     let core = FakeCore::start("home-stops");
     let (_dir, window, mut vcx, pane) = worker_away_from_the_home(&core, cx);
@@ -277,8 +275,6 @@ fn a_pane_away_from_the_home_asks_for_its_terminal_once_the_home_answers(cx: &mu
         })
         .unwrap();
     vcx.refresh().unwrap();
-    pass_a_minute(&mut vcx);
-    press_open_again(&mut vcx);
     pass_a_minute(&mut vcx);
     assert_eq!(terminal_opens(&core), before, "while the home is away");
     assert_eq!(

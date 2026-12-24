@@ -136,7 +136,21 @@ or gave its name to another), the next one is another program: its view stays
 blank and refuses keys until its own screen is there.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
-refusal or ended stream leaves the reason and an explicit reopen action in the pane.
+refusal, or an end that waits for a person, leaves the reason and an explicit
+reopen action in the pane. While the pane opens its session again by itself, and
+after its agent's process exited until the roster has been read again, it keeps
+its last screen and says only that it reconnects (`terminal/calm.rs`).
+An agent on another machine than the home may be listed as stopped although
+nobody knows: after a restart the home lists each of them so, with `default` as
+the source, until its machine has reported it, and of a machine out of reach it
+lists what it last heard. `silence.rs` decides for `LiveAgents` what such a read is
+worth. Said by any other source, the agent has stopped. By `default`, it has only
+once its machine's `last_seen` differs from the one in the first read that listed
+it so, and five seconds have passed for the machine's report. A failed read begins
+that wait anew. What is proven stays until the agent runs or is on another
+machine, its own is out of reach, or the roster is reported unavailable. Until
+then a pane shows no stopped card, says why nothing is known, and goes on
+opening the terminal.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
@@ -157,6 +171,14 @@ has answered does it ask; until then the home counts as out of reach, and the pa
 tries again later. A home that is stopping ends its terminals first and refuses
 that read soon after, so this makes such an open unlikely, not impossible. Whether
 this machine is the home is what `GET /api/profile` says in `home` at the check before the open.
+Told `machine_removed` away from the home, the client compares the agent's machine
+in that list with the home that `GET /api/status/services` names. Only if both are
+known and differ was it the agent's machine that is stopping, and the pane goes on
+trying as at the home. Otherwise, and for every run view, the refusal is final.
+An open answered with 502, 503 or 504 found the home or the agent's machine out of
+reach or too slow, and is tried again. One answered with 500 failed in the service
+itself: it is tried again too, but after five in a row the pane says what the
+service said and waits for a person. Any other outcome starts that count anew.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
@@ -175,7 +197,9 @@ checks placement. Desktop accepts only a matching `watch` grant and keeps
 the host's grid size. Connection loss and, at the home, an ended grant use the
 terminal retry timer. An open that Core refuses needs an explicit reopen, except
 for a `machine_removed` told to the home, which is tried again as for an agent's
-terminal. An expired view stays ended.
+terminal. A 503 with the code `unavailable` may mean that the machine knows no such
+views, or that the open took too long. It is final for a view that its pane has not
+shown yet, and counts like a 500 after that. An expired view stays ended.
 
 ## Crate boundaries
 
@@ -382,7 +406,10 @@ encoded on the
 worker using each `Terminal`'s reused Ghostty key encoder and event for the
 destination pane's reported input modes, and sent as literal
 bytes to that exact pane. Navigation does not redirect queued input to another
-pane. Input waits until a newly selected destination is ready. If an older tmux
+pane. Input waits until a newly selected destination is ready. A wheel turn, a
+press or a move on a grid drawn before the pane's last resize is dropped, as the
+cell it names is another's by then; the release of a press that was sent goes to
+the nearest cell. If an older tmux
 server cannot report bracketed-paste state, multiline paste is refused until the
 shell enables that mode in observed output; single-line paste remains available.
 Pastes and dropped notes run a lightweight mode/safety check and scroll-to-bottom
@@ -415,8 +442,10 @@ tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots
 without charging the 8 MiB normal byte budget so preceding and following keys
 still fit in FIFO order (all queue/threshold sizes are unmeasured scheduling
 bounds). Input retained by an encoding request after its caller times out stays
-charged until released. Excess input is rejected visibly without blocking the
-UI.
+charged until released. Scrolls take at most half of the slots, so a trackpad
+leaves room for what is typed. Excess input is rejected visibly without
+blocking the UI, but a scroll that is not taken is dropped without a word: it
+leaves what the pane says of typed input.
 
 The focused terminal exposes its active pane and input caret through GPUI's
 native accessibility bridge. Text ranges preserve terminal grapheme clusters

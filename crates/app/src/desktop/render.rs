@@ -529,9 +529,7 @@ impl Render for Browser {
                     Some(_) => Some(false),
                     None => roster.and_then(|r| r.registered(&attachment.session)),
                 };
-                let stopped = roster.is_some_and(|r| {
-                    r.get(&attachment.session).state == components::AgentState::Offline
-                });
+                let stopped = roster.is_some_and(|r| r.stopped(&attachment.session));
                 Some((stopped.then(|| attachment.session.clone()), registered))
             });
             if let Some(terminal) = self.terminals.get(&leaf.id) {

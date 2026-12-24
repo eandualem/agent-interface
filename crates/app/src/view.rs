@@ -679,6 +679,16 @@ impl TerminalView {
         }
     }
 
+    /// Whether it still shows the lost view's screen.
+    pub(crate) fn shows_last_screen(&self) -> bool {
+        self.grid.borrow().last_screen
+    }
+
+    /// Whether it holds a screen: its session's own or the lost view's.
+    pub(crate) fn has_screen(&self) -> bool {
+        !self.grid.borrow().screens.is_empty()
+    }
+
     /// Whether its session has sent a screen.
     fn has_own_screen(&self) -> bool {
         let grid = self.grid.borrow();
@@ -1171,8 +1181,12 @@ impl TerminalView {
         let scroll = matches!(operation, Input::Scroll(_));
         // Both keyboard pastes and drops use the same ordered, bounded queue.
         if self.input_queue.try_send((input, operation)).is_err() {
-            self.input_rejection = Some("Input was not sent: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
-            cx.notify();
+            // A scroll that is not taken is no loss worth a word, least of all
+            // over what is said of typed input.
+            if !scroll {
+                self.input_rejection = Some("Input was not sent: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
+                cx.notify();
+            }
             false
         } else {
             if !scroll {
@@ -1593,7 +1607,13 @@ impl Render for TerminalView {
                     .role(gpui::Role::Terminal)
                     .aria_label("Terminal input")
                     .a11y_synthetic_children(move |builder| {
-                        accessibility::terminal(builder, &mut accessible_grid.borrow_mut(), pane, display_scale, embedded);
+                        accessibility::terminal(
+                            builder,
+                            &mut accessible_grid.borrow_mut(),
+                            pane,
+                            display_scale,
+                            embedded,
+                        );
                     })
             })
             .on_key_down(cx.listener(Self::key_down))
@@ -1602,65 +1622,79 @@ impl Render for TerminalView {
             .on_action(cx.listener(|view, _: &crate::desktop::Copy, _, cx| view.copy(cx)))
             .on_drop(cx.listener(Self::drop_files))
             .on_mouse_move(cx.listener(Self::hover_mouse))
-            .on_scroll_wheel(cx.listener(|view, event: &gpui::ScrollWheelEvent, window, cx| {
-                view.take_size_back(cx);
-                let previous_gesture = view.wheel_gesture.id();
-                let gesture = matches!(event.delta, gpui::ScrollDelta::Pixels(_))
-                    .then(|| view.wheel_gesture.update(event.touch_phase, std::time::Instant::now()));
-                if gesture.is_some_and(|id| id != previous_gesture) { view.wheel = None; }
-                let grid = view.grid.borrow();
-                let Some(pane) = grid.bounds.and_then(|bounds| {
-                    hit_pane(
-                        &grid.layout,
-                        &grid.screens,
-                        grid.cell,
-                        bounds,
-                        event.position,
-                    )
-                }) else {
-                    view.wheel = None;
-                    return;
-                };
-                if gesture.is_some() && !view.wheel_gesture.accepts(pane) {
-                    cx.stop_propagation();
-                    return;
-                }
-                let Some(mut pointer) = pointer_at(&grid, pane, event.position, window.scale_factor(), event.modifiers) else { return; };
-                pointer.gesture = gesture;
-                if gesture.is_some() {
-                    pointer.shift = view.wheel_gesture.keep_local(pointer.shift || !grid.screens[&pane].mouse_input());
-                }
-                let delta = match event.delta {
-                    gpui::ScrollDelta::Pixels(delta) => {
-                        f32::from(delta.y) / f32::from(grid.cell.height).max(1.0)
+            .on_scroll_wheel(
+                cx.listener(|view, event: &gpui::ScrollWheelEvent, window, cx| {
+                    view.take_size_back(cx);
+                    let previous_gesture = view.wheel_gesture.id();
+                    let gesture = matches!(event.delta, gpui::ScrollDelta::Pixels(_)).then(|| {
+                        view.wheel_gesture
+                            .update(event.touch_phase, std::time::Instant::now())
+                    });
+                    if gesture.is_some_and(|id| id != previous_gesture) {
+                        view.wheel = None;
                     }
-                    gpui::ScrollDelta::Lines(delta) => delta.y,
-                };
-                // Scrolling history keeps the selection on its rows; a wheel
-                // the program receives may redraw them.
-                let local = pointer.shift || !grid.screens[&pane].mouse_input();
-                drop(grid);
-                if !local {
-                    view.clear_selection(cx);
-                }
-                let previous = view
-                    .wheel
-                    .filter(|(id, _)| *id == pane)
-                    .map_or(0.0, |(_, rows)| rows);
-                let accumulated = previous - delta;
-                let rows = accumulated.trunc() as isize;
-                view.wheel = Some((pane, accumulated - rows as f32));
-                if (rows != 0 || pointer.gesture.is_some())
-                    && view
-                        .input_queue
-                        .try_send((pane, Input::Wheel(pointer, rows)))
-                        .is_err()
-                {
-                    view.input_rejection = Some("Scroll was not applied: terminal queue is busy or disconnected. Click the terminal to dismiss.".into());
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }))
+                    let grid = view.grid.borrow();
+                    let Some(pane) = grid.bounds.and_then(|bounds| {
+                        hit_pane(
+                            &grid.layout,
+                            &grid.screens,
+                            grid.cell,
+                            bounds,
+                            event.position,
+                        )
+                    }) else {
+                        view.wheel = None;
+                        return;
+                    };
+                    if gesture.is_some() && !view.wheel_gesture.accepts(pane) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let Some(mut pointer) = pointer_at(
+                        &grid,
+                        pane,
+                        event.position,
+                        window.scale_factor(),
+                        event.modifiers,
+                    ) else {
+                        return;
+                    };
+                    pointer.gesture = gesture;
+                    if gesture.is_some() {
+                        pointer.shift = view
+                            .wheel_gesture
+                            .keep_local(pointer.shift || !grid.screens[&pane].mouse_input());
+                    }
+                    let delta = match event.delta {
+                        gpui::ScrollDelta::Pixels(delta) => {
+                            f32::from(delta.y) / f32::from(grid.cell.height).max(1.0)
+                        }
+                        gpui::ScrollDelta::Lines(delta) => delta.y,
+                    };
+                    // Scrolling history keeps the selection on its rows; a wheel
+                    // the program receives may redraw them.
+                    let local = pointer.shift || !grid.screens[&pane].mouse_input();
+                    drop(grid);
+                    if !local {
+                        view.clear_selection(cx);
+                    }
+                    let previous = view
+                        .wheel
+                        .filter(|(id, _)| *id == pane)
+                        .map_or(0.0, |(_, rows)| rows);
+                    let accumulated = previous - delta;
+                    let rows = accumulated.trunc() as isize;
+                    view.wheel = Some((pane, accumulated - rows as f32));
+                    if rows != 0 || pointer.gesture.is_some() {
+                        // One that is not taken says nothing, as in `send_input`,
+                        // and its rows are not saved up for a later jump.
+                        let _ = view
+                            .input_queue
+                            .try_send((pane, Input::Wheel(pointer, rows)));
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(Self::secondary_down))
             .on_mouse_down(gpui::MouseButton::Middle, cx.listener(Self::secondary_down))
@@ -1670,7 +1704,11 @@ impl Render for TerminalView {
             .on_mouse_up_out(gpui::MouseButton::Middle, cx.listener(Self::secondary_up))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::selection_up))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::selection_up))
-            .on_mouse_down_out(cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| { if event.button == gpui::MouseButton::Left { view.clear_selection(cx); } }))
+            .on_mouse_down_out(cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    view.clear_selection(cx);
+                }
+            }))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
@@ -1687,32 +1725,62 @@ impl Render for TerminalView {
                             event.position,
                         )
                     });
-                    if view.program_press.is_some() { return; }
+                    if view.program_press.is_some() {
+                        return;
+                    }
                     view.input_rejection = None;
                     let mut program_pointer = None;
                     view.input = hit.filter(|_| !view.panes().is_finished());
                     if let Some(pane) = hit {
-                        let (row, cell) = selection_point(&grid, pane, event.position, false).unwrap();
+                        let (row, cell) =
+                            selection_point(&grid, pane, event.position, false).unwrap();
                         let screen = &grid.screens[&pane];
-                        let current = grid.selection.as_ref().filter(|selection| selection.pane == pane && !selection.is_empty());
+                        let current = grid
+                            .selection
+                            .as_ref()
+                            .filter(|selection| selection.pane == pane && !selection.is_empty());
                         // Shift-click extends the selection, also after scrolling.
-                        let extend = event.modifiers.shift && event.click_count == 1 && current.is_some();
-                        let keep = event.click_count == 1 && current.is_some_and(|selection| selection.contains(screen, row, cell));
+                        let extend =
+                            event.modifiers.shift && event.click_count == 1 && current.is_some();
+                        let keep = event.click_count == 1
+                            && current
+                                .is_some_and(|selection| selection.contains(screen, row, cell));
                         if extend {
                             grid.selection.as_mut().unwrap().dragging = true;
                             grid.drag_selection_to(event.position);
-                        } else if grid.screens[&pane].mouse_input() && !event.modifiers.shift && !keep {
+                        } else if grid.screens[&pane].mouse_input()
+                            && !event.modifiers.shift
+                            && !keep
+                        {
                             grid.selection = None;
-                            program_pointer = pointer_at(&grid, pane, event.position, window.scale_factor(), event.modifiers);
+                            program_pointer = pointer_at(
+                                &grid,
+                                pane,
+                                event.position,
+                                window.scale_factor(),
+                                event.modifiers,
+                            );
                         } else if keep {
                             grid.selection.as_mut().unwrap().dragging = false;
                         } else {
-                            let (row, col) = selection_point(&grid, pane, event.position, event.click_count < 2).unwrap();
+                            let (row, col) =
+                                selection_point(&grid, pane, event.position, event.click_count < 2)
+                                    .unwrap();
                             let screen = &grid.screens[&pane];
-                            let selection = grid.selection.as_ref()
-                                .filter(|selection| event.click_count >= 2 && selection.pane == pane && !selection.is_empty())
-                                .map(|selection| selection.reselect(screen, row, col, event.click_count))
-                                .unwrap_or_else(|| Selection::new(pane, screen, row, col, event.click_count));
+                            let selection = grid
+                                .selection
+                                .as_ref()
+                                .filter(|selection| {
+                                    event.click_count >= 2
+                                        && selection.pane == pane
+                                        && !selection.is_empty()
+                                })
+                                .map(|selection| {
+                                    selection.reselect(screen, row, col, event.click_count)
+                                })
+                                .unwrap_or_else(|| {
+                                    Selection::new(pane, screen, row, col, event.click_count)
+                                });
                             grid.selection = Some(selection);
                         }
                         window.focus(&view.focus, cx);
@@ -1760,9 +1828,13 @@ impl Render for TerminalView {
                         // outside its bounds. Register during paint for the
                         // whole window and clamp to the selected pane instead.
                         let listener = Rc::clone(&selection_move);
-                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
-                            if phase == gpui::DispatchPhase::Capture { listener(event, window, cx); }
-                        });
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    listener(event, window, cx);
+                                }
+                            },
+                        );
                     },
                 )
                 .size_full(),
@@ -1828,6 +1900,11 @@ pub(crate) struct InputQueue {
 /// The least an ended session's text is scaled to fit a narrower view.
 const ENDED_SCALE: f32 = 0.8;
 
+// Queued + in-flight inputs per view, and how many of them may be scrolls: a
+// trackpad sends more than a slow terminal takes, and a key, a click or a paste
+// must still find room behind it.
+const INPUT_SLOTS: usize = 64;
+const SCROLL_SLOTS: usize = INPUT_SLOTS / 2;
 // Normal queued + in-flight byte budget per view.
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
 // Pastes and dropped notes larger than this use a single separate oversized
@@ -1837,6 +1914,7 @@ const OVERSIZED_PASTE_THRESHOLD: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 struct BudgetState {
     count: usize,
+    scrolls: usize,
     bytes: usize,
     oversized: bool,
 }
@@ -1856,6 +1934,7 @@ pub(crate) struct InputReservation {
     budget: Arc<InputBudget>,
     bytes: usize,
     oversized: bool,
+    scroll: bool,
 }
 
 impl Drop for InputReservation {
@@ -1868,6 +1947,7 @@ impl Drop for InputReservation {
             state.bytes -= self.bytes;
         }
         state.count -= 1;
+        state.scrolls -= usize::from(self.scroll);
     }
 }
 
@@ -1880,15 +1960,16 @@ impl InputQueue {
     pub(crate) fn try_send(&self, event: (PaneId, Input)) -> Result<(), ()> {
         let sender = self.sender.as_ref().ok_or(())?;
         // A view owns at most one outstanding press. Its release must fit even
-        // when ordinary input has filled all 64 slots.
+        // when ordinary input has filled every slot.
         let release = matches!(event.1, Input::Mouse(_, MouseAction::Release(_)));
-        let limit = if release { 65 } else { 64 };
+        let limit = INPUT_SLOTS + usize::from(release);
+        let scroll = matches!(event.1, Input::Scroll(_) | Input::Wheel(..));
         let bytes = event.1.size();
         let is_paste = matches!(event.1, Input::Paste(_) | Input::Place(_));
         let byte_limit = INPUT_BYTES + if release { 64 } else { 0 };
         let oversized = {
             let mut state = self.budget.lock();
-            if state.count >= limit {
+            if state.count >= limit || (scroll && state.scrolls >= SCROLL_SLOTS) {
                 return Err(());
             }
             if is_paste && bytes > OVERSIZED_PASTE_THRESHOLD {
@@ -1905,6 +1986,7 @@ impl InputQueue {
                 };
                 state.bytes = total;
                 state.count += 1;
+                state.scrolls += usize::from(scroll);
                 false
             }
         };
@@ -1912,6 +1994,7 @@ impl InputQueue {
             budget: Arc::clone(&self.budget),
             bytes: if oversized { 0 } else { bytes },
             oversized,
+            scroll,
         });
         sender
             .send((event.0, event.1, reservation))
@@ -2875,6 +2958,43 @@ mod tests {
     }
 
     #[test]
+    fn scrolls_leave_room_for_a_key_a_click_and_a_paste() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let queue = InputQueue {
+            sender: Some(sender),
+            drained: None,
+            budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
+        };
+        let pane = PaneId(1);
+        let scroll = |turn: usize| {
+            let input = if turn.is_multiple_of(2) {
+                Input::Wheel(Pointer::default(), -1)
+            } else {
+                Input::Scroll(Scroll::Lines(-1))
+            };
+            queue.try_send((pane, input))
+        };
+        let taken = (0..64).filter(|turn| scroll(*turn).is_ok()).count();
+        for input in [
+            Input::Key(KeyPress {
+                key: "a".into(),
+                ..Default::default()
+            }),
+            Input::Mouse(Pointer::default(), MouseAction::Press(Button::Left)),
+            Input::Paste("text".into()),
+        ] {
+            let said = format!("no room behind {taken} scrolls for {input:?}");
+            queue.try_send((pane, input)).expect(&said);
+        }
+        assert_eq!(taken, 32);
+        // One that was applied makes room for one more.
+        drop(receiver.recv().unwrap());
+        assert!(scroll(0).is_ok());
+        assert!(scroll(1).is_err());
+    }
+
+    #[test]
     fn keys_become_the_bytes_a_terminal_sends() {
         let key = |text: &str| Keystroke::parse(text).unwrap();
         let typed = |text: &str, char: &str| Keystroke {
@@ -3197,6 +3317,43 @@ mod tests {
                 let sent = backend.wait_sent(3);
                 assert!(matches!(&sent[2].1, Input::Paste(text) if text == "pasted text"));
             }
+        }
+
+        #[gpui::test]
+        fn a_scroll_that_is_not_taken_leaves_what_is_said_of_typed_input(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            let focus = |vcx: &mut gpui::VisualTestContext| {
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+            };
+            let message = |vcx: &mut gpui::VisualTestContext| {
+                view.read_with(vcx, |view, _| view.message())
+                    .unwrap_or_default()
+            };
+            focus(vcx);
+            // As while its agent's terminal is opened again.
+            view.update(vcx, |view, _| view.suspend_input());
+            vcx.simulate_keystrokes("a");
+            let said = until_clicked(remote::NOT_SENT);
+            assert_eq!(message(vcx), said);
+
+            let (bounds, cell) = view
+                .read_with(vcx, |view, _| view.grid_bounds_and_cell())
+                .unwrap();
+            vcx.simulate_event(gpui::ScrollWheelEvent {
+                position: bounds.origin + point(cell.width * 1.5, cell.height * 1.5),
+                delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+                modifiers: Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            assert_eq!(message(vcx), said);
+            // With the keys back in it, Page Up is a scroll too.
+            focus(vcx);
+            vcx.simulate_keystrokes("shift-pageup");
+            assert_eq!(message(vcx), said);
+            // A key says that it was lost.
+            vcx.simulate_keystrokes("b");
+            assert!(message(vcx).starts_with("Input was not sent"));
         }
 
         #[gpui::test]

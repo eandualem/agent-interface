@@ -85,7 +85,7 @@ enum Command {
 pub struct Refused {
     /// The service's refusal code, such as `not_found`.
     pub code: String,
-    /// What the pane shows: the service's message and its code.
+    /// What the pane shows: the service's message, without its code.
     pub reason: String,
 }
 
@@ -96,6 +96,25 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// The service failed at an open, or at the lookup of its run (500), with what
+/// the pane shows.
+#[derive(Debug)]
+struct Failed(String);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// Whether the service itself failed at an open: it refused nothing, and found
+/// nothing out of reach.
+pub fn failed(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Failed>())
+}
 
 /// The code of the terminal service's refusal, such as `not_found` for an
 /// agent with no running session; none for any other failure.
@@ -282,13 +301,20 @@ impl Connection {
                 Err(error) => return Err(run_error(error, socket_rejected(&self.socket))),
             }
         }
-        if !at_home {
-            self.hear_from_home()?;
-        }
+        let agents = if at_home {
+            None
+        } else {
+            Some(self.hear_from_home()?)
+        };
         let (mut stream, writer, close) =
             open(&self.socket, &self.identity.profile_id, agent, 80, 24).map_err(|error| {
-                // Nobody removes the home. The agent's machine is stopping.
-                if at_home && refusal_code(&error) == Some("machine_removed") {
+                // Nobody removes the home, and nobody else removes a machine. So
+                // it is the agent's machine that is stopping.
+                if refusal_code(&error) == Some("machine_removed")
+                    && agents
+                        .as_deref()
+                        .is_none_or(|agents| self.runs_away_from_the_home(agent, agents))
+                {
                     io::Error::new(
                         io::ErrorKind::HostUnreachable,
                         "The agent's machine is not answering.",
@@ -302,17 +328,35 @@ impl Connection {
         Ok((stream, writer, close))
     }
 
-    /// Read something of the profile that only its home can answer, now. A home
-    /// that is stopping refuses it for most of that time.
-    fn hear_from_home(&self) -> io::Result<()> {
+    /// Read the list of agents, which only the profile's home can answer, now. A
+    /// home that is stopping refuses it for most of that time.
+    fn hear_from_home(&self) -> io::Result<Vec<u8>> {
         self.response("/api/agents", None, crate::RESPONSE_LIMIT)
-            .and_then(|response| super::successful(&response))
+            .and_then(|response| super::successful(&response).map(|()| response.body))
             .map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::HostUnreachable,
                     "Cannot reach the profile's home.",
                 )
             })
+    }
+
+    /// Whether `agent` is known to run on another machine than the profile's
+    /// home, by `agents`, the list the home has just given. No list has a run's
+    /// view.
+    fn runs_away_from_the_home(&self, agent: &str, agents: &[u8]) -> bool {
+        let listed = crate::decode(agents).and_then(|(_, mut details)| details.remove(agent));
+        let Some(machine) = listed.and_then(|details| details.machine) else {
+            return false;
+        };
+        let machines = self
+            .response("/api/status/services", None, crate::RESPONSE_LIMIT)
+            .ok()
+            .filter(|response| super::successful(response).is_ok())
+            .and_then(|response| crate::decode_machines(&response.body));
+        let mut machines = machines.into_iter().flatten();
+        let home = machines.find(|machine| machine.home == Some(true));
+        home.is_some_and(|home| home.id != machine.id)
     }
 }
 
@@ -339,12 +383,19 @@ fn run_error(error: super::Error, rejected: bool) -> io::Error {
         return verify_error(error, rejected);
     }
     match error {
-        Error::Unavailable | Error::Refused(503) => io::Error::new(
+        Error::Unavailable | Error::Refused(502..=504) => io::Error::new(
             io::ErrorKind::HostUnreachable,
             "Cannot reach the run's profile home.",
         ),
         Error::Invalid => invalid(),
-        Error::Refused(status) => io::Error::other(format!("Run service returned {status}")),
+        Error::Refused(status) => {
+            let reason = format!("Run service returned {status}");
+            if status == 500 {
+                io::Error::other(Failed(reason))
+            } else {
+                io::Error::other(reason)
+            }
+        }
         _ => io::Error::other("Cannot read this run."),
     }
 }
@@ -434,46 +485,49 @@ fn open(
                     code: String,
                     message: String,
                 }
-                // 503: the home or the agent's machine cannot be reached now.
-                let unreachable = status == hyper::StatusCode::SERVICE_UNAVAILABLE;
-                let kind = if unreachable {
-                    io::ErrorKind::HostUnreachable
-                } else {
-                    io::ErrorKind::Other
-                };
+                // The home or the agent's machine cannot be reached now, or was
+                // too slow to answer.
+                let unreachable = matches!(status.as_u16(), 502..=504);
+                let failed = status == hyper::StatusCode::INTERNAL_SERVER_ERROR;
                 let body = match http_body_util::Limited::new(response.into_body(), FRAME)
                     .collect()
                     .await
                 {
                     Ok(body) => body.to_bytes(),
-                    // A 503 cut short is still a 503.
-                    Err(_) if unreachable => Bytes::new(),
+                    // Cut short, it still has its status.
+                    Err(_) if unreachable || failed => Bytes::new(),
                     Err(_) => return Err(invalid()),
                 };
-                return Err(
-                    match serde_json::from_slice::<crate::DetailBody<Detail>>(&body) {
-                        Ok(r) => io::Error::new(
-                            if unreachable
-                                && super::runs::is_view(agent)
-                                && !matches!(
-                                    r.detail.code.as_str(),
-                                    "machine_unreachable" | "home_unreachable"
-                                )
-                            {
-                                io::ErrorKind::Other
-                            } else {
-                                kind
-                            },
-                            Refused {
-                                reason: format!("{} ({})", r.detail.message, r.detail.code),
-                                code: r.detail.code,
-                            },
-                        ),
-                        Err(_) => {
-                            io::Error::new(kind, format!("Terminal service returned {status}"))
-                        }
-                    },
+                let refused = serde_json::from_slice::<crate::DetailBody<Detail>>(&body)
+                    .ok()
+                    .map(|body| Refused {
+                        reason: body.detail.message,
+                        code: body.detail.code,
+                    });
+                tracing::debug!(
+                    event = "terminal_open_refused",
+                    status = status.as_u16(),
+                    code = refused.as_ref().map(|refused| refused.code.as_str()),
+                    "Terminal service refused an open"
                 );
+                let unread = || format!("Terminal service returned {status}");
+                if failed {
+                    let reason = refused.map_or_else(unread, |refused| refused.reason);
+                    return Err(io::Error::other(Failed(reason)));
+                }
+                // Core also says so of a machine that knows no views of runs.
+                let unsupported = status == hyper::StatusCode::SERVICE_UNAVAILABLE
+                    && super::runs::is_view(agent)
+                    && refused.as_ref().is_some_and(|r| r.code == "unavailable");
+                let kind = if unreachable && !unsupported {
+                    io::ErrorKind::HostUnreachable
+                } else {
+                    io::ErrorKind::Other
+                };
+                return Err(match refused {
+                    Some(refused) => io::Error::new(kind, refused),
+                    None => io::Error::new(kind, unread()),
+                });
             }
             if response
                 .headers()
