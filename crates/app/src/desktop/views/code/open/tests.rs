@@ -4119,6 +4119,7 @@ fn perf_apply_tree_answer_reveal_10k_folder(cx: &mut gpui::TestAppContext) {
                         of: Arc::clone(&read_10k),
                         dirs_rev: 0,
                         snapshot_dirs: BTreeSet::new(),
+                        touched: Touched::default(),
                         _cancel: CancelOnDrop(Arc::new(AtomicBool::new(false))),
                     }),
                     files_scroll: ScrollHandle::new(),
@@ -4255,6 +4256,7 @@ fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
                     of: Arc::clone(&read_50k),
                     dirs_rev: open.dirs_rev,
                     snapshot_dirs: open.open_dirs.clone(),
+                    touched: Touched::default(),
                     _cancel: CancelOnDrop(Arc::new(AtomicBool::new(false))),
                 });
                 let start = Instant::now();

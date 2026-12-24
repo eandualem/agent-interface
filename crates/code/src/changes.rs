@@ -1350,6 +1350,22 @@ mod tests {
         assert_eq!(read, HashSet::from(["own".to_owned()]));
     }
 
+    /// The right to list a folder is not needed to open what is in it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_in_a_folder_that_cannot_be_listed_is_opened() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("file"), "text").unwrap();
+        let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o100);
+        let opened = open_inside_worktree(dir.path(), "folder/file");
+        allow(0o700);
+        assert!(opened.is_ok());
+    }
+
     #[test]
     fn covers_rm_cached_unborn_orphan_merge_base_nested_repo_and_deletions_mtime() {
         let root = tempfile::tempdir().unwrap();

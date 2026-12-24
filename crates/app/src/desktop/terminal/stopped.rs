@@ -840,6 +840,7 @@ mod tests {
             let own = vec![(cli.to_owned(), cli.to_owned())];
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
+                terminal.update(&mut vcx, |_, cx| cx.notify());
                 vcx.run_until_parked();
                 vcx.refresh().unwrap();
                 let clis = terminal.read_with(&vcx, |terminal, _| terminal.card.clis.clone());

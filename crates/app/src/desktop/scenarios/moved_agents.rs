@@ -1,18 +1,20 @@
 //! An open pane stays with its agent when Agent Interface Core starts it on
 //! another machine.
 
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Instant};
 
 use agent_interface_model::Attachment;
+use agent_interface_roster::{AgentDetails, Snapshot};
 use agent_interface_test_support::TmuxServer;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use super::{
-    bind_workspace, close_browser, core_terminals::drop_file, end_session, focus_terminal_pane,
-    open_bound_browser, open_browser, reload_layout, route_default_core, start_tmux_session,
-    terminal_screen_text, type_terminal_text, wait_for_browser_loaded, wait_for_save,
-    wait_for_terminal_text, wait_until,
+    bind_workspace, close_browser,
+    core_terminals::{drop_file, drop_files},
+    end_session, focus_terminal_pane, open_bound_browser, open_browser, reload_layout,
+    route_default_core, start_tmux_session, terminal_screen_text, type_terminal_text,
+    wait_for_browser_loaded, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::desktop::{
     Browser,
@@ -650,5 +652,103 @@ fn a_pane_leaves_a_session_of_its_name_to_a_person_while_nobody_is_listed(cx: &m
     away.vcx
         .simulate_click(again.center(), gpui::Modifiers::none());
     wait_for_terminal_text(away.window, &mut away.vcx, &away.pane, "SOMEONE_ELSE");
+    close_browser(away.window, &mut away.vcx);
+}
+
+/// Each file goes by the name, so none is sent any more once that is another
+/// agent's, though the session they were dropped on lives on.
+#[gpui::test]
+fn what_is_left_of_several_files_is_not_sent_to_another_agent(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-renamed-files", cx);
+    focus_terminal_pane(away.window, &mut away.vcx, &away.pane);
+    let path = |name: &str| format!("/api/agents/worker/files?name={name}");
+    let names = ["first.txt", "second.txt"];
+    for name in names {
+        std::fs::write(away.dir.path().join(name), b"abc").unwrap();
+        let copy = json!({"path": format!("/copy/{name}"), "bytes": 3, "media_type": "text/plain"});
+        let reply = FakeReply::json(201, copy);
+        away.core.route("POST", &path(name), reply);
+    }
+    let (view, roster) = away
+        .window
+        .read_with(&away.vcx, |browser, cx| {
+            let view = browser.terminals[&away.pane].read(cx).terminal_view();
+            (view.unwrap(), browser.active_agents().unwrap().clone())
+        })
+        .unwrap();
+    let position = view.read_with(&away.vcx, |view, _| {
+        view.grid_bounds_and_cell().unwrap().0.center()
+    });
+    away.vcx
+        .simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    let details = AgentDetails {
+        registration_id: Some("another-registration".into()),
+        ..Default::default()
+    };
+    let files = names.map(|name| away.dir.path().join(name));
+    away.vcx.update(|window, cx| {
+        assert!(drop_files(window, cx, position, &files));
+        // Before the first one is on its way, in the same turn.
+        roster.stop_updates();
+        roster.update(Snapshot {
+            states: [("worker".to_owned(), "busy".to_owned())].into(),
+            details: [("worker".to_owned(), details)].into(),
+            observed_at: Some(Instant::now()),
+            ..Default::default()
+        });
+    });
+    wait_until(&mut away.vcx, away.window, |_, cx| {
+        let said = view.read(cx).input_error();
+        said.is_some_and(|said| said.contains("No paths were pasted"))
+    });
+    let sent = away.core.requests();
+    let sent = |name| sent.iter().any(|request| request.path == path(name));
+    assert_eq!(names.map(sent), [true, false]);
+    close_browser(away.window, &mut away.vcx);
+}
+
+/// That nobody is listed holds until a roster is read again. One that cannot be
+/// read says nothing of who has the name.
+#[gpui::test]
+fn a_pane_leaves_a_session_of_its_name_to_a_person_while_no_roster_is_read(
+    cx: &mut TestAppContext,
+) {
+    let mut away = Away::open("moved-unlisted-unread", cx);
+    let here = away.core.connection().identity().installation_id.clone();
+    away.end();
+    place_worker(&away.core, &here, "offline");
+    wait_until(&mut away.vcx, away.window, |browser, cx| {
+        let terminal = browser.terminals[&away.pane].read(cx);
+        let attachment = terminal.target.leaf.attachment.as_ref().unwrap();
+        attachment.remote_profile.is_none() && !terminal.is_connecting()
+    });
+    unlist_worker(&away.core);
+    wait_until(&mut away.vcx, away.window, |browser, _| {
+        let agents = browser.active_agents();
+        agents.is_some_and(|agents| agents.absent("worker"))
+    });
+    away.window
+        .read_with(&away.vcx, |browser, _| {
+            let agents = browser.active_agents().unwrap();
+            agents.stop_updates();
+            agents.update(Snapshot::default());
+            assert!(!agents.absent("worker"));
+        })
+        .unwrap();
+    start_tmux_session(&away.tmux, "worker", "SOMEONE_ELSE");
+    for _ in 0..5 {
+        away.vcx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        away.vcx.run_until_parked();
+        away.vcx.refresh().unwrap();
+    }
+    let screen = terminal_screen_text(away.window, &away.vcx, &away.pane);
+    assert!(!screen.contains("SOMEONE_ELSE"));
+    let error = away.window.read_with(&away.vcx, |browser, cx| {
+        let terminal = browser.terminals[&away.pane].read(cx);
+        terminal.error().map(str::to_owned)
+    });
+    assert!(error.unwrap().is_some(), "no session opened by itself");
     close_browser(away.window, &mut away.vcx);
 }

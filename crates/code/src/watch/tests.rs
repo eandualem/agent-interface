@@ -380,24 +380,30 @@ fn what_git_said_of_a_name_goes_with_the_folder_it_stood_in() {
 
 #[test]
 fn a_folder_that_could_not_be_read_is_watched_once_it_can_be() {
-    let repo = Repo::new();
-    repo.write("shut/file", "text\n");
-    git(&repo.top, &["add", "-A"]);
-    git(&repo.top, &["commit", "-qm", "second"]);
-    let shut = repo.top.join("shut");
-    let allow = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
-    allow(0o000);
-    if fs::read_dir(&shut).is_ok() {
-        // To the superuser nothing is shut.
-        return;
-    }
-    let told = Told::of(&repo.place());
+    // Not at all, or listed but not entered, so that what is in it is not.
+    for shut_by in [0o000, 0o400] {
+        let repo = Repo::new();
+        repo.write("shut/in/file", "text\n");
+        git(&repo.top, &["add", "-A"]);
+        git(&repo.top, &["commit", "-qm", "second"]);
+        let shut = repo.top.join("shut");
+        let allow = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        allow(shut_by);
+        if fs::read_dir(shut.join("in")).is_ok() {
+            // To the superuser nothing is shut.
+            return;
+        }
+        let told = Told::of(&repo.place());
 
-    allow(0o755);
-    told.until_named(&["shut"]);
-    told.quiet();
-    repo.write("shut/file", "other\n");
-    assert_eq!(told.until_named(&["shut/file"]), named(&["shut/file"]));
+        allow(0o755);
+        told.until_named(&["shut"]);
+        told.quiet();
+        repo.write("shut/in/file", "other\n");
+        assert_eq!(
+            told.until_named(&["shut/in/file"]),
+            named(&["shut/in/file"])
+        );
+    }
 }
 
 #[test]

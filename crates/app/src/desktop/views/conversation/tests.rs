@@ -6313,6 +6313,14 @@ mod view_tests {
         win_b.update(&mut vis_b, |c, _, _| c.open = true).unwrap();
         draw_window(&mut vis_b);
 
+        // One of its own that waits for its turn must not hide it.
+        let waits = || {
+            let text = "Message C".into();
+            Message::local("waits".into(), None, text, None, 1.0, Delivery::Sending)
+        };
+        win_b
+            .update(&mut vis_b, |c, _, _| c.messages.push(waits()))
+            .unwrap();
         win_a
             .update(&mut vis_a, |c, _, cx| c.set_draft_for_test("Message A", cx))
             .unwrap();
@@ -6331,15 +6339,67 @@ mod view_tests {
             .update(&mut vis_b, |c, _, cx| {
                 let rows: Vec<_> = c.messages.iter().map(|m| (&*m.text, &m.delivery)).collect();
                 let refused = Delivery::NotSent("Too long.".into());
-                assert_eq!(rows, [("Message A", &refused)]);
+                assert_eq!(rows[1..], [("Message A", &refused)]);
                 c.set_draft_for_test("Message B", cx);
                 assert!(!c.can_send(cx));
-                c.discard_not_sent(0, cx);
+                c.discard_not_sent(1, cx);
                 assert!(c.can_send(cx), "Discard lets the next one go");
+                c.messages[0].delivery = Delivery::Moved;
             })
             .unwrap();
         close_doc_conv(win_b, &mut vis_b);
         drop(core);
+    }
+
+    /// The pane that sent a message whose arrival nobody confirmed follows what
+    /// becomes of it in another one.
+    #[gpui::test]
+    fn an_unconfirmed_message_confirmed_from_another_pane_leaves_its_own(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let conv_base = format!("/api/conversations/document/{DOC_ID}");
+        let msg_path = format!("{conv_base}/messages");
+        let core = FakeCore::start("conv-confirmed-elsewhere");
+        core.route(
+            "GET",
+            &format!("{conv_base}?limit=50"),
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        core.enqueue("POST", &msg_path, FakeReply::raw(504, "{}"));
+        core.enqueue(
+            "POST",
+            &msg_path,
+            FakeReply::ok(json!({
+                "result": "accepted",
+                "entry": entry_json(531, true, "Message A", Some("delivered"))
+            })),
+        );
+        let (win_a, mut vis_a) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let (win_b, mut vis_b) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        for (win, vis) in [(win_a, &mut vis_a), (win_b, &mut vis_b)] {
+            win.update(vis, |c, _, _| c.open = true).unwrap();
+            draw_window(vis);
+        }
+        win_a
+            .update(&mut vis_a, |c, _, cx| c.set_draft_for_test("Message A", cx))
+            .unwrap();
+        win_a.update(&mut vis_a, |c, _, cx| c.send(cx)).unwrap();
+        wait_until(&mut vis_a, win_a, TEST_TIMEOUT, |c, _| {
+            matches!(c.messages[0].delivery, Delivery::Unconfirmed(_))
+        });
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages.len() == 1
+        });
+        win_b.update(&mut vis_b, |c, _, cx| c.retry(0, cx)).unwrap();
+        wait_until(&mut vis_b, win_b, TEST_TIMEOUT, |c, _| {
+            c.messages[0].delivery == Delivery::Stored
+        });
+        vis_a.run_until_parked();
+        let shown = win_a.read_with(&vis_a, |c, _| c.messages[0].is_shown());
+        close_doc_conv(win_b, &mut vis_b);
+        close_doc_conv(win_a, &mut vis_a);
+        drop(core);
+        assert!(!shown.unwrap(), "still said to be unconfirmed");
     }
 
     /// A row two panes restored from one record goes from the second once the

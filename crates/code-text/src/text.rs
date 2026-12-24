@@ -666,6 +666,19 @@ mod tests {
         assert_eq!(Text::new("").word(0), 0..0);
     }
 
+    /// Two letters make a flag, so where one starts depends on all before it.
+    #[test]
+    fn a_long_row_of_flags_is_cut_only_between_two() {
+        let flag = "\u{1f1eb}\u{1f1f7}";
+        for flags in [1, 17, 40, 300] {
+            let text = Text::new(&format!("a{}", flag.repeat(flags)));
+            for byte in 1..text.end() {
+                let start = 1 + (byte - 1) / flag.len() * flag.len();
+                assert_eq!(text.stop(byte), start, "{flags} flags, from {byte}");
+            }
+        }
+    }
+
     #[test]
     fn a_letter_with_any_number_of_marks_is_one_character() {
         for marks in [1, 62, 63, 64, 80, 400] {

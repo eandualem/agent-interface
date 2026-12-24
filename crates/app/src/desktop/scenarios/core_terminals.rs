@@ -1483,15 +1483,24 @@ fn core_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(cx: &mut
     drop(dir);
 }
 
-/// Let go of `file` over `position`. Whether a terminal took it.
-pub(super) fn drop_file(
+fn drop_file(
     w: &mut gpui::Window,
     cx: &mut gpui::App,
     position: gpui::Point<gpui::Pixels>,
     file: &std::path::Path,
 ) -> bool {
+    drop_files(w, cx, position, &[file.to_owned()])
+}
+
+/// Let go of `files` over `position`. Whether a terminal took them.
+pub(super) fn drop_files(
+    w: &mut gpui::Window,
+    cx: &mut gpui::App,
+    position: gpui::Point<gpui::Pixels>,
+    files: &[std::path::PathBuf],
+) -> bool {
     use gpui::{FileDropEvent, InputEvent};
-    let paths = gpui::ExternalPaths([file.to_owned()].into_iter().collect());
+    let paths = gpui::ExternalPaths(files.iter().cloned().collect());
     w.dispatch_event(
         FileDropEvent::Entered { position, paths }.to_platform_input(),
         cx,
