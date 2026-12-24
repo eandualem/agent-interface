@@ -1,7 +1,7 @@
 //! Agents section of the navigation panel.
 
 use crate::desktop::components::Scrolling as _;
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 use gpui::{
     AnyElement, Context, ListAlignment, ListState, SharedString, Window, div, prelude::*, px,
@@ -82,11 +82,21 @@ impl Browser {
             self.active_agents()
                 .is_some_and(|agents| agents.get(name).stale)
         };
+        // An agent also needs the person while a browser it holds asks for
+        // them, whatever is known of its own state.
+        let asking = self
+            .held_browsers(cx)
+            .iter()
+            .filter(|held| held.asking().is_some())
+            .map(|held| held.agent.as_str());
         let needing = entries.as_ref().map_or(0, |entries| {
             entries
                 .iter()
                 .filter(|(name, state)| !is_stale(name) && state.needs_you())
-                .count()
+                .map(|(name, _)| name.as_str())
+                .chain(asking)
+                .collect::<HashSet<_>>()
+                .len()
         });
         let working = entries.as_ref().map_or(0, |entries| {
             entries
@@ -126,7 +136,11 @@ impl Browser {
             self.agents_collapsed,
         )
         .when(note, |heading| heading.text_color(c.accent_text))
-        .child(ui::text(div().text_color(summary_color), &t.text.meta).child(summary))
+        .child(
+            ui::text(div().text_color(summary_color), &t.text.meta)
+                .debug_selector(|| format!("agents-{summary}"))
+                .child(summary),
+        )
         .on_click(cx.listener(|browser, _, _, cx| {
             browser.agents_collapsed = !browser.agents_collapsed;
             cx.notify();

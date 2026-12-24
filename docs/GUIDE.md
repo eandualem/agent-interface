@@ -1445,9 +1445,9 @@ agent goes on. Each time open pages close, anything typed in them is lost, and
 some sites may sign you out; the app says so before the button that does it.
 
 - **When the agent asks**, its row and the workspace are marked as needing you,
-  the open view says so under its header with the agent's reason, and
-  [Waiting on You](#waiting-on-you) lists it. Press **Open window** in either
-  place.
+  the **AGENTS** heading counts it, the open view says so under its header with
+  the agent's reason, and [Waiting on You](#waiting-on-you) lists it. Press
+  **Open window** in either place.
 - **Without being asked**, press **Take over** in the view's header, then
   **Open window**, or **Not now** to leave it.
 - **While you have the window**, the agent's row says **with you** and the view

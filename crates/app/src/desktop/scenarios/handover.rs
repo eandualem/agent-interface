@@ -811,6 +811,81 @@ fn an_agent_that_asks_for_the_person_waits_on_them(cx: &mut TestAppContext) {
     drop(dir);
 }
 
+/// The heading over the agents counts one that asks for the person with a
+/// browser it holds, here or elsewhere, whatever its own state, and once. The
+/// person who has the window is waited for no longer.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_agents_heading_counts_an_agent_that_asks_with_its_browser(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-heading");
+    core.enable_peer_stream();
+    // The worker itself is at rest.
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let mut worker = agents["items"][0].clone();
+    worker["machine"]["id"] = held["browser"]["machine"].clone();
+    worker["state"] = json!("idle");
+    worker["background"] = Value::Null;
+    let registration = worker["registration_id"].clone();
+    agents["items"] = json!([worker]);
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let taken = hold(&held, Some("with_person"), None);
+    route(&core, &taken, &[]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    drawn(&mut vcx, "agent-worker");
+    let says = |vcx: &mut VisualTestContext| {
+        vcx.refresh().expect("draw the heading");
+        ["agents-all quiet", "agents-1 need you", "agents-2 need you"]
+            .into_iter()
+            .find(|&heading| vcx.debug_bounds(heading).is_some())
+    };
+    assert_eq!(says(&mut vcx), Some("agents-all quiet"));
+
+    // It asks with two browsers.
+    let asked = hold(&held, Some("asked"), None);
+    let mut away = asked["browser"].clone();
+    away["id"] = json!("studio");
+    away["name"] = json!("Studio");
+    away["machine"] = json!("machine-elsewhere");
+    away["machine_name"] = json!("build-box");
+    route(&core, &asked, &[&away]);
+    tell(&core, &asked);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+    });
+    assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    // And then waits for the person itself too.
+    agents["items"][0]["state"] = json!("waiting_for_human");
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    core.push_event(
+        "agent.state",
+        &json!({
+            "agent": "worker",
+            "registration_id": registration,
+            "state": "waiting_for_human",
+            "reason": null,
+            "since": null,
+            "current_issue": null,
+            "current_repo": null,
+        }),
+    );
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .agent_states()
+            .and_then(|states| states.get("worker").copied())
+            .is_some_and(|state| state.needs_you())
+    });
+    assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
 /// The row of a swarm member's browser is the narrowest there is: in the
 /// narrowest panel it still shows, whole, that the agent asks.
 #[gpui::test]
