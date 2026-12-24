@@ -1650,6 +1650,98 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     drop(dir);
 }
 
+/// A browser's row is pressed and, while that is still read, Watch opens
+/// another browser: the row's answer does not take the person back.
+#[gpui::test]
+fn a_row_answered_after_watch_opened_another_browser_changes_nothing(cx: &mut TestAppContext) {
+    let core = FakeCore::start("held-browser-watch-after-row");
+    route_default_core(&core);
+    let machine = core.connection().identity().installation_id.clone();
+    let mut held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    held["browser"]["machine"] = json!(machine);
+    held["devtools"] = json!("ws://127.0.0.1:9/devtools/browser/held");
+    let id = held["browser"]["id"].as_str().unwrap().to_owned();
+    let since = held["holder"]["since"].as_str().unwrap().to_owned();
+    let mut other = held["browser"].clone();
+    other["id"] = json!("studio");
+    let listed = json!({ "items": [held["browser"], other] });
+    core.route("GET", "/api/browsers", FakeReply::ok(listed));
+    core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    let detail = format!("/api/browsers/{id}");
+    core.route("GET", &detail, FakeReply::ok(&held));
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+    });
+    let press_row = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_held_browser(&id, &since, None, None, window, cx);
+            })
+            .expect("press the row");
+    };
+    let watch = super::super::views::WatchBrowser {
+        id: "studio".into(),
+        name: "Studio".into(),
+        endpoint: "ws://127.0.0.1:9/devtools/browser/studio".into(),
+        session: None,
+        since: Some(since.clone()),
+        pages: None,
+        target: None,
+    };
+    let watch_other = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.watch_browser(core.profile_id(), &watch, window, cx);
+            })
+            .expect("watch the other browser");
+    };
+    // The browser in the pane the person is in.
+    let shown = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, _| {
+                let pane = browser.layout.as_ref()?.model().pane()?;
+                browser.browser_panes.get(&pane.id).cloned()
+            })
+            .expect("read the window")
+    };
+    let [first, second] =
+        [id.as_str(), "studio"].map(|id| Some(format!("named-browser:{}/{id}", core.profile_id())));
+
+    // Each has a pane by now. A row's answer is done with once nothing is
+    // left to run: that is how the first one comes to show.
+    press_row(&mut vcx);
+    vcx.run_until_parked();
+    assert_eq!(shown(&vcx), first);
+    wait_for_save(window, &mut vcx);
+    watch_other(&mut vcx);
+    wait_for_save(window, &mut vcx);
+    assert_eq!(shown(&vcx), second);
+
+    // Nothing is read before the test lets it run.
+    let cursor = core.request_cursor();
+    let read = || {
+        let asked = core.requests();
+        asked[cursor..].iter().any(|asked| asked.path == detail)
+    };
+    press_row(&mut vcx);
+    watch_other(&mut vcx);
+    assert!(!read(), "the row is read before Watch");
+    assert_eq!(shown(&vcx), second);
+    vcx.run_until_parked();
+    assert!(read(), "the row was not read");
+    assert_eq!(shown(&vcx), second, "the row's answer took the person back");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
 /// A signed-in browser held on another machine has its row under the agent
 /// that holds it, with that machine's name. It is watched there: nothing
 /// more is asked about it here, no new pane offers it, and its row goes with
