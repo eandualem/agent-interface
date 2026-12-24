@@ -1,0 +1,28 @@
+[package]
+name = "agent-interface-video-trial"
+description = "A trial of one MP4 in a web view and in AVFoundation, measured on macOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "video-trial"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+# Only a window, the players and the counters: no GPUI, so that it builds fast.
+# All of these are in the app's own graph already.
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2.workspace = true
+libc.workspace = true
+objc2.workspace = true
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
+objc2-foundation = { workspace = true, features = ["NSGeometry", "objc2-core-foundation"] }
+wry = { version = "=0.57.1", default-features = false, features = ["os-webview"] }
+
+[dev-dependencies]
+tempfile.workspace = true

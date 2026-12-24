@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden }
+  video { display: block; width: 100%; height: 100% }
+</style>
+<video playsinline preload="auto"></video>
+<script>
+  const video = document.querySelector('video');
+  const tell = (...words) => window.ipc.postMessage(words.join(' '));
+  // Decoded as always, but not heard.
+  video.volume = 0;
+  video.addEventListener('playing', () => tell('playing'), { once: true });
+  video.addEventListener('seeked', () => tell('seeked'));
+  video.addEventListener('error', () => tell('failed', video.error?.code, video.error?.message));
+  // Each frame told is also copied for the page, so only where it is asked for.
+  if (location.search === '?picture') video.requestVideoFrameCallback(() => tell('picture'));
+  function count() {
+    const quality = video.getVideoPlaybackQuality?.();
+    tell('counts', video.currentTime, quality?.totalVideoFrames, quality?.droppedVideoFrames);
+  }
+  video.src = 'trial://clip/clip.mp4';
+  video.play().catch(error => tell('failed', error));
+</script>
