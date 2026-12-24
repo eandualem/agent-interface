@@ -194,29 +194,36 @@ fn with_player(
 }
 
 /// From opening a clip to its first picture, and on until its first second
-/// was played.
+/// was played. Only a clip without a picture is a failure.
 fn first(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String> {
     let open = Open::new(case, clip, true)?;
     // They come in any order.
     let (mut loaded, mut picture, mut second) = (None, None, None);
-    let (picture, second) = open.wait("picture and first second", |at, event| {
+    let all = open.wait("picture or no first second", |at, event| {
         match event {
             Event::Loaded => loaded = loaded.or(Some(at)),
             Event::Picture => picture = picture.or(Some(at)),
             Event::Second => second = second.or(Some(at)),
             _ => {}
         }
-        picture.zip(second)
-    })?;
+        (picture.is_some() && second.is_some()).then_some(())
+    });
     let moments = [
-        ("picture", Some(picture)),
+        ("picture", picture),
         ("loadeddata", loaded),
-        ("second", Some(second)),
+        ("second", second),
     ];
     for (name, at) in moments {
         if let Some(at) = at {
             lines.push(format!("{name} {:.1}", milliseconds(open.at, at)));
         }
+    }
+    let Some(picture) = picture else {
+        // A case that fails prints no lines, so the error names them.
+        return all.map_err(|why| format!("{why}; told before: {}", lines.join(", ")));
+    };
+    if let Err(why) = all {
+        lines.push(format!("missing {}", why.replace('\n', " ")));
     }
     if case.kind == Kind::Cold {
         lines.push(format!("reads {}", open.reads(open.at..picture)));

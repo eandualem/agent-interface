@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::plan::{Case, Facts, Kind, PLAYED};
+use crate::plan::{Case, Facts, Kind, PLAYED, Player};
 
 /// What every case printed, or why it failed, in the order they ran.
 #[derive(Default)]
@@ -38,7 +38,7 @@ impl Report {
     }
 
     /// The openings of `kind`: for each clip, player and piece a row for each
-    /// moment that was told.
+    /// moment, which says in how many of them it was not told.
     fn openings(&self, out: &mut fmt::Formatter<'_>, kind: Kind) -> fmt::Result {
         let mut told: Vec<&Case> = Vec::new();
         for (case, _) in self.of(kind) {
@@ -54,14 +54,31 @@ impl Report {
                     Err(why) => failed.push(why),
                 }
             }
-            for (moment, title) in MOMENTS {
-                let values: Vec<f64> = opened
+            let all = |moment| -> Vec<f64> {
+                opened
                     .iter()
                     .flat_map(|facts| numbers(facts, moment))
-                    .collect();
-                if !values.is_empty() {
-                    writeln!(out, "    {title:<16} {}", spread(&values))?;
+                    .collect()
+            };
+            // Each opening that went through has a picture.
+            let count = all("picture").len();
+            for (moment, title) in MOMENTS {
+                if count == 0 || (moment == "loadeddata" && case.player == Player::Native) {
+                    continue;
                 }
+                let values = all(moment);
+                write!(out, "    {title:<16} {}", spread(&values))?;
+                if values.len() < count {
+                    write!(out, "; not told in {} of {count}", count - values.len())?;
+                }
+                writeln!(out)?;
+            }
+            for (_, why) in opened
+                .iter()
+                .flat_map(|facts| facts.iter())
+                .filter(|(name, _)| name == "missing")
+            {
+                writeln!(out, "    not told: {why}")?;
             }
             for why in failed {
                 writeln!(out, "    FAILED: {why}")?;
@@ -131,6 +148,10 @@ impl fmt::Display for Report {
         writeln!(
             out,
             "picture: web requestVideoFrameCallback, native readyForDisplay; loadeddata: web only"
+        )?;
+        writeln!(
+            out,
+            "WebKit lets its player wait until it expects no stall; the native one starts at once, as\nApple asks where the app loads the media itself."
         )?;
         self.openings(out, Kind::Cold)?;
         writeln!(out, "\nOpened again in one process, ms")?;
@@ -243,6 +264,22 @@ mod tests {
         assert_eq!(report.idle(1), Some(15.0));
         report.cases.truncate(2);
         assert_eq!(report.idle(1), None);
+    }
+
+    #[test]
+    fn an_opening_without_its_first_second_keeps_its_picture() {
+        let mut report = Report::default();
+        for second in [("second", "1100.0"), ("missing", "no first second")] {
+            let facts = [("picture", "90.0"), second]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()));
+            let case = Case::read(["cold", "native", "hd30", "1"]).unwrap();
+            report.add(case, Ok(facts.to_vec()));
+        }
+        let table = report.to_string();
+        assert!(table.contains("picture          least    90  median    90  most    90  of 2\n"));
+        assert!(table.contains("most  1100  of 1; not told in 1 of 2\n"));
+        assert!(table.contains("    not told: no first second\n"));
+        assert!(!report.failed());
     }
 
     #[test]

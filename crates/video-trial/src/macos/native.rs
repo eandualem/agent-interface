@@ -58,7 +58,6 @@ impl Native {
         let main = window.content().mtm();
         let source = Arc::new(source);
         let loader = Loader::new(source.clone(), main);
-        let observer = Observer::new(tell.clone());
         // A scheme AVFoundation doesn't know, so that it asks the loader.
         let url = NSURL::URLWithString(ns_string!("trial://clip/clip.mp4"))
             .ok_or("macOS doesn't take the clip's address")?;
@@ -68,7 +67,7 @@ impl Native {
         });
         // SAFETY: all of it on the main thread, with live objects. The loader
         // and the observer live in `Self`, which stops observing in `drop`.
-        let (item, player, layer, second) = unsafe {
+        let (item, player, layer, observer, second) = unsafe {
             let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
             asset.resourceLoader().setDelegate_queue(
                 Some(ProtocolObject::from_ref(&*loader)),
@@ -78,7 +77,16 @@ impl Native {
             let player = AVPlayer::new(main);
             // Decoded as always, but not heard.
             player.setVolume(0.0);
+            // Apple asks for this where a delegate loads the media: what the
+            // player foresees of its loading is wrong then, and it may wait
+            // for nothing.
+            player.setAutomaticallyWaitsToMinimizeStalling(false);
             let layer = AVPlayerLayer::playerLayerWithPlayer(Some(&player));
+            let observer = Observer::new(Watch {
+                tell: tell.clone(),
+                layer: layer.clone(),
+                player: player.clone(),
+            });
             for (object, name) in observed(&layer, &player, &item) {
                 object.addObserver_forKeyPath_options_context(
                     &observer,
@@ -92,7 +100,7 @@ impl Native {
                 Some(DispatchQueue::main()),
                 &played,
             );
-            (item, player, layer, second)
+            (item, player, layer, observer, second)
         };
         let view = NSView::initWithFrame(
             NSView::alloc(main),
@@ -222,11 +230,18 @@ fn frames(layer: &AVPlayerLayer) -> Option<Frames> {
     })
 }
 
+/// What the observer needs to tell a change.
+struct Watch {
+    tell: Sender<Told>,
+    layer: Retained<AVPlayerLayer>,
+    player: Retained<AVPlayer>,
+}
+
 define_class!(
     // SAFETY: `NSObject` asks nothing of a class made from it, and this one
     // doesn't implement `Drop`.
     #[unsafe(super(NSObject))]
-    #[ivars = Sender<Told>]
+    #[ivars = Watch]
     struct Observer;
 
     impl Observer {
@@ -239,39 +254,50 @@ define_class!(
             _change: Option<&NSDictionary>,
             _context: *mut c_void,
         ) {
-            if let Some(event) = object.and_then(become_event) {
-                let _ = self.ivars().send((Instant::now(), event));
+            let at = Instant::now();
+            let watch = self.ivars();
+            for event in object.into_iter().flat_map(|object| watch.news(object)) {
+                let _ = watch.tell.send((at, event));
             }
         }
     }
 );
 
 impl Observer {
-    fn new(tell: Sender<Told>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(tell);
+    fn new(watch: Watch) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(watch);
         // SAFETY: `init` is how an `NSObject` begins.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// What there is to tell after a change of an `observed` object.
-fn become_event(object: &AnyObject) -> Option<Event> {
-    // SAFETY: getters of objects that just told of a change.
-    unsafe {
-        if let Some(layer) = object.downcast_ref::<AVPlayerLayer>() {
-            layer.isReadyForDisplay().then_some(Event::Picture)
-        } else if let Some(player) = object.downcast_ref::<AVPlayer>() {
-            (player.timeControlStatus() == AVPlayerTimeControlStatus::Playing)
-                .then_some(Event::Playing)
-        } else if let Some(item) = object.downcast_ref::<AVPlayerItem>() {
-            (item.status() == AVPlayerItemStatus::Failed).then(|| {
-                Event::Failed(item.error().map_or_else(
+impl Watch {
+    /// What there is to tell after a change of an `observed` object.
+    fn news(&self, object: &AnyObject) -> Vec<Event> {
+        // SAFETY: getters of objects that just told of a change, or that are
+        // observed too.
+        unsafe {
+            if let Some(item) = object.downcast_ref::<AVPlayerItem>() {
+                if item.status() != AVPlayerItemStatus::Failed {
+                    return Vec::new();
+                }
+                return vec![Event::Failed(item.error().map_or_else(
                     || "the player doesn't say why it failed".to_owned(),
                     |error| error.localizedDescription().to_string(),
-                ))
-            })
-        } else {
-            None
+                ))];
+            }
+            let shown = self.layer.isReadyForDisplay();
+            let mut news = Vec::new();
+            if shown && object.downcast_ref::<AVPlayerLayer>().is_some() {
+                news.push(Event::Picture);
+            }
+            // It may say that it plays while it has no picture yet. A web
+            // view's `playing` means that there is one, so this does too,
+            // whichever of the two comes last.
+            if shown && self.player.timeControlStatus() == AVPlayerTimeControlStatus::Playing {
+                news.push(Event::Playing);
+            }
+            news
         }
     }
 }
