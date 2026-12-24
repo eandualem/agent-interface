@@ -6,12 +6,14 @@
 # A part is a script beside this file, or one of its views: shell, held,
 # held:handover, held:waits, silent, terminal, library, code, code:typing,
 # code:undo, code:asking, views:usage, writing:sheets. Without any, all are drawn.
+# Only when named: change:library and change:document, that view over a change of
+# theme in Settings. They need THEMES to hold dark and light, and compare the two.
 # Each part, theme and size is a run of its own, on its own display, in
 # OUT/PART-THEME-SIZE/ with its words in run.txt. Settings: THEMES="dark light",
 # SIZES="1710x1076", JOBS=4
 # (runs at once). A theme is dark, light or the id of a bundled one, a file name
 # in crates/app/assets/themes without .json: THEMES="nord github-light".
-# Exits 1 when a run fails or draws nothing.
+# Exits 1 when a run fails or draws nothing, or a view kept a colour of the theme before.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -43,6 +45,15 @@ if [ $# = 0 ]; then
   for view in documents sheets beside short empty menus narrow share; do set -- "$@" "writing:$view"; done
   for view in 1x 2x; do set -- "$@" "browser:$view"; done
 fi
+export CLOCK=$(date +%s)
 for part in "$@"; do for size in ${SIZES:-1710x1076}; do for theme in $THEMES; do
   echo "$part $theme $size"
 done; done; done | xargs -P "${JOBS:-4}" -I{} bash -c 'exec "$0" --one $1 "$2"' "$here/draw.sh" {} "$out"
+code=$?
+for part in "$@"; do
+  [ "${part%%:*}" = change ] || continue
+  for size in ${SIZES:-1710x1076}; do
+    python3 -B "$here/change.py" --compare "$out" "${part#*:}" "$size" $THEMES || code=1
+  done
+done
+exit $code
