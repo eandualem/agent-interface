@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::profiles::{Connection, Identity};
 
+pub mod code;
+
 /// What a conversation is about.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +28,8 @@ pub enum Kind {
     Policy,
     /// One immutable recorded interaction.
     Interaction,
+    /// The code in a worktree.
+    Code,
 }
 
 /// One entry, in the order Core stored it.
@@ -159,6 +163,13 @@ pub struct Anchor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Sheets: the selected cells.
     pub sheet: Option<SheetAnchor>,
+    /// Code: the file, or lines of it.
+    #[serde(
+        default,
+        deserialize_with = "code::known",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub code: Option<code::Place>,
     /// The text shown when it was written, such as `Runs!B3:D5`; display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -219,6 +230,7 @@ impl Kind {
             Self::Skill => "skill",
             Self::Policy => "policy",
             Self::Interaction => "interaction",
+            Self::Code => "code",
         }
     }
 }

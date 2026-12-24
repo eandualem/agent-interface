@@ -842,6 +842,7 @@ impl Conversation {
                             let anchor = stored::Anchor {
                                 revision_id: Some(revision.to_owned()),
                                 sheet: Some(place.sheet.clone()),
+                                code: None,
                                 label: Some(place.label.clone()),
                             };
                             ui::changed_chip(

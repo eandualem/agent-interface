@@ -2078,6 +2078,14 @@ current provider, then the `artifact_id` that `/api/skills` or `/api/policies`
 lists for its source path. Without a maintainer, a message names the agent the
 person chose.
 
+A conversation about code (`roster::conversations::code`) belongs to a worktree. Core
+is told of it, by its machine, Git directory, folder, branch and name, when somebody
+first asks there (`PUT /api/code/worktrees`), and answers with the ID of its
+conversation, always the same one. That the profile's Core keeps such conversations it
+says by `code_conversations_v1`. A joined machine cannot say it, so there the list of
+worktrees is asked for first, and a 404 means that it does not. A message names a file,
+or lines of it with the commit they are counted in, and never has text of a file.
+
 `roster::conversations::Client` owns a verified connection and one artifact's
 kind and ID; `roster::feedback::Client` owns a connection and the original
 record. Both verify that the record belongs to the same profile and machine

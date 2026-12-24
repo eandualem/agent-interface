@@ -7317,6 +7317,7 @@ fn more_cells_than_a_message_points_at_hold_send_and_say_so(cx: &mut gpui::TestA
             row_ids: (0..rows).map(|row| row.to_string()).collect(),
             column_ids: (0..10).map(|column| column.to_string()).collect(),
         }),
+        code: None,
         label: Some("Runs!A1:J11".into()),
     };
     window

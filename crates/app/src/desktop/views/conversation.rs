@@ -3707,6 +3707,7 @@ impl Conversation {
                         })
                         .or_else(|| self.record.as_ref().map(|(item, _)| item.id.to_string())),
                     sheet: self.fixed_anchor.as_ref().and_then(|a| a.sheet.clone()),
+                    code: None,
                     label: Some(orig_label.clone()),
                 })
             }
