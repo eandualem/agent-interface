@@ -656,10 +656,15 @@ impl TerminalView {
 
     /// Take the place of the `lost` view of the same pane: the keys stay in it,
     /// and it goes on saying what the lost one said of input that was not
-    /// sent, or only in part, until the terminal is clicked.
+    /// sent, or only in part, and that files were not pasted, also of those
+    /// still on their way, until the terminal is clicked.
     pub(crate) fn replace(&mut self, lost: &Self) {
         self.focus = lost.focus.clone();
-        self.input_rejection = lost.unsent().map(until_clicked);
+        let said = lost.input_rejection.as_ref();
+        let files = lost.transferring || said.is_some_and(|said| said.contains(NOT_PASTED));
+        let said = lost.unsent().into_iter().chain(files.then_some(NOT_PASTED));
+        let said = said.collect::<Vec<_>>().join(" ");
+        self.input_rejection = (!said.is_empty()).then(|| until_clicked(&said));
     }
 
     /// Show the screen of the `lost` view, at its size, until this session has
@@ -1880,6 +1885,9 @@ impl Render for TerminalView {
 
 /// What is said of typed input that was not sent, or only in part.
 const UNSENT: [&str; 2] = [remote::SENT_IN_PART, remote::NOT_SENT];
+
+/// What a transfer that outlived its session says of its files (`files.rs`).
+const NOT_PASTED: &str = "The agent or pane changed. No paths were pasted.";
 
 /// A message that stays until the terminal is clicked.
 fn until_clicked(said: &str) -> String {

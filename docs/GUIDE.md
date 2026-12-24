@@ -91,6 +91,7 @@ copied files or image data into its terminal. Agent Interface Core gives that
 agent a private, read-only copy of each file, up to 32 MiB per file. Wait
 for the quoted paths to appear before sending your message. The terminal
 names any files it could not transfer and inserts only successful paths.
+If the connection is lost meanwhile, it inserts none and says so.
 Copies expire when the agent’s current launch ends. A watch-only terminal
 cannot receive files. Plain terminals and local unsandboxed agents continue
 to use local paths. If the app can’t confirm the agent’s destination,
