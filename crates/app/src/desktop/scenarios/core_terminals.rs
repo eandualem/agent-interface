@@ -7,6 +7,7 @@
 //! - `crates/roster/src/profiles/terminal/wire.json`
 //! - `crates/roster/src/profiles/terminal.rs` (`agent-interface-terminal-v1` upgrade)
 
+use std::sync::Mutex;
 use std::time::Instant;
 
 use agent_interface_model::{Attachment, Direction, Tab};
@@ -19,7 +20,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::moved_agents::{open_worker, place_worker};
-use super::reconnecting::worker_on_another_machine;
+use super::reconnecting::{lose_the_session, worker_on_another_machine};
 use super::{
     SCENARIO_TIMEOUT, close_browser, copy_chord, end_session, focus_terminal_pane,
     open_bound_browser, paste_chord, reload_layout, route_default_core, split_current_pane,
@@ -530,7 +531,6 @@ fn typed_before_the_new_screen(
     moved_to: Option<&str>,
     cx: &mut TestAppContext,
 ) -> (String, Option<String>, Vec<String>) {
-    use base64::{Engine, engine::general_purpose::STANDARD};
     let core = FakeCore::start(label);
     route_default_core(&core);
     let state = moved_to.map_or("busy", |_| "unknown");
@@ -578,18 +578,21 @@ fn typed_before_the_new_screen(
     assert!(!terminal_screen_text(window, &vcx, &pane).contains("FIRST_SCREEN"));
     focus_terminal_pane(window, &mut vcx, &pane);
     type_terminal_text(&mut vcx, "y");
-    let typed = || {
-        let frames = received.lock().unwrap();
-        let inputs = frames.iter().filter_map(|frame| frame["data_b64"].as_str());
-        inputs
-            .map(|data| String::from_utf8(STANDARD.decode(data).unwrap()).unwrap())
-            .collect::<Vec<_>>()
-    };
     wait_until(&mut vcx, window, |_, _| {
-        typed().last().is_some_and(|last| last == "y")
+        typed(&received).last().is_some_and(|last| last == "y")
     });
     close_browser(window, &mut vcx);
-    (shown, said, typed())
+    (shown, said, typed(&received))
+}
+
+/// Every input a remote session `received`.
+fn typed(received: &Mutex<Vec<Value>>) -> Vec<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let frames = received.lock().unwrap();
+    let inputs = frames.iter().filter_map(|frame| frame["data_b64"].as_str());
+    inputs
+        .map(|data| String::from_utf8(STANDARD.decode(data).unwrap()).unwrap())
+        .collect()
 }
 
 /// A stream that opens says nothing until the whole screen has been sent again.
@@ -639,6 +642,96 @@ fn a_pane_whose_agent_moved_while_its_connection_was_lost_takes_no_keys_until_it
 ) {
     let third = Some("third-machine");
     takes_no_keys_until_the_next_programs_screen("moved-while-lost", "connection_lost", third, cx);
+}
+
+/// Let time pass until `pane` has opened its terminal again.
+fn wait_for_the_next_open(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, pane: &str) {
+    let open = |browser: &Browser, cx: &gpui::App| {
+        let terminal = browser.terminals[pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    };
+    for _ in 0..30 {
+        if window.read_with(vcx, open).unwrap() {
+            break;
+        }
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        vcx.run_until_parked();
+    }
+    wait_until(vcx, window, open);
+}
+
+/// What reaches the session `pane` has just opened, which has sent no screen
+/// yet, when "b" is typed before that and "c" after it.
+fn typed_around_the_next_screen(
+    core: &FakeCore,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+    received: &Mutex<Vec<Value>>,
+) -> Vec<String> {
+    let view = window
+        .read_with(vcx, |browser, cx| {
+            browser.terminals[pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    type_terminal_text(vcx, "b");
+    // Time to be refused. A key that waits for the screen has no answer yet.
+    let deadline = Instant::now() + std::time::Duration::from_secs(1);
+    while !view.read_with(vcx, |view, _| view.input_answered()) && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        vcx.run_until_parked();
+    }
+    core.repaint_remote_terminal(b"NEXT_SCREEN");
+    wait_for_terminal_text(window, vcx, pane, "NEXT_SCREEN");
+    type_terminal_text(vcx, "c");
+    wait_until(vcx, window, |_, _| {
+        typed(received).last().is_some_and(|last| last == "c")
+    });
+    typed(received)
+}
+
+/// A line typed straight through a short loss has lost its beginning. The rest
+/// of it, and the Enter behind that, must not reach the agent alone.
+#[gpui::test]
+fn typing_through_a_loss_reaches_the_agent_only_after_the_new_screen(cx: &mut TestAppContext) {
+    let core = FakeCore::start("typed-through");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away.");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+    type_terminal_text(&mut vcx, "a");
+
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    wait_for_the_next_open(window, &mut vcx, &pane);
+    let typed = typed_around_the_next_screen(&core, window, &mut vcx, &pane, &received);
+    assert_eq!(typed, ["c"]);
+    close_browser(window, &mut vcx);
+}
+
+/// The same when the beginning waited for a screen that never came, however
+/// often the connection is lost before one does.
+#[gpui::test]
+fn a_key_that_waited_in_vain_keeps_the_next_ones_from_the_agent(cx: &mut TestAppContext) {
+    let core = FakeCore::start("waited-in-vain");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let open_again = |vcx: &mut VisualTestContext| {
+        let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+        end_session(window, vcx, &pane, || {
+            core.end_remote_terminal("connection_lost");
+        });
+        wait_for_the_next_open(window, vcx, &pane);
+        received
+    };
+    open_again(&mut vcx);
+    type_terminal_text(&mut vcx, "a");
+    open_again(&mut vcx);
+    let received = open_again(&mut vcx);
+    let typed = typed_around_the_next_screen(&core, window, &mut vcx, &pane, &received);
+    assert_eq!(typed, ["c"]);
+    close_browser(window, &mut vcx);
 }
 
 /// The message outlives the view it was said in: a pane whose connection is
