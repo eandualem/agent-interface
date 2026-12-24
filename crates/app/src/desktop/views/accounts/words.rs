@@ -971,13 +971,17 @@ pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
 /// the machine hasn't reported the CLI yet, which is all `runtime_unsupported`
 /// says.
 pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
-    let on = on_machine("", true);
-    match pool.capabilities.reason.as_deref() {
-        None | Some("runtime_unsupported") => format!(
-            "{} hasn’t been checked on {on} yet. Check again in a minute.",
-            runtime_label(&pool.runtime)
-        ),
-        Some(code) => reason_words(code, pool, &on),
+    let (cli, on) = (runtime_label(&pool.runtime), on_machine("", true));
+    let caps = &pool.capabilities;
+    match (caps.reason.as_deref(), caps.minimum_version.as_deref()) {
+        (None | Some("runtime_unsupported"), _) => {
+            format!("{cli} hasn’t been checked on {on} yet. Check again in a minute.")
+        }
+        (Some("unsupported_version"), Some(minimum)) => {
+            let installed = caps.installed_version.as_deref().unwrap_or("too old");
+            format!("{cli} on {on} is {installed}. An agent needs {minimum} or later.")
+        }
+        (Some(code), _) => reason_words(code, pool, &on),
     }
 }
 

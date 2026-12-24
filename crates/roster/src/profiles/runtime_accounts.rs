@@ -83,10 +83,6 @@ pub struct Pool {
     /// The account its agents follow unless pinned.
     #[serde(default)]
     pub default_account_id: Option<String>,
-    /// The account an agent that isn't pinned starts on now: `Some(None)`
-    /// where Core says there is none, and none from a Core that doesn't say.
-    #[serde(default, deserialize_with = "said")]
-    pub effective_default_account_id: Option<Option<String>>,
     /// What Core can do for this CLI.
     #[serde(default)]
     pub capabilities: Capabilities,
@@ -101,19 +97,10 @@ impl Pool {
         self.capabilities.sign_in && (local || self.capabilities.remote_sign_in == Some(true))
     }
 
-    /// Whether Core says that this CLI has no account at all. A Core that
-    /// doesn't say is not taken to mean it, nor are accounts of which none is
-    /// the default: another one added wouldn't become it either.
-    pub fn without_account(&self) -> bool {
-        self.effective_default_account_id == Some(None) && self.items.is_empty()
-    }
-
-    /// Whether Core says that no agent can start in this CLI on the machine,
-    /// sandboxed or not. One without an account can: it signs in in its
-    /// terminal. A Core too old to say which account an agent starts on isn't
-    /// taken at its word.
+    /// Whether no agent can start in this CLI on the machine, sandboxed or
+    /// not. One without an account can: it signs in in its terminal.
     pub fn cannot_start(&self) -> bool {
-        self.effective_default_account_id.is_some() && self.capabilities.managed_modes.is_empty()
+        self.capabilities.managed_modes.is_empty()
     }
 
     /// Whether an existing account of this CLI can be renewed from the app.
@@ -182,13 +169,6 @@ pub struct Renew {
     pub supported: bool,
     /// Why not, such as `renew_unsupported`.
     pub reason: Option<String>,
-}
-
-/// Tells a field that is `null` from one that is missing.
-fn said<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::deserialize(deserializer).map(Some)
 }
 
 /// Core's `renew` is an object; serde's derive alone would also take an

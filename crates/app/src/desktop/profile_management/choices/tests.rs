@@ -832,7 +832,7 @@ fn setup_guide_fixture(
                 {
                     "runtime": "codex",
                     "default_account_id": "codex-expired",
-                    "capabilities": {"sign_in": true},
+                    "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]},
                     "items": [{
                         "id": "codex-expired",
                         "runtime": "codex",
@@ -844,7 +844,7 @@ fn setup_guide_fixture(
                 {
                     "runtime": "claude",
                     "default_account_id": "claude-active",
-                    "capabilities": {"sign_in": true},
+                    "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]},
                     "items": [{
                         "id": "claude-active",
                         "runtime": "claude",
@@ -1065,8 +1065,7 @@ fn pools(codex: (Value, Value), claude: (Value, Value)) -> crate::desktop::tests
             .into_iter()
             .collect();
         json!({"runtime": runtime, "default_account_id": account,
-               "effective_default_account_id": account, "capabilities": capabilities,
-               "items": items})
+               "capabilities": capabilities, "items": items})
     };
     crate::desktop::tests::FakeReply::ok(json!({
         "schema_version": 1, "machine": "5f2c9e0d1b7a4e38", "revision": 1,
@@ -1338,7 +1337,7 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
             panic!("{:?}", view.needed());
         };
         assert!(
-            why.contains("Codex 0.1.0") && why.contains("0.2.0"),
+            why.ends_with("is 0.1.0. An agent needs 0.2.0 or later."),
             "{why}"
         );
         assert!(!view.can_start(cx));

@@ -689,13 +689,14 @@ read arrives.
 Start waits for that read, which the guide makes anew whenever it reads its
 tools (`Form::needs`). An empty `capabilities.managed_modes` means that no
 agent can start in the tool: Core's `reason` stands under the cards, and
-another tool is chosen while the person hasn't picked one. When
-`effective_default_account_id` is `null`, the tool has no account: where
-`capabilities.sign_in` says the app can add one, the main button and Enter sign
-in first. `views/accounts/first.rs` puts Usage's own sign-in dialog in place of
-the guide's choices and gives them back when it ends. In every other case Start
-stays, because an agent without an account signs in in its terminal: a read
-that failed, a Core too old to send that field, a tool the app can't sign in to.
+another tool is chosen while the person hasn't picked one. When the tool has
+no account and `capabilities.sign_in` says the app can add one, the main
+button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
+sign-in dialog in place of the guide's choices and gives them back when it
+ends; behind another workspace it opens no page and leaves the clipboard and
+the keyboard alone (`Flow::shown`). In every other case Start stays, because an
+agent without an account signs in in its terminal: after a read that failed,
+or in a tool the app can't sign in to.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't

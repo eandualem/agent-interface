@@ -671,8 +671,9 @@ impl Form {
             return Some(Needs::Other(start_blocked(pool)));
         }
         // Without an account the app can add, the agent starts all the same
-        // and is signed in in its terminal.
-        (pool.without_account() && pool.can_sign_in(true)).then_some(Needs::SignIn)
+        // and is signed in in its terminal. So it does with accounts of which
+        // none is the default: another one wouldn't become it either.
+        (pool.items.is_empty() && pool.can_sign_in(true)).then_some(Needs::SignIn)
     }
 
     /// [`Self::needs`] of the tool chosen, while a guide has no request open
