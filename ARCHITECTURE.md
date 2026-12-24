@@ -3779,6 +3779,19 @@ of the person goes through `Surface::type_with`. The next frame has the caret in
 sight: down by `Open::show_cursor`, by no more than that takes from less than a
 view away, and sideways by the shaped text.
 
+The commands for whole lines are `code-text`'s (`lines`), and one that has
+nothing to do gives no edits: no step comes of it, and the file is not claimed.
+A line that was cut as a whole is put in above another one, and not into it.
+That it is one stands beside the text in the clipboard (`surface/typing.rs`), so
+for other programs it is a text, and one from them goes in where the caret is.
+
+A file without a letter has no view, as nothing is drawn of it. `File` keeps the
+text that was read, and makes the view when somebody clicks on the words or
+presses Enter (`File::type_in_empty`), but not on the words of the file before,
+which stay until the next one is read. The view then has the file read once
+more, as it was not there to be told of it. Without a caret, and with nothing
+typed, it is blank, and the words are there again.
+
 A row that stands for hidden lines says how many, and the innermost name that
 goes on in the line after them. A click opens it. It is a click until the
 pointer has moved 4 pixels, and from then on a drag that selects, also if it

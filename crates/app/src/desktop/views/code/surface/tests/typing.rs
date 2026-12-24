@@ -263,7 +263,7 @@ fn who_reads_and_selects_gets_no_caret(cx: &mut TestAppContext) {
 
 /// They are not in the text, and nobody has selected the character beside them.
 #[gpui::test]
-fn no_key_deletes_in_the_text_while_lines_taken_out_are_selected(cx: &mut TestAppContext) {
+fn no_key_changes_what_is_beside_lines_taken_out_that_are_selected(cx: &mut TestAppContext) {
     let (surface, cx) = shown(file(300, Mode::Changed), cx);
     let (removed, line) = surface.read_with(cx, |surface, _| {
         let rows = surface.open.rows();
@@ -281,7 +281,14 @@ fn no_key_deletes_in_the_text_while_lines_taken_out_are_selected(cx: &mut TestAp
         surface.read_with(cx, |surface, _| surface.open.text().clone())
     };
     let before = text(cx);
-    for key in ["backspace", "delete", "secondary-x"] {
+    for key in [
+        "backspace",
+        "delete",
+        "secondary-x",
+        "secondary-/",
+        "alt-down",
+        "shift-alt-down",
+    ] {
         cx.simulate_keystrokes(key);
         assert_eq!(text(cx).version(), before.version(), "{key}");
         assert_eq!(selected(&surface, cx), ["value_20", ""], "{key}");

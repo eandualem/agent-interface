@@ -792,6 +792,42 @@ fn an_empty_text_says_so_before_its_base_is_there_and_until_it_is_written(cx: &m
     assert_eq!(drawn, Some(whole(&text)));
 }
 
+/// The words of the one before stay for a moment, and nobody has clicked there to type
+/// in this one.
+#[gpui::test]
+fn the_words_of_an_empty_file_bring_no_caret_to_the_next_one(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let types = |cx: &mut VisualTestContext| {
+        let types = file.update_in(cx, |file, window, cx| file.type_in_empty(window, cx));
+        cx.run_until_parked();
+        types
+    };
+    let says_empty = |file: &Entity<File>, cx: &mut VisualTestContext| {
+        let reader = open(file, "a", Base::Same, Begin::Line(0), cx);
+        let empty = Answer::Words(reading::EMPTY.to_owned(), Ok(Text::new("").into()));
+        tell(&reader, [empty], cx);
+        assert_eq!(said(file, cx).as_deref(), Some(reading::EMPTY));
+    };
+    says_empty(&file, cx);
+    let reader = open(&file, "b", Base::Same, Begin::Line(0), cx);
+    assert_eq!(said(&file, cx).as_deref(), Some(reading::EMPTY));
+    assert!(!types(cx));
+    tell(&reader, [words("Not a text file")], cx);
+    assert!(!types(cx), "it has other words");
+
+    says_empty(&file, cx);
+    let before = reads(&file, cx);
+    assert!(types(cx));
+    assert_eq!(said(&file, cx), None);
+    // The view is told what the disk has, which can be another text by now.
+    assert_eq!(reads(&file, cx), before + 1);
+    let text = Text::new("one\n");
+    tell(&newest(&file, cx), both(&text, &text), cx);
+    let view = surface(&file, cx);
+    let [shown, _] = view.read_with(cx, |view, _| view.texts());
+    assert_eq!(shown.slice(0..shown.end()), "one\n");
+}
+
 #[gpui::test]
 fn a_file_is_read_from_the_disk(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

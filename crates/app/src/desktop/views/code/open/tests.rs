@@ -3300,6 +3300,140 @@ fn what_was_typed_is_saved_and_taken_back_also_after_escape(cx: &mut gpui::TestA
     super::super::test_core::close_window(&mut visual, window);
 }
 
+/// A pane with the caret at the start of its file `a.rs`, which has this text.
+fn typing_in(
+    text: &str,
+    dir: &Path,
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::WindowHandle<Code>, gpui::VisualTestContext) {
+    let (window, mut visual) = pane_with(dir, &["a"], None, cx);
+    wait_for_text("fn a() {}\n", &window, &mut visual, cx);
+    fs::write(dir.join("keys-repo/a.rs"), text).unwrap();
+    window
+        .update(&mut visual, |code, _, cx| {
+            code.sync_file(Some(Instant::now()), cx);
+        })
+        .unwrap();
+    wait_for_text(text, &window, &mut visual, cx);
+    type_in_file("enter", &window, &mut visual);
+    assert_eq!(typed_in(&window, &visual), (true, text.to_owned()));
+    (window, visual)
+}
+
+#[gpui::test]
+fn the_keys_for_whole_lines_make_one_step_each_or_none(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "one\ntwo\n";
+    let (window, mut visual) = typing_in(text, dir.path(), cx);
+    // There is no line above the first one, and none below the last.
+    visual.simulate_keystrokes("alt-up down alt-down up");
+    super::super::test_core::draw_window(&mut visual);
+    assert_eq!(typed_in(&window, &visual), (true, text.to_owned()));
+    assert!(visual.debug_bounds("code-unsaved").is_none());
+
+    for (keys, after) in [
+        ("secondary-/", "// one\ntwo\n"),
+        ("secondary-shift-/", "// one\ntwo\n"),
+        ("alt-down", "two\none\n"),
+        ("down alt-up", "two\none\n"),
+        ("shift-alt-down", "one\none\ntwo\n"),
+        ("shift-alt-up", "one\none\ntwo\n"),
+        ("secondary-x", "two\n"),
+    ] {
+        visual.simulate_keystrokes("pageup");
+        visual.simulate_keystrokes(keys);
+        assert_eq!(typed_in(&window, &visual).1, after, "{keys}");
+        visual.simulate_keystrokes("secondary-z");
+        assert_eq!(typed_in(&window, &visual).1, text, "{keys}");
+    }
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// What comes from elsewhere goes in at the caret, also if it reads the same.
+#[gpui::test]
+fn a_line_that_was_cut_goes_in_as_one(cx: &mut gpui::TestAppContext) {
+    for end in ["", "\n"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (window, mut visual) = typing_in(&format!("one\ntwo{end}"), dir.path(), cx);
+        visual.simulate_keystrokes("secondary-x right");
+        assert_eq!(typed_in(&window, &visual).1, format!("two{end}"));
+        let cut = visual.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(cut.as_deref(), Some("one\n"));
+        visual.simulate_keystrokes("secondary-v");
+        assert_eq!(typed_in(&window, &visual).1, format!("one\ntwo{end}"));
+
+        visual.write_to_clipboard(gpui::ClipboardItem::new_string("one\n".to_owned()));
+        visual.simulate_keystrokes("secondary-v");
+        let parted = format!("one\ntone\nwo{end}");
+        assert_eq!(typed_in(&window, &visual).1, parted);
+
+        // With something selected the line takes its place, as any text does.
+        visual.simulate_keystrokes("pageup secondary-x secondary-a secondary-v");
+        assert_eq!(typed_in(&window, &visual).1, "one\n");
+        super::super::test_core::close_window(&mut visual, window);
+    }
+}
+
+/// With a click or with Enter, and then as in any other file.
+#[gpui::test]
+fn who_types_in_an_empty_file_has_a_caret_in_place_of_the_words(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    fs::write(dir.path().join("keys-repo/a.rs"), "").unwrap();
+    window
+        .update(&mut visual, |code, _, cx| {
+            code.sync_file(Some(Instant::now()), cx);
+        })
+        .unwrap();
+    let is_done = |code: &Code, cx: &App| {
+        let is_read = code.open.as_ref().is_some_and(Opened::is_idle);
+        is_read && code.file.read(cx).is_idle()
+    };
+    let words = |visual: &gpui::VisualTestContext| {
+        let words = window.read_with(visual, |code, cx| {
+            code.file.read(cx).message().map(str::to_owned)
+        });
+        words.unwrap()
+    };
+    let empty = Some("This file is empty".to_owned());
+    wait_code_cx(cx, &window, is_done);
+    super::super::test_core::draw_window(&mut visual);
+    assert_eq!(words(&visual), empty);
+
+    let place = visual.debug_bounds("code-file-area").unwrap().center();
+    for by_key in [false, true] {
+        if by_key {
+            visual.simulate_keystrokes("enter");
+        } else {
+            visual.simulate_click(place, gpui::Modifiers::default());
+        }
+        wait_code_cx(cx, &window, is_done);
+        super::super::test_core::draw_window(&mut visual);
+        assert_eq!(words(&visual), None, "{by_key}");
+        assert_eq!(typed_in(&window, &visual), (true, String::new()));
+        if !by_key {
+            // Nothing was typed, so all is as before.
+            visual.simulate_keystrokes("escape");
+            super::super::test_core::draw_window(&mut visual);
+            assert_eq!(words(&visual), empty);
+        }
+    }
+    visual.simulate_keystrokes("x");
+    assert_eq!(typed_in(&window, &visual), (true, "x".to_owned()));
+    visual.simulate_keystrokes("secondary-z escape");
+    // The step can be made again, so the text stays.
+    assert_eq!(
+        (words(&visual), typed_in(&window, &visual).0),
+        (None, false)
+    );
+    visual.simulate_keystrokes("secondary-shift-z secondary-s");
+    let file = dir.path().join("keys-repo/a.rs");
+    wait_code_cx(cx, &window, |code, cx| {
+        fs::read_to_string(&file).unwrap() == "x" && is_done(code, cx)
+    });
+    super::super::test_core::close_window(&mut visual, window);
+}
+
 /// The line below the text and the mark in the files column, in the window.
 #[gpui::test]
 fn what_is_unsaved_is_marked_and_its_buttons_leave_the_keyboard_to_the_text(

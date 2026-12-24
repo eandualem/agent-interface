@@ -136,7 +136,8 @@ pub(super) struct File {
     /// Where to begin once the file is on screen, and where the reader was
     /// when words took its place.
     begin: Begin,
-    /// The newest text read. It can still wait for its base.
+    /// The newest text read. It can still wait for its base, or be without a letter,
+    /// and words stand in its place.
     text: Option<OnDisk>,
     /// Of this file or, until this one can be drawn, of the one before.
     shown: Option<View>,
@@ -596,6 +597,9 @@ impl File {
                 self.show(base, cx);
             }
             Answer::Words(words, news) => {
+                // Of a file without a letter, for whoever begins to type in it.
+                let empty = news.as_ref().ok().filter(|read| !read.is_damaged());
+                let empty = empty.cloned();
                 self.hand_on(news, cx);
                 // What somebody typed stays, and is said to be all there is.
                 if !self.keeps_text(cx) {
@@ -603,6 +607,7 @@ impl File {
                         self.begin = Begin::Line(line);
                     }
                     self.replace(Some(words), cx);
+                    self.text = empty;
                 }
             }
         }

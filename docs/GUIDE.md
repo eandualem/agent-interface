@@ -3086,6 +3086,14 @@ words. **Tab** and **Shift+Tab** indent lines, and brackets and quotes are close
 you. Cmd+Z takes back what you did and Shift+Cmd+Z does it again (Ctrl on Linux).
 **Escape** puts the caret away, and the keys scroll again.
 
+Some keys are for whole lines, for all that are selected or the one with the caret:
+Cmd+/ (Ctrl+/ on Linux) makes comments of them or takes that back, Option+Up and
+Option+Down (Alt on Linux) move them, and with Shift a copy goes above or below. With
+nothing selected, Cmd+X (Ctrl+X on Linux) cuts the line, and when you paste it, it
+goes in above the line with the caret.
+
+A file that is empty says so. Click there or press **Enter** to type in it.
+
 Save with Cmd+S (Ctrl+S on Linux). Nothing is written to the file before that. A file
 with unsaved changes has a dot beside it in the files column. You can open another
 file, close the pane or quit: what you typed is kept, and it is there again, with the

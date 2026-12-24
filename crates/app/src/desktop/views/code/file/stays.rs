@@ -11,11 +11,11 @@ use agent_interface_code_text::{
     text::Text,
     unsaved::{OnDisk, Unsaved},
 };
-use gpui::{App, Context, Entity, EntityId};
+use gpui::{App, Context, Entity, EntityId, Window};
 
 use super::{Begin, File, Target, View};
 use crate::desktop::views::code::{
-    reading::{Base, Stored},
+    reading::{Base, EMPTY, Stored},
     saving::{holders, left},
     surface::{GoTo, Surface},
 };
@@ -31,6 +31,33 @@ impl File {
     pub(super) fn keeps_text(&self, cx: &App) -> bool {
         let surface = self.current().map(|view| view.surface.read(cx));
         surface.is_some_and(|surface| surface.stays() && !surface.saving.lacks_text())
+    }
+
+    /// Bring the caret to the open file where words say that it is empty. They are
+    /// there again once the caret goes and nothing was typed. Returns `false` where
+    /// other words stand, or a text, or where they are of the file before.
+    pub(in super::super) fn type_in_empty(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_blank = |view: &View| view.is_blank && self.is_open(view);
+        if !self.shown.as_ref().is_some_and(is_blank) {
+            let says_so = self.words.as_deref() == Some(EMPTY) && self.current().is_none();
+            let empty = self.text.as_ref().map(OnDisk::text);
+            let empty = empty.filter(|text| says_so && text.end() == 0).cloned();
+            let (Some(target), Some(empty)) = (self.target.clone(), empty) else {
+                return false;
+            };
+            self.bring(target, empty, None, Mode::Whole, None, cx);
+            // This view was not asked for what the file holds, and has no base.
+            self.read_again(cx);
+        }
+        let surface = self.current().map(|view| view.surface.clone());
+        if let Some(surface) = &surface {
+            surface.update(cx, |surface, cx| surface.bring_caret(window, cx));
+        }
+        surface.is_some()
     }
 
     /// All views of this pane, drawn already or not.
