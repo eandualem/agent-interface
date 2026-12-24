@@ -213,15 +213,16 @@ opens nothing for another agent, nor when nobody has the name, and answers 409
 `registration_changed`. The pane says that its agent is no longer registered under
 the name, and names another agent only while a roster lists one. It opens by itself
 only once a roster lists its own agent under the name again, as after a rename and
-back. A roster read before the refusal still lists that agent, so the pane
-remembers the registration refused (`LiveTerminal::refused`) until a roster lists
-someone else or nobody, or a read begun after the refusal lists the agent. A
-person's **Open again** meanwhile goes by the name alone. The pane never does so by
+back, whatever state that gives the agent: Core checks the open and says the rest. A
+roster read before the refusal still lists that agent, so the pane remembers the
+registration refused (`LiveTerminal::refused`) until a roster lists someone else or
+nobody, or a read begun after the refusal lists the agent. Until then no card offers
+to start a stopped agent, as the roster that lists it is the older one and a start
+goes by the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
 itself, whatever Core refused. If it loses a session that a person opened so before
 a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
 person opens the next one. `blocks_an_open` is the one answer that the retry, the
-roster reads and a move ask for. While the pane's own agent is refused, no card
-offers to start it, as that goes by the name too. An older service is not told the registration.
+roster reads and a move ask for. An older service is not told the registration.
 There only the check after the open stands between the pane and the other agent, and
 what it drops is left to a person in the same way.
 

@@ -627,7 +627,7 @@ impl LiveTerminal {
         } else if agents.registered(&name) == Some(true) {
             self.unlisted = false;
         }
-        self.hear_who_has_the_name(&agents, &name);
+        self.hear_who_has_the_name(&agents, &name, cx);
         self.note_session(&agents, &name, cx);
         // No roster lists a run view. Its end, or its next open, says it is over.
         let lost = !self.attached(cx) && !self.target.is_run_view();
@@ -641,6 +641,7 @@ impl LiveTerminal {
             self.sync_reconnect_task(cx);
             self.redraw(cx);
         }
+        self.take_the_name_back(&agents, &name, cx);
         let Some(seen) = seen else {
             return;
         };
@@ -1826,7 +1827,7 @@ impl Render for LiveTerminal {
         let restart = restarts.shown(attached);
         // The roster that calls its agent stopped is older than Core's refusal, and
         // a start goes by the name.
-        let refused = self.own_is_refused();
+        let refused = self.refused.is_some();
         let agent = startable(self.agent.as_deref(), followed, &self.restarts)
             .filter(|_| !refused)
             .map(str::to_owned);

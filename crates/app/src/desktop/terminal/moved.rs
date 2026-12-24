@@ -140,7 +140,7 @@ impl LiveTerminal {
 
     /// Whether Core refused the pane's agent, and no roster newer than that says
     /// who has the name.
-    pub(super) fn own_is_refused(&self) -> bool {
+    fn own_is_refused(&self) -> bool {
         self.registration
             .as_ref()
             .is_some_and(|own| self.is_refused(own))
@@ -221,14 +221,50 @@ impl LiveTerminal {
 
     /// Hear from a roster who has the name since Core refused the pane's agent. An
     /// agent can be given its earlier name again.
-    pub(super) fn hear_who_has_the_name(&mut self, agents: &LiveAgents, name: &str) {
+    pub(super) fn hear_who_has_the_name(
+        &mut self,
+        agents: &LiveAgents,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(refused), Some(read)) = (&mut self.refused, agents.observed_at()) else {
             return;
         };
         let listed = agents.registration_id(name);
         if (listed.is_some() || agents.absent(name)) && refused.is_over(read, listed.as_deref()) {
             self.refused = None;
+            self.redraw(cx);
         }
+    }
+
+    /// Go on by itself once a roster that is newer than the refusal lists the pane's
+    /// own agent under the name again, in whatever state: Core checks whose terminal
+    /// it opens, and its answer says the rest.
+    pub(super) fn take_the_name_back(
+        &mut self,
+        agents: &LiveAgents,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let listed = agents.registration_id(name);
+        let own = listed.is_some() && listed == self.registration;
+        if !self.awaits_name || !own || self.own_is_refused() {
+            return;
+        }
+        self.awaits_name = false;
+        if self.placed_here(agents, name) == Some(false) {
+            // The pane moves there next. Until then it says how its session ended:
+            // an agent is stopped before its name changes.
+            self.error = Some(crate::view::remote::PROCESS_EXITED.into());
+            self.error_is_end = true;
+            self.remote_restarting = true;
+        } else {
+            self.error = None;
+            self.error_is_end = false;
+            self.retry = Retry::default();
+            self.start(cx);
+        }
+        self.redraw(cx);
     }
 
     /// Whether a session opened by the name now may be another agent's: one is
@@ -322,9 +358,8 @@ impl LiveTerminal {
         if self.target.connection.is_none() || self.target.leaf.attachment.is_none() {
             return;
         }
-        // Its own restart opens it again by itself, and is followed until then. A
-        // pane that waits for its agent's name has no session that one could end.
-        if self.restarts.under_way() && !self.awaits_name {
+        // Its own restart opens it again by itself, and is followed until then.
+        if self.restarts.under_way() {
             return;
         }
         let running = seen.running_since(self.gone)
@@ -336,7 +371,7 @@ impl LiveTerminal {
         }
         self.running = running;
         self.awaited = running;
-        if running && (self.remote_restarting || self.awaits_name) {
+        if running && self.remote_restarting {
             self.error = None;
             self.error_is_end = false;
             self.retry = Retry::default();
