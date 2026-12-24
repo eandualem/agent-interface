@@ -819,6 +819,20 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ui.shot("06-code-slim-choices")
                 ui.key("Escape")
 
+            def files_away(shot_name):
+                """Picture the open file with the files column put away, by the
+                last button of the bar, which has no word to look for."""
+                title = ui.wait("harbor-router", min_x=PANEL, max_y=110)
+                if not title:
+                    missed.append(f"{shot_name}: could not find the bar")
+                    return
+                button = (ui.size[0] - 33, ui.middle(title)[1])
+                ui.click_at(*button)
+                ui.still()
+                ui.shot(shot_name)
+                ui.click_at(*button)
+                ui.still()
+
             # Back to wide for opened-repository shots (S4) before mutating agents.
             ui.resize(W, H)
             ui.still()
@@ -847,6 +861,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ):
                     ui.still()
                     ui.shot("09-code-open-changed")
+                    files_away("09f-code-files-away")
 
                     # 09b: Same file scrolled sideways to the right stop so the
                     #      final word of the longest line is visible whole.
@@ -931,6 +946,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.resize(1196, 900)
                     ui.still()
                     ui.shot("12-code-open-900")
+                    files_away("12b-code-files-away-900")
 
                 # 14: Prose, whose lines wrap: its changes, also in two narrow
                 #     panes, then all of it with a selection over the end of a
@@ -954,6 +970,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.resize(980, 820)
                     ui.still()
                     ui.shot("14d-code-prose-slim")
+                    files_away("14g-code-prose-files-away-slim")
                     ui.key("End")
                     ui.still()
                     ui.shot("14b-code-prose-changed-end")

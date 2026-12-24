@@ -74,6 +74,9 @@ impl Opened {
         if top < above || top + FILE_ROW_HEIGHT > above + height {
             let down = scroll_offset_for_row(row, total, height);
             self.files_scroll.set_offset(point(px(0.0), px(-down)));
+            // A row that still waits for the column to be drawn is that of a file
+            // before this one.
+            self.scroll_file_row.set(None);
         }
     }
 }

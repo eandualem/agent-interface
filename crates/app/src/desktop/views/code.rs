@@ -62,6 +62,8 @@ pub(super) struct Code {
     width: listing::Width,
     reveal: listing::Reveal,
     open: Option<Opened>,
+    /// The person put the files column away, in whatever is open here.
+    files_away: bool,
     file: Entity<File>,
     /// Last opened worktree per repository (common -> top) while the pane lives.
     last_worktree: HashMap<PathBuf, PathBuf>,
@@ -151,6 +153,7 @@ impl Code {
             width: listing::Width::default(),
             reveal: listing::Reveal::default(),
             open: None,
+            files_away: false,
             file,
             last_worktree: HashMap::new(),
             worktree_memory: HashMap::new(),
