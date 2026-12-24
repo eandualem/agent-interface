@@ -1600,7 +1600,11 @@ impl Browser {
                 Event::Adopted(..) | Event::Gone(_) => {}
                 Event::Close => {
                     browser.profile_flow = None;
-                    if let Some(focus) = &browser.navigation {
+                    // It also closes by itself, once its agent is up: a code
+                    // being typed in the banner keeps the keys then.
+                    if !browser.code_has_keys(window, cx)
+                        && let Some(focus) = &browser.navigation
+                    {
                         window.focus(focus, cx);
                     }
                 }
