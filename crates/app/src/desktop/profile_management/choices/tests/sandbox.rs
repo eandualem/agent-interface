@@ -215,6 +215,25 @@ fn a_core_without_the_check_gives_commands_that_run_from_any_terminal(
 }
 
 #[gpui::test]
+fn a_start_before_the_first_answer_waits_for_it(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-early", Some(ready()), cx);
+    guide.answers(lacks(json!("one"), "nothing"));
+    let before = guide.ran().len();
+    // The step loads anew, all but its question to Core already answered.
+    guide.form.update_in(guide.cx, |form, window, cx| {
+        let connection = form.connection.clone();
+        let read = std::mem::replace(&mut form.state, State::Loading);
+        form.as_guide(false, connection, window, cx);
+        form.state = read;
+        let ticket = form.ticket.0.clone();
+        form.go_on(&ticket, window, cx);
+    });
+    settle(guide.cx);
+    assert_eq!(guide.ran().split_off(before), ["sandbox check"]);
+    assert!(guide.shows("sandbox-missing-0"));
+}
+
+#[gpui::test]
 fn an_answer_that_cannot_be_read_claims_nothing(cx: &mut gpui::TestAppContext) {
     let mut guide = Guide::open("sandbox-unread", Some(json!({"ready": "perhaps"})), cx);
     assert!(!guide.shows("sandbox-help"));
