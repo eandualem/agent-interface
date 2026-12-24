@@ -46,6 +46,33 @@ pub(in crate::desktop) fn draws(view: gpui::EntityId) -> usize {
     DRAWS.with_borrow(|draws| draws.get(&view).copied().unwrap_or(0))
 }
 
+std::thread_local! {
+    static PLANS: std::cell::RefCell<Option<gpui::ScrollHandle>> = Default::default();
+}
+
+/// Note the list in which a sign-in asks for a plan, for [`plans_in_sight`].
+pub(in crate::desktop) fn note_plans(list: &gpui::ScrollHandle) {
+    PLANS.set(Some(list.clone()));
+}
+
+/// Forget the list noted: it may be gone from the window by now.
+pub(in crate::desktop) fn forget_plans() {
+    PLANS.set(None);
+}
+
+/// How many plans the list last noted in this test shows, whole or in part.
+/// Pictures ask it: their context can't say where an element was drawn.
+pub(in crate::desktop) fn plans_in_sight() -> usize {
+    PLANS.with_borrow(|list| {
+        let Some(list) = list else { return 0 };
+        let (shown, moved) = (list.bounds(), list.offset().y);
+        (0..)
+            .map_while(|row| list.bounds_for_item(row))
+            .filter(|row| row.top() + moved < shown.bottom() && row.bottom() + moved > shown.top())
+            .count()
+    })
+}
+
 /// One API request captured by [`FakeCore`] (excluding auto-served
 /// `/health`, `/api/profile`, and `/api/stream*` boilerplate requests).
 #[derive(Clone, Debug, PartialEq, Eq)]

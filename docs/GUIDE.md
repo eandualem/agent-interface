@@ -746,7 +746,9 @@ When the page gives you a code
 to bring back, type it, or copy it on the page and come back: the dialog
 offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
-offering the page again. Closing the dialog asks Core to cancel a sign-in
+offering the page again. An Antigravity account with more than one plan asks
+for one after the code: choose it under **Choose a plan**, then **Continue**.
+Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
 Closing the window, or quitting the app, also cancels one this dialog started
 that is still waiting for you. A renewal that was already under way when you opened the dialog, or
