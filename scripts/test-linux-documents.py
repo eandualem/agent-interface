@@ -133,9 +133,12 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
 
     server = start_unix_server(socket_path, Provider)
     leaf = dict(id="000000000003", agent=None, view="reports", view_feed="documents")
+    pair = dict(id="000000000005", direction="right", ratio=0.5,
+                first=dict(leaf, id="000000000006"), second=dict(leaf, id="000000000007"))
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002", tabs=[
-            dict(id="000000000002", name="Fixture tab", focus=leaf['id'], tree=leaf)])])
+            dict(id="000000000002", name="Fixture tab", focus=leaf['id'], tree=leaf),
+            dict(id="000000000004", name="Together", focus="000000000006", tree=pair)])])
     library = write_library(root, model)
 
     def command(*args, check=True):
@@ -166,7 +169,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             display_scale = DPI / 96 * SCALE / 100
             command('xdotool', 'windowsize', '--sync', window, str(round(1200 * display_scale)), str(round(820 * display_scale)))
 
-            def words():
+            def words(right=None):
+                # `right` asks one pane of the two side by side, in a window 1700 wide.
                 assert app.poll() is None, 'application exited'
                 command('import', '-window', window, str(OUTPUT / 'current.png'))
                 # Desktop controls are sparse text, not a scanned page. Automatic
@@ -175,22 +179,23 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 (OUTPUT / 'current.tsv').write_text(tsv)
                 # Tesseract quotes nothing: an icon read as a lone " is a word,
                 # not the start of a field that swallows the rows after it.
-                return list(csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE))
+                return [word for word in csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE)
+                        if right is None or right == (int(word['left']) > 985)]
 
-            def find(text, last=False):
-                found = [word for word in words() if (word.get('text') or '').strip().rstrip('.,:;') == text]
+            def find(text, last=False, right=None):
+                found = [word for word in words(right) if (word.get('text') or '').strip().rstrip('.,:;') == text]
                 found.sort(key=lambda word: (int(word['top']), int(word['left'])))
                 return (found[-1] if last else found[0]) if found else None
 
-            def click(text, last=False):
-                word = wait_for(lambda: find(text, last), text)
+            def click(text, last=False, right=None):
+                word = wait_for(lambda: find(text, last, right), text)
                 x = int(word['left']) + int(word['width']) // 2
                 y = int(word['top']) + int(word['height']) // 2
                 command('xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1')
 
-            def back_in_the_list():
-                seen = {(word.get('text') or '').strip() for word in words()}
-                return 'Renderer' in seen and not seen & {'DOCUMENTREADY', 'Share'}
+            def back_in_the_list(right=None):
+                seen = {(word.get('text') or '').strip() for word in words(right)}
+                return 'Renderer' in seen and not seen & {'DOCUMENTREADY', 'FILEBLOCKED', 'Share'}
 
             def sandboxed_processes():
                 # Inspect only this fixture's descendants, without command arguments.
@@ -280,6 +285,26 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines()) == native_windows, 'unexpected popup'
             assert not leaks, f'document made network requests: {leaks}'
             command('import', '-window', window, str(OUTPUT / 'document.png'))
+            if SCALE == 100 and DPI == 96:
+                # Two pages side by side, the right one pressed after the left. That
+                # press takes the keys from the left page too: once Escape has closed
+                # the right one, what is typed over the left is the app's, here the key
+                # of the list's search and a word for it.
+                command('xdotool', 'windowsize', '--sync', window, '1700', '900')
+                click('Together')
+                # The right card first: only this tab has one there.
+                for right in (True, False):
+                    click('Renderer', right=right)
+                for right in (False, True):
+                    click('FILETEST', right=right)
+                    wait_for(lambda: find('FILEBLOCKED', right=right), 'press in a page beside another')
+                command('xdotool', 'key', 'Escape')
+                wait_for(lambda: back_in_the_list(right=True), 'Escape leads the page pressed last back to its list')
+                command('xdotool', 'mousemove', '--window', window, '600', '700')
+                command('xdotool', 'key', 'slash')
+                command('xdotool', 'type', '--delay', '50', 'nowhere')
+                wait_for(lambda: find('Nothing', right=True), 'search typed over the page pressed first')
+                command('import', '-window', window, str(OUTPUT / 'side-by-side.png'))
             command('xdotool', 'windowactivate', '--sync', window)
             command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
             assert app.wait(timeout=15) == 0, 'application quit failed'
@@ -305,7 +330,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             (OUTPUT / 'result.json').write_text(json.dumps(dict(checks=[
                 'Document API load', 'HTML render', 'authored fill opacity', 'sheet under the text',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
-                *(['Escape from the page, and kept by a page that uses it', 'scrolling and letters for the app over the page'] if SCALE == 100 and DPI == 96 else []),
+                *(['Escape from the page, and kept by a page that uses it', 'scrolling and letters for the app over the page',
+                  'keys taken from a page by a press in another'] if SCALE == 100 and DPI == 96 else []),
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
