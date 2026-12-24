@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
+use agent_interface_code_text::colour::Class;
 use gpui::{
     Bounds, ClipboardItem, Context, HighlightStyle, Pixels, Point, StyledText, TextLayout, canvas,
     div, prelude::*,
@@ -11,6 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{
     ViewPane,
     markdown::{Link, Mark},
+    reading,
 };
 
 /// A view whose rendered text can be selected and copied.
@@ -513,7 +515,17 @@ pub(super) fn linked<V: Selectable>(
     links: &[Link],
     cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
-    block(view, text, marks, links, false, cx)
+    block(view, text, marks, links, &[], false, cx)
+}
+
+/// [`text`] in the colours of code. The spans are in order, none over another.
+pub(super) fn code<V: Selectable>(
+    view: &V,
+    text: &str,
+    spans: &[(Range<usize>, Class)],
+    cx: &Context<V>,
+) -> gpui::Stateful<gpui::Div> {
+    block(view, text, &[], &[], spans, false, cx)
 }
 
 /// Let a click on the text reach the row. The row ignores drags.
@@ -522,7 +534,7 @@ pub(super) fn row_text<V: Selectable>(
     text: &str,
     cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
-    block(view, text, &[], &[], true, cx)
+    block(view, text, &[], &[], &[], true, cx)
 }
 
 fn block<V: Selectable>(
@@ -530,15 +542,29 @@ fn block<V: Selectable>(
     text: &str,
     marks: &[(Range<usize>, Mark)],
     links: &[Link],
+    code: &[(Range<usize>, Class)],
     in_row: bool,
     cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
     let index = view.selection().borrow_mut().register(text, links);
     let selected = view.selection().borrow().range(index);
-    let styled = if marks.is_empty() && links.is_empty() && selected.is_empty() {
+    let styled = if !code.is_empty() {
+        let selection = reading::look().selection;
+        let highlights = over_code(code, &selected)
+            .into_iter()
+            .map(|(range, class, selected)| {
+                let style = HighlightStyle {
+                    color: class.map(|class| reading::colour(Some(class)).into()),
+                    background_color: selected.then(|| selection.into()),
+                    ..Default::default()
+                };
+                (range, style)
+            });
+        StyledText::new(text.to_owned()).with_highlights(highlights)
+    } else if marks.is_empty() && links.is_empty() && selected.is_empty() {
         StyledText::new(text.to_owned())
     } else {
-        let look = super::reading::look();
+        let look = reading::look();
         let highlights = highlight_spans(text.len(), marks, links, selected)
             .into_iter()
             .map(|span| {
@@ -668,6 +694,34 @@ fn highlight_spans(
     spans
 }
 
+/// The spans of code cut where the selection starts and ends, and what is
+/// selected between them: its colour, and whether it is selected. Code can have
+/// thousands of spans in every frame, so they are not sorted again.
+fn over_code(
+    spans: &[(Range<usize>, Class)],
+    selected: &Range<usize>,
+) -> Vec<(Range<usize>, Option<Class>, bool)> {
+    let mut out = Vec::with_capacity(spans.len() + 3);
+    let mut add = |range: Range<usize>, class, selected| {
+        if !range.is_empty() {
+            out.push((range, class, selected));
+        }
+    };
+    // How far the selection is laid.
+    let mut at = selected.start;
+    for (range, class) in spans {
+        add(at..range.start.min(selected.end), None, true);
+        at = at.max(range.end);
+        let from = selected.start.clamp(range.start, range.end);
+        let to = selected.end.clamp(range.start, range.end);
+        add(range.start..from, Some(*class), false);
+        add(from..to, Some(*class), true);
+        add(to..range.end, Some(*class), false);
+    }
+    add(at..selected.end, None, true);
+    out
+}
+
 /// Start a selection from a press anywhere in `element` that is not on text,
 /// such as the space between paragraphs or a list marker.
 pub(super) fn area<V: Selectable>(element: gpui::Div, cx: &mut Context<V>) -> gpui::Div {
@@ -752,6 +806,35 @@ mod tests {
         assert!(selection.dragged(&click));
         selection.row_press = false;
         assert!(!selection.dragged(&click));
+    }
+
+    #[test]
+    fn a_selection_lies_over_the_colours_of_code() {
+        // let a = 1; b
+        let (key, sign, number) = (Class::Keyword, Class::Punctuation, Class::Number);
+        let spans = [(0..3, key), (6..7, sign), (8..9, number), (9..10, sign)];
+        assert_eq!(
+            over_code(&spans, &(0..0)),
+            spans
+                .clone()
+                .map(|(range, class)| (range, Some(class), false))
+        );
+        assert_eq!(
+            over_code(&spans, &(1..9)),
+            [
+                (0..1, Some(key), false),
+                (1..3, Some(key), true),
+                (3..6, None, true),
+                (6..7, Some(sign), true),
+                (7..8, None, true),
+                (8..9, Some(number), true),
+                (9..10, Some(sign), false),
+            ]
+        );
+        assert_eq!(
+            over_code(&spans, &(9..12))[3..],
+            [(9..10, Some(sign), true), (10..12, None, true)]
+        );
     }
 
     #[test]
