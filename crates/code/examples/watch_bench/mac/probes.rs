@@ -48,12 +48,12 @@ fn open_file(bench: &mut Bench<'_>, report: &mut Report, key: &str) {
         // A later call could be about this as well as about a second write, so
         // there is none. But a file that is never told is a lost edit.
         report.say(&format!("{key}.write"), "not_asked");
-        let closing = now();
         drop(file);
         let end = now() + CALL.as_nanos() as u64;
+        // From the beginning, as it can have been told late but before the close.
         let call = bench.listener.wait(&what, begun, end);
-        let told = call.map(|(how, at)| Told::After(how, millis(closing, at)));
-        say_told(report, &format!("{key}.create_after_close"), told.as_ref());
+        let told = call.map(|(how, at)| Told::After(how, millis(begun, at)));
+        say_told(report, &format!("{key}.create_at_last"), told.as_ref());
         report.demand(&format!("{key}.create_is_told"), told.is_some());
         bench.listener.quiet();
         return;

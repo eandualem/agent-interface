@@ -7,18 +7,20 @@ It builds first. Then it runs the tests that need a Mac and the bench of the
 watch, one after another, and goes on if one fails. That is reckoned to take 75
 seconds after the build, and it ends by itself after 290. With another commit
 the bench compares the two, and builds the same bench of that one in a worktree
-of its own.
+and a target folder of its own.
 
 What stays behind is what Cargo and Zig built, in target/ and .native/ of this
 checkout, and the objects of the other commit if they had to be fetched. The
-temporary folder and the worktree in it go, also after an error or Ctrl-C. The
-build does not begin if the disk has clearly too little room for it.
+temporary folder goes with all in it, that worktree and what was built of it, also
+after an error or Ctrl-C. The build does not begin if the disk has clearly too
+little room for it.
 
 It prints a key and its value on each line, and ends with the code of the first
 step that failed.
 """
 
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -36,9 +38,9 @@ GB = 1000**3
 # as it can be of other settings, and then these come on top of it. Reckoned and
 # not measured: sweep_target.py keeps target/ within 5 GB with more builds than
 # these and 1 GB of caches they do without, so 4 for target/, 1 for the terminal's
-# core in .native/, and 1 for the bench's files and whoever writes meanwhile. What
-# the first run prints as built_gb puts it right.
-ROOM = 6 * GB
+# core in .native/, 1 for the bench of another commit, and 1 for the bench's files
+# and whoever writes meanwhile. What the first run prints as built_gb puts it right.
+ROOM = 7 * GB
 # As CI builds its tests, unless the environment says otherwise: no line tables, no
 # caches for a next build, and the terminal's core as it is mostly built already.
 # The bench is a release build and has none of these.
@@ -104,25 +106,25 @@ def built(arguments: list[str], folder: Path) -> str:
     return programs[0]
 
 
-def bench(tree: Path, target: Path, to: Path) -> str:
-    """The bench of the commit in `tree`, copied to `to`. All share one folder to
-    build in, so what is the same for them is built once, but the name too."""
-    example = ["build", "--release", "-p", CODE, "--example", "watch_bench"]
-    return shutil.copy2(built([*example, "--target-dir", str(target)], tree), to)
+def bench(tree: Path, *more: str) -> str:
+    example = ["build", "--release", "-p", CODE, "--example", "watch_bench", *more]
+    return built(example, tree)
 
 
 def git(*arguments: str, check: bool = True) -> int:
     return subprocess.run(["git", *arguments], cwd=ROOT, check=check).returncode
 
 
-def bench_of(commit: str, target: Path, folder: Path) -> str:
-    """The bench of another commit."""
+def bench_of(commit: str, folder: Path) -> str:
+    """The bench of another commit, built in `folder` alone. To Cargo the crates of
+    two checkouts are the same ones, and it goes by the time of their files. In one
+    target folder it could take what is of this commit for what is of the other."""
     if git("cat-file", "-e", f"{commit}^{{commit}}", check=False) != 0:
         git("fetch", "-q", "origin", commit)
     tree = folder / "tree"
     try:
         git("worktree", "add", "-q", "--detach", str(tree), commit)
-        return bench(tree, target, folder / "other_bench")
+        return bench(tree, "--target-dir", str(folder / "target"))
     finally:
         if tree.exists():
             git("worktree", "remove", "--force", str(tree), check=False)
@@ -141,11 +143,17 @@ def size(folder: Path) -> int:
     return sum(found.values())
 
 
-def say_room(when: str) -> int:
-    """The free bytes of the disk the checkout is on."""
-    free = shutil.disk_usage(ROOT).free
-    print(f"disk_free_gb.{when} {free / GB:.1f}")
-    return free
+def say_room(when: str, target: Path) -> int:
+    """The free bytes where Cargo builds and where what is temporary goes, which can
+    be two disks. Gives the smaller number."""
+    # It may not be there yet.
+    while not target.exists():
+        target = target.parent
+    room = []
+    for name, folder in (("target", target), ("temporary", tempfile.gettempdir())):
+        room.append(shutil.disk_usage(folder).free)
+        print(f"disk_free_gb.{when}.{name} {room[-1] / GB:.1f}")
+    return min(room)
 
 
 def said(command: list[str], end: float) -> str:
@@ -213,10 +221,10 @@ def main() -> int:
     target = Path(json.loads(metadata)["target_directory"])
     built_in = {"target": target, "native": ROOT / ".native"}
     there = {name: size(path) for name, path in built_in.items()}
-    if say_room("before_build") < ROOM:
+    if say_room("before_build", target) < ROOM:
         sys.exit(
-            f"The disk of {ROOT} has too little room: the builds are reckoned to need "
-            f"{ROOM / GB:.0f} GB, also where something is built already."
+            f"Too little room: the builds are reckoned to need {ROOM / GB:.0f} GB, also "
+            "where something is built already, and as much for what is temporary."
         )
 
     with tempfile.TemporaryDirectory(prefix="watch-on-mac.") as folder:
@@ -224,13 +232,15 @@ def main() -> int:
             package: built(["test", "--no-run", "--lib", "-p", package], ROOT)
             for package in FOLDERS
         }
-        # The other one first, so that this checkout's own stays in target/.
-        benches = [bench_of(other, target, Path(folder))] if other else []
-        benches.insert(0, bench(ROOT, target, Path(folder) / "bench"))
+        benches = [bench(ROOT)]
+        if other:
+            benches.append(bench_of(other, Path(folder)))
+            if filecmp.cmp(*benches, shallow=False):
+                sys.exit(f"The bench of {other} is the same program as this one's.")
         for name, path in built_in.items():
             print(f"built_gb.{name} {(size(path) - there[name]) / GB:.1f}")
         print(f"built_gb.temporary {size(Path(folder)) / GB:.1f}")
-        say_room("after_build")
+        say_room("after_build", target)
         begun = time.monotonic()
         end = begun + MOST
         try:
@@ -263,7 +273,7 @@ def main() -> int:
         for name, code in codes.items():
             print(f"exit_{name}", code)
         print(f"seconds_all {time.monotonic() - begun:.1f}")
-        say_room("at_the_end")
+        say_room("at_the_end", target)
     if absent:
         return 1
     return next((abs(code) for code in codes.values() if code != 0), 0)
