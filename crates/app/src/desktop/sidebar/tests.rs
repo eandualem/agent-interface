@@ -1089,13 +1089,20 @@ fn an_agents_options_lie_over_nothing_of_its_machine(cx: &mut gpui::TestAppConte
 }
 
 /// The options stay through their own press, also when the pointer moves a
-/// little before it is let go.
+/// little before it is let go. With so many agents that the list draws only
+/// the rows in sight, as it does past seven.
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn a_press_on_an_agents_options_that_moves_a_little_opens_its_menu(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, MouseButton, point, px};
     let mut snapshot = agent_interface_roster::Snapshot::default();
+    // The one at work comes first.
     snapshot.states.insert("worker".into(), "busy".into());
+    for agent in 0..8 {
+        snapshot
+            .states
+            .insert(format!("agent-{agent:02}"), "idle".into());
+    }
     let (harness, mut vcx) =
         crate::desktop::tests::BrowserHarness::start(Some("agent-menu"), true, snapshot, cx);
     settle(&mut vcx);
@@ -1116,6 +1123,7 @@ fn a_press_on_an_agents_options_that_moves_a_little_opens_its_menu(cx: &mut gpui
     harness
         .window
         .read_with(&vcx, |browser, _| {
+            assert!(browser.agents_list_virtual, "the list is the long one");
             let menu = browser.agent_menu.as_ref().expect("its menu is open");
             assert_eq!(menu.name, "worker");
         })
