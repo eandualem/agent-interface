@@ -51,12 +51,11 @@ RECORD = fixture("access/fixtures/agent-access-swarm-access.json")
 LEAD = f"/api/agents/{RECORD['name']}"
 # What the usual answer says that members have, or lack, from Swarm access.
 RECORD.update(consequences={name: "What it may do." for name in RECORD["capabilities"]},
-              swarm_access=dict(development_access=False, grants=[
+              # A swarm in each state, until their pictures are taken.
+              swarm_access=dict(development_access=False, swarms=fixture("access/fixtures/swarm-states.json"), grants=[
                   dict(kind="folder", entry="folder", machine=HERE["id"], machine_name=HERE["name"], path="/Users/alice/work/docs",
                        access="read", external_read_only=False),
-                  dict(kind="repository", repo="example/tracker", access="read_issues")]),
-              # A swarm in each state, until their pictures are taken.
-              swarms=fixture("access/fixtures/swarm-states.json"))
+                  dict(kind="repository", repo="example/tracker", access="read_issues")]))
 # What Core answers, press by press; the first waits for the picture of the check.
 AWAY, NO_COMMAND, USUAL = (fixture(f"swarm_preflight/fixtures/swarm-preflight{kind}.json") for kind in ("-away", "-no-command", ""))
 TRIED = [AWAY, NO_COMMAND, USUAL]
@@ -117,7 +116,7 @@ def came(event, what):
 with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n[status_row]\noff = []\n')
-    served["capabilities"] = ["swarm_access_v1", "swarm_access_live", "swarm_preflight_v1"]
+    served["capabilities"] = ["swarm_access_v1", "swarm_access_running_v1", "swarm_preflight_v1"]
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -131,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             if path.startswith("/api/conversations") or path == "/api/stream":
                 return send_json(self, 404, {})
             send_json(self, 200, served if path == "/api/profile" else answer(path))
-            if path == LEAD + "/access" and not RECORD["swarms"]:
+            if path == LEAD + "/access" and not RECORD["swarm_access"]["swarms"]:
                 ended.set()
 
         def do_PUT(self):
@@ -139,6 +138,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             if self.path != LEAD + "/swarm-access" or sent["expected_revision"] != RECORD["revision"]:
                 return send_json(self, 404, {})
             revision = sent.pop("expected_revision") + 1
+            sent["swarms"] = RECORD["swarm_access"]["swarms"]  # Core's to say, never sent
             RECORD.update(revision=revision, swarm_access=sent, restart_context=dict(RECORD["restart_context"], access_revision=revision))
             send_json(self, 200, RECORD)
             changed.set()
@@ -187,7 +187,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             ui.shot("10-closed", rest=False)
 
             press(label)
-            see(ui, "Running", "Refused", "Waiting", "Check", down=beside, **lower)
+            see(ui, "Running", "Revocation", "Waiting", "Check", down=beside, **lower)
             label, = see(ui, "Swarm", **labels)  # its first row is in sight too
             ui.shot("9-each-state", rest=False)
 
@@ -200,11 +200,11 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             ui.resize(LITTLE, H)
             edge, _ = title(max_y=TOP)
             press(*see(ui, "Swarm", min_x=edge + LIST, max_x=edge + LIST + 200))
-            see(ui, "Running", "Refused", "Waiting", "Check", down=edge + LIST + 14, min_x=edge + LIST)
+            see(ui, "Running", "Revocation", "Waiting", "Check", down=edge + LIST + 14, min_x=edge + LIST)
             ui.shot("11-each-state-little-room", rest=False)
 
             # None runs any more: the lines go with the next read, which the app makes by itself.
-            RECORD["swarms"] = []
+            RECORD["swarm_access"] = dict(RECORD["swarm_access"], swarms=[])
             came(ended, "a read of the lines")
             ui.resize(W, H)
             if not ui.poll(lambda: not ui.find("Running", min_x=left), 30):
