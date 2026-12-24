@@ -138,10 +138,18 @@ impl Place {
         let (rows, heights) = (walk.rows, walk.heights);
         let top_of = |row| top_of(rows, heights, row) + rows.more_above(row) as f64 * heights.row;
         let most = over(top_of(rows.count_rows()), heights);
-        // No line is broken for this: its bytes say how far down it that is.
-        let (row, line) = (spot.part.row, walk.bytes(spot.part.row));
-        let part = (spot.part.bytes.start - line.start) as f64 / line.len().max(1) as f64;
-        let top = top_of(row) + (top_of(row + 1) - top_of(row)) * part + spot.above;
+        // No line is broken for this: its bytes say how far down it that is,
+        // also within the screen line at the edge. One of few bytes is as high
+        // as any, and by its pixels the next one would seem further up.
+        let Spot { part, above } = &spot;
+        let (row, line) = (part.row, walk.bytes(part.row));
+        let top = if *above < 0.0 || line.is_empty() {
+            top_of(row) + above
+        } else {
+            let into = part.bytes.len() as f64 * above / part.height;
+            let share = ((part.bytes.start - line.start) as f64 + into) / line.len() as f64;
+            top_of(row) + (top_of(row + 1) - top_of(row)) * share
+        };
         match walk.last() == Some(spot) {
             // All of the text is in the view.
             true if top <= 0.0 => (0.0, 0.0),
