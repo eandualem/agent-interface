@@ -36,7 +36,11 @@
       video.src = await whole();
       tell('there');
     }
-    if (ABOUT.hangs) return;
+    if (ABOUT.hangs) {
+      // Only playing, a stream is read as far as the place where the reader hangs.
+      if (ABOUT.way === 'stream') video.play().catch(() => {});
+      return;
+    }
     video.play().catch(error => tell('play was refused', { why: String(error) }));
     await Promise.race([first, failed, late(20000, 'the first picture')]);
     tell('first', { frames: Boolean(video.requestVideoFrameCallback), duration: video.duration });

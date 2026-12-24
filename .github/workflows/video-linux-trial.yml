@@ -65,3 +65,64 @@ jobs:
           name: video-linux-trial-ubuntu
           path: trial-out/
           retention-days: 3
+
+  # WebKitGTK as new as it needs to be, which no runner has.
+  arch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      # base-devel of 22 December 2026, brought up to date below.
+      image: archlinux@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
+      # Privileged, so that WebKit can sandbox its processes in here too.
+      options: --privileged --shm-size=2g
+    steps:
+      - name: Install what it needs
+        run: |
+          pacman -Syu --noconfirm --needed git rustup python ffmpeg webkit2gtk-4.1 \
+            gst-plugins-good gst-plugins-bad openh264 libfdk-aac \
+            xorg-server-xvfb xorg-xprop xfwm4 imagemagick ttf-dejavu dbus pulseaudio > pacman.txt || { tail -40 pacman.txt; exit 1; }
+          # D-Bus needs an identity of the machine, which an image has not.
+          [ -s /etc/machine-id ] || { rm -f /etc/machine-id; dbus-uuidgen --ensure=/etc/machine-id; }
+          pacman -Q webkit2gtk-4.1 gstreamer gst-plugins-good gst-plugins-bad openh264 libfdk-aac
+          pkg-config --atleast-version=2.54.5 webkit2gtk-4.1 || { echo "This WebKitGTK is too old."; exit 1; }
+          ! pacman -Q gst-libav || exit 1
+          timeout 5 bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all -- /bin/true && echo "bubblewrap works in here"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Build the trial, and make the clips meanwhile
+        run: |
+          mkdir -p trial-out
+          python3 -B scripts/video-stand-in.py --serve-only --clips "$PWD/clips" --seconds 60 \
+            --log trial-out/requests.txt > ready.json 2> trial-out/stand-in.txt &
+          cargo build --release --locked -p agent-interface-video-trial
+          for _ in $(seq 240); do [ -s ready.json ] && break; sleep 1; done
+          # The same clip with its index at the end, as ffmpeg writes it unless told otherwise.
+          mkdir clips-end
+          ln clips/* clips-end/
+          rm clips-end/short.mp4
+          ffmpeg -nostdin -loglevel error -i clips/short.mp4 -c copy clips-end/short.mp4
+          python3 -B scripts/video-stand-in.py --serve-only --clips "$PWD/clips-end" --seconds 60 \
+            --log trial-out/requests-end.txt > ready-end.json 2>> trial-out/stand-in.txt &
+          for _ in $(seq 60); do [ -s ready-end.json ] && break; sleep 1; done
+          cat trial-out/stand-in.txt; ls -l clips clips-end
+      - name: What the page decodes, and the stream in three loops
+        run: |
+          xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/can can short 16
+          xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/stream stream short 16 4 own
+      - name: The stream with its index at the end
+        if: success() || failure()
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-end.json trial-out/stream-end stream short 16
+      - name: The stream in 4K, in three loops
+        if: success() || failure()
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/stream-uhd stream uhd 16 4 own
+      - name: The blob
+        if: success() || failure()
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/blob blob short 16
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: video-linux-trial-arch
+          path: trial-out/
+          retention-days: 3

@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    io::{self, Cursor, Read},
     ops::Range,
     process::Command,
     sync::{
@@ -16,7 +17,10 @@ use agent_interface_roster::{
     profiles::Profile,
     videos::{Client, Query, Record, Source},
 };
-use gtk::prelude::{Cast, ContainerExt, GtkWindowExt, WidgetExt};
+use gtk::{
+    gio, glib,
+    prelude::{Cast, ContainerExt, GtkWindowExt, IsA, WidgetExt},
+};
 use serde_json::{Value, json};
 use wry::{
     RequestAsyncResponder, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix,
@@ -27,6 +31,10 @@ const PAGE: &str = include_str!("../../app/assets/video/player.html");
 const PLAYER: &str = include_str!("../../app/assets/video/player.js");
 const TRIAL: &str = include_str!("trial.js");
 const SOURCE: &str = r#"src="clip://video/file""#;
+const PIECE: u64 = 1024 * 1024;
+
+/// A range to read, and what becomes of the bytes. It is dropped when they can't be read.
+type Ask = (Range<u64>, Box<dyn FnOnce(Range<u64>, Vec<u8>) + Send>);
 
 /// What reaches the thread that owns GTK, from the page and from the reader.
 enum Told {
@@ -46,6 +54,12 @@ fn say(name: &str, more: Value) {
         line.extend(more);
     }
     println!("{line}");
+}
+
+fn tell(teller: &Sender<Told>, told: Told) {
+    let _ = teller.send(told);
+    // GTK's own loop sleeps until something wakes it.
+    glib::MainContext::default().wakeup();
 }
 
 fn ms(time: Duration) -> f64 {
@@ -71,23 +85,120 @@ fn trapped<T>(work: impl FnOnce() -> T) -> T {
 fn read(
     client: &Client,
     record: &Record,
-    asks: &Receiver<(u64, Range<u64>)>,
+    asks: &Receiver<Ask>,
     cancel: &StreamCancel,
     hang: Option<u64>,
-    tell: &dyn Fn(Told),
+    teller: &Sender<Told>,
 ) -> Result<(), media::Error> {
     let mut blocks = client.file(record, cancel)?;
-    for (number, asked) in asks {
+    for (asked, answer) in asks {
         if hang.is_some_and(|place| asked.start >= place) {
-            tell(Told::Hangs);
+            tell(teller, Told::Hangs);
             while cancel.is_live() {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
         let (given, bytes) = blocks.read(asked, cancel)?;
-        tell(Told::Bytes(number, given, bytes));
+        answer(given, bytes);
     }
     Ok(())
+}
+
+/// The file from `place` to `end`, for a thread of GIO's that WebKit reads it on, 8 KiB at
+/// a time. All of it comes, or an error.
+struct Stream {
+    ask: Sender<Ask>,
+    place: u64,
+    end: u64,
+    kept: Cursor<Vec<u8>>,
+}
+
+impl Read for Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.kept.position() == self.kept.get_ref().len() as u64 && self.place < self.end {
+            let (answer, answered) = mpsc::channel();
+            let piece = self.place..self.end.min((self.place / PIECE + 1) * PIECE);
+            let answer = Box::new(move |_: Range<u64>, bytes| {
+                let _ = answer.send(bytes);
+            });
+            let ended = || io::Error::other("the reader has ended");
+            self.ask.send((piece, answer)).map_err(|_| ended())?;
+            self.kept = Cursor::new(answered.recv().map_err(|_| ended())?);
+        }
+        let read = self.kept.read(buffer)?;
+        self.place += read as u64;
+        Ok(read)
+    }
+}
+
+/// Serve the page and the file on the view's own context, the file as a stream.
+fn register(view: &WebView, page: String, policy: String, size: u64, ask: Sender<Ask>) {
+    use webkit2gtk::{SecurityManagerExt, URISchemeRequestExt, WebContextExt, WebViewExt};
+    let context = WebViewExt::context(&view.webview()).expect("a context");
+    let manager = context.security_manager().expect("its manager");
+    manager.register_uri_scheme_as_secure("clip");
+    context.register_uri_scheme("clip", move |request| {
+        let plain = |status, kind, headers: &[(&str, &str)], body: &str| {
+            let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from(body.as_bytes()));
+            finish(request, (status, kind, headers), &stream, body.len() as u64);
+        };
+        match request.path().as_deref() {
+            Some("/") => plain(
+                200,
+                "text/html; charset=utf-8",
+                &[("Content-Security-Policy", policy.as_str())],
+                &page,
+            ),
+            Some("/file") => {
+                let header = request.http_headers().and_then(|all| all.one("Range"));
+                let range = match header.as_deref() {
+                    None => Some(0..size),
+                    header => asked(header, size),
+                };
+                say("asked for", json!({"range": header.as_deref()}));
+                let Some(Range { start, end }) = range else {
+                    return plain(416, "text/plain", &[], "");
+                };
+                let stream = gio::ReadInputStream::new(Stream {
+                    ask: ask.clone(),
+                    place: start,
+                    end,
+                    kept: Cursor::default(),
+                });
+                let part = format!("bytes {start}-{}/{size}", end - 1);
+                let headers = [("Accept-Ranges", "bytes"), ("Content-Range", part.as_str())];
+                let (status, headers) = match header {
+                    None => (200, &headers[..1]),
+                    Some(_) => (206, &headers[..]),
+                };
+                finish(
+                    request,
+                    (status, "video/mp4", headers),
+                    &stream,
+                    end - start,
+                );
+            }
+            _ => plain(404, "text/plain", &[], ""),
+        }
+    });
+}
+
+fn finish(
+    request: &webkit2gtk::URISchemeRequest,
+    (status, kind, headers): (u32, &str, &[(&str, &str)]),
+    stream: &impl IsA<gio::InputStream>,
+    length: u64,
+) {
+    use webkit2gtk::{URISchemeRequestExt, URISchemeResponseExt};
+    let response = webkit2gtk::URISchemeResponse::new(stream, length as i64);
+    response.set_status(status, None);
+    response.set_content_type(kind);
+    let all = soup3::MessageHeaders::new(soup3::MessageHeadersType::Response);
+    for (name, value) in headers {
+        all.append(name, value);
+    }
+    response.set_http_headers(all);
+    request.finish_with_response(&response);
 }
 
 /// As the player's page has it: the one range of a header, or the whole file when that
@@ -107,6 +218,46 @@ fn asked(header: Option<&str>, size: u64) -> Option<Range<u64>> {
 
 type Waiting = Arc<Mutex<HashMap<u64, (RequestAsyncResponder, bool)>>>;
 
+/// Serve the page without its source, and the file in the ranges it fetches.
+fn pieces(
+    policy: String,
+    size: u64,
+    waiting: Waiting,
+    ask: Sender<Ask>,
+    teller: Sender<Told>,
+) -> impl Fn(&str, Request<Vec<u8>>, RequestAsyncResponder) + 'static {
+    let (page, last) = (PAGE.replace(SOURCE, ""), AtomicU64::new(0));
+    move |_, request, answerer| {
+        let plain = |status: u16| Response::builder().status(status);
+        match request.uri().path() {
+            "/" => answerer.respond(
+                plain(200)
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Content-Security-Policy", &policy)
+                    .body(page.clone().into_bytes())
+                    .unwrap(),
+            ),
+            "/file" => {
+                let header = request.headers().get("range");
+                let header = header.map(|header| header.to_str().unwrap_or_default());
+                let Some(range) = asked(header, size) else {
+                    say("refused a request", json!({"range": header}));
+                    return answerer.respond(plain(416).body(Vec::new()).unwrap());
+                };
+                let number = last.fetch_add(1, Ordering::Relaxed);
+                waiting
+                    .lock()
+                    .unwrap()
+                    .insert(number, (answerer, header.is_some()));
+                let teller = teller.clone();
+                let answer = move |given, bytes| tell(&teller, Told::Bytes(number, given, bytes));
+                let _ = ask.send((range, Box::new(answer)));
+            }
+            _ => answerer.respond(plain(404).body(Vec::new()).unwrap()),
+        }
+    }
+}
+
 struct Opened {
     view: WebView,
     size: u64,
@@ -121,67 +272,29 @@ impl Opened {
         way: &str,
         (client, record): (&Client, &Record),
         hang: Option<u64>,
-        tell: &Sender<Told>,
+        teller: &Sender<Told>,
     ) -> Self {
-        let (ask, asks) = mpsc::channel();
+        let (ask, asks) = mpsc::channel::<Ask>();
         let cancel = StreamCancel::new();
         let reader = std::thread::spawn({
             let (client, record) = (client.clone(), record.clone());
-            let (cancel, tell) = (cancel.clone(), tell.clone());
+            let (cancel, teller) = (cancel.clone(), teller.clone());
             move || {
-                let tell = |told| {
-                    let _ = tell.send(told);
-                    // GTK's own loop sleeps until something wakes it.
-                    gtk::glib::MainContext::default().wakeup();
-                };
-                if let Err(error) = read(&client, &record, &asks, &cancel, hang, &tell) {
-                    tell(Told::Unread(error));
+                if let Err(error) = read(&client, &record, &asks, &cancel, hang, &teller) {
+                    tell(&teller, Told::Unread(error));
                 }
-                tell(Told::Ended);
+                tell(&teller, Told::Ended);
             }
         });
-        let (page, policy) = if way == "stream" {
-            (PAGE.to_owned(), "media-src clip:")
-        } else {
-            (
-                PAGE.replace(SOURCE, ""),
-                "media-src blob:; connect-src clip:",
-            )
-        };
         assert!(PAGE.contains(SOURCE), "the player's page has changed");
-        let policy = format!("default-src 'none'; style-src 'unsafe-inline'; {policy}");
+        let policy = |more: &str| format!("default-src 'none'; style-src 'unsafe-inline'; {more}");
         let size = record.bytes;
         let about = json!({"way": way, "size": size, "hangs": hang.is_some()});
         let waiting = Waiting::default();
-        let (kept, said, last) = (waiting.clone(), tell.clone(), AtomicU64::new(0));
-        let view = WebViewBuilder::new()
+        let said = teller.clone();
+        let builder = WebViewBuilder::new()
             .with_focused(false)
             .with_incognito(true)
-            .with_asynchronous_custom_protocol("clip".into(), move |_, request, answerer| {
-                let plain = |status: u16| Response::builder().status(status);
-                match request.uri().path() {
-                    "/" => answerer.respond(
-                        plain(200)
-                            .header("Content-Type", "text/html; charset=utf-8")
-                            .header("Content-Security-Policy", &policy)
-                            .body(page.clone().into_bytes())
-                            .unwrap(),
-                    ),
-                    "/file" => {
-                        let header = request.headers().get("range");
-                        let header = header.map(|header| header.to_str().unwrap_or_default());
-                        let Some(range) = asked(header, size) else {
-                            say("refused a request", json!({"range": header}));
-                            return answerer.respond(plain(416).body(Vec::new()).unwrap());
-                        };
-                        let number = last.fetch_add(1, Ordering::Relaxed);
-                        let entry = (answerer, header.is_some());
-                        kept.lock().unwrap().insert(number, entry);
-                        let _ = ask.send((number, range));
-                    }
-                    _ => answerer.respond(plain(404).body(Vec::new()).unwrap()),
-                }
-            })
             .with_devtools(false)
             .with_clipboard(false)
             .with_navigation_handler(|address| address == "clip://video/")
@@ -194,9 +307,19 @@ impl Opened {
                 let word = request.body();
                 let word = serde_json::from_str(word).unwrap_or_else(|_| json!({"name": word}));
                 let _ = said.send(Told::Said(word));
-            })
-            .build_gtk(parent)
-            .expect("a web view");
+            });
+        let view = if way == "stream" {
+            let view = builder.build_gtk(parent).expect("a web view");
+            register(&view, PAGE.to_owned(), policy("media-src clip:"), size, ask);
+            view
+        } else {
+            let policy = policy("media-src blob:; connect-src clip:");
+            let serve = pieces(policy, size, waiting.clone(), ask, teller.clone());
+            builder
+                .with_asynchronous_custom_protocol("clip".into(), serve)
+                .build_gtk(parent)
+                .expect("a web view")
+        };
         configure(&view);
         view.load_url("clip://video/").expect("the page");
         Self {
@@ -394,7 +517,7 @@ pub fn main() {
     let parent = gtk::Box::new(gtk::Orientation::Vertical, 0);
     window.add(&parent);
     window.show_all();
-    let (tell, told) = mpsc::channel();
+    let (teller, told) = mpsc::channel();
     let mut turns = Turns {
         period: period.parse().ok().map(Duration::from_millis),
         told,
@@ -405,9 +528,7 @@ pub fn main() {
         slow: 0,
     };
     // So that the limits below are seen in GTK's own loop too.
-    gtk::glib::timeout_add_local(Duration::from_millis(100), || {
-        gtk::glib::ControlFlow::Continue
-    });
+    glib::timeout_add_local(Duration::from_millis(100), || glib::ControlFlow::Continue);
     let webkit = wry::webview_version().unwrap();
     say(
         "ready",
@@ -416,7 +537,7 @@ pub fn main() {
     turns.follow(None, Duration::from_millis(800), |_| false);
 
     say("opening", Value::Null);
-    let opened = Opened::new(&parent, way, (&client, &record), None, &tell);
+    let opened = Opened::new(&parent, way, (&client, &record), None, &teller);
     (turns.last, turns.longest, turns.gap) = (None, Duration::ZERO, Duration::ZERO);
     (turns.count, turns.slow) = (0, 0);
     let done = |name: &str| matches!(name, "measured" | "broken" | "the page's process ended");
@@ -438,7 +559,7 @@ pub fn main() {
     turns.follow(None, Duration::from_millis(5500), |_| false);
 
     let hang = Some(3 * 1024 * 1024);
-    let opened = Opened::new(&parent, way, (&client, &record), hang, &tell);
+    let opened = Opened::new(&parent, way, (&client, &record), hang, &teller);
     let hangs = turns.follow(Some(&opened), Duration::from_secs(10), |name| {
         name == "hangs"
     });

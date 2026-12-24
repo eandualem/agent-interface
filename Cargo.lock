@@ -335,6 +335,7 @@ dependencies = [
  "gdkx11",
  "gtk",
  "serde_json",
+ "soup3",
  "webkit2gtk",
  "wry",
 ]

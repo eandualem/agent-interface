@@ -127,6 +127,10 @@ def summary(events, samples, seen):
             faults.append("falls behind the clock")
     else:
         faults.append("does not play")
+    ranges = [event["range"] for event in events if event["name"] == "asked for"]
+    if ranges:
+        row["requests for the file"] = len(ranges)
+        row["without a range"] = ranges.count(None)
     seeks = [event for event in events if event["name"] == "seek"]
     row["seeks, ms"] = ", ".join(f"{seek['took']:.0f}" + ("!" if "why" in seek else "") for seek in seeks) or "-"
     if any(seek["took"] > 3000 or "why" in seek for seek in seeks) or played and len(seeks) < 4:
