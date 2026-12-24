@@ -55,11 +55,15 @@ const BY_PLACE: &str = "Agents that stand below it are in its team by their plac
                         out, change whom it answers to, under Role. A swarm's agents leave when \
                         the swarm ends.";
 
-/// A line of a team, begun with `mark` and the name.
+/// A line of a team, begun with `mark` and the name, which leaves what is said
+/// at the line's end the room that needs.
 fn named(mark: Div, name: &str) -> Div {
     let (t, c) = (tokens(), colors());
     line(false).pr(px(t.space.s12)).child(mark).child(ui::text(
-        ui::mono(name.to_owned()).flex_1().text_color(c.text),
+        ui::mono(name.to_owned())
+            .flex_auto()
+            .min_w_0()
+            .text_color(c.text),
         &t.text.status,
     ))
 }
@@ -112,7 +116,7 @@ impl Pane {
                     Member::Added(name) => self.added(agent, name, writable, cx),
                     Member::Placed(name) => named(ui::agent_mark(name, t.space.s20), name)
                         .debug_selector(|| format!("access-scope-placed-{name}"))
-                        .child(end_meta("by its place".into())),
+                        .child(end_meta("by its place".into()).flex_initial()),
                     Member::Swarm(name, agents) => named(
                         div()
                             .flex()
@@ -123,10 +127,13 @@ impl Pane {
                         name,
                     )
                     .debug_selector(|| format!("access-scope-swarm-{name}"))
-                    .child(end_meta(match agents {
-                        1 => "swarm, 1 agent by its place".into(),
-                        _ => format!("swarm, {agents} agents by their place"),
-                    })),
+                    .child(
+                        end_meta(match agents {
+                            1 => "swarm, 1 agent by its place".into(),
+                            _ => format!("swarm, {agents} agents by their place"),
+                        })
+                        .flex_initial(),
+                    ),
                 });
             }
             if writable {
