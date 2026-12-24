@@ -41,17 +41,21 @@ type Made = Box<dyn FnOnce(&mut Window, &mut Context<Flow>) -> Flow>;
 #[derive(Default)]
 pub(super) struct Question {
     made: Option<Made>,
-    /// The Core New profile's guide is on, and the guide's folder.
-    _guide: Option<(FakeCore, tempfile::TempDir)>,
+    /// The Core New profile is on, and the folder of its files.
+    _kept: Option<(FakeCore, tempfile::TempDir)>,
+}
+
+/// The size a window first opens at, where New profile has the least room.
+pub(super) fn first_size() -> (f32, f32) {
+    let t = tokens();
+    (t.size.window_width, t.size.window_height)
 }
 
 impl Plans {
-    /// New profile has the least room in a window as it first opens.
     pub(super) fn window(self) -> (f32, f32) {
-        let t = tokens();
         match self {
             Self::Usage => (1440.0, 900.0),
-            Self::FiftyLong | Self::Three => (t.size.window_width, t.size.window_height),
+            Self::FiftyLong | Self::Three => first_size(),
         }
     }
 
@@ -76,10 +80,7 @@ impl Plans {
         };
         let dir = tempfile::tempdir().unwrap();
         let (guide, made) = asking("pictures-plans", plans, dir.path());
-        Question {
-            made: Some(Box::new(made)),
-            _guide: Some((guide, dir)),
-        }
+        Question::in_new_profile(made, guide, dir)
     }
 
     /// Fail the picture `name` unless its plans are in it: in the frame of
@@ -96,6 +97,18 @@ impl Plans {
 }
 
 impl Question {
+    /// What asks is the New profile `made`, on `core`, with its files in `dir`.
+    pub(super) fn in_new_profile(
+        made: impl FnOnce(&mut Window, &mut Context<Flow>) -> Flow + 'static,
+        core: FakeCore,
+        dir: tempfile::TempDir,
+    ) -> Self {
+        Self {
+            made: Some(Box::new(made)),
+            _kept: Some((core, dir)),
+        }
+    }
+
     /// Open what asks, in a window [`bound`] to `core`. Returns whether it is
     /// open.
     pub(super) fn open(
