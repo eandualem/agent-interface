@@ -367,6 +367,47 @@ fn width_of(part: &'static str, visual: &mut VisualTestContext) -> Pixels {
 }
 
 #[gpui::test]
+fn a_long_worktree_name_is_whole_in_the_menu(cx: &mut TestAppContext) {
+    const ROW: &str = "code-worktree-row-feature/a-branch-with-a-long-name-of-words";
+    let branch = ROW.strip_prefix("code-worktree-row-").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let top = two_worktrees(dir.path(), branch, "bar.rs");
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    resize(1200.0, &code, visual);
+    press("code-files-button", &code, visual);
+    press("code-worktree", &code, visual);
+    let whole = visual.update(|window, _| {
+        let style = &tokens().text.row_selected;
+        let run = window.text_style().to_run(branch.len());
+        let text = window.text_system();
+        text.shape_line(branch.into(), style.size(), &[run], None)
+            .width
+    });
+    let shown = width_of(ROW, visual);
+    assert!(shown >= whole, "{shown:?} of {whole:?}");
+    harness.finish();
+}
+
+/// It has no room for all of the name.
+#[gpui::test]
+fn a_very_long_worktree_name_leaves_the_menu_in_a_narrow_pane(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = two_worktrees(dir.path(), &"a-branch-name-".repeat(11), "bar.rs");
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    for width in [420.0, 270.0] {
+        resize(width, &code, visual);
+        press("code-worktree", &code, visual);
+        let menu = visual.debug_bounds(MENU).expect(MENU);
+        let (left, right) = (menu.left(), menu.right());
+        assert!(left >= px(0.0) && right <= px(width), "{width}: {menu:?}");
+        visual.simulate_keystrokes("escape");
+    }
+    harness.finish();
+}
+
+#[gpui::test]
 fn the_worktrees_name_is_cut_only_where_there_is_no_room_for_it(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let top = two_worktrees(dir.path(), "first-start-sandbox", "bar.rs");

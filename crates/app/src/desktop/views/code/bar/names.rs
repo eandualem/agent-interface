@@ -23,6 +23,11 @@ use crate::desktop::{
 const WORKTREE: f32 = 240.0;
 const LEAST: f32 = 48.0;
 
+/// The most that the menu of the worktrees has: a name of some 50 letters is whole
+/// there with its counts, and in a pane of 900 px, the narrowest with the whole bar,
+/// nearly half of the code stays in sight beside it.
+const WORKTREE_MENU_MOST: f32 = 480.0;
+
 const WORKTREE_MENU: &str = "code-worktree-menu";
 const FILE_MENU: &str = "code-file-menu";
 
@@ -116,7 +121,8 @@ impl Code {
                 .iter()
                 .filter_map(|top| self.worktree_row(open, top, Words::Plain, cx))
                 .collect();
-            reader_bar::name_menu(WORKTREE_MENU, t.size.list_side, room)
+            let (least, most) = (t.size.list_side, WORKTREE_MENU_MOST);
+            reader_bar::name_menu(WORKTREE_MENU, least, most, room)
                 .track_scroll(scroll)
                 .children(rows)
         };
@@ -158,7 +164,8 @@ impl Code {
             let shown: Vec<_> = shown
                 .map(|at| self.changed_file_row(open, at, &rows[at], Words::Plain, cx))
                 .collect();
-            reader_bar::name_menu(FILE_MENU, tokens().size.list_side, room)
+            let width = tokens().size.list_side;
+            reader_bar::name_menu(FILE_MENU, width, width, room)
                 .track_scroll(scroll)
                 .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                 .children(above)
