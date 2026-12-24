@@ -238,14 +238,23 @@ impl Bench {
         }))
     }
 
-    /// Other texts in place of those before.
+    /// Other texts in place of those before. A chat builds a new message once
+    /// more, to learn its words; other readers do not, so for them this is at
+    /// worst too much.
     fn show(&mut self, texts: &[String]) -> f64 {
-        self.sample(|page, _, cx| {
+        let time = self.sample(|page, _, cx| {
             page.update(cx, |page, cx| {
                 page.texts = parsed(texts, page.left);
+                let page = &*page;
+                for blocks in &page.texts {
+                    black_box(selection::words(page, || render(blocks, page, cx)));
+                }
                 cx.notify();
             });
-        })
+        });
+        let left = self.page.read_with(&self.cx, |page, _| page.left);
+        assert_eq!(self.code()[2] > 0, left > 0, "over the limit");
+        time
     }
 
     /// Time what a chat does once for every message of a page, also those out
@@ -394,10 +403,12 @@ fn frames() {
     println!("added to the same frame by the colours: the middle one, 99th of 100, the 1st");
     let languages: [(&str, Line); 2] = [("rust", rust), ("ts", typescript)];
     for (fence, line) in languages {
-        // The last one is over the limit, to see how the time grows.
+        // Whole tens of lines have the same size wherever they start, so they
+        // stay under the limit. The last one is over it, to see how the time
+        // grows.
         for (lines, left, samples) in [
             (50, COLOURED, 500),
-            (fit(line, COLOURED), COLOURED, 500),
+            (fit(line, COLOURED) / 10 * 10, COLOURED, 500),
             (1000, usize::MAX, 100),
         ] {
             let all = [text(fence, line, 0..lines)];
@@ -410,14 +421,13 @@ fn frames() {
             });
             scroll(samples, &mut pages);
             drag(samples, &mut pages);
-            let less = [text(fence, line, 0..lines - 1)];
-            compare("a line more", samples, &mut pages, |bench, _| {
-                bench.show(&less);
-                bench.show(&all)
+            // Another line comes last each time.
+            compare("a line more", samples, &mut pages, |bench, n| {
+                bench.show(&[text(fence, line, n..n + lines - 1)]);
+                bench.show(&[text(fence, line, n..n + lines)])
             });
-            let step = lines.next_multiple_of(10);
             compare("the first frame", samples, &mut pages, |bench, n| {
-                let first = (n + 1) * step;
+                let first = (n + 1) * lines;
                 bench.show(&[text(fence, line, first..first + lines)])
             });
             println!("  at last {}", holds(&pages));
