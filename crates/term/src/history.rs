@@ -249,6 +249,17 @@ mod tests {
             .collect()
     }
 
+    /// What `row` draws: an empty cell like a space.
+    fn drawn(rows: &Screen, row: u16) -> Vec<(&str, Width, Style)> {
+        (0..rows.cols())
+            .filter_map(|col| rows.cell(row, col))
+            .map(|(text, cell)| {
+                let text = if empty(&cell) { " " } else { text };
+                (text, cell.width, cell.style)
+            })
+            .collect()
+    }
+
     #[test]
     fn every_row_above_the_screen_outlives_its_engine_twice() {
         let mut terminal = streamed(
@@ -280,8 +291,10 @@ mod tests {
             terminal = renewed(terminal, new, REPAINT);
             assert_eq!(lines(&shown(&mut terminal)), ["fresh", "screen", ""]);
             let after = above(&mut terminal);
-            for (row, (after, before)) in after.row_data.iter().zip(&before.row_data).enumerate() {
-                assert_eq!(after, before, "row {row}, {time}");
+            for row in 0..before.rows() {
+                assert_eq!(drawn(&after, row), drawn(&before, row), "{row}, {time}");
+                let wraps = |rows: &Screen| rows.row_wrapped(row);
+                assert_eq!(wraps(&after), wraps(&before), "{row}, {time}");
             }
             assert_eq!(after.rows(), before.rows(), "{time}");
         }
@@ -334,6 +347,22 @@ mod tests {
             let mut new = renewed(old, Terminal::for_stream(cols, 3).unwrap(), REPAINT);
             assert_eq!(new.scrolled_row().unwrap(), None);
             assert_eq!(lines(&above(&mut new)), rows);
+        }
+    }
+
+    #[test]
+    fn text_that_fills_a_narrower_or_wider_row_loses_no_character() {
+        for (output, cols, rows) in [
+            // A gap where the row is full.
+            ("0123456789\x1b[Cx", 10, &["0123456789", " x"][..]),
+            ("abcd\x1b[2Cgh", 4, &["abcd", "  gh"]),
+            // A background that ends there.
+            ("\x1b[44mab\x1b[0m", 2, &["ab"]),
+        ] {
+            let old = streamed(8, 3, &format!("{output}\r\none\r\ntwo\r\nthree"));
+            let new = Terminal::for_stream(cols, 3).unwrap();
+            let mut new = renewed(old, new, "\x1b[H\x1b[2J$");
+            assert_eq!(lines(&above(&mut new)), rows, "{output:?} at {cols}");
         }
     }
 
