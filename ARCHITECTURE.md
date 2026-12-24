@@ -5765,6 +5765,10 @@ recovery.
 
 New profile runs as two screens across its workspace's content area: name, then
 its orchestrator.
+While that workspace is shown, the screen has the keyboard as a pane would:
+`Flow::focus_handle` names what takes it, the screen's field or, where a sign-in
+or a wait shows none, the screen itself. It is given when the workspace is shown
+again, however it was chosen, and never taken from another field of the screen.
 The name screen takes an explicit profile name and records one immutable create
 request in the same durable lifecycle journal. The service serves a profile from
 the moment it makes it, so the screen then runs the authenticated selection;
