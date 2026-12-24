@@ -3949,6 +3949,19 @@ the file system cannot exchange two names, saving is refused. `Written` also say
 when the folder could not be synced, so that the old text can be back after a
 power failure, and which name could not be removed.
 
+A file that is gone is made anew only when the person says so (`write/anew.rs`). The
+text goes into a new file in the folder here too, which nobody else can open, and is
+synced. Then a rename that replaces nothing gives it the name. If something has that
+name by then it stays, and the answer says what it is, as with any change by another
+program. If the rename is said to have failed, what counts is the name our file has. No
+folder is made: that it is missing is an error and not news of the file, or nobody would
+hear why nothing was saved. Of the old file one thing is known, whether its owner could
+run it when it was read last. So the new one has the mode `0700` or `0600` and the group
+of any new file, and one that held secrets does not come back open to others. Where the
+folder of a Mac hands on an access list it is refused. Once our file has its name it is
+not taken away again: if the folder was moved just then, the text counts as not saved,
+and the file is where the folder went.
+
 What stays open: a program that writes into the old file during or after the last
 look at it loses that. The name of our new file, `.saving-` and two numbers, is
 taken to be ours; after a crash such a file can lie beside the live one, and Git
@@ -3975,7 +3988,8 @@ the one answer there is:
 - It has another text and something is unsaved: the person is asked. They type on
   meanwhile, and answer with `Disk::keep_mine` or `Disk::use_new`.
 - It is gone or cannot be read: with nothing unsaved there is no text to show,
-  else the person is told, and has no choice but to wait for another text or to
+  else the person is told. One that is gone they can have made anew with their text
+  (`Disk::save_anew`). Else there is no choice but to wait for another text or to
   copy theirs. A file that is not UTF-8 is shown, but asks like one that cannot
   be read: the signs in the place of its broken bytes are never compared with
   what the person typed.
@@ -4021,6 +4035,12 @@ text is read, written or compared.
   like the text that was shown: they can have typed that back while the other was
   being written. If the file then has the person's text or the one shown, that is
   settled, and any other text asks.
+
+`Disk::save_anew` begins a save like any other but for its first write, which makes the
+file. It begins only if the file is still gone as far as is known. A text that is to be
+saved meanwhile is written into the new file by an exchange. Nothing is stored of the
+person's answer: after a crash the draft finds the new file with their text, or finds
+that it is still gone.
 
 While a save runs no news counts, and after each one, however it ended, the file
 is to be read once more (`Disk::wants_read`). Nor does a read count that began
@@ -4152,7 +4172,9 @@ once.
 
 `saving/strip.rs` says one thing at a time below the text. To use the new text or to
 discard theirs, `Store::keep` writes theirs first. If they have typed on by then, it
-is written anew before the new text goes in, and nothing is discarded.
+is written anew before the new text goes in, and nothing is discarded. Where the file is
+gone the reason why the last save failed stands below the question, as the question is
+there again after the next read.
 
 `saving/shelf.rs` is the choice **Not saved** in the list of repositories, so that no
 text is on the disk to which nothing leads: of a file that was deleted, of a worktree
