@@ -4321,11 +4321,14 @@ profile changes or becomes unavailable. Agents with no link on record keep
 session-file discovery, though in a workspace with a profile the chooser
 lists no browser until its roster is read.
 
-A sandboxed agent can open a preview browser through Core, to look at pages it
-serves itself on the ports set aside for it. `profiles::preview_browser` reads it
-from `GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in
-the same types, and those ports (`port_range`, its last port included; missing
-when it has none), which the read gives while the browser is closed too. The
+An agent can open a preview browser through Core, to look at pages it serves
+itself. A sandboxed agent's opens only those, on the ports set aside for it. One
+without a sandbox has a browser of its own, without the person's sign-ins, which
+can open files and any site. The agent's mode says which of the two it is.
+`profiles::preview_browser` reads it from
+`GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in the
+same types, and those ports (`port_range`, its last port included; missing when
+it has none), which the read gives while the browser is closed too. The
 agents list carries it in short as `preview_browser`, beside `browser`: an agent
 can have both, and a change of one leaves the other. All of it needs
 `preview_browsers_v1` in the profile's capabilities; without it the route is not

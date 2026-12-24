@@ -1397,13 +1397,17 @@ picture. Waiting for one…** When the browser closes the view says
 
 ### An agent's preview browser
 
-A sandboxed agent can open a preview browser through Agent Interface Core, to
-look at pages it serves itself. It has none of your sign-ins, reads none of
-your files and opens no other website. While it is open and the agent runs on
-this computer, the agent lists its pages as it does a clean browser's, and you
-watch and use them the same way. A page without a title is named by its site and
-port, such as `127.0.0.1:42010`; until the pages are known, or while there is
-none, the row says **Preview browser**. An empty pane's chooser lists it too.
+An agent can open a preview browser through Agent Interface Core, to look at
+pages it serves itself. A sandboxed agent's has none of your sign-ins, reads
+none of your files and opens no other website. An agent without a sandbox has a
+browser of its own, without your sign-ins, which can open files and any website.
+The agent's **Sandbox** row in Access says which mode it runs in.
+
+While a preview browser is open and the agent runs on this computer, the agent
+lists its pages as it does a clean browser's, and you watch and use them the
+same way. A page without a title is named by its site and port, such as
+`127.0.0.1:42010`; until the pages are known, or while there is none, the row
+says **Preview browser**. An empty pane's chooser lists it too.
 
 An agent can have a clean and a preview browser at once. The clean one's rows
 come first, each opens in a view of its own, and closing one leaves the other
