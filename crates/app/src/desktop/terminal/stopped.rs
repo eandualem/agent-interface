@@ -142,13 +142,12 @@ impl LiveTerminal {
         if machine.is_none() || machine == self.card.machine {
             return;
         }
-        let card = &mut self.card;
-        card.machine = machine;
-        let clis = card.clis.take().is_some();
-        let reading = card.reading.take().is_some();
-        if card.menu.take().is_some() || clis || reading {
-            self.redraw(cx);
-        }
+        self.card.machine = machine;
+        self.card.clis = None;
+        self.card.reading = None;
+        self.card.menu = None;
+        // The card reads the new one's as it is drawn.
+        self.redraw(cx);
     }
 
     /// The machine the roster places the agent `name` on.

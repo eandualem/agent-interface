@@ -115,8 +115,8 @@ struct Message {
     /// When this definitively refused message occupies the persisted outgoing
     /// slot alongside a newer draft, holds that persisted outgoing request ID.
     persisted_refused_id: Option<String>,
-    /// Whether it was restored from the shared outgoing record, unconfirmed,
-    /// and goes with it.
+    /// Whether the shared outgoing record had it, so that it goes with that
+    /// record while it is unconfirmed.
     follows_record: bool,
     /// Origin on which this message was first dispatched.
     origin: Option<Origin>,
@@ -1364,9 +1364,7 @@ impl Conversation {
         let sends = cx.observe_global::<ImageSends>(|conversation, cx| conversation.redraw(cx));
         // Another view on the same document changed or sent its shared draft.
         let drafts = cx.observe_global::<drafts::Changed>(|conversation, cx| {
-            if conversation.shown() {
-                conversation.sync_draft(cx);
-            }
+            conversation.sync_shown(cx);
         });
         Self {
             fills: false,
@@ -1776,11 +1774,11 @@ impl Conversation {
     /// that was sent again, edited or discarded elsewhere is no longer this
     /// pane's to send. Whether a row came or went.
     fn sync_outgoing(&mut self, binding: &DraftBinding, cx: &mut Context<Self>) -> bool {
-        // One under way here settles its own row.
+        // One on its way from here settles its own row.
         if self
             .messages
             .iter()
-            .any(|message| message.delivery == Delivery::Sending)
+            .any(|message| message.delivery == Delivery::Sending && message.via.is_some())
         {
             return false;
         }
@@ -2093,6 +2091,14 @@ impl Conversation {
         let record = drafts::get(&binding.profile_id, &binding.key);
         self.apply_store_draft(record.as_ref(), cx);
         self.redraw(cx);
+    }
+
+    /// [`Self::sync_draft`] while the person can see it; it is done again when
+    /// it shows.
+    fn sync_shown(&mut self, cx: &mut Context<Self>) {
+        if self.shown() {
+            self.sync_draft(cx);
+        }
     }
 
     /// Reconcile the composer when an IME composition ends: if the store did
@@ -3102,6 +3108,8 @@ impl Conversation {
         if let (Some((profile_id, key, origin)), Some(wid)) = (&persist_ctx, &waiting_id) {
             if let Err(why) = drafts::check_waiting_promotable(profile_id, key, wid) {
                 message.delivery = Delivery::NotSent(why.into());
+                // What stands in its way may have no row here yet.
+                self.sync_draft(cx);
                 self.redraw(cx);
                 return;
             }
@@ -3340,6 +3348,7 @@ impl Conversation {
                 if promoted {
                     conversation.messages[index].waiting_entry = false;
                     conversation.messages[index].request_id = sent_request_id.clone();
+                    conversation.messages[index].follows_record = true;
                 }
                 conversation.apply_refusal_settlement(index, settlement, &sent_request_id);
                 for (picked, id) in conversation.messages[index].images.iter_mut().zip(kept) {
@@ -3358,6 +3367,7 @@ impl Conversation {
                         {
                             drafts::flush_profile_in_background(&binding.profile_id, cx);
                         }
+                        conversation.sync_shown(cx);
                         conversation.redraw(cx);
                         return;
                     }
@@ -3421,6 +3431,7 @@ impl Conversation {
                         Delivery::Unconfirmed("Agent Interface Core did not confirm it.".into())
                     }
                 };
+                conversation.sync_shown(cx);
                 conversation.redraw(cx);
             });
             if updated.is_err()
@@ -3976,6 +3987,12 @@ impl Conversation {
             cx.notify();
             return;
         }
+        // Another copy of the app may have sent it again.
+        if self.messages[index].persisted_refused_id.is_some()
+            && let Some(binding) = &self.draft_binding
+        {
+            drafts::take_other_copies(&binding.profile_id);
+        }
         let existing_record = self
             .draft_binding
             .as_ref()
@@ -4289,6 +4306,8 @@ impl Conversation {
         if let (Some((profile_id, key, origin)), Some(wid)) = (&persist_ctx, &waiting_id) {
             if let Err(why) = drafts::check_waiting_promotable(profile_id, key, wid) {
                 message.delivery = Delivery::NotSent(why.into());
+                // What stands in its way may have no row here yet.
+                self.sync_draft(cx);
                 self.redraw(cx);
                 return;
             }
@@ -4502,6 +4521,7 @@ impl Conversation {
                 if promoted {
                     conversation.messages[index].waiting_entry = false;
                     conversation.messages[index].request_id = sent_request_id.clone();
+                    conversation.messages[index].follows_record = true;
                 }
                 conversation.apply_refusal_settlement(index, settlement, &sent_request_id);
                 if !uncertain
@@ -4521,7 +4541,8 @@ impl Conversation {
                     conversation.messages[index].feedback_expected_target = Some(verified_target);
                     conversation.messages[index].feedback_expected_body = Some(exact_message);
                 }
-                conversation.complete(index, outcome, cx)
+                conversation.complete(index, outcome, cx);
+                conversation.sync_shown(cx);
             });
             if updated.is_err()
                 && !promoted
@@ -4700,6 +4721,7 @@ fn persist_outgoing(
         return false;
     }
     message.persisted_refused_id = None;
+    message.follows_record = true;
     true
 }
 

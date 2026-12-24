@@ -1833,6 +1833,15 @@ fn flush_profile_with(
     flush_profile_under_write_lock(store, profile_id, clear_timer, force, verify_outgoing)
 }
 
+/// Take over what another copy of the app has written of `profile_id` since,
+/// before something it may have settled is changed here. What can't be read or
+/// written stays as this copy knows it.
+pub(in crate::desktop) fn take_other_copies(profile_id: &str) {
+    if let Err(error) = flush_profile_with(&STORE, profile_id, false, true, None) {
+        tracing::warn!(event = "drafts_reread_failed", %error, "Could not read local drafts again");
+    }
+}
+
 /// Atomically promote a waiting discussion entry (`waiting_id`) into `key`'s
 /// outgoing slot with its final `outgoing` payload under `WRITE_LOCK` and the
 /// directory lock, directly before HTTP dispatch. Reads and merges with disk
@@ -3204,6 +3213,40 @@ mod tests {
         // discard_waiting removes the remaining waiting entry.
         assert!(reopened.discard_waiting("p1", &key, &newer));
         assert!(reopened.unowned_waiting("p1", &key).is_empty());
+    }
+
+    /// Edit looks at what another copy of the app did with a refused message
+    /// first, or both would send it.
+    #[test]
+    fn a_refusal_that_another_copy_settled_is_not_there_to_clear() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key = doc_key("doc-refused");
+        let origin = identity("p1", "inst-1", "life-1");
+        let req = make_v7(1_800_000_040_000);
+        let out = doc_outgoing(&req, &origin, "doc-refused", "A");
+        let [a, b] = two_copies(dir.path());
+        let look = |store: &Mutex<Store>| {
+            flush_profile_with(store, "p1", false, true, None).expect("read again");
+        };
+        {
+            let mut a = a.lock().unwrap();
+            a.mark_outgoing("p1", &key, out, None).unwrap();
+            a.settle_refused("p1", &key, &req, None, Some("Too long."));
+        }
+        look(&a);
+        look(&b);
+        assert!(
+            b.lock()
+                .unwrap()
+                .clear_outgoing("p1", &key, Some(&req), &[])
+        );
+        look(&b);
+        look(&a);
+        assert!(
+            !a.lock()
+                .unwrap()
+                .clear_outgoing("p1", &key, Some(&req), &[])
+        );
     }
 
     #[test]

@@ -630,12 +630,10 @@ impl State {
         }
         let path = folder.path.join(name);
         if flags.contains(ReadFlags::ISDIR) {
-            let itself = Folder::of_files(&path);
-            // One that could not be read may be readable now.
-            let allowed =
-                flags.contains(ReadFlags::ATTRIB) && !member.folders.contains_key(&itself);
+            // It, or what is in it, may be readable only now.
+            let allowed = flags.contains(ReadFlags::ATTRIB);
             let gone = flags.intersects(GONE);
-            let held = gone && self.let_go(instance, id, &itself);
+            let held = gone && self.let_go(instance, id, &Folder::of_files(&path));
             let mut desk = shared.desk();
             if held {
                 desk.out.add(path);

@@ -20,7 +20,8 @@ lock=$(printf %q "$folder.lock") last=$(printf %q "$folder.run") run=$(uname -n)
 # By content and without times, so what changed is newer than its build. What
 # Git ignores is excluded by name: macOS's rsync would take a `:-` filter for
 # what it sends alone, and delete the host's build and native sources.
-rsync -rlpc --delete --rsync-path "echo $run >$last && flock -n $lock rsync" --exclude .git --exclude .tmux/ --exclude-from .gitignore ./ "$host:$folder/" ||
+printf -v copy %q "echo $run >$last && exec rsync \"\$@\""
+rsync -rlpc --delete --rsync-path "flock -n $lock sh -c $copy rsync" --exclude .git --exclude .tmux/ --exclude-from .gitignore ./ "$host:$folder/" ||
   { echo "nothing was copied: $host can't be reached, or another run is in $folder" >&2; exit 9; }
 printf -v command '%q ' "$@"
 ssh "$host" bash -l <<REMOTE

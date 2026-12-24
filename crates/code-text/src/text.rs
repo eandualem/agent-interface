@@ -17,7 +17,7 @@ use std::{
 };
 
 use ropey::Rope;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
 use unicode_width::UnicodeWidthChar;
 
 /// The text of one file. A copy costs nothing and stays as it is, so work in
@@ -31,9 +31,8 @@ pub struct Text {
 /// What some files start with, to say how they are written.
 const MARK: char = '\u{feff}';
 
-/// The bytes on each side of a place that tell where characters start. Around
-/// a character that is longer, with all its marks, twice as many are looked at,
-/// and so on.
+/// The bytes after a place that tell where the character there ends. For one
+/// that is longer, with all its marks, twice as many are looked at, and so on.
 const AROUND: usize = 128;
 
 /// Edits with no more than so many bytes between two, about a line or two, are
@@ -244,18 +243,37 @@ impl Text {
         if byte >= line.end {
             return line.end;
         }
-        let mut around = AROUND;
-        loop {
-            let start = self.whole(byte.saturating_sub(around).max(line.start));
-            let text = self.slice(start..self.whole((byte + around).min(line.end)));
-            let mut stops = text.grapheme_indices(true).map(|(at, _)| start + at);
-            let stop = stops.rfind(|stop| *stop <= byte).unwrap_or(byte);
-            // What the piece starts with can be the rest of a character.
-            if stop > start || start == line.start {
-                return stop.max(self.first());
+        let byte = self.whole(byte);
+        // What makes one character of several parts can stand far before them, as
+        // in a row of flags, so the pieces before this one are looked at as well,
+        // but only where it matters.
+        let (mut piece, mut start, ..) = self.rope.chunk_at_byte(byte);
+        let mut cursor = GraphemeCursor::new(byte, self.rope.len_bytes(), true);
+        let look_before = |cursor: &mut GraphemeCursor, end: usize| {
+            let (piece, start, ..) = self.rope.chunk_at_byte(end - 1);
+            cursor.provide_context(piece, start);
+        };
+        let is_stop = loop {
+            match cursor.is_boundary(piece, start) {
+                Ok(is_stop) => break is_stop,
+                Err(GraphemeIncomplete::PreContext(end)) => look_before(&mut cursor, end),
+                Err(_) => break true,
             }
-            around *= 2;
+        };
+        if is_stop {
+            return byte.max(self.first());
         }
+        let stop = loop {
+            match cursor.prev_boundary(piece, start) {
+                Ok(stop) => break stop.unwrap_or(line.start),
+                Err(GraphemeIncomplete::PrevChunk) => {
+                    (piece, start, ..) = self.rope.chunk_at_byte(start - 1);
+                }
+                Err(GraphemeIncomplete::PreContext(end)) => look_before(&mut cursor, end),
+                Err(_) => break byte,
+            }
+        };
+        stop.max(self.first())
     }
 
     /// Where the character ends that starts at a byte. A line ending is none:

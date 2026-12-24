@@ -366,6 +366,9 @@ pub(super) struct LiveTerminal {
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
+    /// Whether the last roster that could be read listed nobody under its
+    /// agent's name.
+    unlisted: bool,
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
     error: Option<String>,
@@ -588,6 +591,12 @@ impl LiveTerminal {
         self.set_stopped_detail(status.since, status.runtime.clone(), cx);
         self.roster = Some(agents.clone());
         self.follow_machine(&name, cx);
+        // One that failed or is old says nothing new.
+        if agents.absent(&name) {
+            self.unlisted = true;
+        } else if agents.registered(&name) == Some(true) {
+            self.unlisted = false;
+        }
         let Some(seen) = seen else {
             return;
         };
@@ -887,6 +896,7 @@ impl LiveTerminal {
             gone: None,
             registration: None,
             renamed: false,
+            unlisted: false,
             view: None,
             access: None,
             error: None,
@@ -1565,6 +1575,7 @@ impl LiveTerminal {
             gone: None,
             registration: None,
             renamed: false,
+            unlisted: false,
             access: None,
             view: Some(view),
             error: None,

@@ -8,7 +8,7 @@ use std::{
     fs::{self, File, Metadata},
     io::{self, Read},
     os::fd::{AsFd, BorrowedFd},
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
     sync::Mutex,
     time::{Duration, UNIX_EPOCH},
 };
@@ -244,7 +244,12 @@ pub fn lstat_inside_worktree(top: &Path, rel: &str) -> Result<Metadata, SafePath
 pub fn open_inside_worktree(top: &Path, rel: &str) -> Result<(File, Metadata), SafePathError> {
     let mut names = safe_names(rel)?;
     let name = names.pop().ok_or(SafePathError::InvalidPath)?;
-    let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    // Going through a folder takes less than the right to list it.
+    #[cfg(target_os = "linux")]
+    let through = OFlags::PATH;
+    #[cfg(not(target_os = "linux"))]
+    let through = OFlags::RDONLY;
+    let folder = through | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut parent = openat(CWD, top, folder, Mode::empty())
         .map_err(|error| refused(CWD, top.as_os_str(), error))?;
     for name in names {
@@ -922,6 +927,7 @@ fn nearest_parent_mtime(top: &Path, rel: &str) -> Option<i64> {
 mod tests {
     use super::*;
     use crate::{git::fixtures::git as run_git, place, repository};
+    use std::path::PathBuf;
     use std::{
         os::unix::fs::{PermissionsExt, symlink},
         sync::atomic::{AtomicBool, Ordering},
