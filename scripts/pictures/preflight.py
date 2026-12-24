@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Shoot what a new member of an agent's swarms gets, at the end of its Swarm
-access, under Xvfb: before it is asked for, while Core tries the tools, three
-answers, the last of them once the setting has changed, in a narrow pane, and
-where a line of it has the least room. All but that one have the whole card in
-sight.
+"""Shoot an agent's Swarm access under Xvfb. First how it stands in its running
+swarms, with a line in each state: open, on the closed row, and both where there
+is little room. Then, while no swarm runs, what a new member gets, at the end of
+the card: before it is asked for, while Core tries the tools, three answers, the
+last of them once the setting has changed, in a narrow pane, and where a line of
+it has the least room. The two with the least room show the end of the card, the
+others all of it.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 preflight.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -28,6 +30,7 @@ from window import READINGS, open_window, window_manager
 
 NARROW = 900  # a window that leaves Access too narrow for the list beside the agent
 LITTLE = 1020  # one that leaves it just wide enough, so a line of the answer has the least room
+SMALLEST = 640  # the smallest a window gets
 TOP = 100  # the title of Access pulled up as far as it goes stands above this: the panes begin near 50
 SIDEBAR = 280  # what is left of it is the navigation panel's
 # Access is lifted over the panes, centred beside the navigation panel. All in it
@@ -51,11 +54,13 @@ RECORD.update(consequences={name: "What it may do." for name in RECORD["capabili
               swarm_access=dict(development_access=False, grants=[
                   dict(kind="folder", entry="folder", machine=HERE["id"], machine_name=HERE["name"], path="/Users/alice/work/docs",
                        access="read", external_read_only=False),
-                  dict(kind="repository", repo="example/tracker", access="read_issues")]))
+                  dict(kind="repository", repo="example/tracker", access="read_issues")]),
+              # A swarm in each state, until their pictures are taken.
+              swarms=fixture("access/fixtures/swarm-states.json"))
 # What Core answers, press by press; the first waits for the picture of the check.
 AWAY, NO_COMMAND, USUAL = (fixture(f"swarm_preflight/fixtures/swarm-preflight{kind}.json") for kind in ("-away", "-no-command", ""))
 TRIED = [AWAY, NO_COMMAND, USUAL]
-asked, shot, changed = threading.Event(), threading.Event(), threading.Event()
+asked, shot, changed, ended = (threading.Event() for _ in range(4))
 
 
 def listed():
@@ -112,7 +117,7 @@ def came(event, what):
 with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n[status_row]\noff = []\n')
-    served["capabilities"] = ["swarm_access_v1", "swarm_preflight_v1"]
+    served["capabilities"] = ["swarm_access_v1", "swarm_access_live", "swarm_preflight_v1"]
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -126,6 +131,8 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             if path.startswith("/api/conversations") or path == "/api/stream":
                 return send_json(self, 404, {})
             send_json(self, 200, served if path == "/api/profile" else answer(path))
+            if path == LEAD + "/access" and not RECORD["swarms"]:
+                ended.set()
 
         def do_PUT(self):
             sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
@@ -169,14 +176,40 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             # Chosen by hand, the agent is what a narrow Access shows, not the list.
             press(*see(ui, RECORD["name"], min_x=edge, max_x=edge + LIST))
             label, = see(ui, "Swarm", min_x=edge + LIST, max_x=edge + LIST + 200)
-            press(label)
             labels = dict(min_x=label["left"] - 10, max_x=label["left"] + LABELS)
             left = label["left"] + LABELS
-            # Where the answer is, once scrolled to the end, and not the card's own
-            # sentence above it, which says "from now on".
-            from_y = H * 2 // 5
-            lower = dict(min_x=left, max_x=edge + WIDTH, min_y=from_y)
+            # Where the lines and the answer are, once scrolled to the end.
+            lower = dict(min_x=left, max_x=edge + WIDTH, min_y=H * 2 // 5)
             beside = label["left"] - 28  # between the list and the cards, where nothing answers the pointer
+
+            # The warning is what the closed row says first, before what is set.
+            see(ui, "Revocation", min_x=left, max_x=edge + WIDTH)
+            ui.shot("10-closed", rest=False)
+
+            press(label)
+            see(ui, "Running", "Refused", "Waiting", "Check", down=beside, **lower)
+            label, = see(ui, "Swarm", **labels)  # its first row is in sight too
+            ui.shot("9-each-state", rest=False)
+
+            press(label)
+            ui.resize(SMALLEST, H)
+            edge, _ = title(max_y=TOP)
+            see(ui, "Revocation", min_x=edge)
+            ui.shot("12-closed-stacked", rest=False)
+
+            ui.resize(LITTLE, H)
+            edge, _ = title(max_y=TOP)
+            press(*see(ui, "Swarm", min_x=edge + LIST, max_x=edge + LIST + 200))
+            see(ui, "Running", "Refused", "Waiting", "Check", down=edge + LIST + 14, min_x=edge + LIST)
+            ui.shot("11-each-state-little-room", rest=False)
+
+            # None runs any more: the lines go with the next read, which the app makes by itself.
+            RECORD["swarms"] = []
+            came(ended, "a read of the lines")
+            ui.resize(W, H)
+            if not ui.poll(lambda: not ui.find("Running", min_x=left), 30):
+                sys.exit("missing the end of the lines")
+            edge, _ = title(max_y=TOP)
 
             check, = see(ui, "Check", down=beside, **lower)
             ui.shot("1-not-asked", rest=False)
@@ -214,7 +247,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             came(changed, "the change back")
             ui.resize(NARROW, H)
             edge, _ = title(max_y=TOP)
-            see(ui, "there", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=from_y)
+            see(ui, "there", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=lower["min_y"])
             see(ui, "Swarm", min_x=edge, max_x=edge + 200)
             ui.shot("7-narrow", rest=False)
 
