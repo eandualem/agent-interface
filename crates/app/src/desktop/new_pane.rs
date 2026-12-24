@@ -1004,6 +1004,12 @@ impl NewPane {
         window.focus(&focus, cx);
     }
 
+    /// The signed-in browsers it can list, by ID.
+    #[cfg(test)]
+    pub(super) fn held_ids(&self) -> Vec<&str> {
+        self.held.iter().map(|held| held.id.as_str()).collect()
+    }
+
     #[cfg(test)]
     pub(super) fn offers_swarm(&self, name: &str) -> bool {
         self.choices().into_iter().any(|row| {
