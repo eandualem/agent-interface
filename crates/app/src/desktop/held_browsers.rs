@@ -346,9 +346,9 @@ impl Browser {
 
     /// Why a view of a held browser rests while it does not run, its record
     /// just read with `handover`; none where the service lists no handovers.
-    /// The view begins so. The held list may be newer than that record, so
-    /// the list is left as it is, and where they differ
-    /// [`Self::follow_handovers`] reads the record again.
+    /// The view begins so. The held list, or a later read, may be newer than
+    /// that record, so the list is left as it is, and
+    /// [`Self::follow_handovers`] reads the record again while the view rests.
     fn rests(&self, handover: Option<&Handover>, cx: &gpui::App) -> Option<Pause> {
         let (_, requests) = self.held_requests()?;
         if !requests.read(cx).handovers_listed() {

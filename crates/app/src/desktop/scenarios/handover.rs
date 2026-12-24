@@ -125,6 +125,13 @@ fn route(core: &FakeCore, held: &Value, others: &[&Value]) {
     core.route("GET", DETAIL, FakeReply::ok(held));
 }
 
+/// How often the held list was read.
+fn lists(core: &FakeCore) -> usize {
+    let asked = core.requests();
+    let lists = asked.iter().filter(|asked| asked.path == "/api/browsers");
+    lists.count()
+}
+
 /// Tell the app that the hold changed.
 fn tell(core: &FakeCore, held: &Value) {
     core.push_event(
@@ -364,12 +371,7 @@ fn a_view_that_cannot_reach_its_browser_finds_where_it_runs(cx: &mut TestAppCont
     wait_until(&mut vcx, window, |browser, cx| {
         browser.held_browsers(cx).len() == 1
     });
-    let lists = || {
-        let asked = core.requests();
-        let lists = asked.iter().filter(|asked| asked.path == "/api/browsers");
-        lists.count()
-    };
-    let read = lists();
+    let read = lists(&core);
 
     let watch = WatchBrowser {
         id: ID.to_owned(),
@@ -407,7 +409,55 @@ fn a_view_that_cannot_reach_its_browser_finds_where_it_runs(cx: &mut TestAppCont
         );
         thread::yield_now();
     }
-    assert_eq!(lists(), read, "no other read of the list helped");
+    assert_eq!(lists(&core), read, "no other read of the list helped");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// The person opens a browser whose view is live, and is answered with how it
+/// stood before the agent went on. The view rests for that only until the
+/// browser's record is read again, with no event and no new list.
+#[gpui::test]
+fn an_opening_with_an_older_answer_does_not_leave_the_view_at_rest(cx: &mut TestAppContext) {
+    // Without a stream of events the held list is read once.
+    let (core, held) = core_with_hold("handover-late-opening");
+    let [endpoint] = dead(["only"]);
+    route(&core, &hold(&held, None, Some(&endpoint)), &[]);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    let key = format!("named-browser:{}/{ID}", core.profile_id());
+    let since = held["holder"]["since"].as_str().unwrap();
+    let open = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_held_browser(ID, since, None, None, window, cx);
+            })
+            .expect("open the held browser");
+    };
+    // The view has a stream, and its record was read later than as `asked`.
+    let goes_on = |browser: &Browser, cx: &gpui::App, asked: u64| {
+        let mut views = browser.browser_views.values();
+        browser.paused(&key).is_none()
+            && browser.last_ask() > asked
+            && views.any(|view| view.read(cx).unreachable())
+    };
+    // Nothing listens at the endpoint, so the list's one reading is used up.
+    open(&mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| goes_on(browser, cx, 0));
+    vcx.run_until_parked();
+    let asked = window
+        .read_with(&vcx, |browser, _| browser.last_ask())
+        .expect("the last reading");
+    let read = lists(&core);
+
+    core.enqueue("GET", DETAIL, FakeReply::ok(hold(&held, None, None)));
+    open(&mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| goes_on(browser, cx, asked));
+    assert_eq!(lists(&core), read, "no other read of the list helped");
 
     close_browser(window, &mut vcx);
     drop(core);

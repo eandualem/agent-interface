@@ -2193,6 +2193,7 @@ impl super::Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.follow_anew(&key);
         // Nothing changes where the browser cannot be placed: the pane was
         // taken meanwhile, or the library cannot save a new tab now.
         match place {

@@ -4,8 +4,10 @@
 //!
 //! The held list says when a handover begins and ends. Where a browser runs
 //! after it only the browser's own record says, so that is read for a view
-//! that rests or can't reach its browser, once for each read of the list. All
-//! of it only with a service that lists handovers.
+//! that rests or can't reach its browser, once for each read of the list. A
+//! reading that found the view in reach again doesn't count, nor does one from
+//! before the browser was opened anew. All of it only with a service that lists
+//! handovers.
 
 use std::collections::HashMap;
 
@@ -78,6 +80,15 @@ impl Browser {
     /// watched anew.
     pub(in crate::desktop) fn unfollow(&mut self, key: &str) {
         self.followed_browsers.holds.remove(key);
+    }
+
+    /// The browser watched as `key` is opened anew. What the opening read of
+    /// its record may be older than what is known here, so the record is read
+    /// once more for a view that rests or can't reach its browser.
+    pub(in crate::desktop) fn follow_anew(&mut self, key: &str) {
+        if let Some(now) = self.followed_browsers.holds.get_mut(key) {
+            now.read = 0;
+        }
     }
 
     /// What a new view of `watched`, held as `key`, knows of its hold; none

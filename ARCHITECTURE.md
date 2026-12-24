@@ -4205,8 +4205,11 @@ until the agent goes on, `held_browsers::following` rests its views: they drop
 stream and picture and say whom they wait for (`handover_view`). Chrome starts
 again each time, so the endpoint is another one after it, which only the
 browser's record says and no event carries: that record is read for a view that
-rests, or can't reach its browser, once for each read of the held list. Its
-answer counts only while no later reading or pause overtook it. The view goes on
+rests, or can't reach its browser, once for each read of the held list. A
+reading that found the view in reach again doesn't count, nor does one from
+before the browser was opened anew: what an opening reads may arrive last and
+be the oldest, so another reading follows it. An answer counts only while no
+later reading or pause overtook it. The view goes on
 in its pane, without moving the person there. At a new endpoint it follows the
 page the service names, as the earlier pages are gone; at the same one, as
 after a refused step, it keeps the page the person chose. A list with an entry that cannot be read
