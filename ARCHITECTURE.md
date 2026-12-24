@@ -1069,6 +1069,21 @@ change, in Core's words, as only they say which grant it was. For
 own words name the folder that Core quotes. An overview keeps the setting shown, and as it depends on no machine, so
 does a failed read.
 
+`swarm_preflight_v1` lets Core say what a member of a swarm would get if the
+agent started one now. `GET /api/agents/{name}/swarm-preflight` creates nothing,
+but runs each tool in a member's sandbox, for up to 12 seconds, so it is for a
+person to ask for, never a poll. `profiles::swarm_preflight` reads it, waiting 15
+seconds and no longer than its caller still wants the answer. Core answers with
+yes, no or unknown, or with true, false or `null`: both read as one `Answer`, of
+which anything missing, unreadable or not known here is the unknown one, never a
+no. A list that is missing is not an empty one, and an entry that can't be read
+stays in its list as unknown. `swarm_preflight/rows.rs` puts the answer in rows
+without a word of its own: what keeps members from starting, what they go
+without, what is not known, what they have. Tools that stand the same for one
+reason share a row, as does all that is not known for one reason. What would
+turn a tool on is a row only where the app has no switch for it. No view shows
+it yet.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),

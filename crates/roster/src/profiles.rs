@@ -37,6 +37,7 @@ pub mod setup;
 pub mod sharing;
 pub mod ssh;
 pub(crate) mod stream;
+pub mod swarm_preflight;
 pub mod terminal;
 pub mod workspace;
 
