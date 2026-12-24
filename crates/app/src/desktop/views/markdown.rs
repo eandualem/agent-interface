@@ -141,8 +141,8 @@ thread_local! {
 
 fn cached(text: &str, front_matter: bool) -> Rc<Vec<Block>> {
     // Oversized sources are never cached; skip hashing the whole text in the
-    // thread-local map before parsing. Their code would be coloured again for
-    // every frame, so it stays plain.
+    // thread-local map before parsing. Most readers would colour their code
+    // again for every frame, so it stays plain.
     if text.len() > CACHE_BYTES / 4 {
         return Rc::new(parse_with(text, front_matter, 0));
     }

@@ -1427,12 +1427,12 @@ bounding parsing, element-tree rendering and destruction. URL recognition scans
 forward and closes each link by replacing only entries within its own label.
 Parsed blocks are kept by source text in a per-thread cache bounded at 8 MiB of
 source, dropping the entries used longest ago when full. The cache skips a text
-over 2 MB, so most readers parse it for every frame. A frame that draws any
-other unchanged text parses nothing: a 40 KB document costs about 18 µs to look
-up against 555 µs to parse (release build, measured 13 Nov 2026 with a
-since-removed test). Table columns share the width by their longest cell.
+over 2 MB, so most readers parse it for every frame. A hit in the cache skips
+parsing: a 40 KB document costs about 18 µs to look up against 555 µs to parse
+(release build, measured 13 Nov 2026 with a since-removed test). Table columns
+share the width by their longest cell.
 The colours of code are made with the blocks and kept with them
-(`views/markdown/code.rs`), so unchanged code is not coloured again.
+(`views/markdown/code.rs`), so blocks used again bring their colours along.
 `code-text`'s `Language::named` takes the language from the words after the
 fence. This runs on the interface thread before a text is first drawn, so at
 most 16 KB of the code in one text is coloured (`COLOURED`), a block whole or
