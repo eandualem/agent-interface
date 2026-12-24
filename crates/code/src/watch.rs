@@ -4,19 +4,16 @@
 //! reads no text and no difference, and knows nothing of what is on screen.
 //! What Git ignores is not watched and wakes nobody.
 
-#[cfg(target_os = "linux")]
 mod desk;
-#[cfg(not(target_os = "linux"))]
-mod elsewhere;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+mod mac;
 mod records;
-#[cfg(target_os = "linux")]
 mod rules;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(any(target_os = "macos", test))]
 mod whole;
 
 use std::{
@@ -24,10 +21,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(not(target_os = "linux"))]
-pub use elsewhere::Watch;
 #[cfg(target_os = "linux")]
 pub use linux::Watch;
+#[cfg(target_os = "macos")]
+pub use whole::Watch;
 
 /// The most paths one call names. Past it, everything counts as changed.
 const MOST: usize = 4_096;

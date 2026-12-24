@@ -75,6 +75,20 @@ pub struct Event<'a> {
     pub path: &'a Path,
     /// What is said of it.
     pub what: What,
+    /// Whether it is said of a folder, also of one that is there no more. Where
+    /// a folder and a file or link took each other's place, the path may be told
+    /// twice in a row, once as each.
+    pub folder: bool,
+}
+
+/// What `flags` say was at a path: a folder or not, or one after the other.
+fn kinds(flags: fs::FSEventStreamEventFlags) -> impl Iterator<Item = bool> {
+    const FILE: u32 =
+        fs::kFSEventStreamEventFlagItemIsFile | fs::kFSEventStreamEventFlagItemIsSymlink;
+    let folder = flags & fs::kFSEventStreamEventFlagItemIsDir != 0;
+    let file = flags & FILE != 0 || !folder;
+    let kinds = [file.then_some(false), folder.then_some(true)];
+    kinds.into_iter().flatten()
 }
 
 type Told = Box<dyn FnMut(Event<'_>) + Send>;
@@ -255,10 +269,13 @@ unsafe extern "C-unwind" fn callback(
             }
             // SAFETY: one of the C strings above.
             let path = unsafe { CStr::from_ptr(path) };
-            told(Event {
-                path: Path::new(OsStr::from_bytes(path.to_bytes())),
-                what: What::of(flags),
-            });
+            for folder in kinds(flags) {
+                told(Event {
+                    path: Path::new(OsStr::from_bytes(path.to_bytes())),
+                    what: What::of(flags),
+                    folder,
+                });
+            }
         }
         told
     }));

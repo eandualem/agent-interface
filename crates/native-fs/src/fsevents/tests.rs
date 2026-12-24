@@ -205,3 +205,39 @@ fn a_root_that_went_away_counts_for_more_than_lost_changes() {
     assert_eq!(What::of(lost | root), What::Root);
     assert_eq!(What::of(0), What::Changed);
 }
+
+#[test]
+fn a_path_is_told_as_all_that_it_was() {
+    let folder = flag::kFSEventStreamEventFlagItemIsDir;
+    let link = flag::kFSEventStreamEventFlagItemIsSymlink;
+    let told = |flags| kinds(flags).collect::<Vec<_>>();
+    assert_eq!(told(folder), [true]);
+    assert_eq!(told(link), [false]);
+    assert_eq!(told(folder | link), [false, true]);
+    // A loss says nothing of the kind, and is told once.
+    assert_eq!(told(flag::kFSEventStreamEventFlagMustScanSubDirs), [false]);
+}
+
+#[test]
+fn a_folder_is_told_as_one_also_when_it_is_gone() {
+    let (_root, top) = folder();
+    let gone = top.join("folder");
+    let (tell, told) = mpsc::channel();
+    let _stream = Stream::start(&[&top], &[], Duration::ZERO, move |event| {
+        let _ = tell.send((event.path.to_owned(), event.folder));
+    })
+    .unwrap();
+    for _ in 0..2 {
+        fs::create_dir(&gone).unwrap();
+        fs::remove_dir(&gone).unwrap();
+    }
+    let end = Instant::now() + LONG;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        let (path, folder) = told.recv_timeout(left).expect("the folder is told");
+        if path == gone {
+            assert!(folder);
+            break;
+        }
+    }
+}

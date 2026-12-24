@@ -90,6 +90,7 @@ fn finds_a_tracked_name_among_those_that_stand_beside_it() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn finds_the_folders_that_hold_files_but_not_other_repositories() {
     let root = tempfile::tempdir().unwrap();

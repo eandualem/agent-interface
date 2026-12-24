@@ -12,7 +12,7 @@ mod ear;
 mod judge;
 mod system;
 mod teller;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
 use std::{
@@ -66,9 +66,7 @@ struct Refusal {
 }
 
 impl Watch {
-    /// Watch the worktree at `place` through `system`. This returns at once.
-    /// `changed` runs on a thread of this `Watch`; one call may still be under
-    /// way when that is dropped.
+    /// Watch the worktree at `place` through `system`.
     pub(super) fn start_in(
         system: &Arc<System>,
         place: &Place,

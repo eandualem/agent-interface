@@ -3,7 +3,6 @@ use std::{
     sync::{
         OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     time::Duration,
 };
@@ -226,11 +225,7 @@ impl Held {
 }
 
 fn start(system: &Arc<System>, place: &Place) -> Calls<Watch> {
-    let (tell, calls) = mpsc::channel();
-    let watch = Watch::start_in(system, place, move |touched| {
-        let _ = tell.send((Instant::now(), touched));
-    });
-    Calls { watch, calls }
+    Calls::with(|tell| Watch::start_in(system, place, tell))
 }
 
 #[test]

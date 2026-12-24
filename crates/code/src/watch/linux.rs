@@ -7,6 +7,8 @@
 //! folders they stand for. It is there while any `Watch` is.
 
 mod cover;
+#[cfg(test)]
+mod tests;
 
 use std::{
     collections::{BTreeMap, HashMap},
