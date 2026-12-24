@@ -2,7 +2,7 @@
 //! last days, with Keep Pro, then waiting in place for the browser sign-in;
 //! once, when Pro has just ended; and for a few seconds when Pro goes on or
 //! is back. Closing it lasts until the day count or the phase moves.
-use super::{Flash, Phase, Session, Step, card::with_session, copy, phase, session, start_label};
+use super::{Flash, Phase, Session, Step, card::with_session, copy, phase, renew_label, session};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -219,14 +219,10 @@ pub fn band<V: 'static>(
                     );
             }
             _ => {
-                buttons = buttons.child(
-                    ui::button(
-                        "pro-banner-start",
-                        start_label(status),
-                        ui::Button::Secondary,
-                    )
-                    .on_click(with_session(Session::start)),
-                );
+                buttons = buttons.children(status.and_then(renew_label).map(|label| {
+                    ui::button("pro-banner-start", label, ui::Button::Secondary)
+                        .on_click(with_session(Session::start))
+                }));
                 if !compact {
                     buttons = buttons.child(match shown.kind {
                         Kind::Ended => ui::text_action("pro-banner-locked", "See what's locked")

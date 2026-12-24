@@ -1,7 +1,7 @@
 //! The Pro card: one card wherever Pro is reached for, inline, in a popover
 //! or as a setup screen's body. It holds what the person was doing, starts
 //! the browser sign-in right there, and shows the session's every state.
-use super::{Load, Phase, Session, Step, copy, phase, session, start_label};
+use super::{Load, Phase, Session, Step, copy, phase, renew_label, session, start_label};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -584,7 +584,10 @@ fn ended(status: &Status, gate: &Gate, actions: &Actions) -> Div {
         .child(line(body))
         .child(
             row()
-                .child(primary("pro-card-start", "Renew Pro").on_click(start(gate)))
+                .children(
+                    renew_label(status)
+                        .map(|label| primary("pro-card-start", label).on_click(start(gate))),
+                )
                 .child(other),
         )
 }

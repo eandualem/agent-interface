@@ -345,14 +345,11 @@ impl Pro {
                 );
         }
         let mut row = actions();
-        let renew = match phase {
-            Phase::Ended => Some(ui::Button::Primary),
-            Phase::Ending => Some(ui::Button::Primary),
-            _ if status.plan == Plan::ProTrial => Some(ui::Button::Quiet),
-            _ => None,
-        };
-        if let Some(kind) = renew {
-            let label = pro::start_label(Some(status));
+        if let Some(label) = pro::renew_label(status) {
+            let kind = match phase {
+                Phase::Ended | Phase::Ending => ui::Button::Primary,
+                _ => ui::Button::Quiet,
+            };
             row = row.child(if busy {
                 ui::busy_button("pro-renew", label)
             } else {
