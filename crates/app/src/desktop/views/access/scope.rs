@@ -102,13 +102,18 @@ impl Pane {
         } else {
             ui::tag(model::scope_label(scope.kind), Tone::Quiet).into_any_element()
         };
-        let note = if scope.kind == ScopeKind::Unknown {
-            "This version can't change this.".to_owned()
-        } else {
-            format!("It manages {}.", model::scope_note(scope.kind))
+        // Short enough to stand whole beside the choice, also in a small window.
+        let note = match scope.kind {
+            ScopeKind::None => "no other agent",
+            ScopeKind::Team => "those below",
+            ScopeKind::Profile => "every agent",
+            ScopeKind::Unknown => "This version can't change this.",
         };
-        let mut card =
-            super::fold_card().child(labelled(true, "Scope").child(control).child(end_meta(note)));
+        let mut card = super::fold_card().child(
+            labelled(true, "Scope")
+                .child(control)
+                .child(end_meta(note.into())),
+        );
         if scope.kind == ScopeKind::Team {
             let members = team(scope, model);
             for member in &members {

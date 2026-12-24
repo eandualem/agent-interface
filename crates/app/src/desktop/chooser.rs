@@ -55,7 +55,7 @@ impl SessionChooser {
     }
 
     fn new_with(origin: Origin, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| NameField::search(window, cx));
+        let field = cx.new(|cx| NameField::search(window, cx).without_frame());
         let input = cx.subscribe_in(&field, window, |chooser, _, event, _, cx| {
             match event {
                 NameEvent::Changed(query) => {
