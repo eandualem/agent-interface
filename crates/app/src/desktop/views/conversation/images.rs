@@ -23,7 +23,7 @@ const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// The longest side of a thumbnail and of the full view, in pixels.
 pub(in crate::desktop) const THUMBNAIL: u32 = 256;
-pub(super) const FULL: u32 = 3840;
+pub(in crate::desktop::views) const FULL: u32 = 3840;
 
 /// What decoding may take: the widest image and the most memory.
 const DIMENSION_LIMIT: u32 = 16_384;
@@ -50,7 +50,7 @@ pub(in crate::desktop) struct Picked {
 
 /// A stored image read back from Core: a thumbnail, or the full view of
 /// an image.
-pub(super) enum Shown {
+pub(in crate::desktop::views) enum Shown {
     Loading,
     Ready(Arc<RenderImage>),
     Failed,
