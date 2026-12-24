@@ -70,7 +70,7 @@ mod status;
 mod terminal;
 mod terms;
 mod theme_editor;
-mod themes;
+pub(crate) mod themes;
 mod turning;
 mod views;
 mod window_controls;
