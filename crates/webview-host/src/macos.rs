@@ -32,17 +32,22 @@ pub fn artifact_configuration()
 /// would leave the app. Wry allows it in every view, and WebKit's controls show
 /// a button for it then, without looking at `disablepictureinpicture`. `view`
 /// is the `WKWebView`, before its page is loaded. A WebKit without the setting
-/// keeps the button.
+/// keeps the button, and a view without a configuration is left alone.
 pub fn refuse_picture_in_picture(view: &objc2::runtime::AnyObject) {
     use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::NSObjectProtocol, sel};
     use objc2_web_kit::WKWebViewConfiguration;
     if MainThreadMarker::new().is_none() {
         return;
     }
-    // SAFETY: on the main thread that owns the view. A WKWebView hands out a
-    // copy of its configuration, whose preferences are the view's own. The
-    // checked selector takes a BOOL in WKPreferencesPrivate.h.
+    // SAFETY: on the main thread that owns the view. Both selectors are checked
+    // before the call. A WKWebView hands out a copy of its configuration, whose
+    // preferences are the view's own, and the setter takes a BOOL in
+    // WKPreferencesPrivate.h.
     unsafe {
+        let responds: bool = msg_send![view, respondsToSelector: sel!(configuration)];
+        if !responds {
+            return;
+        }
         let configuration: Retained<WKWebViewConfiguration> = msg_send![view, configuration];
         let preferences = configuration.preferences();
         if preferences.respondsToSelector(sel!(_setAllowsPictureInPictureMediaPlayback:)) {
