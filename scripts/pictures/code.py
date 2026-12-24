@@ -4,7 +4,8 @@
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 code.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
 VIEW: - for these, typing for a file that is typed in and its unsaved text, undo for the button
-that puts one change back, or asking for the chat about the code, in windows of its own sizes.
+that puts one change back, asking for the chat about the code, in windows of its own sizes, or
+change:code for an open file over a change of theme (change.py).
 Everything (HOME, XDG, repositories, fake Core) is private to this run; every
 agent, repository, branch and commit below is invented sample data.
 """
@@ -19,12 +20,12 @@ import time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
-if len(sys.argv) < 4 or sys.argv[3] not in ("-", "typing", "undo", "asking"):
+if len(sys.argv) < 4 or sys.argv[3] not in ("-", "typing", "undo", "asking", "change:code"):
     sys.exit(__doc__)
 ROOT, OUT, VIEW = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
-TYPING, UNDO, ASKING = (VIEW == view for view in ("typing", "undo", "asking"))
+TYPING, UNDO, ASKING, CHANGE = (VIEW == view for view in ("typing", "undo", "asking", "change:code"))
 OUT.mkdir(parents=True, exist_ok=True)
 for old in OUT.glob("*.png"):
     old.unlink()
@@ -36,9 +37,11 @@ from linux_smoke import (
     wait_for,
     write_library,
 )
+from change import over_a_change
 from window import open_window, window_manager
 
-NOW = int(time.time())
+# One clock for the runs of one draw.sh: change.py compares two of them.
+NOW = int(os.environ.get("CLOCK", time.time()))
 
 PANEL = 260
 # What a window has beside its one pane.
@@ -828,6 +831,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
         )
 
     def agent_item(name, runtime, state, since, folder, swarm=None, superior=None):
+        if CHANGE and state == "busy":
+            state = "idle"  # The arc of one at work turns, so no two pictures are the same.
         return dict(
             name=name,
             registration_id="r-" + name,
@@ -1161,10 +1166,13 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     shots("28-code-not-copied", "could", min_y=0)
                     slim("28-code-not-copied")
 
-            if TYPING or UNDO:
+            if TYPING or UNDO or CHANGE:
                 wait_for(lambda: polls["n"] >= 1, "initial agents poll", 60)
                 time.sleep(5)
                 ui.still()
+                if CHANGE:
+                    opened = open_file("change:code")
+                    sys.exit(over_a_change(ui, root, THEME) if opened else "; ".join(missed))
                 typing_shots() if TYPING else undo_shots()
                 if missed:
                     raise RuntimeError("missed shots: " + "; ".join(missed))

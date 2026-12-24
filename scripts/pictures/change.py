@@ -21,7 +21,7 @@ import sys
 import tomllib
 
 # The script beside this one that opens each view.
-VIEWS = dict(library="library.py", document="library.py")
+VIEWS = dict(library="library.py", document="library.py", terminal="terminal.py", code="code.py", panel="shell.py")
 # The themes, by the names under their cards in Settings.
 NAMES = dict(dark="Dark", light="Light")
 # A run's pictures: its theme chosen twice over itself, then the other one.
