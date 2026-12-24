@@ -5111,7 +5111,8 @@ stream already showed is not shown again.
 Where no login service can run, as in WSL without systemd, Core answers a join
 with `service_unavailable` and `new_request`: nothing began, so the join ends
 with Core's own sentence, which says how to start its service, and **Start
-again** sends a new request.
+again** sends a new request. That holds also where Cancel or Back was pressed
+before the answer came: there is nothing to cancel.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 

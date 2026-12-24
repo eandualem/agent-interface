@@ -1142,17 +1142,17 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
                 .unwrap_or_else(|| "Agent Interface Core couldn't go on.".into());
             // Only a failure that rules out sending the request again ends
             // the join; one that says nothing yet keeps it going.
-            let retry = event.retry.as_deref();
-            let final_failure = match event.code.as_deref() {
-                // No login service can run here: nothing was joined, and the
-                // message says how to start Core before a new request.
-                Some("service_unavailable") => retry == Some("new_request"),
-                Some("outcome_unknown") => false,
-                _ => event.status == "failed" && matches!(retry, Some("none" | "new_request")),
-            };
-            if cancelling {
+            let (code, retry) = (event.code.as_deref(), event.retry.as_deref());
+            // No login service can run here: the join never began, so nothing
+            // is left to cancel either, and the message says how to start
+            // Core before a new request. No cancellation is answered so.
+            let not_begun = (code, retry) == (Some("service_unavailable"), Some("new_request"));
+            let final_failure = event.status == "failed"
+                && matches!(retry, Some("none" | "new_request"))
+                && !matches!(code, Some("service_unavailable" | "outcome_unknown"));
+            if cancelling && !not_begun {
                 Err(format!("Not cancelled yet: {message}").into())
-            } else if final_failure {
+            } else if not_begun || final_failure {
                 ended("Couldn't join", message)
             } else {
                 Err(message.into())
@@ -1338,11 +1338,23 @@ exit $(/bin/cat "$exit_file")
 
     /// Paste a code as long as Core writes one, and join with it.
     fn join_by_code(pane: &Entity<Pane>, cx: &mut gpui::VisualTestContext) {
+        join_by_code_and(pane, |_, _| {}, cx);
+    }
+
+    /// [`join_by_code`], with `meanwhile` done before Core has answered.
+    fn join_by_code_and(
+        pane: &Entity<Pane>,
+        meanwhile: impl FnOnce(&mut Pane, &mut Context<Pane>),
+        cx: &mut gpui::VisualTestContext,
+    ) {
         cx.refresh().unwrap();
         cx.run_until_parked();
         let field = pane.read_with(cx, |view, _| view.code.as_ref().unwrap().0.clone());
         field.update(cx, |field, cx| field.set_value(&"e".repeat(1_480), cx));
-        pane.update_in(cx, |view, _, cx| view.start_code(cx));
+        pane.update_in(cx, |view, _, cx| {
+            view.start_code(cx);
+            meanwhile(view, cx);
+        });
         cx.refresh().unwrap();
         cx.run_until_parked();
     }
