@@ -130,10 +130,11 @@ changed. Lines that passed
 during the loss are missing, and so are those that meanwhile scrolled off the
 pane's own screen or that a lower screen pushed up, up to one screen. Links and
 underline colours of older lines are lost.
-A repaint that does not end within 15 seconds of the pane being shown, or a
-write the host does not take in time, counts as a lost connection. Showing the
-pane again starts that time anew, except while typed input waits for the
-repaint, so that it never arrives long after it was typed.
+A repaint of which a shown pane gets nothing for 15 seconds, or a
+write the host does not take in time, counts as a lost connection. Each piece of
+the repaint, and showing the pane again, starts that time anew. Typed input
+waits 15 seconds of its own and is then refused while the repaint goes on, so
+that it never arrives long after it was typed.
 A stream that opens again sends its whole screen before anything else, which on
 a slow link takes seconds. The pane asks for it at the size its last session had,
 as Core repaints nothing after a resize; a first open asks for 80 x 24.
@@ -441,11 +442,11 @@ after each acknowledged input chunk and notifying the grid worker only of a
 write failure, so the grid worker performs zero blocking socket writes and keeps
 draining echoed output without deadlock. The grid worker reads whether its pane
 is shown, and since when, from the shared state, and counts the repaint timeout
-from the show; showing or hiding the pane wakes it.
+from the show or the repaint's last output; showing or hiding the pane wakes it.
 A remote terminal's modes are known only once a repaint ends, so the grid
 worker holds the key or paste the view is sending until then; the rest waits in
-the view's queue. If the stream ends first, or the repaint of a hidden view
-outlasts its timeout, that input and any after it in the same repaint are
+the view's queue. If the stream ends first, or the input has itself waited for
+as long as that timeout, that input and any after it in the same repaint are
 refused as not sent. A scroll or a click that reaches the worker during a
 repaint is dropped. One made after a held key or paste waits behind it in the
 view's queue and follows it: it is applied once the repaint ends, or dropped if
