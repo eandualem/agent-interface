@@ -722,8 +722,7 @@ impl TerminalView {
     /// Whether what was typed last did not arrive, so that the program would
     /// get what is typed next without it.
     fn leaves_a_gap(&self) -> bool {
-        let unsent = |error: &String| UNSENT.iter().any(|said| error.starts_with(said));
-        self.refused_typing || self.input_error.as_ref().is_some_and(unsent)
+        self.refused_typing || unsent_in(self.input_error.as_deref()).is_some()
     }
 
     /// Whether it still shows the lost view's screen.
@@ -1924,6 +1923,12 @@ impl Render for TerminalView {
 /// What is said of typed input that was not sent, or only in part.
 const UNSENT: [&str; 2] = [remote::SENT_IN_PART, remote::NOT_SENT];
 
+/// The sentence of [`UNSENT`] that `message` begins with.
+fn unsent_in(message: Option<&str>) -> Option<&'static str> {
+    let message = message?;
+    UNSENT.into_iter().find(|said| message.starts_with(said))
+}
+
 /// What a transfer that outlived its session says of its files (`files.rs`).
 const NOT_PASTED: &str = "The agent or pane changed. No paths were pasted.";
 
@@ -1949,8 +1954,7 @@ fn painted(
     closed: impl Fn() -> bool,
     failure: impl Fn() -> Option<String>,
 ) -> Option<String> {
-    let unsent =
-        input_error.and_then(|error| UNSENT.into_iter().find(|said| error.starts_with(said)));
+    let unsent = unsent_in(input_error);
     if let Some(rejection) = rejection {
         return Some(match unsent {
             Some(unsent) if !rejection.starts_with(unsent) => format!("{unsent} {rejection}"),

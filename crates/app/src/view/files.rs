@@ -1,7 +1,7 @@
 //! Terminal file input. The live terminal identifies the destination. The
 //! background worker never chooses another pane or follows a new connection.
 
-use super::{Input, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard};
+use super::{Input, NOT_PASTED, PaneId, TerminalView, backend::Backend, clipboard, unsent_in};
 use agent_interface_roster::profiles::{
     AddError, Connection, Error,
     files::{Bytes, LIMIT},
@@ -287,26 +287,23 @@ impl TerminalView {
             }
             let _ = this.update(cx, |view, cx| {
                 view.transferring = false;
-                // What it says of typed input stays, as of a key refused meanwhile.
-                let mut typed = view.unsent();
+                // What the view itself said of typed input stays, as of a key
+                // refused meanwhile. What the session answered is not kept: that
+                // is said beside this only until its next answer.
+                let mut typed = unsent_in(view.input_rejection.as_deref());
                 view.take_update();
                 if view.ended()
                     || !view.grid.borrow().screens.contains_key(&pane)
                     || !route.same_upload(&view.destination(cx))
                 {
                     errors.push(NOT_PASTED.into());
-                } else if let Some(text) = clipboard::paths(&paths) {
-                    if view.send_input(pane, Input::Paste(text), cx) {
-                        // Only what the view refused itself: the answer to this
-                        // paste takes the place of the one before it.
-                        let said = view.input_rejection.take().unwrap_or_default();
-                        typed = typed.filter(|typed| said.starts_with(typed));
-                    } else {
-                        // Refused as a key is, or there was no room for it.
-                        match view.unsent() {
-                            Some(refused) => typed = Some(refused),
-                            None => errors.extend(view.input_rejection.take()),
-                        }
+                } else if let Some(text) = clipboard::paths(&paths)
+                    && !view.send_input(pane, Input::Paste(text), cx)
+                {
+                    // Refused as a key is, or there was no room for it.
+                    match unsent_in(view.input_rejection.as_deref()) {
+                        Some(refused) => typed = Some(refused),
+                        None => errors.extend(view.input_rejection.take()),
                     }
                 }
                 let files = (!errors.is_empty()).then(|| errors.join(" · "));
