@@ -924,13 +924,14 @@ impl Form {
                     .pt(px(t.space.s10))
                     .child(note(problem.into(), true).w_full().text_center())
             }));
-        let skip = ui::text_action("setup-choice-back", self.skip).on_click(cx.listener(
-            |form, _, _, cx| {
+        let back = self.first || !busy;
+        let skip = ui::text_action_if(back, "setup-choice-back", self.skip)
+            .when(!back, |el| el.opacity(colors().pane_dim))
+            .on_click(cx.listener(|form, _, _, cx| {
                 if form.first || !form.busy(cx) {
                     form.finish(Event::Back, cx)
                 }
-            },
-        ));
+            }));
         let expected = ticket.clone();
         div()
             .id("guide-choices")
