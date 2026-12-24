@@ -4,8 +4,7 @@ use std::{ops::Range, rc::Rc};
 
 use agent_interface_code_text::{
     open::Open,
-    place::{Heights, Place},
-    rows::{Hunk, Mode, Row, Rows},
+    rows::{Hunk, Mode, Row},
 };
 use gpui::{
     App, Bounds, ContentMask, Context, Pixels, Point, ShapedLine, TextAlign, Window, fill, point,
@@ -15,7 +14,7 @@ use gpui::{
 use super::{
     Frame, Surface,
     fold::{self, Button},
-    lines::{Label, Lines, Piece, Side, text as text_of, width},
+    lines::{Label, Lines, Piece, Side, Stretch, text as text_of, width},
     next,
     select::part_of,
 };
@@ -24,38 +23,6 @@ use crate::desktop::{
     design::{colors, tokens},
     views::reading::look,
 };
-
-/// A row in sight, and its edges in pixels below the top of the view.
-#[derive(Debug, PartialEq)]
-pub(super) struct Placed {
-    pub(super) row: Row,
-    pub(super) top: f64,
-    pub(super) bottom: f64,
-}
-
-/// The rows any of which is in the view, from the top.
-pub(super) fn in_sight(
-    rows: &Rows,
-    place: Place,
-    heights: Heights,
-) -> impl Iterator<Item = Placed> {
-    let (first, above) = place.at(rows, heights);
-    let mut top = -above;
-    (first..).map_while(move |row| {
-        let row = rows.row(row).filter(|_| top < heights.view)?;
-        let height = match row {
-            Row::Fold(_) => heights.fold,
-            _ => heights.row,
-        };
-        let placed = Placed {
-            row,
-            top,
-            bottom: top + height,
-        };
-        top = placed.bottom;
-        Some(placed)
-    })
-}
 
 /// Whether lines were taken out right above a line, and none put in for them.
 fn taken_out(changes: &[Hunk], line: usize) -> bool {
@@ -76,6 +43,8 @@ impl Surface {
         let (t, c) = (tokens(), colors());
         let kept = self.lines.take().filter(Lines::are_current);
         let mut lines = kept.unwrap_or_else(|| Lines::new(window));
+        #[cfg(test)]
+        lines.drawn.clear();
 
         // The numbers of both texts fit, so the text stays where it is when
         // the file is shown the other way.
@@ -97,7 +66,13 @@ impl Surface {
         // was can be longer: after an edit, or in a font wider than thought.
         let shown = width(text.size.width);
         let past = f64::from(t.size.code_past);
-        let furthest = |longest: f64| (longest + past - shown).max(0.0);
+        // Lines that are broken to fit have no way sideways. One that is drawn a
+        // little wider than it was measured runs into the space on the right.
+        let is_wrapped = self.fit(shown - past, &lines, cx);
+        let furthest = |longest: f64| match is_wrapped {
+            true => 0.0,
+            false => (longest + past - shown).max(0.0),
+        };
         let mut ends = self.widest as f64 * width(lines.advance);
         lines.longest = lines.longest.max(ends);
         // The thumb that goes sideways has a strip of its own, or it would lie
@@ -131,8 +106,8 @@ impl Surface {
         let (removed, selected) = (self.selected(Side::Base), self.selected(Side::Current));
         let tint = look().selection;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for Placed { row, top, bottom } in in_sight(rows, *open.place(), heights) {
-                let (top, bottom) = (edge(top), edge(bottom));
+            for screen_line in &open.sight(heights).lines {
+                let (top, bottom) = (edge(screen_line.top), edge(screen_line.bottom()));
                 let ground =
                     Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom));
                 let mark = |y, width, height, colour| {
@@ -140,7 +115,7 @@ impl Surface {
                     fill(Bounds::new(origin, size(px(width), height)), colour)
                 };
                 let bar = t.size.code_bar;
-                let (side, line, sign, change) = match row {
+                let (side, line, sign, change) = match screen_line.on.clone() {
                     Row::Fold(hidden) => {
                         let pointed = self.last.pointed == Some(Button::Fold(hidden.start));
                         window.paint_quad(fill(ground, wash(pointed)));
@@ -182,26 +157,32 @@ impl Surface {
                     let mut taken = |y| {
                         window.paint_quad(mark(y, t.space.s8, px(bar), c.attention_text));
                     };
-                    if taken_out(changes, line) {
+                    if screen_line.starts_line() && taken_out(changes, line) {
                         taken(top);
                     }
                     let below = line + 1;
-                    if below == open.text().lines() && taken_out(changes, below) {
+                    if screen_line.ends_line()
+                        && below == open.text().lines()
+                        && taken_out(changes, below)
+                    {
                         taken(bottom - px(bar));
                     }
                 }
 
                 let letters = baseline(&lines.letter, top, bottom - top, window);
-                let number = lines.label(Label::Number(line + 1), window);
-                let x = gutter - number.width;
-                paint(&number, x, letters, window, cx);
-                if let Some(sign) = sign {
-                    let sign = lines.label(sign, window);
-                    let x = gutter + (left - gutter - sign.width) / 2.0;
-                    paint(&sign, x, letters, window, cx);
+                if screen_line.starts_line() {
+                    let number = lines.label(Label::Number(line + 1), window);
+                    let x = gutter - number.width;
+                    paint(&number, x, letters, window, cx);
+                    if let Some(sign) = sign {
+                        let sign = lines.label(sign, window);
+                        let x = gutter + (left - gutter - sign.width) / 2.0;
+                        paint(&sign, x, letters, window, cx);
+                    }
                 }
 
-                let words = lines.line(open, side, line);
+                let stretch = Stretch::new(side, line, screen_line);
+                let words = lines.line(open, stretch);
                 // An empty line has no pieces, but its end can be selected.
                 let count = match words.columns.width() {
                     0 => 0,
@@ -209,18 +190,27 @@ impl Surface {
                 };
                 let (mut piece, mut x) = match count {
                     0 => (0, 0.0),
-                    _ => lines.first(open, (side, line), &words, across, window),
+                    _ => lines.first(open, stretch, &words, across, window),
                 };
                 let mut pieces = Vec::new();
                 while piece < count && x < across + shown {
-                    let shaped = lines.piece(open, (side, line, piece), &words, x, window);
+                    let shaped = lines.piece(open, (stretch, piece), &words, x, window);
                     let start = x;
                     x += shaped.width;
-                    pieces.push((start, words.columns.bytes(piece).start, shaped));
+                    let byte = stretch.before + words.columns.bytes(piece).start;
+                    pieces.push((start, byte, shaped));
                     piece += 1;
                 }
+                #[cfg(test)]
+                lines.drawn.push(match (pieces.first(), pieces.last()) {
+                    (Some((_, first, _)), Some((_, last, piece))) => {
+                        let start = screen_line.line.start;
+                        start + first..start + last + piece.length
+                    }
+                    _ => stretch.start..stretch.start,
+                });
                 let marks = change.map_or_else(Vec::new, |change| {
-                    marked(open, &mut lines, change, (side, line), &pieces)
+                    marked(open, &mut lines, change, stretch, &pieces)
                 });
                 let strong = match side {
                     Side::Base => c.removed_strong,
@@ -231,7 +221,7 @@ impl Surface {
                     Side::Current => &selected,
                 };
                 let part = (!selected.is_empty())
-                    .then(|| part_of(&text_of(open, side).line(line), selected))
+                    .then(|| part_of(&screen_line.line, selected))
                     .flatten();
                 window.with_content_mask(Some(ContentMask { bounds: text }), |window| {
                     let inset = px(t.space.s2);
@@ -241,7 +231,7 @@ impl Surface {
                         window.paint_quad(fill(ground, strong).corner_radii(inset));
                     }
                     if let Some((part, goes_on)) = part {
-                        let end = (goes_on && piece == count)
+                        let end = (goes_on && screen_line.ends_line() && piece == count)
                             .then(|| (x, x + width(lines.advance) / 2.0));
                         if let Some((from, to)) = tinted(&pieces, &part, end) {
                             let corners = (point(at(from), top), point(at(to), bottom));
@@ -290,7 +280,7 @@ impl Surface {
         }
         // Only the text goes sideways, so its thumb has no way over the
         // numbers. Down, both have the same edge.
-        let (top, most) = open.place().scrolled(rows, heights);
+        let (top, most) = open.place().scrolled(&open.walk(heights));
         let pixels = |x: f64, y: f64| point(px(x as f32), px(y as f32));
         let (at, most) = (pixels(across, top), pixels(self.last.across, most));
         paint_thumbs(pane, at, most, window);
@@ -302,8 +292,8 @@ impl Surface {
 }
 
 /// From where to where the selected part of a line reaches, of the pieces in
-/// sight: where each starts, in pixels and in bytes. `end` is what is tinted
-/// for the end of the line, if that is selected and in sight.
+/// sight: where each starts, in pixels and in bytes of the line. `end` is what
+/// is tinted for the end of the line, if that is selected and in sight.
 fn tinted(
     pieces: &[(f64, usize, Rc<Piece>)],
     part: &Range<usize>,
@@ -322,13 +312,13 @@ fn tinted(
         .reduce(|(from, to), (one, other)| (from.min(one), to.max(other)))
 }
 
-/// From where to where the changed words of a line reach, of the pieces in
+/// From where to where the changed words of a stretch reach, of the pieces in
 /// sight.
 pub(super) fn marked(
     open: &Open,
     lines: &mut Lines,
     change: usize,
-    (side, line): (Side, usize),
+    Stretch { side, line, .. }: Stretch,
     pieces: &[(f64, usize, Rc<Piece>)],
 ) -> Vec<(f64, f64)> {
     let (Some((_, first, _)), Some((_, last, piece))) = (pieces.first(), pieces.last()) else {
