@@ -2,7 +2,7 @@
 //! alike.
 
 use super::{Pane, Stage};
-use crate::desktop::pro::Feature;
+use agent_interface_roster::pro::Feature;
 use gpui::SharedString;
 
 /// The machine the profile's plan lives on.

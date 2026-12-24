@@ -1014,18 +1014,20 @@ impl Render for Pane {
             page = page.child(div().text_color(c.attention_text).child(note.clone()));
         }
         if !self.first_run {
-            return page;
+            return page.into_any_element();
         }
         // A machine that has joined has nothing to go back to.
         let back = (!matches!(self.stage, Stage::Joined { .. })).then(|| {
             ui::text_action("join-back", "Back")
                 .on_click(cx.listener(|pane, _, _, cx| pane.back(cx)))
         });
-        ui::setup_card(page).child(ui::setup_footer(
-            true,
-            ui::SetupStep::Profile,
-            div().children(back),
-        ))
+        ui::setup_card(page)
+            .child(ui::setup_footer(
+                true,
+                ui::SetupStep::Profile,
+                div().children(back),
+            ))
+            .into_any_element()
     }
 }
 
