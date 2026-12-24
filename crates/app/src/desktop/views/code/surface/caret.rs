@@ -41,7 +41,7 @@ impl Surface {
     }
 
     /// Let the person type where the cursor is.
-    pub(super) fn bring_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in super::super) fn bring_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_caret() {
             return;
         }

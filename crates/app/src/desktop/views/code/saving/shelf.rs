@@ -18,7 +18,7 @@ use gpui::{
 use super::{
     holders::{self, Holder},
     left, now,
-    store::{Kept, Unreadable, Whose, Why},
+    store::{Kept, Store, Unreadable, Whose, Why},
 };
 use crate::desktop::{
     components::{self as ui, Scrolls},
@@ -119,16 +119,9 @@ pub(super) fn keep(
     cx: &mut App,
 ) -> io::Result<oneshot::Receiver<io::Result<Kept>>> {
     let store = holders::store(cx)?;
-    let keeping = cx.background_executor().spawn(async move {
-        let (whose, at) = (Whose::Mine, now());
-        let file = store.keep(&target, whose, at, whole(&text).as_bytes())?;
-        io::Result::Ok(Kept {
-            file,
-            target,
-            whose,
-            at,
-        })
-    });
+    let keeping = cx
+        .background_executor()
+        .spawn(async move { store.keep(&target, Whose::Mine, now(), whole(&text).as_bytes()) });
     let (tell, told) = oneshot::channel();
     cx.spawn(async move |cx| {
         let kept = keeping.await;
@@ -205,6 +198,23 @@ fn why_not(unreadable: &Unreadable) -> String {
         Why::Newer => "a newer version of the app has written it".to_owned(),
         Why::Broken | Why::Other => "its file is broken".to_owned(),
         Why::Failed(error) => error.to_string(),
+    }
+}
+
+/// What the store has for a row, or why it cannot be given. `None` for bytes that are no
+/// text.
+fn stored_text(store: &Store, row: &Row) -> Result<Option<String>, String> {
+    match row {
+        Row::Unsaved(target) => {
+            let draft = store.read(target).map_err(|error| why_not(&error))?;
+            let draft = draft.map(Unsaved::from);
+            let draft = draft.ok_or_else(|| "it is no longer there".to_owned())?;
+            Ok(Some(whole(draft.text())))
+        }
+        Row::Kept(kept) => {
+            let bytes = store.text(kept).map_err(|error| why_not(&error))?;
+            Ok(kept.text_of(&bytes).map(str::to_owned))
+        }
     }
 }
 
@@ -305,7 +315,16 @@ impl Code {
                 Some(format!("{whose}{}", until.unwrap_or_default()))
             }
         };
-        let tip = SharedString::from(worktree.join(path).to_string_lossy().into_owned());
+        // Bytes that are no text cannot be copied, so the row says where they are.
+        let bytes = match row {
+            Row::Kept(kept) if !kept.is_text => Some(kept.file.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let tip = worktree.join(path).to_string_lossy().into_owned();
+        let tip = SharedString::from(match &bytes {
+            Some(file) => format!("{tip}\n{file}"),
+            None => tip,
+        });
         let line = listing::row(row.id(), false, is_first)
             .tooltip(move |_, cx| {
                 let tip = ui::Tip::new(tip.clone()).max_width(tokens().size.list_tip);
@@ -348,7 +367,16 @@ impl Code {
             // Nobody knows yet whether it can be opened.
             return line.into_any_element();
         }
-        let copy = self.not_saved_button("code-not-saved-copy", "Copy text", row, cx, Self::copy);
+        let copy = match &bytes {
+            Some(file) => cut()
+                .max_w(relative(0.4))
+                .text_color(c.muted)
+                .child(words(file))
+                .into_any_element(),
+            None => self
+                .not_saved_button("code-not-saved-copy", "Copy text", row, cx, Self::copy)
+                .into_any_element(),
+        };
         let delete = self.not_saved_button("code-not-saved-delete", "Delete", row, cx, Self::ask);
         line.child(copy).child(delete).into_any_element()
     }
@@ -427,25 +455,15 @@ impl Code {
             Err(error) => return self.could_not(row, "read", &error.to_string(), cx),
         };
         let of = row.clone();
-        let read = cx.background_executor().spawn(async move {
-            let read = match &of {
-                Row::Unsaved(target) => store.read(target).map(|draft| {
-                    let draft = draft.map(Unsaved::from);
-                    draft.map(|draft| whole(draft.text()))
-                }),
-                Row::Kept(kept) => store.text(kept).map(|bytes| {
-                    // Another program can have written any bytes.
-                    Some(String::from_utf8_lossy(&bytes).into_owned())
-                }),
-            };
-            let read = read.map_err(|unreadable| why_not(&unreadable))?;
-            read.ok_or_else(|| "it is no longer there".to_owned())
-        });
+        let read = cx.background_executor();
+        let read = read.spawn(async move { stored_text(&store, &of) });
         cx.spawn(async move |code, cx| {
             let read = read.await;
-            let _ = code.update(cx, |code, cx| match read {
-                Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-                Err(why) => code.could_not(row, "read", &why, cx),
+            let _ = code.update(cx, |code, cx| match (read, &row) {
+                (Ok(Some(text)), _) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                (Ok(None), Row::Kept(kept)) => holders::is_no_text(kept, cx),
+                (Ok(None), Row::Unsaved(_)) => {}
+                (Err(why), _) => code.could_not(row.clone(), "read", &why, cx),
             });
         })
         .detach();

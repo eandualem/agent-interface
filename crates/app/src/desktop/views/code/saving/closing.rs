@@ -4,7 +4,7 @@
 use std::{
     io,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::App;
@@ -106,20 +106,33 @@ pub(in crate::desktop) fn leave_unsaved_for_test(folder: std::path::PathBuf, cx:
     holders::pass_to(&target, Some(holders::Holder::Left(draft.into())), cx);
 }
 
-/// The app ends now, whatever comes of this: wait for the saves that run and until
-/// all else is stored, for each not longer than this. It runs on the thread of the
-/// interface, where the end of a save is dealt with too. So what a save has left
-/// unsaved is looked at from here, once it has ended.
+/// The app ends now, whatever comes of this: wait for the saves that run with the last
+/// look at what others wrote into the files they replaced, and until all else is stored,
+/// for each of the two not longer than this. It runs on the thread of the interface,
+/// where the end of a save is dealt with too. So what a save has left unsaved is looked
+/// at from here, once it has ended.
 pub(in crate::desktop) fn finish_saves(at_most: Duration, cx: &mut App) {
     let Some(saves) = holders::saves(cx) else {
         return;
     };
+    let began = Instant::now();
     // Asked first: one that ends right after this is looked at all the same.
     let is_saving = saves.is_running();
     let mut storing = store_unsaved(cx);
     if is_saving {
         saves.wait(at_most);
         storing = store_unsaved(cx);
+    }
+    // Only now the last files have given way. The app ends before a view that is open
+    // goes, so nothing else asks for its last look.
+    if let Some(looks) = holders::opened_looks(cx) {
+        looks.ask_all();
+        if !looks.wait(at_most.saturating_sub(began.elapsed())) {
+            tracing::warn!(
+                event = "code_looks_not_done",
+                "What others wrote into replaced files was not looked for to the end"
+            );
+        }
     }
     if let Err(error) = storing.wait(at_most) {
         tracing::warn!(event = "code_drafts_not_stored", error_kind = ?error.kind(), "Unsaved code was not stored before the end");

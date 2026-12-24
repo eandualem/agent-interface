@@ -151,6 +151,7 @@ impl Surface {
         if self.saving.disk.news(reading, news) {
             self.settle(cx);
         }
+        self.saving.look(cx);
     }
 
     /// See what is to be done about the disk, after each news of it, each change of

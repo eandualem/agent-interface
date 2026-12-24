@@ -6,10 +6,10 @@
 //! those of a reader, in `select`.
 
 use agent_interface_code_text::{
-    indent,
+    indent, lines,
     motion::Motion,
     open::Open,
-    text::Text,
+    text::{Selection, Text},
     typing::{self, Reach},
     undo::Typed,
 };
@@ -22,6 +22,10 @@ use crate::desktop::{
 };
 
 const IS_MAC: bool = cfg!(target_os = "macos");
+
+/// Beside the text in the clipboard, where that is a line that was cut as a whole. No
+/// other program knows of it, and to all of them it is a text like any other.
+const LINE: &str = "agent-interface code line";
 
 /// By what a key goes or deletes that is held together with these.
 fn reach(mods: Modifiers) -> Option<Reach> {
@@ -149,33 +153,68 @@ impl Surface {
             }
             Act::ClosePutAway => self.saving.close_put_away(cx),
             // They belong to the file and not to this view.
-            Act::CloseFailure(_) | Act::CloseAside | Act::BringHere => {}
+            Act::CloseFailure(_) | Act::CloseLate(_) | Act::CloseAside | Act::BringHere => {}
         }
     }
 
-    /// Delete in the text. Nothing goes while lines taken out are selected: they are not
-    /// in it, and what stands beside them is not what the person sees selected.
-    fn delete(&mut self, cx: &mut Context<Self>, typed: impl FnOnce(&Open) -> Typed) -> bool {
+    /// Change what is selected, or what is at the caret. Nothing is changed while lines
+    /// taken out are selected: they are not in the text, and what stands beside them is
+    /// not what the person sees selected.
+    fn change_selected(
+        &mut self,
+        cx: &mut Context<Self>,
+        typed: impl FnOnce(&Open) -> Typed,
+    ) -> bool {
         self.selected(Side::Base).is_empty() && self.type_with(cx, typed)
     }
 
     fn cut(&mut self, cx: &mut Context<Self>) {
+        let mut sides = [Side::Current, Side::Base].into_iter();
+        if sides.all(|side| self.selected(side).is_empty()) {
+            return self.cut_line(cx);
+        }
         // Also of lines taken out, which are not in the text to be cut.
         self.copy(cx);
-        if !self.selected(Side::Current).is_empty() {
-            self.delete(cx, |open| {
-                typing::delete_forward(open.text(), open.selection(), Reach::Character)
-            });
+        self.change_selected(cx, |open| {
+            typing::delete_forward(open.text(), open.selection(), Reach::Character)
+        });
+    }
+
+    /// Cut the line of the caret. This is how a line is deleted, too.
+    fn cut_line(&mut self, cx: &mut Context<Self>) {
+        let cut = lines::cut(self.open.text(), self.open.selection().head);
+        if let Some((line, typed)) = cut
+            && self.type_with(cx, |_| typed)
+        {
+            let line = ClipboardItem::new_string_with_metadata(line, LINE.to_owned());
+            cx.write_to_clipboard(line);
         }
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
-        if let Some(pasted) = pasted.filter(|pasted| !pasted.is_empty()) {
-            self.type_with(cx, |open| {
-                typing::paste(open.text(), open.selection(), &pasted)
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let is_line = item.metadata().is_some_and(|said| said == LINE)
+            && self.selected(Side::Current).is_empty();
+        if let Some(pasted) = item.text().filter(|pasted| !pasted.is_empty()) {
+            self.type_with(cx, |open| match is_line {
+                true => lines::paste(open.text(), open.selection().head, &pasted),
+                false => typing::paste(open.text(), open.selection(), &pasted),
             });
         }
+    }
+
+    /// Move the lines that are selected, or that of the caret, or put a copy of them
+    /// beside them.
+    fn carry(&mut self, up: bool, copies: bool, cx: &mut Context<Self>) {
+        let command: fn(&Text, Selection) -> Typed = match (up, copies) {
+            (true, false) => lines::move_up,
+            (false, false) => lines::move_down,
+            (true, true) => lines::copy_up,
+            (false, true) => lines::copy_down,
+        };
+        self.change_selected(cx, |open| command(open.text(), open.selection()));
     }
 
     fn go(&mut self, motion: Motion, extend: bool, cx: &mut Context<Self>) {
@@ -223,6 +262,12 @@ impl Surface {
                 "x" if !mods.shift => self.cut(cx),
                 "v" if !mods.shift => self.paste(cx),
                 "s" if !mods.shift => self.save(cx),
+                // On many keyboards it is there only with Shift.
+                "/" if !mods.alt => {
+                    self.change_selected(cx, |open| {
+                        lines::comment(open.text(), open.syntax(), open.selection())
+                    });
+                }
                 "a" | "c" => return self.key(key, cx),
                 _ => return self.key_with_reach(name, mods, cx),
             }
@@ -232,6 +277,10 @@ impl Surface {
             "f7" => self.key(key, cx),
             "escape" if !mods.modified() => {
                 self.drop_caret(cx);
+                true
+            }
+            "up" | "down" if mods.alt && !mods.control && !mods.platform => {
+                self.carry(name == "up", mods.shift, cx);
                 true
             }
             _ => self.key_with_reach(name, mods, cx),
@@ -255,11 +304,11 @@ impl Surface {
             reach => reach,
         };
         match (name, reach) {
-            ("backspace", _) => self.delete(cx, |open| {
+            ("backspace", _) => self.change_selected(cx, |open| {
                 let (text, selection) = (open.text(), open.selection());
                 open.pairs().delete_back(text, selection, deletes)
             }),
-            ("delete", _) => self.delete(cx, |open| {
+            ("delete", _) => self.change_selected(cx, |open| {
                 typing::delete_forward(open.text(), open.selection(), deletes)
             }),
             ("enter", Reach::Character) => self.type_with(cx, |open| {

@@ -15,6 +15,7 @@ mod save;
 mod tests;
 
 use std::{
+    any::Any,
     mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -166,7 +167,12 @@ impl Prepared {
 #[derive(Debug)]
 pub struct Disk {
     state: Arc<Mutex<State>>,
+    /// Not in the state: a [`Look`] shares that and would keep this.
+    companion: Option<Companion>,
 }
+
+/// See [`Disk::accompany`].
+type Companion = Arc<dyn Any + Send + Sync>;
 
 /// Locked only to move values, never while a text is read, written or compared:
 /// the next key would wait for that.
@@ -259,6 +265,17 @@ impl Disk {
                 failures: Vec::new(),
                 lates: Vec::new(),
             })),
+            companion: None,
+        }
+    }
+
+    /// Have something go along with this from now on, unless something does already:
+    /// into an [`Unsaved`] and back, and with each [`Save`] that begins, until that has
+    /// run. It is dropped after the last of them. So whoever puts it there learns when
+    /// the last [`Disk::look`] is due, and no way that a file is left can be forgotten.
+    pub fn accompany<T: Any + Send + Sync>(&mut self, with: impl FnOnce(&Self) -> Option<T>) {
+        if self.companion.is_none() {
+            self.companion = with(self).map(|it| Arc::new(it) as Companion);
         }
     }
 

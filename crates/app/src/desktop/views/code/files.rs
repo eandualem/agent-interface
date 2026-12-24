@@ -181,10 +181,18 @@ impl Code {
         let Some(words) = file.message() else {
             return area;
         };
-        let place = place.flex().items_center().justify_center().child(
-            ui::text(div().text_color(c.muted), &t.text.body)
-                .child(super::super::selection::row_text(self, words, cx)),
-        );
+        let words = ui::text(div().text_color(c.muted), &t.text.body)
+            .child(super::super::selection::row_text(self, words, cx));
+        let place = place.flex().items_center().justify_center().child(words);
+        let place = place
+            .id("code-words")
+            .on_click(cx.listener(|code, event, window, cx| {
+                let is_drag = code.text_selection.borrow().dragged(event);
+                let file = code.file.clone();
+                if !is_drag && file.update(cx, |file, cx| file.type_in_empty(window, cx)) {
+                    code.focus_file(window, cx);
+                }
+            }));
         area.child(place).children(self.strip(cx))
     }
 

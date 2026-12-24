@@ -86,6 +86,9 @@ pub(super) struct Kept {
     pub(super) whose: Whose,
     /// When, in milliseconds since 1970.
     pub(super) at: u64,
+    /// Whether it can be copied as a text, by its first 64 KiB. Another program can
+    /// have written any bytes.
+    pub(super) is_text: bool,
 }
 
 impl Kept {
@@ -93,6 +96,25 @@ impl Kept {
     pub(super) fn until(&self) -> u64 {
         self.at.saturating_add(KEPT_FOR)
     }
+
+    /// The text that these bytes of it are, all that were kept. `None` if they are none.
+    pub(super) fn text_of<'a>(&self, bytes: &'a [u8]) -> Option<&'a str> {
+        text_of(bytes, self.whose == Whose::StartOfTheirs)
+    }
+}
+
+/// The text that some bytes are. Where the rest of them `is_cut` off they can end within
+/// a character, and that is left out.
+fn text_of(bytes: &[u8], is_cut: bool) -> Option<&str> {
+    let text = match str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) if is_cut && error.error_len().is_none() => {
+            str::from_utf8(&bytes[..error.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    // A picture can be all ASCII but for these.
+    (!text.contains('\0')).then_some(text)
 }
 
 /// A file here that cannot be used. It stays as it is.
@@ -247,7 +269,8 @@ impl Store {
     pub(super) fn list(&self) -> io::Result<(Vec<Target>, Vec<Unreadable>)> {
         drop(self.queue.wait_while(|state| !state.is_idle()));
         let (heads, unreadable) = self.heads("", Kind::Draft.ending())?;
-        let targets = heads.into_iter().map(|(_, head)| head.target).collect();
+        let targets = heads.into_iter().map(|(_, head, _)| head.target);
+        let targets = targets.collect();
         Ok((targets, unreadable))
     }
 
@@ -259,18 +282,26 @@ impl Store {
         whose: Whose,
         at: u64,
         text: &[u8],
-    ) -> io::Result<PathBuf> {
+    ) -> io::Result<Kept> {
         let head = Head {
             kind: Kind::Kept(whose, at),
             target: target.clone(),
         };
         let file = self.folder.join(new_name(target, head.kind.ending()));
-        write(
-            &self.folder,
-            &file,
-            &[head.to_bytes().as_slice(), text].concat(),
-        )?;
-        Ok(file)
+        let bytes = [head.to_bytes().as_slice(), text].concat();
+        let folder = make_folder(&self.folder)?;
+        write_profile_file(&file, Some(&bytes))?;
+        // It stands there now, and written once more it would only be there twice.
+        if let Err(error) = folder.sync_all() {
+            tracing::warn!(event = "code_kept_not_synced", error_kind = ?error.kind(), "A kept text may not outlast a power failure");
+        }
+        Ok(Kept {
+            file,
+            target: head.target,
+            whose,
+            at,
+            is_text: text_of(text, whose == Whose::StartOfTheirs).is_some(),
+        })
     }
 
     /// What was kept for this path, or for any, the newest first. In the
@@ -278,7 +309,7 @@ impl Store {
     pub(super) fn kept(&self, of: Option<&Target>) -> io::Result<(Vec<Kept>, Vec<Unreadable>)> {
         let start = of.map(name).unwrap_or_default();
         let (heads, unreadable) = self.heads(&start, KEPT)?;
-        let kept = heads.into_iter().filter_map(|(file, head)| {
+        let kept = heads.into_iter().filter_map(|(file, head, is_text)| {
             let Kind::Kept(whose, at) = head.kind else {
                 return None;
             };
@@ -287,6 +318,7 @@ impl Store {
                 target: head.target,
                 whose,
                 at,
+                is_text,
             })
         });
         let mut kept: Vec<_> = kept.collect();
@@ -341,7 +373,7 @@ impl Store {
                 continue;
             }
             match read_head(&self.folder, name) {
-                Ok(Some(head)) => heads.push((entry.path(), head)),
+                Ok(Some((head, is_text))) => heads.push((entry.path(), head, is_text)),
                 // Deleted since.
                 Ok(None) => {}
                 Err(why) => unreadable.push(Unreadable {
@@ -565,8 +597,8 @@ struct Head {
     target: Target,
 }
 
-/// A file, and what stands at its start.
-type Headed = (PathBuf, Head);
+/// A file, what stands at its start, and whether a text begins behind that.
+type Headed = (PathBuf, Head, bool);
 
 const WHOSE: [(Whose, &str); 3] = [
     (Whose::Mine, "mine"),
@@ -674,17 +706,20 @@ fn read_draft(folder: &Path, target: &Target) -> Result<Option<Draft>, Unreadabl
     })
 }
 
-fn read_head(folder: &Path, name_of_file: &str) -> Result<Option<Head>, Why> {
+fn read_head(folder: &Path, name_of_file: &str) -> Result<Option<(Head, bool)>, Why> {
     let Some(file) = open(folder, name_of_file)? else {
         return Ok(None);
     };
     let mut bytes = Vec::new();
     file.take(HEAD).read_to_end(&mut bytes)?;
-    let (head, _) = Head::read(&bytes)?;
+    let (head, text) = Head::read(&bytes)?;
+    let is_cut = bytes.len() as u64 == HEAD;
+    let is_cut = is_cut || matches!(head.kind, Kind::Kept(Whose::StartOfTheirs, _));
+    let is_text = text_of(text, is_cut).is_some();
     let is_its_name =
         name_of_file.starts_with(&name(&head.target)) && name_of_file.ends_with(head.kind.ending());
     if is_its_name {
-        Ok(Some(head))
+        Ok(Some((head, is_text)))
     } else {
         Err(Why::Other)
     }

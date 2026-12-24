@@ -332,11 +332,26 @@ impl Code {
             self.text_selection.borrow().copy(cx);
         } else if !self.list_key(key, window, cx)
             && !(self.is_open() && self.file.update(cx, |file, cx| file.key(key, cx)))
+            && !(in_file && self.enter_in_empty(event, window, cx))
         {
             return;
         }
         window.prevent_default();
         cx.stop_propagation();
+    }
+
+    /// Enter where words say that the file is empty: the same as a click on them.
+    fn enter_in_empty(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        // One that is still held from opening the file asks for nothing.
+        let is_enter = key.key == "enter" && !key.modifiers.modified() && !event.is_held;
+        let file = self.file.clone();
+        is_enter && file.update(cx, |file, cx| file.type_in_empty(window, cx))
     }
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

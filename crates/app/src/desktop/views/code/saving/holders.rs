@@ -11,7 +11,7 @@
 //! text is.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     io, mem,
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,14 +19,17 @@ use std::{
 };
 
 use agent_interface_code_text::{
-    unsaved::{Draft, Ran, Unsaved},
+    unsaved::{Draft, Look, Ran, Unsaved},
     write::Unwritten,
 };
+use futures::StreamExt as _;
 use gpui::{App, Entity, EntityId, Global, Task, WeakEntity};
 
 use super::{
     closing::{Running, Saves},
     left,
+    looks::{Looks, Ticket, Told},
+    shelf,
     store::{Kept, Outcome, Store},
 };
 use crate::desktop::views::code::{
@@ -41,7 +44,7 @@ struct Holders {
     files: Vec<WeakEntity<File>>,
     /// Opened with the first file.
     store: Option<Arc<Store>>,
-    /// The number of the failure that came last.
+    /// The number of the failure that came last, or of what was found last.
     last: u64,
     /// Goes up with each change that somebody makes.
     typed: u64,
@@ -50,11 +53,23 @@ struct Holders {
     /// store found them, and the number of the look that began last.
     kept: Vec<Kept>,
     look: u64,
+    /// The files of those that turned out to be no text only when they were copied.
+    no_text: HashSet<PathBuf>,
+    /// Begins with the first save.
+    looks: Option<Arc<Looks>>,
     /// What an earlier run has left was looked for.
     has_looked: bool,
 }
 
 impl Global for Holders {}
+
+impl Holders {
+    fn tell_no_text(&mut self) {
+        for kept in &mut self.kept {
+            kept.is_text &= !self.no_text.contains(&kept.file);
+        }
+    }
+}
 
 /// What is known of one file.
 #[derive(Default)]
@@ -66,8 +81,13 @@ pub(super) struct Known {
     /// A draft that could not be read, and where it is.
     pub(super) aside: Option<PathBuf>,
     failures: Vec<(u64, Unwritten)>,
+    late: Option<(u64, Late)>,
     save: Option<LastSave>,
 }
+
+/// What came of the last thing that another program wrote into a file that had given way
+/// to a saved one: where it is kept, or why it could not be.
+pub(super) type Late = Result<Kept, String>;
 
 /// Who has something unsaved in a file.
 pub(super) enum Holder {
@@ -286,6 +306,93 @@ pub(super) fn close_failure(target: &Target, number: u64, cx: &mut App) {
     draw_again(cx);
 }
 
+// ------------------------------------------------------- What others wrote late
+
+/// Have `look` go through the files that give way to a saved one, as long as what this
+/// gives back is kept, and once more after that. `None` where that cannot be: the
+/// next save tries again.
+pub(super) fn ticket(target: &Target, look: Look, cx: &mut App) -> Option<Ticket> {
+    let store = store(cx).ok()?;
+    let looks = match opened_looks(cx) {
+        Some(looks) => looks,
+        None => begin_looks(cx)?,
+    };
+    Some(looks.ticket(target.clone(), look, store))
+}
+
+fn begin_looks(cx: &mut App) -> Option<Arc<Looks>> {
+    let (looks, mut told) = match Looks::new() {
+        Ok(begun) => begun,
+        Err(error) => {
+            tracing::warn!(event = "code_looks_unavailable", error_kind = ?error.kind(), "Nothing looks for what is written into a file that a save has replaced");
+            return None;
+        }
+    };
+    let looks = Arc::new(looks);
+    cx.default_global::<Holders>().looks = Some(looks.clone());
+    cx.spawn(async move |cx| {
+        while let Some(told) = told.next().await {
+            cx.update(|cx| was_found(told, cx));
+        }
+    })
+    .detach();
+    Some(looks)
+}
+
+/// The same, if a file was saved yet.
+pub(super) fn opened_looks(cx: &App) -> Option<Arc<Looks>> {
+    cx.try_global::<Holders>()?.looks.clone()
+}
+
+/// See whether something was written into a file that has given way for this one.
+pub(super) fn ask_for_look(target: &Target, cx: &App) {
+    if let Some(looks) = opened_looks(cx) {
+        looks.ask(target);
+    }
+}
+
+fn was_found(told: Told, cx: &mut App) {
+    if told.result.is_ok() {
+        shelf::look(cx);
+    }
+    let holders = cx.default_global::<Holders>();
+    holders.last += 1;
+    let number = holders.last;
+    let result = told.result.map_err(|error| error.to_string());
+    let late = &mut known_mut(&told.target, cx).late;
+    match told.before {
+        None => *late = Some((number, result)),
+        // The program has written on, which is not said again. A line that is still there
+        // is about this now, also one that it could not be kept.
+        Some(before) => {
+            if let Some((_, line)) = late {
+                let is_of_it = match &*line {
+                    Ok(kept) => kept.file == before.file,
+                    Err(_) => true,
+                };
+                if is_of_it {
+                    *line = result;
+                }
+            }
+        }
+    }
+    draw_again(cx);
+}
+
+pub(super) fn late<'a>(target: &Target, cx: &'a App) -> Option<(u64, &'a Late)> {
+    let (number, late) = known(target, cx)?.late.as_ref()?;
+    Some((*number, late))
+}
+
+/// The person has read what was said with this number.
+pub(super) fn close_late(target: &Target, number: u64, cx: &mut App) {
+    let late = &mut known_mut(target, cx).late;
+    late.take_if(|(of, _)| *of == number);
+    draw_again(cx);
+}
+
+// ----------------------------------------------------- A draft nobody could read
+
 /// A draft of this file that could not be read, and where it is.
 pub(super) fn aside<'a>(target: &Target, cx: &'a App) -> Option<&'a Path> {
     known(target, cx)?.aside.as_deref()
@@ -352,8 +459,17 @@ pub(super) fn look_ended(number: u64, kept: Vec<Kept>, cx: &mut App) {
     let holders = cx.default_global::<Holders>();
     if holders.look == number {
         holders.kept = kept;
+        holders.tell_no_text();
         draw_again(cx);
     }
+}
+
+/// Only its start reads like a text.
+pub(super) fn is_no_text(kept: &Kept, cx: &mut App) {
+    let holders = cx.default_global::<Holders>();
+    holders.no_text.insert(kept.file.clone());
+    holders.tell_no_text();
+    draw_again(cx);
 }
 
 /// These files have a draft. One of which anything is known already has it no more,
