@@ -123,7 +123,7 @@ const APART: [&str; 4] = [
     "removed line, removed word",
 ];
 /// As `distance` counts. The nearest two in Dark and in Light have 7.
-pub(super) const APART_LEAST: f32 = 5.0;
+const APART_LEAST: f32 = 5.0;
 
 /// Under their floor on purpose: Dark and Light are the measure for the other
 /// themes and do not move. Dark's dangerous menu items and its comments put in;
