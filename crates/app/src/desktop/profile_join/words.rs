@@ -16,7 +16,15 @@ impl Pane {
                 "Join a profile".into(),
                 "Paste a join code. On a machine of the profile, open Settings › Profiles, the profile, and choose Get a join code.".into(),
             ),
-            Stage::Joining { name } => (format!("Joining {name}").into(), "Asking its home.".into()),
+            Stage::Joining { name } => {
+                // The note says why, in Core's words.
+                let line = if self.unanswered {
+                    "It isn\u{2019}t through yet. It is asked again by itself."
+                } else {
+                    "Asking its home."
+                };
+                (format!("Joining {name}").into(), line.into())
+            }
             Stage::Waiting(pending) => {
                 let name = &pending.profile_name;
                 (

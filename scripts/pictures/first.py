@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Shoot first run on a computer without a profile: the question, the name of a
-new one, and the page that joins one.
+new one, the page that joins one, and a join that isn't through yet.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
-HOME, XDG and tmux are private to this run. The service lists no profile, and
-nothing is sent to it: the page is drawn without a join code.
+HOME, XDG and tmux are private to this run. The service is a stand-in: it lists
+no profile and takes no join on. No join code is drawn, only a made-up word.
 """
-import sys, tempfile
+import json, sys, tempfile
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
@@ -30,7 +30,22 @@ with tempfile.TemporaryDirectory(prefix="ai-first-run-") as d:
     settings = root / "config/agent-interface/settings.toml"
     settings.write_text(settings.read_text().replace("done = true\n", ""))
     core = root / ".local/bin/agent-interface"
-    core.write_text('#!/bin/sh\n[ "$1 $2" = "profiles list" ] || exit 2\nprintf \'{"profiles":[]}\'\n')
+    # A join is not taken on yet, as while its service starts.
+    not_yet = dict(schema_version=4, request_id="ID", seq=2, type="result", action="ACTION", status="action_required",
+                   code="service_unavailable", message="The service is still starting.", data={},
+                   completed_steps=["preflight"], retry="same_request")
+    (root / "not-yet.json").write_text(json.dumps(not_yet) + "\n")
+    core.write_text(f"""#!/bin/sh
+case "$1 $2" in
+  'profiles list') printf '{{"profiles":[]}}' ;;
+  'setup --file')
+    id=$(sed 's/.*"request_id":"\\([0-9a-f]*\\)".*/\\1/' "$3")
+    action=$(sed 's/.*"action":"\\([a-z_]*\\)".*/\\1/' "$3")
+    sed "s/\\"ID\\"/\\"$id\\"/; s/ACTION/$action/" '{root}/not-yet.json'
+    exit 3 ;;
+  *) exit 2 ;;
+esac
+""")
 
     # Without --data-dir, as only the default library has first run.
     with window_manager(env, OUT), open_window(ROOT, env, None, OUT, SIZE) as ui:
@@ -49,5 +64,9 @@ with tempfile.TemporaryDirectory(prefix="ai-first-run-") as d:
             # Further down, where the window is shorter than the page.
             ui.scroll(SIZE[0] // 2, SIZE[1] // 2)
             ui.shot("5-join-a-profile-below")
+            # A made-up word, which no join code looks like.
+            ui.command("xdotool", "type", "example")
+            ui.key("Return", settle=3)
+            ui.shot("6-not-through-yet")
         print("done")
     sys.exit(0 if asked else 1)

@@ -103,6 +103,9 @@ pub(super) struct Pane {
     /// Counts the joins this page started or left; a worker's update
     /// for an earlier one changes nothing.
     generation: u64,
+    /// The last request came back without saying where the join stands: it is
+    /// sent again by itself.
+    unanswered: bool,
     /// The join changed while a request ran: ask again once it ends.
     changed: bool,
     /// The person gave the join up: every ask is the cancellation until it
@@ -186,6 +189,7 @@ impl Pane {
             note: None,
             busy: false,
             generation: 0,
+            unanswered: false,
             changed: false,
             cancelling: false,
             leaving: false,
@@ -451,6 +455,7 @@ impl Pane {
         // must not turn this one's first request into a cancel.
         self.retry = None;
         (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
+        self.unanswered = false;
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining { name };
         self.note = None;
@@ -626,6 +631,7 @@ impl Pane {
                         false
                     }
                 };
+                self.unanswered = !answered;
                 // A join still in progress that got no answer is asked
                 // again shortly, as a step the stream already showed won't
                 // show again.
@@ -1302,6 +1308,7 @@ mod tests {
 
     mod folder;
     mod no_login_service;
+    mod unanswered;
 
     const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";
 
