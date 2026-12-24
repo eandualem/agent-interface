@@ -1285,6 +1285,10 @@ fn a_sign_in_cancelled_before_core_answers_leaves_none_behind(cx: &mut gpui::Tes
     press("escape", cx);
     settle(cx);
     assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+    cx.dispatch_action(crate::desktop::SelectAll);
+    cx.dispatch_action(crate::desktop::Copy);
+    let said = cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(said.is_some_and(|text| text.contains("it ends when it expires")));
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(form.read_with(cx, |view, _| view.signing_in.is_none()));

@@ -1009,6 +1009,11 @@ impl Dialog {
                         }
                         dialog.note = Some(if pending {
                             "A sign-in is already running on that machine. Check its accounts before trying again.".into()
+                        } else if leaving {
+                            format!(
+                                "{} If a sign-in began, it ends when it expires.",
+                                dialog.refusal(failure)
+                            )
                         } else {
                             dialog.refusal(failure)
                         });
