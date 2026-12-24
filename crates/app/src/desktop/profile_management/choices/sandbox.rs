@@ -145,7 +145,7 @@ impl Form {
             return None;
         }
         match self.sandbox.working {
-            Some(Working::Checking) => return Some(("Checking…", true)),
+            Some(Working::Checking) => return Some(("Checking this computer…", true)),
             Some(Working::Restarting) => return Some(("Restarting the service…", true)),
             None => {}
         }
@@ -166,19 +166,19 @@ impl Form {
             return;
         }
         match self.sandbox_step(cx) {
-            Some(Step::Missing) => self.check_sandbox(true, cx),
+            Some(Step::Missing) => self.check_sandbox(cx),
             Some(Step::Restart) => self.restart_service(cx),
             None => {}
         }
     }
 
-    /// Ask Core what this computer lacks. `wait` when the main button waits
-    /// for the answer; the first question holds nothing back, as a start
-    /// that is refused asks again.
-    pub(super) fn check_sandbox(&mut self, wait: bool, cx: &mut Context<Self>) {
+    /// Ask Core what this computer lacks. The main button waits for the answer:
+    /// a tool may fail for want of a sandbox without saying so, which makes a
+    /// start no way to find out.
+    pub(super) fn check_sandbox(&mut self, cx: &mut Context<Self>) {
         self.sandbox.asked += 1;
         let asked = self.sandbox.asked;
-        self.sandbox.working = wait.then_some(Working::Checking);
+        self.sandbox.working = Some(Working::Checking);
         self.sandbox.copied = None;
         let client = self.client.clone();
         let work = cx
@@ -238,7 +238,7 @@ impl Form {
         self.sandbox.restarted = true;
         self.start = None;
         self.refreshed = None;
-        self.check_sandbox(true, cx);
+        self.check_sandbox(cx);
     }
 
     /// Under the main button: what this computer lacks and how to add it, or

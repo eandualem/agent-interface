@@ -530,7 +530,7 @@ impl Form {
         self.connection = connection;
         // Read again as a guide's: its start is saved before it runs.
         self.load(false, cx);
-        self.check_sandbox(false, cx);
+        self.check_sandbox(cx);
         self.name = cx.new(|cx| NameField::bare(GUIDE, window, cx));
         self._fields.push(
             cx.subscribe(&self.name, |form: &mut Self, _, event: &NameEvent, cx| {
@@ -901,7 +901,7 @@ impl Form {
                     form.refreshed = settled;
                     form.load(true, cx);
                     if form.sandbox_refused(cx).is_some() {
-                        form.check_sandbox(true, cx);
+                        form.check_sandbox(cx);
                     }
                 }
                 cx.notify()

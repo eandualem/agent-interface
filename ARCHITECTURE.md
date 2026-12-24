@@ -789,8 +789,10 @@ What the computer lacks for the sandbox is Core's to say: `agent-interface
 sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
 off the main thread by the app's module of that name. `choices/sandbox.rs` asks
 as the step loads, on Check again, after a start refused for want of a sandbox,
-and after a restart; only the latest answer counts. No answer, or a Core without
-the command, claims nothing and the start goes ahead. The app shows the answer's
+and after a restart; only the latest answer counts. The main button waits for it,
+15 seconds at most, because a tool can fail for want of a sandbox without saying
+so. No answer, or a Core without the command, claims nothing and the start then
+goes ahead. The app shows the answer's
 command and never runs it. The answer looks at the machine, while the running
 service looked only as it started, so "the service has to restart" is kept apart
 from it (`Sandbox::due`): set by `then: restart_service`, or by a ready computer

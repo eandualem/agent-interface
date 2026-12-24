@@ -10,8 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Core really makes a sandbox to answer.
-const CHECK: Duration = Duration::from_secs(30);
+/// Core really makes a sandbox to answer. The first start waits this long at
+/// most.
+const CHECK: Duration = Duration::from_secs(15);
 /// The restart waits until the service answers.
 const RESTART: Duration = Duration::from_secs(120);
 
