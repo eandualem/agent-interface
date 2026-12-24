@@ -190,8 +190,8 @@ pub(in crate::desktop) struct Videos {
     /// Its page and where that stands, also for the pane, which hides and
     /// cuts it.
     pub(super) placing: Rc<RefCell<Placing>>,
-    /// Whether videos can be played on this system.
-    plays: bool,
+    /// What this system lacks to play them, if anything.
+    lacks: Option<SharedString>,
     _searched: Subscription,
 }
 
@@ -255,7 +255,7 @@ impl Videos {
             reach: REACH,
             open: None,
             placing: Default::default(),
-            plays: cfg!(target_os = "macos"),
+            lacks: player::lacks().map(Into::into),
             _searched: searched,
         }
     }

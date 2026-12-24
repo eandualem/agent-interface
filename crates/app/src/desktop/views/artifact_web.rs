@@ -593,7 +593,7 @@ impl Surface {
             self.policy = Some(policy);
         }
         #[cfg(target_os = "linux")]
-        if let Some(error) = SANDBOX_ERROR.with(|error| error.borrow().clone()) {
+        if let Some(error) = linux_sandbox_error() {
             return Err((self.page_generation, error));
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -641,17 +641,7 @@ impl Surface {
                 let on_notice = std::rc::Rc::new(on_notice);
                 let on_loaded = on_notice.clone();
                 #[cfg(target_os = "linux")]
-                let on_key = {
-                    let handle = window.window_handle();
-                    let context = std::cell::RefCell::new(cx.to_async());
-                    move |key| {
-                        handle
-                            .update(&mut *context.borrow_mut(), |_, window, cx| {
-                                window.dispatch_keystroke(key, cx)
-                            })
-                            .unwrap_or(false)
-                    }
-                };
+                let on_key = linux_dispatch(window, cx);
                 #[cfg(target_os = "linux")]
                 let host = agent_interface_webview_host::XlibWindow::new(window)
                     .map_err(|error| (self.page_generation, error.to_string()))?;
@@ -822,6 +812,29 @@ pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
     .detach();
 }
 
+/// Why no page can be shown here, when WebKit's sandbox does not work.
+#[cfg(target_os = "linux")]
+pub(super) fn linux_sandbox_error() -> Option<String> {
+    SANDBOX_ERROR.with(|error| error.borrow().clone())
+}
+
+/// Gives `window` a key pressed in a page, and tells whether it had a use for it.
+#[cfg(target_os = "linux")]
+pub(super) fn linux_dispatch(
+    window: &Window,
+    cx: &gpui::App,
+) -> impl Fn(gpui::Keystroke) -> bool + use<> {
+    let handle = window.window_handle();
+    let context = std::cell::RefCell::new(cx.to_async());
+    move |key| {
+        handle
+            .update(&mut *context.borrow_mut(), |_, window, cx| {
+                window.dispatch_keystroke(key, cx)
+            })
+            .unwrap_or(false)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn configure_linux(
     view: &wry::WebView,
@@ -829,7 +842,7 @@ fn configure_linux(
     on_error: impl Fn(String) + 'static,
 ) -> Result<(), String> {
     use gtk::prelude::WidgetExt;
-    use webkit2gtk::{FileChooserRequestExt, SettingsExt, WebContextExt, WebViewExt};
+    use webkit2gtk::{FileChooserRequestExt, WebViewExt};
     use wry::WebViewExtUnix;
     let native = view.webview();
     let on_error = std::rc::Rc::new(on_error);
@@ -846,24 +859,7 @@ fn configure_linux(
     native.connect_web_process_terminated(move |_, _| {
         on_error(web_process_terminated_message());
     });
-    let context = native.context().ok_or("WebKitGTK context is unavailable")?;
-    // The pinned Wry context enables this before constructing any WebView.
-    if !context.is_sandbox_enabled() {
-        return Err("WebKitGTK could not enable the document process sandbox".into());
-    }
-    let settings = WebViewExt::settings(&native).ok_or("WebKitGTK settings are unavailable")?;
-    // CSP does not cover WebRTC sockets. Disable them natively, before load_url.
-    settings.set_enable_webrtc(false);
-    if settings.enables_webrtc() {
-        return Err("WebKitGTK could not disable document peer connections".into());
-    }
-    settings.set_enable_fullscreen(false);
-    settings.set_enable_dns_prefetching(false);
-    settings.set_enable_hyperlink_auditing(false);
-    settings.set_allow_file_access_from_file_urls(false);
-    settings.set_allow_universal_access_from_file_urls(false);
-    settings.set_javascript_can_access_clipboard(false);
-    settings.set_javascript_can_open_windows_automatically(false);
+    restrict_linux(&native)?;
     // Native key events may invoke configured app shortcuts. This is separate
     // from the page IPC, which accepts focus notifications only. Ordinary page
     // typing, text selection and copy/paste stay with WebKit.
@@ -881,6 +877,31 @@ fn configure_linux(
         request.cancel();
         true
     });
+    Ok(())
+}
+
+/// Close `native` to all but what it is served, before it loads anything.
+#[cfg(target_os = "linux")]
+pub(super) fn restrict_linux(native: &webkit2gtk::WebView) -> Result<(), String> {
+    use webkit2gtk::{SettingsExt, WebContextExt, WebViewExt};
+    let context = native.context().ok_or("WebKitGTK context is unavailable")?;
+    // The pinned Wry context enables this before constructing any WebView.
+    if !context.is_sandbox_enabled() {
+        return Err("WebKitGTK could not enable the document process sandbox".into());
+    }
+    let settings = WebViewExt::settings(native).ok_or("WebKitGTK settings are unavailable")?;
+    // CSP does not cover WebRTC sockets. Disable them natively, before load_url.
+    settings.set_enable_webrtc(false);
+    if settings.enables_webrtc() {
+        return Err("WebKitGTK could not disable document peer connections".into());
+    }
+    settings.set_enable_fullscreen(false);
+    settings.set_enable_dns_prefetching(false);
+    settings.set_enable_hyperlink_auditing(false);
+    settings.set_allow_file_access_from_file_urls(false);
+    settings.set_allow_universal_access_from_file_urls(false);
+    settings.set_javascript_can_access_clipboard(false);
+    settings.set_javascript_can_open_windows_automatically(false);
     // WebKit's software path works in Xvfb and WSL without a GPU. The main
     // application's native terminal renderer retains its existing GPU policy.
     if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some_and(|value| value == "1") {
@@ -945,7 +966,7 @@ fn linux_png(page: &gtk::cairo::Surface, shown: i32, width: i32, ratio: f64) -> 
 }
 
 #[cfg(target_os = "linux")]
-fn linux_shortcut(event: &gtk::gdk::EventKey) -> Option<gpui::Keystroke> {
+pub(super) fn linux_shortcut(event: &gtk::gdk::EventKey) -> Option<gpui::Keystroke> {
     use gtk::gdk::{Keymap, ModifierType as M, keys::Key};
     let state = event.state();
     let keyval = gtk::gdk::Display::default()

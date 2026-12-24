@@ -3,23 +3,33 @@
 //!
 //! It is as closed as a Document's page: its policy lets it have that file
 //! and nothing else, it runs no script but ours, keeps nothing and goes
-//! nowhere. It is made on macOS only, by [`macos`].
+//! nowhere. How the system's web view is made and gets the file differs, so
+//! each system has that in a file of its own.
 
 use std::{cell::Cell, ops::Range, sync::mpsc::Sender};
 
 use agent_interface_roster::media::Blocks;
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{Bounds, Pixels, Window};
+use gpui::{App, Bounds, Pixels, Window};
 use wry::{WebView, WebViewBuilder};
 
 use super::Told;
+#[cfg(target_os = "linux")]
+use crate::desktop::views::web_placing::LinuxXErrorTrap;
 use crate::desktop::views::{
     artifact_web::{page_zoom, rgba},
     listing,
     web_placing::{Place, Placing},
 };
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+use macos as system;
 
 const SCHEME: &str = "clip";
 const ADDRESS: &str = "clip://video/";
@@ -33,11 +43,12 @@ pub(super) const PLAY: &str = "document.querySelector('video').play().catch(() =
 
 pub(super) const PAUSE: &str = "document.querySelector('video')?.pause()";
 
-/// The number a page's question for a range of the file has, and the range.
-pub(super) type Ask = (u64, Range<u64>);
+/// A range of the file the page asks for, and who gets its bytes, with the
+/// range they are, on the thread that reads. Nobody does once that has ended.
+pub(super) type Ask = (Range<u64>, Box<dyn FnOnce(Range<u64>, Vec<u8>) + Send>);
 
 /// All that a page can say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Word {
     /// It was pressed, so it has the keyboard.
     Pressed,
@@ -49,6 +60,11 @@ pub(super) enum Word {
     Inline,
     /// The video cannot be played.
     Failed,
+    /// WebKitGTK found the video in the file and takes it to be this many
+    /// seconds long.
+    Length(f64),
+    /// WebKitGTK has no decoder for the video.
+    Undecoded,
 }
 
 impl Word {
@@ -59,9 +75,15 @@ impl Word {
             "full" => Self::Full,
             "inline" => Self::Inline,
             "failed" => Self::Failed,
-            _ => return None,
+            "undecoded" => Self::Undecoded,
+            _ => Self::Length(word.strip_prefix("length ")?.parse().ok()?),
         })
     }
+}
+
+/// What this system lacks to play a video, for the person who opens one.
+pub(in crate::desktop::views::videos) fn lacks() -> Option<String> {
+    system::lacks()
 }
 
 /// A page and what it needs to be made, before and after its view is.
@@ -69,6 +91,7 @@ pub(super) struct Page {
     /// The file's length.
     size: u64,
     asks: Sender<Ask>,
+    #[cfg(target_os = "macos")]
     waiting: macos::Answers,
     tell: UnboundedSender<Told>,
     zoom: Cell<f32>,
@@ -80,6 +103,7 @@ impl Page {
         Self {
             size,
             asks,
+            #[cfg(target_os = "macos")]
             waiting: Default::default(),
             tell,
             zoom: Default::default(),
@@ -88,8 +112,8 @@ impl Page {
     }
 
     /// Put the page over `bounds`, made when there is none yet.
-    pub fn paint(&self, placing: &mut Placing, bounds: Bounds<Pixels>, window: &Window) {
-        if let Err(error) = self.place(placing, bounds, window) {
+    pub fn paint(&self, placing: &mut Placing, bounds: Bounds<Pixels>, window: &Window, cx: &App) {
+        if let Err(error) = self.place(placing, bounds, window, cx) {
             tracing::warn!(event = "video_page_failed", %error);
             let _ = self.tell.unbounded_send(Told::Gone);
         }
@@ -100,15 +124,23 @@ impl Page {
         placing: &mut Placing,
         bounds: Bounds<Pixels>,
         window: &Window,
+        cx: &App,
     ) -> Result<(), String> {
         let place = Place::new(bounds, window);
         let ground = rgba(listing::page_ground());
         if let Some(view) = placing.view() {
+            // As for a Document: popping a trap can wait on the X server, so
+            // a frame that changes nothing here sets none.
+            #[cfg(target_os = "linux")]
+            let _trap = (placing.changes(&place)
+                || self.zoom.get() != page_zoom(window, view)
+                || self.ground.get() != ground)
+                .then(|| LinuxXErrorTrap::new("video_update_x_error"));
             self.dress(view, ground, window)?;
             placing.move_to(&place)?;
             placing.unpark(&place)?;
         } else if placing.wants_view(&place) {
-            let view = macos::make(self, self.builder(&place, ground), window)?;
+            let view = system::make(self, self.builder(&place, ground), window, cx)?;
             self.ground.set(ground);
             self.dress(&view, ground, window)?;
             placing.put(view);

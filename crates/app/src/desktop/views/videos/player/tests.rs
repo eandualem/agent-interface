@@ -77,7 +77,7 @@ fn window(cx: &mut TestAppContext, files: &Arc<Files>, plays: bool) -> WindowHan
     let files = files.clone();
     cx.add_window(|window, cx| {
         let mut videos = Videos::new(files, window, cx);
-        videos.plays = plays;
+        videos.lacks = (!plays).then(|| "It lacks a player".into());
         videos
     })
 }
@@ -107,7 +107,7 @@ fn until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppC
 enum Shown {
     List,
     Player,
-    Words(&'static str),
+    Words(SharedString),
 }
 
 fn shown(cx: &mut TestAppContext, videos: WindowHandle<Videos>) -> Shown {
@@ -116,7 +116,7 @@ fn shown(cx: &mut TestAppContext, videos: WindowHandle<Videos>) -> Shown {
             match videos.open.as_ref().map(|open| &open.state) {
                 None => Shown::List,
                 Some(State::Plays(_)) => Shown::Player,
-                Some(&State::Refused(why)) => Shown::Words(why),
+                Some(State::Refused(why)) => Shown::Words(why.clone()),
             }
         })
         .unwrap()
@@ -157,7 +157,7 @@ fn one_video_plays_in_the_app_and_a_late_answer_to_another_ends_nothing(cx: &mut
 
     // Its own answer counts, and what it says stays when another opens.
     late(cx, "kite");
-    let offline = Shown::Words("The machine that has this video is offline");
+    let offline = Shown::Words("The machine that has this video is offline".into());
     until(cx, "why", |cx| shown(cx, there) == offline);
     open(cx, here, "pebbles");
     assert_eq!(shown(cx, there), offline);
@@ -201,6 +201,31 @@ fn only_a_video_of_the_list_starts_and_takes_the_keyboard(cx: &mut TestAppContex
     }
 }
 
+/// A second more or less may be a rounding.
+#[gpui::test]
+fn a_video_the_system_takes_to_be_of_another_length_is_not_played(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let files = Arc::new(Files::default());
+    let videos = window(cx, &files, true);
+    let refused = Shown::Words("This system can't play a video stored this way".into());
+    for (seconds, plays) in [
+        (1.04, true),
+        (1.9, true),
+        (2.1, false),
+        (f64::INFINITY, false),
+        (f64::NAN, false),
+    ] {
+        open(cx, videos, "boats");
+        videos
+            .update(cx, |videos, window, cx| {
+                videos.heard(Told::Said(page::Word::Length(seconds)), window, cx)
+            })
+            .unwrap();
+        let expected = if plays { &Shown::Player } else { &refused };
+        assert_eq!(&shown(cx, videos), expected, "{seconds}");
+    }
+}
+
 #[gpui::test]
 fn what_cannot_be_played_is_refused_before_anything_is_asked(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -213,14 +238,11 @@ fn what_cannot_be_played_is_refused_before_anything_is_asked(cx: &mut TestAppCon
         .unwrap();
     assert_eq!(
         shown(cx, videos),
-        Shown::Words("Only MP4 videos can be played here")
+        Shown::Words("Only MP4 videos can be played here".into())
     );
     let without = window(cx, &files, false);
     open(cx, without, "boats");
-    assert_eq!(
-        shown(cx, without),
-        Shown::Words("Videos can't be played on Linux yet")
-    );
+    assert_eq!(shown(cx, without), Shown::Words("It lacks a player".into()));
     assert_eq!(files.wanted("a kite"), None);
     assert_eq!(files.wanted("boats"), None);
 }

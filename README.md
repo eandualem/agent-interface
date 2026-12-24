@@ -34,8 +34,7 @@ with that team.
   status row as quick views lifted over your panes.
 - **Documents and Sheets.** Open Documents and Sheets in panes beside your
   terminals, and reply to the author from the record you are reading.
-- **Videos.** Look through the videos your agents made, and play them in a pane
-  on macOS.
+- **Videos.** Look through the videos your agents made, and play them in a pane.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
   Jump (⌘K, or Ctrl+Shift+K on Linux) finds tabs, panes, agents and commands.
 

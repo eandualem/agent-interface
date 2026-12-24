@@ -7,9 +7,11 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::Sender},
 };
 
-use gpui::Window;
+use futures::channel::mpsc::UnboundedSender;
+use gpui::{App, Window};
 use wry::{
-    RequestAsyncResponder, WebView, WebViewBuilder,
+    RequestAsyncResponder, WebView, WebViewBuilder, WebViewBuilderExtDarwin as _,
+    WebViewBuilderExtMacos as _, WebViewExtMacOS as _,
     http::{Request, Response},
 };
 
@@ -47,6 +49,11 @@ fn lock(waiting: &Mutex<Waiting>) -> MutexGuard<'_, Waiting> {
     waiting.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Nothing is missing here to play a video.
+pub(super) fn lacks() -> Option<String> {
+    None
+}
+
 /// Answer a request with the page, or have the file read for it.
 fn serve(
     request: &Request<Vec<u8>>,
@@ -54,6 +61,7 @@ fn serve(
     size: u64,
     asks: &Sender<Ask>,
     waiting: &Mutex<Waiting>,
+    tell: &UnboundedSender<Told>,
 ) {
     let refused = |status: u16| {
         Response::builder()
@@ -82,31 +90,30 @@ fn serve(
                 waiting.asked.insert(number, (answerer, header.is_some()));
                 number
             };
+            let tell = tell.clone();
+            let answer = Box::new(move |given: Range<u64>, bytes| {
+                let _ = tell.unbounded_send(Told::Bytes(number, given, bytes));
+            });
             // Nobody hears it only after saying why, which ends the player.
-            let _ = asks.send((number, range));
+            let _ = asks.send((range, answer));
         }
         _ => answerer.respond(refused(404)),
     }
 }
 
-/// `builder` with the page and its file on their scheme.
-fn served<'a>(page: &Page, builder: WebViewBuilder<'a>) -> WebViewBuilder<'a> {
-    let (size, asks, waiting) = (page.size, page.asks.clone(), page.waiting.clone());
-    builder.with_asynchronous_custom_protocol(SCHEME.into(), move |_, request, answerer| {
-        serve(&request, answerer, size, &asks, &waiting);
-    })
-}
-
 /// Make the view, closed as a Document's is, and only then load the page.
-#[cfg(target_os = "macos")]
 pub(super) fn make<'a>(
     page: &Page,
     builder: WebViewBuilder<'a>,
     window: &'a Window,
+    _: &App,
 ) -> Result<WebView, String> {
-    use wry::{WebViewBuilderExtDarwin as _, WebViewBuilderExtMacos as _, WebViewExtMacOS as _};
-    let ended = page.tell.clone();
-    let view = served(page, builder)
+    let (size, asks, waiting) = (page.size, page.asks.clone(), page.waiting.clone());
+    let (tell, ended) = (page.tell.clone(), page.tell.clone());
+    let view = builder
+        .with_asynchronous_custom_protocol(SCHEME.into(), move |_, request, answerer| {
+            serve(&request, answerer, size, &asks, &waiting, &tell);
+        })
         .with_webview_configuration(agent_interface_webview_host::artifact_configuration()?)
         .with_on_web_content_process_terminate_handler(move || {
             let _ = ended.unbounded_send(Told::Gone);
@@ -117,15 +124,4 @@ pub(super) fn make<'a>(
     agent_interface_webview_host::refuse_picture_in_picture(&view.webview());
     view.load_url(ADDRESS).map_err(|error| error.to_string())?;
     Ok(view)
-}
-
-/// Not reached: opening a video is refused before.
-#[cfg(not(target_os = "macos"))]
-pub(super) fn make(
-    page: &Page,
-    builder: WebViewBuilder<'_>,
-    _: &Window,
-) -> Result<WebView, String> {
-    let _ = (served(page, builder), Told::Gone);
-    Err(format!("no page is made here for {ADDRESS}"))
 }

@@ -474,7 +474,9 @@ fn a_pane_opens_a_video_over_its_list_and_goes_back_to_it(cx: &mut gpui::TestApp
     );
     // The same words on every system, and no web view in a test.
     let videos = pane.read(|pane, _| pane.videos.clone().unwrap());
-    videos.update(&mut pane.visual, |videos, _| videos.plays = false);
+    videos.update(&mut pane.visual, |videos, _| {
+        videos.lacks = Some("It lacks a player".into())
+    });
     pane.wait_until(|pane, cx| {
         let videos = pane.videos.as_ref().unwrap().read(cx);
         videos.held.records.len() == 1

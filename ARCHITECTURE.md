@@ -2788,7 +2788,9 @@ build-time advisory exception are described below.
   Wry does not render terminals or supply a bundled browser engine.
 - **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
   exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
-  and GTK event dispatch. Their MIT `glib` 0.18.5 dependency uses the local
+  and GTK event dispatch. `soup3` 0.5.0, also MIT and one that `webkit2gtk`
+  brings, makes the headers a video is served with. Their MIT `glib` 0.18.5
+  dependency uses the local
   `native/glib` backport of upstream gtk-rs-core#1343, fixing the mutable
   output-pointer bug in `VariantStrIter` (RUSTSEC-2024-0429); an optimized Linux
   regression test in `webview-host`, its one direct user, exercises both
@@ -3367,10 +3369,10 @@ memory monitoring can overshoot between samples and is not a hard allocation san
 ### Videos
 
 The app plays MP4 and nothing else: agents can produce MP4, so other formats are
-out of scope. It plays on macOS; on Linux the list and the stills are there, and
-opening a video says that it can't be played yet. WebKitGTK's player takes the
-length of an answer for the length of the file, so it would need the whole rest
-of a file in memory for each request.
+out of scope. It plays them on macOS, and on Linux with WebKitGTK 2.54.5 or later:
+the player of an earlier one takes no scheme of an app's. The app asks for the
+version and not for the distribution, before it makes a page or reads a byte, and
+says which one it found. The list and the stills are there with any.
 
 `agent-interface-roster::videos` reads the videos agents made through the same
 authenticated private Unix socket. Agent Interface Core keeps the files and
@@ -3433,19 +3435,31 @@ no list until that is first drawn. `videos::player` holds the video:
   one claims that place before Core is asked for anything and ends the one
   before, whose pane is back at its list or Document. What isn't `video/mp4` is refused
   before.
-- One thread looks for the file and reads the ranges the page asks for, by
-  number. Each opening has a channel of its own, on which that thread and the
-  page tell what happened. The channel goes with the player, so a late answer
-  reaches nobody. There is one way out, `Videos::end`: back, Escape, another
-  video, an error of Core, a page that fails. It stops the read under way and
-  frees the web view and the blocks; the list stands there again, or why the
-  video could not be played.
+- One thread looks for the file and reads the ranges the page asks for. Each
+  opening has a channel of its own, on which that thread and the page tell what
+  happened. The channel goes with the player, so a late answer reaches nobody.
+  There is one way out, `Videos::end`: back, Escape, another video, an error of
+  Core, a page that fails. It stops the read under way and frees the web view and
+  the blocks; the list stands there again, or why the video could not be played.
 - `player::page` is a system web view with one `<video>` and WebKit's own
-  controls. Its scheme `clip` serves the page and the file: a range is answered
-  with the range the blocks gave, and a request without one gets the whole file
-  or is refused, never a part that looks like the whole. The view is configured
-  as a Document's and its policy allows that file alone. The page's only script
-  is `assets/video/player.js`, which can say five words to the app.
+  controls. Its scheme `clip` serves the page and the file. The view is configured
+  as a Document's and its policy allows that file alone. The page's script is
+  `assets/video/player.js`, which can say five words to the app.
+- `page::macos` answers a range with the range the blocks gave. A request without
+  one gets the whole file or is refused, never a part that looks like the whole.
+- `page::linux` answers with a stream of all that was asked for, since WebKitGTK
+  takes the length of an answer for the length of the file. A stream is a pipe that
+  a thread keeps full, a mebibyte at a time, straight from the thread that reads.
+  GLib reads a pipe as soon as something is in it; any other stream it would read
+  8 KiB for each turn of our 16 ms loop. WebKit closes a request it has
+  enough of, which closes the pipe and ends its thread.
+- The page asks WebKitGTK for the metadata alone, before it names the file, and
+  starts the video only once that is there. Otherwise WebKitGTK keeps the whole file
+  in shared memory. `assets/video/linux.js` tells two more things: that the system
+  has no decoder for H.264, and how long WebKitGTK takes the video to be. It
+  misreads some files, a fragmented MP4 for one, which then can't be moved through
+  and stop on the way. A length more than a second away from Core's is therefore
+  refused with a sentence.
 - The page is placed by `web_placing`, as a Document's is. While a page fills
   the screen, WebKit has its view in a window of its own. `Placing::away` tells
   that by the window the view is in, and until it is back nothing places, cuts,
@@ -3458,7 +3472,11 @@ no list until that is first drawn. `videos::player` holds the video:
   covered window plays on, to be listened to. Another section ends it, and so
   does closing its pane, also in another window of the library while its own is
   covered: a hidden window lets go of closed panes only at its next draw, so
-  `Browser::end_closed_videos` looks for them when a layout arrives.
+  `Browser::end_closed_videos` looks for them when a layout arrives. On Linux
+  nothing tells a minimised window, and a video in one plays on.
+- On Linux the video doesn't fill the screen: WebKitGTK has that switched off, as in
+  a Document. The app's shortcuts reach it with the pointer over the page, by the
+  same way as from a Document (`linux_shortcut`).
 
 Each read runs on a thread of its own and a still is decoded there, so a Core
 that hangs holds neither the interface nor the workers other views share.

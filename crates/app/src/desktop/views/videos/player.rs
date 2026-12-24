@@ -9,7 +9,6 @@
 
 use std::{
     cell::Cell,
-    ops::Range,
     rc::Rc,
     sync::{Arc, mpsc},
     time::Duration,
@@ -23,11 +22,12 @@ use futures::{
     StreamExt as _,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
 };
-use gpui::{Context, Task, WeakEntity, Window, div, prelude::*};
+use gpui::{Context, SharedString, Task, WeakEntity, Window, div, prelude::*};
 
 use super::{Placing, Videos, listing};
 
 mod page;
+pub(super) use page::lacks;
 
 /// Who has the one player of the app.
 #[derive(Default)]
@@ -52,7 +52,7 @@ pub(super) struct Open {
 enum State {
     Plays(Player),
     /// Why it isn't shown.
-    Refused(&'static str),
+    Refused(SharedString),
 }
 
 struct Player {
@@ -74,7 +74,8 @@ enum Told {
     /// The file is there.
     Found,
     /// The bytes the page asked for under this number, and their range.
-    Bytes(u64, Range<u64>, Vec<u8>),
+    #[cfg(target_os = "macos")]
+    Bytes(u64, std::ops::Range<u64>, Vec<u8>),
     /// The file could not be read.
     Unread(media::Error),
     /// The page is loaded.
@@ -129,9 +130,9 @@ fn read(
 ) -> Result<(), media::Error> {
     let mut blocks = source.file(record, cancel)?;
     let _ = tell.unbounded_send(Told::Found);
-    for (number, asked) in asks {
+    for (asked, answer) in asks {
         let (given, bytes) = blocks.read(asked, cancel)?;
-        let _ = tell.unbounded_send(Told::Bytes(number, given, bytes));
+        answer(given, bytes);
     }
     Ok(())
 }
@@ -172,10 +173,10 @@ impl Videos {
         }
         self.new.remove(&record.video_id);
         self.end(None, cx);
-        let state = if !self.plays {
-            State::Refused("Videos can't be played on Linux yet")
+        let state = if let Some(lacks) = &self.lacks {
+            State::Refused(lacks.clone())
         } else if record.media_type != "video/mp4" {
-            State::Refused("Only MP4 videos can be played here")
+            State::Refused("Only MP4 videos can be played here".into())
         } else {
             State::Plays(self.play(&record, listed, window, cx))
         };
@@ -243,12 +244,25 @@ impl Videos {
                 player.found = true;
                 cx.notify();
             }
+            #[cfg(target_os = "macos")]
             Told::Bytes(number, range, bytes) => player.page.answer(number, &range, bytes),
             Told::Unread(error) => self.end(Some(unread(error)), cx),
+            // On Linux it starts once its length is known, below: told to
+            // play before, WebKitGTK keeps the whole file in memory.
             Told::Loaded => {
-                if player.starts.get() {
-                    run(&self.placing.borrow(), page::PLAY);
+                if cfg!(target_os = "macos") {
+                    self.start();
                 }
+            }
+            Told::Said(page::Word::Length(seconds)) => {
+                if self.fits(seconds) {
+                    self.start();
+                } else {
+                    self.end(Some("This system can't play a video stored this way"), cx);
+                }
+            }
+            Told::Said(page::Word::Undecoded) => {
+                self.end(Some("This system can't decode H.264 video"), cx);
             }
             Told::Gone => self.end(Some("The player stopped. Open the video again"), cx),
             Told::Said(page::Word::Failed) => self.end(Some("This video can't be played"), cx),
@@ -267,6 +281,22 @@ impl Videos {
             }
             Told::Said(page::Word::Inline) => player.lands = Self::land(cx),
         }
+    }
+
+    /// Start the video, unless it is to stand there paused.
+    fn start(&self) {
+        if self.player().is_some_and(|player| player.starts.get()) {
+            run(&self.placing.borrow(), page::PLAY);
+        }
+    }
+
+    /// Whether the video open here is `seconds` long, but for a rounding.
+    /// WebKitGTK takes some files to be shorter than they are: these can't be
+    /// moved through, and stop on the way without a word.
+    fn fits(&self, seconds: f64) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| (seconds - open.record.duration_ms as f64 / 1_000.).abs() <= 1.)
     }
 
     /// Once the page is back in its place, draw all that stands around it.
@@ -344,7 +374,7 @@ impl Videos {
         };
         self.placing.borrow_mut().clear();
         match why {
-            Some(why) => open.state = State::Refused(why),
+            Some(why) => open.state = State::Refused(why.into()),
             None => self.open = None,
         }
         cx.notify();
@@ -363,7 +393,7 @@ impl Videos {
     /// What stands in the list's place while a video is open.
     pub(super) fn draw_open(&self) -> Option<gpui::Div> {
         let inside = match &self.open.as_ref()?.state {
-            &State::Refused(why) => listing::nothing(why).into_any_element(),
+            State::Refused(why) => listing::nothing(why.clone()).into_any_element(),
             State::Plays(player) if !player.found => {
                 listing::nothing("Opening video…").into_any_element()
             }
@@ -371,8 +401,8 @@ impl Videos {
                 let (page, placing) = (player.page.clone(), self.placing.clone());
                 gpui::canvas(
                     |_, _, _| (),
-                    move |bounds, (), window, _| {
-                        page.paint(&mut placing.borrow_mut(), bounds, window)
+                    move |bounds, (), window, cx| {
+                        page.paint(&mut placing.borrow_mut(), bounds, window, cx)
                     },
                 )
                 .size_full()

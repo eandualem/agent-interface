@@ -2665,7 +2665,7 @@ or Escape goes back to where you were. Each card shows and opens the version
 that was the newest when that card appeared. If the card says that the
 video can't be reached right now, **Read it again** in the **More** menu or opening
 the Document again tries once more. A Document kept from a peer's share says that
-its video stayed there. On Linux the card is shown, but videos can't be played yet.
+its video stayed there. What playing needs on Linux is under [Videos](#videos).
 
 An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
@@ -3124,6 +3124,7 @@ one before. A video pauses when you go to another tab or minimise the window, an
 stays paused until you play it again. While another window only covers it, it plays
 on. Choosing another section of the pane closes it.
 
-Playing needs macOS and an MP4. On Linux you can look through the list, but videos
-can't be played there yet. When a video can't be played, for instance because the
-machine that has it is offline, the pane says why.
+Playing needs an MP4. On Linux it also needs WebKitGTK 2.54.5 or later, which your
+distribution updates, and a GStreamer decoder for H.264. There a video doesn't fill the
+screen, and it plays on in a minimised window. When a video can't be played, for
+instance because the machine that has it is offline, the pane says why.
