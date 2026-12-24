@@ -58,6 +58,7 @@ mod settings_profiles;
 mod settings_window;
 mod shortcuts;
 mod sidebar;
+mod silence;
 mod site_requests;
 mod split_resize;
 mod status;

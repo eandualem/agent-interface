@@ -91,7 +91,8 @@ impl Watched {
 impl Opened {
     /// Whether the tree may be another one after this, though the changes name the
     /// same files. Git can have gone to another commit, and a file that came and
-    /// went between two reads of the changes can have been there for the tree.
+    /// went between two reads of the changes can have been there for the tree, or
+    /// one that went and came back can have been away for it.
     fn alters_tree(&self, touched: &Touched) -> bool {
         if touched.git || touched.all {
             return true;
@@ -102,7 +103,7 @@ impl Opened {
             let path = path.to_string_lossy();
             // The top folder stands for every file.
             path.is_empty() || (!changed.contains(&*path) && self.may_have(&path))
-        })
+        }) || self.lacks_new_file(touched)
     }
 
     /// From when on the tree is to be read, or `None` if the one there can stay.
@@ -158,6 +159,8 @@ impl Code {
         open.watched.turn.changed(at);
         if open.alters_tree(&touched) {
             open.watched.tree_turn.changed(at);
+        } else {
+            open.look_in_tree_for(&touched);
         }
         if is_seen {
             self.follow(&touched, at, cx);

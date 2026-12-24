@@ -5,10 +5,12 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
 
+use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,6 +21,10 @@ use crate::{
 
 /// Default per-command timeout for repository metadata reads.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bound on reads of a symbolic reference such as `HEAD` (Git's are far
+/// shorter).
+const SYMREF_LIMIT: u64 = 4096;
 
 /// One local branch (`refs/heads/*`) in a repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,8 +159,15 @@ pub(crate) fn stamped_paths(common: &Path) -> Vec<PathBuf> {
 }
 
 fn symref_target(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.len() > 4096 {
+    // A pipe without a writer would otherwise hold the open for good.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = fs::File::from(rustix::fs::open(path, flags, Mode::empty()).ok()?);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(SYMREF_LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > SYMREF_LIMIT {
         return None;
     }
     let text = std::str::from_utf8(&bytes).ok()?;
@@ -588,7 +601,7 @@ fn parse_log(bytes: &[u8]) -> Vec<(String, i64, String)> {
 mod tests {
     use super::*;
     use crate::{git::fixtures::git as run_git, place};
-    use std::time::Instant;
+    use std::{process::Command, sync::mpsc, thread, time::Instant};
 
     fn later() -> Until {
         Until::new(Instant::now() + Duration::from_secs(15))
@@ -898,6 +911,24 @@ mod tests {
         assert_eq!(r_sub.name, "child-mod");
         assert_eq!(r_sub.worktrees.len(), 1);
         assert_eq!(r_sub.worktrees[0].top, sub_wt);
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_a_reference_does_not_hold_the_reader() {
+        let root = tempfile::tempdir().unwrap();
+        run_git(root.path(), &["init", "-q"]);
+        let p = place::find(root.path()).unwrap();
+        let origin = p.common.join("refs/remotes/origin");
+        fs::create_dir_all(&origin).unwrap();
+        let made = Command::new("mkfifo").arg(origin.join("HEAD")).status();
+        assert!(made.unwrap().success());
+
+        let (tell, told) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tell.send(stamped_paths(&p.common));
+        });
+        let paths = told.recv_timeout(Duration::from_secs(10));
+        assert!(paths.expect("an answer").contains(&origin.join("HEAD")));
     }
 
     #[test]

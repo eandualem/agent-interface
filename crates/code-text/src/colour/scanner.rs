@@ -75,9 +75,14 @@ impl<'a> Lexer<'a> {
         self.text.get(self.at..self.end).unwrap_or_default()
     }
 
-    /// What follows on this line, as far as it is looked at.
+    /// What follows on this line, as far as it is looked at, in whole
+    /// characters: a name can end where this does.
     pub(super) fn ahead(&self) -> &'a [u8] {
-        &self.text[self.at..self.text.len().min(self.at + AHEAD)]
+        let mut end = self.text.len().min(self.at + AHEAD);
+        while self.text.get(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
+            end -= 1;
+        }
+        &self.text[self.at..end]
     }
 
     /// The same, and what follows below.

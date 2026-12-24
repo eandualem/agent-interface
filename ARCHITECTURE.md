@@ -90,8 +90,9 @@ another client's selected window.
 
 For a remote agent, the roster and new-pane chooser use the agent's machine ID
 and the verified profile's local machine ID to select the transport. The layout
-retains the agent name and profile ID. On restore, the client verifies the selected
-service instance. The profile home resolves the agent's current machine.
+retains the agent name and profile ID. Before each open, the client verifies that
+the service still serves that profile on that machine. The profile home resolves
+the agent's current machine.
 When a roster read places a pane's agent elsewhere than its attachment says,
 each window saves the attachment that reaches it there and points the open
 terminal at it. That terminal keeps its last screen until the next session
@@ -110,16 +111,48 @@ across frame boundaries. A separate worker owns one Ghostty engine and publishes
 screen updates to the same native grid used for local terminals.
 
 Older layout readers retain the agent name with a directory as its socket field,
-so replacing or detaching it clears the stream target. A restarted profile
-instance is resolved again for each workspace that shared its binding.
+so replacing or detaching it clears the stream target. A service that restarted
+since still has the binding: its panes stay, and a remote one opens again.
+Another profile or machine behind the socket makes each workspace that shared
+the binding resolve it again, which closes their panes. So does **Open again**
+after the service refused the check, but not while it is only down.
+A service that comes back on another socket leaves the binding asking the old
+one. Once the roster is reported as not answering, the workspace's menu offers
+**Change profile…**, and choosing the same profile there binds the workspace to
+the connection the picker has just verified. Its panes close only if that is
+another machine or socket than theirs, not because the service restarted.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
 A repaint that does not end within 15 seconds of the pane being shown, or a
 write the host does not take in time, counts as a lost connection. Showing the
 pane again starts that time anew, except while typed input waits for the
 repaint, so that it never arrives long after it was typed.
+A stream that opens again sends its whole screen before anything else, which on
+a slow link takes seconds. The new view shows the last one's screen until then,
+at its size, and the terminal holds what is typed. That screen is not the
+session's own: nothing selected in it is kept, and the first screen is reported
+only once the session has sent one. Once the last session is known to be over
+(its process exited, an open found none, or the agent stopped, restarted, moved
+or gave its name to another), the next one is another program: its view stays
+blank and refuses keys until its own screen is there. The pane knows its agent's
+registration over every session, and the machine of the last screen for as long as
+it shows that, also if a session ends before a roster was read.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
-refusal or ended stream leaves the reason and an explicit reopen action in the pane.
+refusal, or an end that waits for a person, leaves the reason and an explicit
+reopen action in the pane. While the pane opens its session again by itself, and
+after its agent's process exited until the roster has been read again, it keeps
+its last screen and says only that it reconnects (`terminal/calm.rs`).
+An agent on another machine than the home may be listed as stopped although
+nobody knows: after a restart the home lists each of them so, with `default` as
+the source, until its machine has reported it, and of a machine out of reach it
+lists what it last heard. `silence.rs` decides for `LiveAgents` what such a read is
+worth. Said by any other source, the agent has stopped. By `default`, it has only
+once its machine's `last_seen` differs from the one in the first read that listed
+it so (while the machines could never be read, it has not), and five seconds have passed for the machine's report. A failed read begins
+that wait anew. What is proven stays until the agent runs or is on another
+machine, its own is out of reach, or the roster is reported unavailable. Until
+then a pane shows no stopped card, says why nothing is known, and goes on
+opening the terminal.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
@@ -129,18 +162,33 @@ and refuses an open with `machine_removed` until it is down. The home is never
 removed, so there it means that the agent's machine is out of reach, and the pane
 goes on trying. Any other machine that hears it from the home ends all its agents
 and leaves the profile. So on those a pane whose access ended waits for **Open
-again**, and `Connection::open_terminal`, the only place that asks for a terminal,
-first reads `GET /api/agents` anew. Only once the home has answered does it ask;
-until then the home counts as out of reach, and the pane tries again later. A home
-that is stopping ends its terminals first and refuses that read soon after, so
-this makes such an open unlikely, not impossible. Whether this machine is the home
-is what `GET /api/profile` says in `home` at the check before the open.
+again**. The app keeps that for the terminal, by its profile's ID and its session
+(`terminal/waiting.rs`), until it quits: another pane, a new window or a profile
+resolved again opens nothing either and says the same, until a person presses
+**Open again** in one of its panes or starts its agent there. An open already on
+its way in another pane or window when the access ended still goes out, and only
+the read of the home stands before it: `Connection::open_terminal`, the only place
+that asks for a terminal, first reads `GET /api/agents` anew. Only once the home
+has answered does it ask; until then the home counts as out of reach, and the pane
+tries again later. A home that is stopping ends its terminals first and refuses
+that read soon after, so this makes such an open unlikely, not impossible. Whether
+this machine is the home is what `GET /api/profile` says in `home` at the check before the open.
+Told `machine_removed` away from the home, the client compares the agent's machine
+in that list with the home that `GET /api/status/services` names. Only if both are
+known and differ was it the agent's machine that is stopping, and the pane goes on
+trying as at the home. Otherwise, and for every run view, the refusal is final.
+An open answered with 502, 503 or 504 found the home or the agent's machine out of
+reach or too slow, and is tried again. One answered with 500 failed in the service
+itself: it is tried again too, but after five in a row the pane says what the
+service said and waits for a person. Any other outcome starts that count anew.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
 registration once per attached session. While the roster lists another one under
 the name, no pane, local or remote, opens by itself: it says so, and only a
-person's **Open again** goes to the agent that has the name now.
+person's **Open again** goes to the agent that has the name now. While it lists
+nobody under the name, a session found under it may be that of an agent not listed
+yet, so a pane that knows its registration leaves that one to a person too.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
@@ -149,8 +197,11 @@ restore and retry, the roster client rereads `GET /api/runs/{id}` and
 checks that the view still belongs to that run. Core resolves the host and
 checks placement. Desktop accepts only a matching `watch` grant and keeps
 the host's grid size. Connection loss and, at the home, an ended grant use the
-terminal retry timer. An open that Core refuses needs an explicit reopen, and an
-expired view stays ended.
+terminal retry timer. An open that Core refuses needs an explicit reopen, except
+for a `machine_removed` told to the home, which is tried again as for an agent's
+terminal. A 503 with the code `unavailable` may mean that the machine knows no such
+views, or that the open took too long. It is final for a view that its pane has not
+shown yet, and counts like a 500 after that. An expired view stays ended.
 
 ## Crate boundaries
 
@@ -247,9 +298,12 @@ their backend stays open. Reconnection runs in a separate task armed only when
 an attachment fails or disconnects in a retryable state (at most one UI visit
 per tick): at once, then half as often after each failure, up to every 30
 seconds while shown and every two minutes while hidden. Showing the pane, or a
-change in its agent or restart state, resets the backoff. Retries never create
-a session, and ended run views or remote opens refused for good do not arm the
-reconnect task. A local run view or sign-in has ended only when tmux says that
+change in its agent or restart state, resets the backoff. A remote pane whose
+stream was lost makes its first attempt without waiting for a tick, as soon as
+its view has said what became of the input still on its way (`Settled`): the
+next view takes that over, and nothing said later would be seen. Retries never create
+a session, and ended run views, ended sign-ins or remote opens refused for good do
+not arm the reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
 listens at its socket. It is asked as soon as the client is lost, and any other
 loss, such as a detached client or a query that timed out, is retried. On reader
@@ -354,7 +408,10 @@ encoded on the
 worker using each `Terminal`'s reused Ghostty key encoder and event for the
 destination pane's reported input modes, and sent as literal
 bytes to that exact pane. Navigation does not redirect queued input to another
-pane. Input waits until a newly selected destination is ready. If an older tmux
+pane. Input waits until a newly selected destination is ready. A wheel turn, a
+press or a move on a grid drawn before the pane's last resize is dropped, as the
+cell it names is another's by then; the release of a press that was sent goes to
+the nearest cell. If an older tmux
 server cannot report bracketed-paste state, multiline paste is refused until the
 shell enables that mode in observed output; single-line paste remains available.
 Pastes and dropped notes run a lightweight mode/safety check and scroll-to-bottom
@@ -387,8 +444,10 @@ tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots
 without charging the 8 MiB normal byte budget so preceding and following keys
 still fit in FIFO order (all queue/threshold sizes are unmeasured scheduling
 bounds). Input retained by an encoding request after its caller times out stays
-charged until released. Excess input is rejected visibly without blocking the
-UI.
+charged until released. Scrolls take at most half of the slots, so a trackpad
+leaves room for what is typed. Excess input is rejected visibly without
+blocking the UI, but a scroll that is not taken is dropped without a word: it
+leaves what the pane says of typed input.
 
 The focused terminal exposes its active pane and input caret through GPUI's
 native accessibility bridge. Text ranges preserve terminal grapheme clusters
@@ -846,7 +905,10 @@ outgoing UUIDv7 `request_id`, lifecycle origin, and wire payload and aborts the
 HTTP POST if persistence fails. Send outcomes settle directly against the
 shared store on the worker independent of weak UI entity updates so closed
 panes still clear confirmed sends while preserving newer `edit_gen` drafts and
-uncertain sends. Live `RetainedConversations` caches remain revision-specific so
+uncertain sends. Every open pane follows the shared outgoing slot
+(`sync_outgoing`): a refused or unconfirmed send without a row there gets one, and
+a row restored from a record that is gone goes with it, so no pane offers again
+what another one has settled. Live `RetainedConversations` caches remain revision-specific so
 recovery displays the original revision without silent retargeting, while
 `desktop::drafts` remains the single owner of the shared draft: UI-thread
 mutations and post-settlement updates raise a `drafts::Changed` GPUI global so
@@ -1358,7 +1420,7 @@ through the verified profile socket. A worker reads one regular file at a
 time, limits each to 32 MiB, and sends raw bytes with their media type and
 a percent-encoded basename. Clipboard image data uses the same path without
 a temporary file. A lost reply, 503 or 504 gets one retry with identical bytes
-and the same per-file UUIDv7. Other refusals stay in the terminal notice.
+and the same per-file UUIDv7, if the destination is still the same by then. Other refusals stay in the terminal notice.
 
 The service owns placement and launch lifetime. It exposes no launch ID on
 this request. The client checks the original terminal view, pane, profile
@@ -2595,7 +2657,8 @@ build-time advisory exception are described below.
   OR Apache-2.0 WITH LLVM-exception. The app also uses this pinned workspace
   dependency for safe nonblocking pipes and owned discovery-process cleanup.
   Its `event` feature gives `poll(2)` to the screencast client's reads and to
-  `agent-interface-tmux`'s bounded command captures. On Linux `crates/code`
+  `agent-interface-tmux`'s bounded command captures. `crates/code` opens the
+  files of a worktree with it, each folder in the one above it, and on Linux
   takes from it the kernel's reports of changed files (`inotify(7)`) and the
   wait for them, without `unsafe` code of its own. Test fixtures use it to
   check process liveness and probe private Unix sockets.
@@ -3215,7 +3278,9 @@ own), no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
 `worktree_config` reads the repository's `filter.*` driver names and blanks
 each driver's `clean`, `smudge`, `process`, and `required` settings for that
 read—and refuses to run the diff if those names cannot be read—so reading a
-checkout never executes repository code or holds lock files.
+checkout runs none of its filters and holds no lock files. One gap is left: two Git
+processes read the configuration, so a filter that somebody who can write it adds in
+the milliseconds between them is not blanked, and the diff could run it.
 
 `watch::Watch` says what changed on disk in one worktree while it is open, and
 nothing else: it reads no file and no difference. Each call names files and
@@ -3239,12 +3304,14 @@ never more than 32,768, are watched. Each `Watch` has a thread of its own that
 asks Git (`watch/linux/cover.rs`), so a slow answer holds up no other: folders
 that hold a file Git lists are watched, `check-ignore` is asked about the
 others and about each changed file not seen before, and its answers are kept
-until the rules or the index change. What is tracked counts whatever the rules
+until the rules or the index change, or another folder takes the place of one
+above the file. What is tracked counts whatever the rules
 say, so the names of all tracked files are kept as long; they take as many
 bytes as their paths have together. So an ignored folder has no watch and an
 ignored file wakes nobody. A folder is watched before it is listed, and the
 call that ends a pass names each new folder, because a file may have been
-written there before. Of a repository inside the worktree only its folder is
+written there before. One that may not be read is passed over, and watched when
+its permissions change. Of a repository inside the worktree only its folder is
 watched, for whether it stays one. Of Git's own folders those are watched that
 hold what `repository::stamp` looks at, the index, `info/exclude`, and the
 `HEAD`, its log and the index of each submodule (`watch/records.rs`). Not
@@ -3276,7 +3343,8 @@ Git process and looks in no ignored file; what is marked deleted is not among
 them, as it can still be on disk and ignored. At most four threads, there only
 while it runs, read the files side by side; a file's lines are handed out in
 the order the files were named, so what is on screen only grows at its end. A
-file is opened by `changes::open_inside_worktree`, never through a link, and is
+file is opened by `changes::open_inside_worktree`, folder by folder and never
+through a link, also when another program puts one there meanwhile, and is
 text by the same measure as in the open file (`code-text`'s `reading`); larger
 than `git::BIG` it is left out. A search gives at most 10,000 lines and says
 when there are more, shortens a long line to the part around its first mark,
@@ -3347,7 +3415,9 @@ the top. A column at its very top stays there, so that new rows are seen, and Al
 files begins at the top when it shows because nothing is changed any more.
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
-A thread finds the worktree and has it watched (`watch::Watch`). Each call comes
+A thread finds the worktree and has it watched (`watch::Watch`). If another
+repository is in its folder by now, or nothing, that counts as a change of
+everything, and the read that follows says that the worktree is gone. Each call comes
 through the channel of the pane with the time of the call and a token of this
 opening, and is dropped once another worktree is open. Whatever it names, the
 changes are to be read again. The open file is read at once if it is named and
@@ -3370,7 +3440,9 @@ those it was read for (the base commit, or the path, old path or status of one o
 them), when Git's own records changed or track was lost, and when a call names a
 path that is not among the changes but in the tree, or any such path while a tree
 is read: a file can come and go between two reads of the changes, and its row would
-stay. If only the counts differ, `sync_from_repos` puts them on the tree that is
+stay. A new file can also have been away for the tree alone. So it is read once more
+if it lacks one that the changes name and a call named, during that read or after
+it. If only the counts differ, `sync_from_repos` puts them on the tree that is
 there. A tree waits for a read of the changes that runs, but not for them to be up
 to date. Only the first one does not wait if the store has fresh changes from
 elsewhere. One that fails while something is asked for is treated as a failed read
@@ -3379,8 +3451,10 @@ the pane is shown.
 
 `desktop::views::code::reading` reads the open file and its base on a thread of
 its own, and writes nothing. The file comes from the disk alone, after a check
-that no component of its path is a link, up to `git::BIG` bytes: Git, asked
-about a working file, could run the filters of the repository. Where the base
+that no component of its path is a link, up to 16 MiB: Git, asked
+about a working file, could run the filters of the repository. The size is looked at
+before (`git::BIG`), and by `code-text`'s `reading` (`MOST`) of the file it opened
+and while it reads, as another program can replace the file or write on. Where the base
 comes from is told by the `WorktreeRead` the pane has (`Base::of`): the file as
 it was in the base commit (`agent_interface_code::blob::text_at`), under the
 name it had there, nothing for a new file, and the text itself for one that has
@@ -3392,7 +3466,8 @@ versions tell what changed.
 screen. It knows no repository: `Code::sync_file` tells it the file, the base
 and whether only the changes are wanted, and has it read again when
 `Repositories` advances to a newer `WorktreeRead` (`!Arc::ptr_eq`) or the
-person clicks the open file. The file before stays on screen until the view of
+person clicks the open file. One that the changes name as deleted is not read, so
+that click has the changes read again. The file before stays on screen until the view of
 the next one can draw its first frame, so nothing flashes. After 150 ms the
 text is shown without marks if its base is still awaited, and "Reading…" if
 there is no text either. A read belongs to one `Job`. Opening another file
@@ -3415,7 +3490,9 @@ A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
 in place of a text (`desktop::views::code::next_file`). It chooses that file as a
 click does, gives it the keyboard and begins at its first change, or at the last
-one after a step back. The files column scrolls to its row only if that is out of
+one after a step back. Under Changed, an open file whose changes were taken back
+leads on from where its row would be: the files Git tracks come first, then the new
+ones, both by path. The files column scrolls to its row only if that is out of
 sight. `Code::sync_file` names the file after the open one, so the name follows
 the `WorktreeRead`.
 
@@ -4518,7 +4595,9 @@ can reach, such as whether a dropped file is uploaded or read in place, goes
 by `Confinement::for_files()`, not by the mode it starts in next: the running
 mode, and sandboxed whenever that is not known for sure (a `live_mode` this
 version does not know, or a pending change with no running mode named), so
-only a session known to be unsandboxed is handed a local path. Assignment follows `capabilities.pin`
+only a session known to be unsandboxed is handed a local path. An upload goes by
+the agent's name, so nothing is taken while the roster lists another agent under it,
+or the agent on another machine than the session the file was dropped on. Assignment follows `capabilities.pin`
 independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of

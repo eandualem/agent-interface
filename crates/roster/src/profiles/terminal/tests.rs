@@ -38,16 +38,30 @@ fn request(socket: &mut UnixStream, expected: &str) {
     assert_eq!(actual, body.as_bytes());
 }
 
-/// What a service is asked for, in order, when `agent`'s terminal is opened, and
-/// the kind of error that comes of it. Its profile says `home`, if anything. It
-/// answers the list of agents with `status`, and opens the terminal unless it
-/// has a code to refuse that with.
-fn asked_to_open(
+/// What a service answers, each list with its status.
+struct Answers {
+    /// What its profile says of `home`, if anything.
     home: Option<serde_json::Value>,
-    status: u16,
-    agent: &'static str,
+    agents: (u16, serde_json::Value),
+    machines: (u16, serde_json::Value),
+    /// The code it refuses a terminal with, else it opens it.
     refusal: Option<&'static str>,
-) -> (Vec<String>, Option<io::ErrorKind>) {
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        Self {
+            home: None,
+            agents: (200, serde_json::json!({"items": []})),
+            machines: (200, serde_json::json!({"machines": []})),
+            refusal: None,
+        }
+    }
+}
+
+/// What a service that `answers` so is asked for, in order, when `agent`'s
+/// terminal is opened, and the kind of error that comes of it.
+fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<io::ErrorKind>) {
     use agent_interface_test_support::unix_http;
     let (directory, connection, listener) = crate::transport::tests::served_connection();
     listener.set_nonblocking(false).unwrap();
@@ -56,7 +70,7 @@ fn asked_to_open(
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38"},
     });
-    if let Some(home) = home {
+    if let Some(home) = answers.home {
         profile["home"] = home;
     }
     let service = thread::spawn(move || {
@@ -72,9 +86,10 @@ fn asked_to_open(
             let route = headers.split(" HTTP/1.1").next().unwrap().to_owned();
             let (status, body) = match route.as_str() {
                 "GET /api/profile" => (200, profile.to_string()),
-                "GET /api/agents" => (status, r#"{"items":[]}"#.to_owned()),
-                "POST /api/terminals/open" if refusal.is_some() => {
-                    let detail = serde_json::json!({"code": refusal, "message": "No."});
+                "GET /api/agents" => (answers.agents.0, answers.agents.1.to_string()),
+                "GET /api/status/services" => (answers.machines.0, answers.machines.1.to_string()),
+                "POST /api/terminals/open" if answers.refusal.is_some() => {
+                    let detail = serde_json::json!({"code": answers.refusal, "message": "No."});
                     (403, serde_json::json!({"detail": detail}).to_string())
                 }
                 "POST /api/terminals/open" => {
@@ -119,14 +134,23 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
             let asked = std::iter::once(CHECK).chain(lookup);
             asked.chain(then.iter().copied()).map(Into::into).collect()
         };
+        let asked = |home, status| {
+            let agents = (status, json!({"items": []}));
+            let answers = Answers {
+                home,
+                agents,
+                ..Answers::default()
+            };
+            asked_to_open(agent, answers)
+        };
         assert_eq!(
-            asked_to_open(Some(json!(true)), 503, agent, None),
+            asked(Some(json!(true)), 503),
             (after_the_check(&[OPEN, CHECK]), None),
             "{agent} at home"
         );
         for home in [Some(json!(false)), None, Some(json!("true"))] {
             assert_eq!(
-                asked_to_open(home.clone(), 503, agent, None),
+                asked(home.clone(), 503),
                 (
                     after_the_check(&[HOME]),
                     Some(io::ErrorKind::HostUnreachable)
@@ -134,7 +158,7 @@ fn away_from_the_home_a_terminal_is_asked_for_only_once_the_home_has_answered() 
                 "{agent}, home {home:?}, which does not answer"
             );
             assert_eq!(
-                asked_to_open(home.clone(), 200, agent, None),
+                asked(home.clone(), 200),
                 (after_the_check(&[HOME, OPEN, CHECK]), None),
                 "{agent}, home {home:?}, which answers"
             );
@@ -156,9 +180,89 @@ fn only_the_home_takes_a_removal_for_a_machine_out_of_reach() {
             ("machine_removed", removed),
             ("forbidden", io::ErrorKind::Other),
         ] {
-            let (asked, error) = asked_to_open(home.clone(), 200, "worker", Some(code));
+            let answers = Answers {
+                home: home.clone(),
+                refusal: Some(code),
+                ..Answers::default()
+            };
+            let (asked, error) = asked_to_open("worker", answers);
             assert_eq!(asked.last().unwrap(), "POST /api/terminals/open");
             assert_eq!(error, Some(kind), "home {home:?}, {code}");
+        }
+    }
+}
+
+/// Away from the home a removal may be meant. It is not when the agent runs on a
+/// machine that is not the home: that one is stopping, and removes nobody. Only
+/// what the home has just said of both machines proves it.
+#[test]
+fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
+    use serde_json::{Value, json};
+    let on = |machine: Value| json!({"items": [{"name": "worker", "machine": machine}]});
+    let machines = |home: Value| {
+        let third = json!({"id": "third", "home": false});
+        json!({"machines": [{"id": "home", "home": home}, third]})
+    };
+    let third = || on(json!({"id": "third"}));
+    let known = || (200, machines(json!(true)));
+    let removed = |agent, agents, machines| {
+        let answers = Answers {
+            home: Some(json!(false)),
+            agents: (200, agents),
+            machines,
+            refusal: Some("machine_removed"),
+        };
+        asked_to_open(agent, answers).1
+    };
+    assert_eq!(
+        removed("worker", third(), known()),
+        Some(io::ErrorKind::HostUnreachable)
+    );
+    for (case, agents, machines) in [
+        ("an agent of the home", on(json!({"id": "home"})), known()),
+        ("an agent of no known machine", on(Value::Null), known()),
+        ("machines not read", third(), (503, known().1)),
+        ("no known home", third(), (200, machines(Value::Null))),
+    ] {
+        let error = removed("worker", agents, machines);
+        assert_eq!(error, Some(io::ErrorKind::Other), "{case}");
+    }
+    let run = "run-0193a1b2c3d47e5f8a9b0c1d2e3f4a61";
+    let error = removed(run, third(), known());
+    assert_eq!(error, Some(io::ErrorKind::Other), "a run's view");
+}
+
+/// The kind of error that comes of an open the service answers with `wire`.
+fn refused_with(wire: String) -> io::ErrorKind {
+    use agent_interface_test_support::unix_http;
+    let (_directory, listener, path) = crate::transport::tests::local_listener();
+    let service = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let headers = unix_http::read_headers(&mut socket).unwrap();
+        unix_http::read_body(&mut socket, &headers.to_ascii_lowercase(), FRAME).unwrap();
+        socket.write_all(wire.as_bytes()).unwrap();
+    });
+    let opened = open(Path::new(&path), "0a1b2c3d4e5f", "worker", 80, 24);
+    service.join().unwrap();
+    opened.err().expect("no terminal").kind()
+}
+
+/// Core answers so when it was too slow for an open, or could not reach the
+/// home or the agent's machine. The status alone says it, however little of the
+/// answer arrives.
+#[test]
+fn an_open_that_was_too_slow_is_a_machine_out_of_reach() {
+    use io::ErrorKind::{HostUnreachable, Other};
+    for (status, kind) in [
+        (500, Other),
+        (502, HostUnreachable),
+        (503, HostUnreachable),
+        (504, HostUnreachable),
+    ] {
+        for (length, body) in [(0, ""), (6, "Failed"), (20, "Fail")] {
+            let wire =
+                format!("HTTP/1.1 {status} Refused\r\nContent-Length: {length}\r\n\r\n{body}");
+            assert_eq!(refused_with(wire.clone()), kind, "{wire}");
         }
     }
 }
@@ -173,10 +277,11 @@ fn service_wire_examples_over_private_sockets() {
         for step in &steps {
             assert_eq!(step.octets, step.wire.len());
         }
-        // Only a 503 tells the pane it may try again by itself.
+        // Of these only a 503 says that something is out of reach.
         let transient = steps
             .iter()
             .any(|step| step.direction == "service" && step.wire.starts_with("HTTP/1.1 503"));
+        let answer = steps[1].wire.clone();
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             socket.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -205,7 +310,9 @@ fn service_wire_examples_over_private_sockets() {
         if let Some(code) = name.strip_prefix("refused_") {
             let error = opened.err().expect("refusal");
             let reason = error.to_string();
-            assert!(reason.ends_with(&format!("({code})")), "{reason}");
+            // The words are the service's own; its code is not for people.
+            let message = format!(r#""message":"{reason}""#);
+            assert!(answer.contains(&message), "{reason}");
             assert_eq!(refusal_code(&error), Some(code));
             assert_eq!(error.kind() == io::ErrorKind::HostUnreachable, transient);
         } else {
@@ -267,5 +374,37 @@ fn service_wire_examples_over_private_sockets() {
             }
         }
         server.join().unwrap();
+    }
+}
+
+/// The error of reading a frame when the service sent `wire`, and its
+/// connection was then cut.
+fn cut_after(wire: &[u8]) -> io::ErrorKind {
+    let (mut service, socket) = UnixStream::pair().unwrap();
+    let wire = wire.to_vec();
+    let service = thread::spawn(move || {
+        let _ = service.write_all(&wire);
+    });
+    let mut reader = BufReader::new(Cursor::new(Bytes::new()).chain(socket));
+    let error = read_frame(&mut reader).err().expect("no whole frame");
+    service.join().unwrap();
+    error.kind()
+}
+
+#[test]
+fn a_frame_cut_short_is_a_lost_connection_and_not_a_broken_protocol() {
+    let output = br#"{"type":"output","data_b64":"eA=="}"#;
+    for end in [1, output.len() / 2, output.len()] {
+        assert_eq!(
+            cut_after(&output[..end]),
+            io::ErrorKind::UnexpectedEof,
+            "cut after {end} bytes"
+        );
+    }
+    let mut endless = vec![b'{'];
+    endless.resize(FRAME, b' ');
+    let broken: [&[u8]; 3] = [&endless, b"{}\n", b"output"];
+    for wire in broken {
+        assert_eq!(cut_after(wire), io::ErrorKind::InvalidData);
     }
 }

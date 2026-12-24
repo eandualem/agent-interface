@@ -6,9 +6,12 @@ use gpui::Context;
 use std::time::Instant;
 
 use super::{LiveTerminal, Observation, Retry, Target};
-use crate::desktop::{
-    agent_status::LiveAgents,
-    follow_agent::{moved, placed},
+use crate::{
+    desktop::{
+        agent_status::LiveAgents,
+        follow_agent::{moved, placed},
+    },
+    view::TerminalView,
 };
 
 impl Target {
@@ -33,6 +36,40 @@ impl LiveTerminal {
         self.view.is_some() && !self.client_gone(cx)
     }
 
+    /// Whether the roster places the agent `name` where this pane reaches it.
+    /// None while it names no machine for it.
+    fn placed_here(&self, agents: &LiveAgents, name: &str) -> Option<bool> {
+        let attachment = self.target.leaf.attachment.as_ref()?;
+        let profile = placed(agents, name, self.target.connection.as_ref()?)?;
+        Some(profile == attachment.remote_profile)
+    }
+
+    /// Note whose session it shows, and on which machine, whatever state the
+    /// roster gives the agent. The agent only once: a name that changes hands is
+    /// not its agent's, and a person says when the pane goes on with the other.
+    /// The machine once a session. One that opened over the last one's screen has
+    /// that one's, until the first read since. While that screen is still there,
+    /// only a read that names the same machine counts.
+    pub(super) fn note_session(&mut self, agents: &LiveAgents, name: &str, cx: &gpui::App) {
+        if !self.attached(cx) || self.placed_here(agents, name) != Some(true) {
+            return;
+        }
+        if self.registration.is_none() {
+            self.registration = agents.registration_id(name);
+        }
+        let listed = agents.machine(name).map(|machine| machine.id);
+        let read = self.opened.zip(agents.observed_at());
+        let read_since = read.is_some_and(|(opened, read)| read > opened);
+        let own = |view: &gpui::Entity<TerminalView>| !view.read(cx).shows_last_screen();
+        let placed = read_since && (listed == self.machine || self.view.as_ref().is_some_and(own));
+        if placed {
+            self.opened = None;
+        }
+        if placed || self.machine.is_none() {
+            self.machine = listed;
+        }
+    }
+
     /// Whether the roster's agent `name` is the one this pane was attached to,
     /// not another registered under its name since. True while the pane does not
     /// know the registration; a roster that gives none changes nothing.
@@ -53,15 +90,48 @@ impl LiveTerminal {
         (!self.is_own(agents, name)).then_some(name)
     }
 
+    /// Whether a session opened by the name now may be another agent's: one is
+    /// listed under it, or nobody is, as before a new one is. The pane then
+    /// leaves it to a person.
+    pub(super) fn may_be_another(&self) -> bool {
+        self.another_agent().is_some() || (self.registration.is_some() && self.nobody_listed())
+    }
+
+    /// Whether the last roster that could be read lists nobody under the pane's
+    /// name, also one that the pane was not told of yet.
+    fn nobody_listed(&self) -> bool {
+        let read = self
+            .roster
+            .as_ref()
+            .zip(self.target.leaf.attachment.as_ref());
+        self.unlisted || read.is_some_and(|(agents, attachment)| agents.absent(&attachment.session))
+    }
+
+    /// Whether the roster lists its agent on another machine now than its
+    /// session ran on, as after a move between two others, which both are
+    /// reached through the profile. A roster that names none says nothing.
+    pub(super) fn runs_elsewhere(&self) -> bool {
+        let listed = || {
+            let attachment = self.target.leaf.attachment.as_ref()?;
+            self.roster.as_ref()?.machine(&attachment.session)
+        };
+        let known = self.machine.as_ref().zip(listed());
+        known.is_some_and(|(ran, listed)| listed.id != *ran)
+    }
+
     /// A person opens or starts whichever agent has the pane's name now.
-    pub(super) fn choose_listed(&mut self) {
+    pub(super) fn choose_listed(&mut self, cx: &mut Context<Self>) {
+        self.target.wait_no_more(cx);
         self.registration = self.listed_registration();
         self.renamed = false;
     }
 
     /// The registration listed under the pane's name now, else the one the pane
-    /// knows.
+    /// knows. None while nobody is listed: a person takes what is there.
     fn listed_registration(&self) -> Option<String> {
+        if self.nobody_listed() {
+            return None;
+        }
         let name = &self.target.leaf.attachment.as_ref()?.session;
         let listed = self.roster.as_ref()?.registration_id(name);
         listed.or_else(|| self.registration.clone())
@@ -101,23 +171,16 @@ impl LiveTerminal {
         seen: &Observation,
         cx: &mut Context<Self>,
     ) {
-        let (Some(connection), Some(attachment)) =
-            (&self.target.connection, &self.target.leaf.attachment)
-        else {
+        if self.target.connection.is_none() || self.target.leaf.attachment.is_none() {
             return;
-        };
-        let here =
-            placed(agents, name, connection).map(|profile| profile == attachment.remote_profile);
-        // Once a session: a name that changes hands meanwhile is not its agent's.
-        if self.registration.is_none() && here == Some(true) && self.attached(cx) {
-            self.registration = agents.registration_id(name);
         }
         // Its own restart opens it again by itself, and is followed until then.
         if self.restarts.under_way() {
             return;
         }
-        let running =
-            seen.running_since(self.gone) && here != Some(false) && self.is_own(agents, name);
+        let running = seen.running_since(self.gone)
+            && self.placed_here(agents, name) != Some(false)
+            && self.is_own(agents, name);
         if running == self.running {
             return;
         }
@@ -156,6 +219,7 @@ impl LiveTerminal {
         self.remote_retry = false;
         // Its session ended as an agent's process exits on another machine.
         self.remote_restarting = self.target.remote().is_some();
+        self.session_over = true;
         if let Some(view) = &self.view {
             view.update(cx, |view, _| view.suspend_input());
         }

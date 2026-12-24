@@ -234,6 +234,8 @@ pub(super) fn spawn_read_worker(
 }
 
 /// Have a worktree watched. Finding it touches the disk, so that takes a thread.
+/// Where it is not found any more everything counts as changed, so that a read
+/// says what became of it, also if the last one was a moment ago.
 pub(super) fn spawn_watch_worker(
     token: u64,
     common: PathBuf,
@@ -245,6 +247,12 @@ pub(super) fn spawn_watch_worker(
         .spawn(move || {
             let Some(place) = place::find(&top).filter(|p| p.common == common && p.top == top)
             else {
+                let touched = Touched {
+                    all: true,
+                    ..Touched::default()
+                };
+                let at = Instant::now();
+                let _ = tx.unbounded_send(OpenEvent::Touched { token, touched, at });
                 return;
             };
             let tell = tx.clone();

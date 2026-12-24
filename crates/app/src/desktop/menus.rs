@@ -377,11 +377,19 @@ impl Browser {
         let icon_origin = origin.clone();
         let profile_origin = origin.clone();
         // A workspace without a profile, or whose profile does not answer,
-        // can be given one while Agent Interface Core is there.
+        // can be given one while Agent Interface Core is there. A service that
+        // moved leaves the binding as it was: it is found again by choosing
+        // the same profile.
+        let silent = || {
+            let agents = self.active_agents();
+            agents.is_some_and(|agents| agents.not_answering())
+        };
         let profile = (!matches!(self.profile_client, Some(Err(_))))
             .then(|| match space.profile_id {
                 None => Some("Choose profile…"),
-                Some(_) => self.profile_failure().map(|_| "Change profile…"),
+                Some(_) => {
+                    (self.profile_failure().is_some() || silent()).then_some("Change profile…")
+                }
             })
             .flatten();
         let mark = |name: &str, color| Some(ui::icon(name, t.size.icon, color));
@@ -451,14 +459,14 @@ impl Browser {
             )
             .when_some(profile, |menu, label| {
                 menu.child(
-                    ui::menu_item("change-profile", mark("users", c.muted), label, None).on_click(
-                        cx.listener(move |browser, _, _, cx| {
+                    ui::menu_item("change-profile", mark("users", c.muted), label, None)
+                        .debug_selector(|| "change-profile".into())
+                        .on_click(cx.listener(move |browser, _, _, cx| {
                             if !browser.workspace_menu_is_current(&profile_ticket) {
                                 return;
                             }
                             browser.request_profile_change(profile_origin.as_ref(), cx)
-                        }),
-                    ),
+                        })),
                 )
             })
             .child(delete)
