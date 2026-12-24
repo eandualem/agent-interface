@@ -5,6 +5,7 @@ use super::plans::guide;
 use super::*;
 use crate::desktop::{
     onboarding::probe::{Core, Probe},
+    pro,
     tests::BrowserHarness,
     window_controls::OwnCaption,
 };
@@ -104,5 +105,61 @@ fn the_mark_stands_at_one_place_with_and_without_the_title_bar(cx: &mut gpui::Te
     assert!(
         first.1.is_some() && marks.iter().all(|mark| *mark == first),
         "first run and New profile without it, then with it: {marks:?}"
+    );
+}
+
+/// New profile's name screen while it waits for Pro, with the Founding Member
+/// offer, on a computer that has a Git name.
+fn name_waiting_for_pro(label: &str, cx: &mut gpui::TestAppContext) -> [Place; 10] {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (_server, client) = free_plan(label, &root, true);
+    let plan = json!({
+        "plan": "free", "state": "active", "signup": "open",
+        "limits": {"profiles": 1, "machines": 1, "connections": false},
+        "offer": {"kind": "founding", "closes_on": "2026-12-31", "days_left": 7}
+    });
+    std::fs::write(root.join("pro-free.json"), plan.to_string()).unwrap();
+    let made = |window: &mut Window, cx: &mut Context<Flow>| {
+        pro::use_session(client.clone(), cx);
+        let git = ("Example".to_owned(), "git@example.com".to_owned());
+        Flow::for_test(client, Some(root), String::new(), None, git, window, cx)
+    };
+    let (harness, vcx, _flow) = beside_a_workspace(&format!("{label}-by"), false, made, cx);
+    let names = [
+        "window-caption",
+        "setup-mark",
+        "git-change",
+        "profile-root",
+        "profile-pro-note",
+        "profile-flow-continue",
+        "profile-pro-keep",
+        "profile-flow-sign-in",
+        "profile-flow-cancel",
+        "status-row",
+    ];
+    places(names, harness, vcx)
+}
+
+#[gpui::test]
+fn cancel_stands_above_the_status_row_while_a_profile_waits_for_pro(cx: &mut gpui::TestAppContext) {
+    let without = name_waiting_for_pro("flow-bar-pro", cx);
+    cx.set_global(OwnCaption);
+    let with = name_waiting_for_pro("flow-bar-pro-own", cx);
+
+    let in_sight = |places: &[Place]| {
+        let at = |name: &str| {
+            let place = places.iter().find(|place| place.0 == name);
+            place.and_then(|place| place.1)
+        };
+        let foot = at("status-row").map(|(top, _)| top);
+        let above = |name: &str| at(name).is_some_and(|(_, bottom)| Some(bottom) <= foot);
+        at("profile-pro-note").is_some()
+            && above("profile-flow-continue")
+            && above("profile-flow-cancel")
+    };
+    assert!(
+        in_sight(&without) && in_sight(&with) && with[0].1.is_some(),
+        "top and bottom of each\nwithout the title bar: {without:?}\nwith it: {with:?}"
     );
 }
