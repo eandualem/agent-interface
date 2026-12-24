@@ -122,7 +122,7 @@ fn one_video_its_versions_its_authors_and_its_still_are_read_where_they_lie() {
     );
     let client = Client::bound(connection);
     let cancel = StreamCancel::new();
-    let video = client.video(BOATS, &cancel).unwrap();
+    let video = client.video(BOATS, &cancel, &|| true).unwrap();
     assert_eq!((video.id, video.number), (42, 2));
     assert_eq!(
         client.revisions(BOATS, None, &cancel).unwrap().items.len(),
@@ -198,13 +198,16 @@ fn answers_that_break_the_contract_and_refusals_are_told_apart() {
         assert_eq!(read, Err(error));
     }
     server.join().unwrap();
-    // Neither of these is sent.
+    // None of these is sent.
     let long = Query {
         search: "a".repeat(SEARCH_LIMIT + 1),
         ..Query::default()
     };
     assert_eq!(client.list(&long, None, 50, &cancel), Err(Error::Invalid));
-    assert_eq!(client.video("../x", &cancel), Err(Error::Invalid));
+    let video = client.video("../x", &cancel, &|| true);
+    assert_eq!(video, Err(Error::Invalid));
+    let newest = client.newest(BOATS, &|| false);
+    assert_eq!(newest, Err(Error::Cancelled));
 }
 
 #[test]

@@ -237,6 +237,11 @@ pub trait Source: Send + Sync {
     fn authors(&self, cancel: &StreamCancel) -> Result<Authors, Error>;
     /// The encoded still of the version `record`.
     fn still(&self, record: &Record, cancel: &StreamCancel) -> Result<Vec<u8>, Error>;
+    /// The newest version of `video_id`, with its still if that could be read
+    /// too; both reads stop once `live` says no.
+    fn newest(&self, _: &str, _: &dyn Fn() -> bool) -> Result<(Record, Option<Vec<u8>>), Error> {
+        Err(Error::Missing)
+    }
     /// The file of the version `record`, to be read by ranges. A source of
     /// invented videos has none.
     fn file(&self, _: &Record, _: &StreamCancel) -> Result<media::Blocks, media::Error> {
@@ -257,8 +262,13 @@ impl Client {
     }
 
     /// The latest version of `video_id`.
-    pub fn video(&self, video_id: &str, cancel: &StreamCancel) -> Result<Record, Error> {
-        let record: Record = self.read(&video_path(video_id)?, cancel)?;
+    pub fn video(
+        &self,
+        video_id: &str,
+        cancel: &StreamCancel,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Record, Error> {
+        let record: Record = self.read(&video_path(video_id)?, cancel, live)?;
         if !record.valid() || record.video_id != video_id {
             return Err(Error::Unreadable);
         }
@@ -276,26 +286,48 @@ impl Client {
         if let Some(before) = before {
             path.push_str(&format!("&before_id={before}"));
         }
-        let page = checked(self.read(&path, cancel)?, before, PAGE_LIMIT)?;
+        let page = checked(self.read(&path, cancel, &|| true)?, before, PAGE_LIMIT)?;
         if page.items.iter().any(|record| record.video_id != video_id) {
             return Err(Error::Unreadable);
         }
         Ok(page)
     }
 
-    fn read<T: DeserializeOwned>(&self, path: &str, cancel: &StreamCancel) -> Result<T, Error> {
-        let body = self.body(path, METADATA_LIMIT, None, cancel)?;
+    fn picture(
+        &self,
+        record: &Record,
+        cancel: &StreamCancel,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        let still = record.still.as_ref().ok_or(Error::Missing)?;
+        let path = format!(
+            "{}/revisions/{}/still",
+            video_path(&record.video_id)?,
+            record.id
+        );
+        let etag = media::strong_etag(&still.sha256);
+        self.body(&path, STILL_LIMIT, Some(&etag), cancel, live)
+    }
+
+    fn read<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        cancel: &StreamCancel,
+        live: &dyn Fn() -> bool,
+    ) -> Result<T, Error> {
+        let body = self.body(path, METADATA_LIMIT, None, cancel, live)?;
         serde_json::from_slice(&body).map_err(|_| Error::Unreadable)
     }
 
-    /// The whole answer at `path`, up to `limit` bytes; with `etag`, only of
-    /// the bytes it names.
+    /// The whole answer at `path`, up to `limit` bytes, while `live`; with
+    /// `etag`, only of the bytes it names.
     fn body(
         &self,
         path: &str,
         limit: usize,
         etag: Option<&str>,
         cancel: &StreamCancel,
+        live: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>, Error> {
         let mut body = Vec::new();
         let condition = etag.map(|etag| ("If-Match", etag));
@@ -306,7 +338,7 @@ impl Client {
                 condition.as_slice(),
                 STALL_TIMEOUT,
                 Some(cancel),
-                &|| true,
+                live,
                 &mut |head| {
                     let same = etag.is_none_or(|etag| head.etag.as_deref() == Some(etag));
                     let fits = head.content_length.is_none_or(|n| n <= limit as u64);
@@ -354,25 +386,29 @@ impl Source for Client {
         cancel: &StreamCancel,
     ) -> Result<Page, Error> {
         checked(
-            self.read(&query.path(before, limit)?, cancel)?,
+            self.read(&query.path(before, limit)?, cancel, &|| true)?,
             before,
             limit,
         )
     }
 
     fn authors(&self, cancel: &StreamCancel) -> Result<Authors, Error> {
-        self.read("/api/videos/authors", cancel)
+        self.read("/api/videos/authors", cancel, &|| true)
     }
 
     fn still(&self, record: &Record, cancel: &StreamCancel) -> Result<Vec<u8>, Error> {
-        let still = record.still.as_ref().ok_or(Error::Missing)?;
-        let path = format!(
-            "{}/revisions/{}/still",
-            video_path(&record.video_id)?,
-            record.id
-        );
-        let etag = media::strong_etag(&still.sha256);
-        self.body(&path, STILL_LIMIT, Some(&etag), cancel)
+        self.picture(record, cancel, &|| true)
+    }
+
+    fn newest(
+        &self,
+        video_id: &str,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(Record, Option<Vec<u8>>), Error> {
+        let cancel = StreamCancel::new();
+        let record = self.video(video_id, &cancel, live)?;
+        let still = self.picture(&record, &cancel, live).ok();
+        Ok((record, still))
     }
 
     fn file(&self, record: &Record, cancel: &StreamCancel) -> Result<media::Blocks, media::Error> {

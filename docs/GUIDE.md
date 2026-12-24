@@ -2650,6 +2650,23 @@ fallback with a short inline note explaining why. Documents kept from a peer's
 share still render tagged JSON lazily while leaving Git figures untouched
 without reading local checkouts.
 
+A Document can also show a published video as a card with its still, title,
+length and an **Open** button. Publish the video first and name the `video_id`
+that `videos publish --json` returns:
+
+```html
+<figure data-agent-interface-video="1" data-video="VIDEO_ID">
+  <figcaption>optional caption</figcaption>
+</figure>
+```
+
+**Open** shows the video, paused, in the Document's place. **Document** in the bar
+or Escape goes back to where you were. Each card shows and opens the version
+that was the newest when that card appeared. If the card says that the
+video can't be reached right now, **Read it again** in the **More** menu or opening
+the Document again tries once more. A Document kept from a peer's share says that
+its video stayed there. On Linux the card is shown, but videos can't be played yet.
+
 An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).

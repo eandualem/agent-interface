@@ -33,7 +33,7 @@ use super::{
 };
 use crate::desktop::peer_inbox::Selection as PeerSelection;
 use crate::desktop::tests::{FakeCore, FakeReply};
-use crate::desktop::views::Section;
+use crate::desktop::views::{Section, ViewEvent};
 
 const DOCUMENT_SUMMARY_FIXTURE: &str =
     include_str!("../../../../roster/src/views/fixtures/document-summary.json");
@@ -1587,6 +1587,102 @@ fn a_tab_closed_in_another_window_ends_its_video_in_a_covered_one(cx: &mut TestA
     });
     assert_eq!(opened(&vcx), None);
     close_browser(other, &mut other_vcx);
+    close_browser(window, &mut vcx);
+}
+
+/// Escape ends the video over a Document, and the next one closes the Document,
+/// as the first does where no video was opened. All are pressed in the window,
+/// where the panes hear a key only while the panel has the keyboard.
+#[gpui::test]
+fn escape_ends_a_documents_video_and_then_closes_the_document(cx: &mut TestAppContext) {
+    let core = FakeCore::start("document-video");
+    route_default_core(&core);
+    let mut listed: Value =
+        serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("document summary fixture");
+    listed.as_object_mut().unwrap().remove("html");
+    core.route(
+        "GET",
+        "/api/documents?limit=100",
+        FakeReply::ok(json!({ "items": [listed], "has_more": false, "next_before_id": null })),
+    );
+    core.route(
+        "GET",
+        "/api/documents/41",
+        FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
+    );
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let documents = View {
+        feed: Some(Section::Documents),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, documents, window, cx));
+            pane
+        })
+        .expect("open Documents");
+    wait_for_save(window, &mut vcx);
+    let view = window
+        .read_with(&vcx, |browser, _| browser.views[&pane].0.clone())
+        .expect("read browser");
+    let open_document = |vcx: &mut VisualTestContext| {
+        let listed = (0..1_000).any(|_| {
+            vcx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            view.update(vcx, |pane, cx| pane.open_first_report_for_test(cx))
+        });
+        assert!(listed, "the list was never read");
+        wait_until(vcx, window, |browser, cx| {
+            let pane = browser.views[&pane].0.read(cx);
+            pane.open_document_served_html().is_some()
+        });
+    };
+    // Whether a video is open, which Document, and whether the panel has the keys.
+    let now = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.refresh().expect("draw");
+        vcx.run_until_parked();
+        let keys = window
+            .read_with(vcx, |browser, _| browser.navigation.clone())
+            .expect("read browser")
+            .expect("the panel's focus");
+        view.update_in(vcx, |pane, window, cx| {
+            let video = pane.open_video_title(cx).is_some();
+            (video, pane.open_document_id(), keys.is_focused(window))
+        })
+    };
+    open_document(&mut vcx);
+    // A press on the page, which it tells before it asks for a video, takes the
+    // keys from wherever they are, as from the Document's Chat.
+    vcx.update(|window, cx| window.blur(cx));
+    assert_eq!(now(&mut vcx), (false, Some(41), false));
+    view.update(&mut vcx, |_, cx| cx.emit(ViewEvent::Focus));
+    assert_eq!(now(&mut vcx), (false, Some(41), true));
+    vcx.simulate_keystrokes("escape");
+    assert_eq!(now(&mut vcx), (false, None, true));
+    open_document(&mut vcx);
+
+    // WebM is refused on every system, so no web view is made.
+    let boats = serde_json::from_value(json!({
+        "id": 1, "video_id": "019b4a10c2f07d138e5a6b7c8d9e2b01", "number": 1,
+        "author_id": "019a7b201f007a528b136c4d2e9f0b17", "author_name": "north",
+        "agent_name": null, "title": "Folding paper boats",
+        "created_at": "2026-01-03T08:00:00Z", "duration_ms": 94500,
+        "width": 1920, "height": 1080, "media_type": "video/webm", "bytes": 1,
+        "sha256": "a".repeat(64), "still": null, "supersedes_id": null,
+        "superseded_by": null
+    }))
+    .expect("a video's record");
+    view.update_in(&mut vcx, |pane, window, cx| {
+        pane.open_card_for_test(boats, window, cx)
+    });
+    assert_eq!(now(&mut vcx), (true, Some(41), true));
+    for left in [(false, Some(41), true), (false, None, true)] {
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(now(&mut vcx), left);
+    }
     close_browser(window, &mut vcx);
 }
 

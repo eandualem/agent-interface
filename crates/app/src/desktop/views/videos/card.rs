@@ -159,7 +159,7 @@ impl Videos {
             .on_click(
                 cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                     if !view.selection.borrow().dragged(event) {
-                        view.open(opened.clone(), window, cx);
+                        view.open(opened.clone(), true, window, cx);
                     }
                 }),
             )
@@ -184,7 +184,7 @@ fn title_width(title: &str, window: &Window) -> f32 {
 }
 
 /// A length as a clock shows it: `0:09`, `12:30`, `1:02:03`.
-pub(super) fn length(milliseconds: u64) -> String {
+pub(in crate::desktop::views) fn length(milliseconds: u64) -> String {
     let seconds = milliseconds / 1000;
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if hours > 0 {

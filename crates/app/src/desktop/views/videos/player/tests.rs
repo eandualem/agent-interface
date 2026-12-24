@@ -85,7 +85,7 @@ fn window(cx: &mut TestAppContext, files: &Arc<Files>, plays: bool) -> WindowHan
 fn open(cx: &mut TestAppContext, videos: WindowHandle<Videos>, title: &str) {
     videos
         .update(cx, |videos, window, cx| {
-            videos.open(record(title, "video/mp4"), window, cx)
+            videos.open(record(title, "video/mp4"), true, window, cx)
         })
         .unwrap();
 }
@@ -178,6 +178,29 @@ fn one_video_plays_in_the_app_and_a_late_answer_to_another_ends_nothing(cx: &mut
     }
 }
 
+/// From a Document it stands there paused, however long its file takes, and
+/// what had the keyboard keeps it, then and as the video ends.
+#[gpui::test]
+fn only_a_video_of_the_list_starts_and_takes_the_keyboard(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let files = Arc::new(Files::default());
+    let videos = window(cx, &files, true);
+    for listed in [true, false] {
+        videos
+            .update(cx, |videos, window, cx| {
+                let other = videos.search.read(cx).focus.clone();
+                window.focus(&other, cx);
+                videos.open(record("boats", "video/mp4"), listed, window, cx);
+                assert_eq!(videos.player().unwrap().starts.get(), listed);
+                assert_eq!(videos.focus.is_focused(window), listed);
+                window.focus(&other, cx);
+                videos.back(window, cx);
+                assert_eq!(videos.focus.is_focused(window), listed);
+            })
+            .unwrap();
+    }
+}
+
 #[gpui::test]
 fn what_cannot_be_played_is_refused_before_anything_is_asked(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -185,7 +208,7 @@ fn what_cannot_be_played_is_refused_before_anything_is_asked(cx: &mut TestAppCon
     let videos = window(cx, &files, true);
     videos
         .update(cx, |videos, window, cx| {
-            videos.open(record("a kite", "video/webm"), window, cx)
+            videos.open(record("a kite", "video/webm"), true, window, cx)
         })
         .unwrap();
     assert_eq!(
