@@ -320,12 +320,15 @@ fn new_profile_that_closes_takes_no_keys_from_a_code(cx: &mut TestAppContext) {
     harness.close(&mut vcx);
 }
 
-/// A press ends the wait as a shortcut does, also on a pane that takes no keys
-/// itself.
-#[gpui::test]
-fn a_press_on_an_empty_pane_gives_its_finder_the_keys(cx: &mut TestAppContext) {
-    let (harness, mut vcx) =
-        BrowserHarness::start(Some("code-press"), true, Default::default(), cx);
+/// What the empty pane's finder has once `press` came after a sign-in that was
+/// cancelled, with `typed` typed after it.
+fn found_after(
+    label: &str,
+    press: impl FnOnce(&BrowserHarness, &mut VisualTestContext),
+    typed: &str,
+    cx: &mut TestAppContext,
+) -> String {
+    let (harness, mut vcx) = BrowserHarness::start(Some(label), true, Default::default(), cx);
     let cx = &mut vcx;
     harness
         .window
@@ -336,23 +339,56 @@ fn a_press_on_an_empty_pane_gives_its_finder_the_keys(cx: &mut TestAppContext) {
     session(cx).update(cx, |s, cx| s.cancel(cx));
     settle(cx);
     cx.simulate_input("34");
-    // Beside what the pane offers, in its corner.
-    let corner = harness
-        .window
-        .read_with(cx, |browser, _| {
-            let model = browser.layout.as_ref().unwrap().model();
-            browser.pane_bounds.borrow()[&model.pane().unwrap().id].bottom_right()
-        })
-        .unwrap();
-    let inside = corner - gpui::point(gpui::px(16.), gpui::px(16.));
-    cx.simulate_click(inside, gpui::Modifiers::none());
+    press(&harness, cx);
     settle(cx);
-    cx.simulate_input("a");
-    let typed = harness.window.read_with(cx, |browser, cx| {
+    cx.simulate_input(typed);
+    let found = harness.window.read_with(cx, |browser, cx| {
         let finders = browser.new_panes.values();
         let finders = finders.map(|(finder, _)| finder.read(cx).query_for_test());
         finders.collect::<String>()
     });
-    assert_eq!(typed.unwrap(), "a");
     harness.close(&mut vcx);
+    found.unwrap()
+}
+
+/// An empty pane takes no keys itself: a press on it gives them to the panel,
+/// which types into its finder.
+#[gpui::test]
+fn a_press_on_an_empty_pane_gives_its_finder_the_keys(cx: &mut TestAppContext) {
+    let press = |harness: &BrowserHarness, cx: &mut VisualTestContext| {
+        // Beside what the pane offers, in its corner.
+        let corner = harness
+            .window
+            .read_with(cx, |browser, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                browser.pane_bounds.borrow()[&model.pane().unwrap().id].bottom_right()
+            })
+            .unwrap();
+        let inside = corner - gpui::point(gpui::px(16.), gpui::px(16.));
+        cx.simulate_click(inside, gpui::Modifiers::none());
+    };
+    assert_eq!(found_after("code-press", press, "a", cx), "a");
+}
+
+/// The panel's edge, which resizes it, chooses nothing: what is typed after a
+/// press on it may still be the rest of the code.
+#[gpui::test]
+fn a_press_on_the_panels_edge_gives_the_rest_of_a_code_to_no_finder(cx: &mut TestAppContext) {
+    let press = |harness: &BrowserHarness, cx: &mut VisualTestContext| {
+        let edge = harness
+            .window
+            .update(cx, |browser, window, _| {
+                let across = browser.sidebar_width(window) - gpui::px(1.);
+                gpui::point(across, window.viewport_size().height / 2.)
+            })
+            .unwrap();
+        let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_down(edge, left, none);
+        let held = harness
+            .window
+            .read_with(cx, |browser, _| browser.sidebar_drag.is_some());
+        assert!(held.unwrap(), "the press missed the edge");
+        cx.simulate_mouse_up(edge, left, none);
+    };
+    assert_eq!(found_after("code-edge", press, "56", cx), "");
 }

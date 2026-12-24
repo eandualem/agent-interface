@@ -5,9 +5,10 @@
 //! a finder. A field that is no longer drawn keeps it, but then no shortcut
 //! reaches the window either, which hears keys only through what it draws. So
 //! the keys wait on a focus of their own, which is always drawn and takes no
-//! typing, until the person does something: a shortcut or a press goes on from
-//! the panel, and what they choose has the keys. What happens by itself, such as
-//! an agent that is up, takes them neither from the field nor from there.
+//! typing, until the person chooses something: a shortcut goes on from the
+//! panel, and a press moves the keys as it does from anywhere else. What happens
+//! by itself, such as an agent that is up, takes them neither from the field nor
+//! from there.
 
 use gpui::{Context, Div, Window, div, prelude::*};
 
@@ -41,7 +42,7 @@ impl Browser {
             || self.ended_code_has_keys(window)
     }
 
-    /// A shortcut or a press: it acts as from the panel.
+    /// A shortcut was pressed: it acts as from the panel.
     pub(super) fn leave_ended_code(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ended_code_has_keys(window)
             && let Some(focus) = &self.navigation

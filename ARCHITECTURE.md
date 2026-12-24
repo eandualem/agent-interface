@@ -5054,9 +5054,10 @@ The banner's field for a one-time code goes as its sign-in ends, often while
 the rest of a code is still being typed. `desktop/ended_code.rs` then holds the
 keys on a focus of its own, drawn in the window's body wherever the banner is:
 shortcuts work, and what is typed goes to no terminal that connects, no finder
-and no field. A shortcut or a press acts from it as from the panel. What happens
-by itself takes the keys neither from the field nor from there: a terminal that
-connects, or New profile as its agent is up, which closes and goes to the agent.
+and no field. A shortcut acts from it as from the panel, and a press moves the
+keys as it does from anywhere else. What happens by itself takes them neither
+from the field nor from there: a terminal that connects, or New profile as its
+agent is up, which closes and goes to the agent.
 
 ### Joining a profile from this machine
 
