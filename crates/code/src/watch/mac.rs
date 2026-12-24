@@ -17,7 +17,8 @@ use crate::place::Place;
 
 const _: () = assert!(MOST_EXCLUDED <= EXCLUDED_MOST);
 
-static SYSTEM: LazyLock<Arc<System>> = LazyLock::new(|| System::new(start));
+static SYSTEM: LazyLock<Arc<System>> =
+    LazyLock::new(|| System::new(Duration::from_secs(60), start));
 
 impl Watch {
     /// Watch the worktree at `place`. This returns at once. `changed` runs on a

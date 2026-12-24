@@ -50,7 +50,7 @@ pub(super) struct LeftOut {
 #[derive(Default)]
 pub(super) struct Noted {
     /// Nothing more is certain to be heard of the worktree.
-    pub(super) root: bool,
+    root: bool,
     lost: bool,
     git: Records,
     paths: BTreeMap<PathBuf, Kinds>,
@@ -128,6 +128,11 @@ impl Ear {
     /// No stream before the one with this number counts any more.
     pub(super) fn hear_only(&self, stream: u64) {
         lock(&self.state).oldest = stream;
+    }
+
+    /// Whether a root went since this was last taken.
+    pub(super) fn has_lost_root(&self) -> bool {
+        lock(&self.state).noted.root
     }
 
     pub(super) fn take(&self) -> Noted {
@@ -266,7 +271,11 @@ impl Noted {
                 continue;
             }
             if kinds.folder {
-                desk.folder(path.clone());
+                if !desk.folder(path.clone()) {
+                    // To go through all does not say which of them are new.
+                    desk.lost();
+                    return;
+                }
                 last = Some(path.clone());
             }
             if kinds.file {

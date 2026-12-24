@@ -140,7 +140,8 @@ impl Desk {
     }
 
     /// A folder was made at `path` or moved there, or has to be judged again.
-    pub(super) fn folder(&mut self, path: PathBuf) {
+    /// False if there are too many to name, and all have to be gone through.
+    pub(super) fn folder(&mut self, path: PathBuf) -> bool {
         if self.work.folders.len() < MOST {
             // The rules in a folder that stood there before went with it.
             let known = self.ignored.range(path.clone()..).map(|(name, _)| name);
@@ -149,10 +150,12 @@ impl Desk {
                 self.ignored.remove(&name);
             }
             self.work.folders.insert(path);
+            true
         } else {
             self.forget_answers();
             self.work.folders.clear();
             self.work.anew = true;
+            false
         }
     }
 
@@ -192,6 +195,14 @@ impl Desk {
         self.forget_answers();
         self.out.lose();
         self.work = Work::all();
+    }
+
+    /// Go through everything with `work`, whatever Git has said so far.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn begin_anew(&mut self, work: &mut Work) {
+        self.forget_answers();
+        work.answers = self.answers;
+        work.anew = true;
     }
 
     fn forget_answers(&mut self) {

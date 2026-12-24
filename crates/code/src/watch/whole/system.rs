@@ -6,6 +6,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use super::{ear::Ear, is_folder};
@@ -41,16 +42,21 @@ type Start = dyn Fn(&[&Path], &[&Path], Told) -> io::Result<Box<dyn Send>> + Sen
 
 pub(in crate::watch) struct System {
     start: Box<Start>,
+    /// The least time between two streams of which the second only leaves out
+    /// more folders. Each brings an `all`, and folders may come without an end.
+    wait: Duration,
     /// How many worktrees are watched.
     taken: Mutex<usize>,
 }
 
 impl System {
     pub(in crate::watch) fn new(
+        wait: Duration,
         start: impl Fn(&[&Path], &[&Path], Told) -> io::Result<Box<dyn Send>> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
             start: Box::new(start),
+            wait,
             taken: Mutex::new(0),
         })
     }
@@ -87,6 +93,8 @@ pub(super) struct Streams<'a> {
     /// The ignored folders the running one leaves out. One that has gone keeps
     /// its place: made again it is left out still, without another stream.
     places: Vec<PathBuf>,
+    /// When these were last chosen.
+    chosen: Option<Instant>,
 }
 
 impl<'a> Streams<'a> {
@@ -102,34 +110,50 @@ impl<'a> Streams<'a> {
             running: None,
             number: 0,
             places: Vec::new(),
+            chosen: None,
         };
         streams.exchange(Vec::new())?;
         Ok(streams)
     }
 
-    /// Have the system leave out of `ignored` what it can. Says whether another
-    /// stream took over, which has not heard what was written just before.
+    /// Have the system leave out of `ignored` what it can, and nothing else. Says
+    /// whether another stream took over, which has not heard what was written just
+    /// before. An error says that none does.
     pub(super) fn leave_out(&mut self, ignored: &BTreeSet<PathBuf>) -> io::Result<bool> {
         let is_there = |folder: &&PathBuf| is_folder(self.place, folder);
+        let stays = |folder: &&PathBuf| ignored.contains(*folder);
         // One for Git's own store.
         let most = MOST_EXCLUDED - 1;
-        let stays = |folder: &&PathBuf| ignored.contains(*folder);
-        let mut waiting: Vec<&PathBuf> = ignored
-            .iter()
-            .filter(|folder| !self.places.contains(folder))
-            .collect();
-        // The large ones, such as `target/`, are mostly those nearest to the top.
-        waiting.sort_by_key(|folder| folder.components().count());
-        let has_room = self.places.len() < most && waiting.iter().any(is_there);
-        if self.places.iter().all(|folder| stays(&folder)) && !has_room {
+        let mut more: Vec<&PathBuf> = Vec::new();
+        let may_grow = self
+            .chosen
+            .is_none_or(|at| at.elapsed() >= self.system.wait);
+        if may_grow && self.places.len() < most {
+            more.extend(
+                ignored
+                    .iter()
+                    .filter(|folder| !self.places.contains(folder)),
+            );
+            more.retain(is_there);
+            // The large ones, such as `target/`, are mostly those nearest to the top.
+            more.sort_by_key(|folder| folder.components().count());
+        }
+        let has_to = !self.places.iter().all(|folder| stays(&folder));
+        if !has_to && more.is_empty() {
             return Ok(false);
         }
         // What a system does with a folder that is not there is not said.
-        let standing = self.places.iter().filter(stays);
-        let places = standing.chain(waiting).filter(is_there);
-        let places = places.take(most).cloned().collect();
-        self.exchange(places)?;
-        Ok(true)
+        let standing = self.places.iter().filter(stays).filter(is_there);
+        let places = standing.chain(more).take(most).cloned().collect();
+        self.chosen = Some(Instant::now());
+        match self.exchange(places) {
+            Ok(()) => Ok(true),
+            // The one that runs hears all that counts, and the ear drops the rest.
+            Err(_) if !has_to => Ok(false),
+            // It does not hear what is ignored no more. One without any of these
+            // folders does, should the system mind them.
+            Err(_) => self.exchange(Vec::new()).map(|()| true),
+        }
     }
 
     fn exchange(&mut self, places: Vec<PathBuf>) -> io::Result<()> {

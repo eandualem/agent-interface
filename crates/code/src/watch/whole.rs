@@ -5,8 +5,8 @@
 //! about the rest by [`judge`], on the thread whose life is in here. [`system`]
 //! has what is under all of it, so that a test can be the system.
 //!
-//! The locks are taken in this order: the desk, the ear, the bell. None is held
-//! while Git is asked or a stream starts or ends.
+//! The locks are taken in this order: the seat, the desk, the ear, the bell. None
+//! is held while Git is asked or a stream starts or ends.
 
 mod ear;
 mod judge;
@@ -139,8 +139,7 @@ impl Life {
     /// Watch until the `Watch` ends. Where a folder a stream begins at went, all
     /// begins anew, and fails if the worktree is there no more.
     fn follow(&self) -> io::Result<()> {
-        while !self.shared.desk().has_ended() {
-            self.take_seat()?;
+        while self.take_seat()? {
             self.listen()?;
         }
         Ok(())
@@ -184,12 +183,17 @@ impl Life {
         lock(&self.refusal).told = told;
     }
 
-    fn take_seat(&self) -> io::Result<()> {
+    /// False if the `Watch` has ended. That is looked at with the seat held, as
+    /// the end gives it back and nobody would do so after that.
+    fn take_seat(&self) -> io::Result<bool> {
         let mut seat = lock(&self.seat);
+        if self.shared.desk().has_ended() {
+            return Ok(false);
+        }
         if seat.is_none() {
             *seat = Some(self.system.seat()?);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn give_seat_back(&self) {

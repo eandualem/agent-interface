@@ -26,10 +26,6 @@ use crate::{
     },
 };
 
-/// How often everything is gone through for one call, at most, because the
-/// stream had to be exchanged again.
-const ROUNDS: usize = 4;
-
 pub(super) struct Judge<'a> {
     shared: &'a Shared,
     ear: &'a Ear,
@@ -81,23 +77,16 @@ impl<'a> Judge<'a> {
         }
         // A new stream has not heard what was written just before it began, and
         // that can have been a rule. So it is as at a start: all is gone through
-        // while it runs, and only then everything counts as changed.
-        for _ in 1..ROUNDS {
-            if !matches!(done, Ok(true)) {
-                break;
-            }
+        // while it runs, and only then everything counts as changed. This ends,
+        // as each further stream leaves out fewer folders.
+        while matches!(done, Ok(true)) {
             learned.lose();
-            work.anew = true;
+            self.shared.desk().begin_anew(&mut work);
             done = self.go_through(&mut work, &mut learned);
         }
         match done {
-            Ok(false) if work.anew => self.shared.settle(true),
-            Ok(false) => {}
-            Ok(true) => {
-                learned.lose();
-                self.shared.settle(false);
-                self.shared.desk().work.anew = true;
-            }
+            Ok(_) if work.anew => self.shared.settle(true),
+            Ok(_) => {}
             Err(Failed::Git) => self.shared.settle(false),
             Err(Failed::Ended(error)) => return Err(error),
         }

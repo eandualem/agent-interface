@@ -2,7 +2,7 @@ use std::{
     process::Command,
     sync::{
         OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -21,10 +21,10 @@ use crate::{
 type Hook = Box<dyn Fn(usize) + Send + Sync>;
 
 /// A system in the test's hand: its streams say what the test has them say.
-#[derive(Default)]
 struct Hand {
     streams: Mutex<Vec<Stream>>,
-    refuses: AtomicBool,
+    /// The most folders it leaves out of a stream. With more it starts none.
+    most: AtomicUsize,
     starting: OnceLock<Hook>,
 }
 
@@ -45,16 +45,30 @@ impl Drop for Running {
 
 impl Hand {
     fn system() -> (Arc<Self>, Arc<System>) {
-        let hand = Arc::new(Self::default());
+        Self::system_that_waits(Duration::ZERO)
+    }
+
+    fn system_that_waits(wait: Duration) -> (Arc<Self>, Arc<System>) {
+        let hand = Arc::new(Self {
+            streams: Mutex::default(),
+            most: AtomicUsize::new(MOST_EXCLUDED),
+            starting: OnceLock::new(),
+        });
         let starts = Arc::clone(&hand);
-        let system = System::new(move |roots, excluded, told| starts.start(roots, excluded, told));
+        let system = System::new(wait, move |roots, excluded, told| {
+            starts.start(roots, excluded, told)
+        });
         (hand, system)
+    }
+
+    fn leaves_out_at_most(&self, most: usize) {
+        self.most.store(most, Ordering::Release);
     }
 
     fn start(&self, roots: &[&Path], excluded: &[&Path], told: Told) -> io::Result<Box<dyn Send>> {
         // Of these a system may think what it likes, so none is to get one.
-        let is_odd = excluded.len() > MOST_EXCLUDED || excluded.iter().any(|path| !path.is_dir());
-        if is_odd || self.refuses.load(Ordering::Acquire) {
+        let is_odd = excluded.iter().any(|path| !path.is_dir());
+        if is_odd || excluded.len() > self.most.load(Ordering::Acquire) {
             return Err(io::Error::other("refused"));
         }
         let owned = |paths: &[&Path]| paths.iter().map(|path| path.to_path_buf()).collect();
@@ -332,18 +346,24 @@ fn a_ninth_folder_is_left_out_by_us() {
 
 #[test]
 fn a_file_or_link_in_the_place_of_a_left_out_folder_counts() {
-    let repo = Repo::new();
-    repo.write("target/out", "");
-    let case = Case::of(repo);
-    let last = case.hand.started();
+    for is_link in [false, true] {
+        let repo = Repo::new();
+        repo.write("target/out", "");
+        let case = Case::of(repo);
+        let last = case.hand.started();
 
-    case.remove("target");
-    std::os::unix::fs::symlink("src", case.at("target")).unwrap();
-    case.hand.changed(&case.at("target"), false);
-    case.told.until_named(&["target"]);
-    case.told.quiet();
-    assert!(case.hand.started() > last);
-    assert!(case.left_out(case.hand.started()).is_empty());
+        case.remove("target");
+        if is_link {
+            std::os::unix::fs::symlink("src", case.at("target")).unwrap();
+        } else {
+            fs::write(case.at("target"), "text\n").unwrap();
+        }
+        case.hand.changed(&case.at("target"), false);
+        case.told.until_named(&["target"]);
+        case.told.quiet();
+        assert!(case.hand.started() > last);
+        assert!(case.left_out(case.hand.started()).is_empty());
+    }
 }
 
 #[test]
@@ -396,6 +416,7 @@ fn a_changed_index_asks_little_unless_it_tracks_what_was_left_out() {
     let before = git::spawned_count();
     case.index(&["add", "src/new.rs"]);
     let calls = case.rest();
+    assert!(!calls.is_empty());
     assert!(calls.iter().all(|told| told.git && !told.all), "{calls:?}");
     // Not the list of everything ignored, which has Git walk the worktree.
     assert_eq!(git::spawned_count() - before, 1);
@@ -532,7 +553,7 @@ fn a_worktree_that_is_gone_is_told_once_and_found_when_it_is_back() {
 fn a_refused_start_is_told_once_with_its_reason() {
     let repo = Repo::new();
     let (hand, system) = Hand::system();
-    hand.refuses.store(true, Ordering::Release);
+    hand.leaves_out_at_most(0);
     let told = start(&system, &repo.place());
     told.until(|told| told.all);
     assert!(!told.watch.complete());
@@ -541,19 +562,10 @@ fn a_refused_start_is_told_once_with_its_reason() {
     assert!(told.calls.recv_timeout(QUIET).is_err());
     assert_eq!(told.watch.refused(), None);
 
-    hand.refuses.store(false, Ordering::Release);
+    hand.leaves_out_at_most(MOST_EXCLUDED);
     told.watch.set_active(true);
     told.until(|told| told.all);
     assert!(told.watch.complete());
-
-    // The same where it runs, and another stream has to take over.
-    hand.refuses.store(true, Ordering::Release);
-    told.quiet();
-    fs::create_dir(repo.top.join("target")).unwrap();
-    hand.changed(&repo.top.join("target"), true);
-    told.until(|told| told.all);
-    assert!(!told.watch.complete());
-    assert!(told.watch.refused().is_some());
 }
 
 #[test]
@@ -624,6 +636,17 @@ fn only_so_many_worktrees_are_watched_at_a_time() {
     refused.until(|told| told.all);
     assert!(refused.watch.complete());
 
+    // Nor who finds a place but no stream.
+    drop(others.pop());
+    case.hand.leaves_out_at_most(0);
+    let without = start(&case.system, &place);
+    without.until(|told| told.all);
+    assert_eq!(without.watch.refused().as_deref(), Some("refused"));
+    case.hand.leaves_out_at_most(MOST_EXCLUDED);
+    let last = start(&case.system, &place);
+    last.until(|told| told.all);
+    assert!(last.watch.complete());
+
     // An exchange needs no second place.
     case.make("target");
     case.told.until(|told| told.all);
@@ -677,6 +700,8 @@ fn a_dropped_watch_leaves_nothing_behind() {
         let watch = Watch::start_in(&case.system, &case.repo.place(), move |_| {
             let _ = &held;
         });
+        // It has a stream by then, and both threads.
+        wait_for("it is complete", || watch.complete());
         watch.set_active(!paused);
     }
     drop(held);
@@ -687,4 +712,132 @@ fn a_dropped_watch_leaves_nothing_behind() {
         // The test still holds what the streams would say.
         lock(&case.hand.streams).truncate(1);
     }
+}
+
+#[test]
+fn another_stream_forgets_what_git_said_of_files() {
+    let repo = Repo::new();
+    let (hand, system) = Hand::system();
+    let rules = repo.top.join(".gitignore");
+    let hook = move |number: usize| {
+        if number == 2 {
+            fs::write(&rules, "target/\n").unwrap();
+        }
+    };
+    assert!(hand.starting.set(Box::new(hook)).is_ok());
+    let case = Case::with(repo, hand, system);
+    case.write("run.log", "line\n");
+    case.assert_quiet();
+
+    case.make("target");
+    case.assert_one_all();
+    case.write("run.log", "line\nline\n");
+    assert_eq!(case.told.until_named(&["run.log"]), named(&["run.log"]));
+}
+
+#[test]
+fn too_many_new_folders_count_as_everything() {
+    let case = Case::new();
+    case.told.watch.set_active(false);
+    // Not at one go, as the ear has a limit of its own.
+    for half in ["one", "two"] {
+        for number in 0..=MOST / 2 {
+            case.folder(&format!("{half}/{number}"));
+        }
+        case.assert_quiet();
+    }
+    case.told.watch.set_active(true);
+    case.assert_one_all();
+}
+
+#[test]
+fn a_refused_stream_that_would_only_leave_out_more_is_not_missed() {
+    let case = Case::new();
+    let last = case.hand.started();
+    case.hand.leaves_out_at_most(1);
+    case.make("target");
+    case.assert_quiet();
+    assert!(case.told.watch.complete());
+    assert_eq!(case.hand.started(), last);
+    case.assert_free(|| case.write("target/out", "text\n"));
+    case.write("src/main.rs", "fn main() { }\n");
+    case.told.until_named(&["src/main.rs"]);
+}
+
+#[test]
+fn what_is_ignored_no_more_is_heard_though_the_system_minds_a_folder() {
+    let repo = Repo::new();
+    repo.write("target/out", "");
+    repo.write("src/target/out", "");
+    let case = Case::of(repo);
+    let last = case.hand.started();
+    assert_eq!(case.left_out(last).len(), 2);
+
+    case.hand.leaves_out_at_most(1);
+    case.index(&["add", "-f", "target/out"]);
+    case.told.until(|told| told.all);
+    case.told.quiet();
+    assert!(case.told.watch.complete());
+    assert!(case.left_out(last + 1).is_empty());
+    for text in ["one\n", "two\n"] {
+        case.write("target/out", text);
+        let told = case.told.until_named(&["target/out"]);
+        assert_eq!(told, named(&["target/out"]));
+    }
+}
+
+#[test]
+fn what_nobody_hears_any_more_is_told_as_that() {
+    let repo = Repo::new();
+    repo.write("target/out", "");
+    let case = Case::of(repo);
+    case.hand.leaves_out_at_most(0);
+    case.index(&["add", "-f", "target/out"]);
+    case.told.until(|told| told.all);
+    assert!(!case.told.watch.complete());
+    assert!(case.told.watch.refused().is_some());
+}
+
+#[test]
+fn folders_under_ever_new_names_bring_no_stream_after_stream() {
+    let (hand, system) = Hand::system_that_waits(Duration::from_secs(3_600));
+    let case = Case::with(Repo::new(), hand, system);
+    case.make("0.log");
+    case.assert_one_all();
+    let last = case.hand.started();
+    for number in 1..4 {
+        case.remove(&format!("{}.log", number - 1));
+        case.make(&format!("{number}.log"));
+        case.assert_quiet();
+    }
+    assert_eq!(case.hand.started(), last);
+}
+
+#[test]
+fn rules_that_change_with_every_stream_come_to_an_end() {
+    let repo = Repo::new();
+    repo.write("target/out", "");
+    let (hand, system) = Hand::system_that_waits(Duration::from_secs(3_600));
+    let rules = repo.top.join(".gitignore");
+    let hook = move |number: usize| {
+        let text = if number % 2 == 0 { "" } else { "target/\n" };
+        fs::write(&rules, text).unwrap();
+    };
+    assert!(hand.starting.set(Box::new(hook)).is_ok());
+    let case = Case::with(repo, hand, system);
+    case.assert_quiet();
+    // One without folders, one without `target/`, and one that hears it again.
+    assert_eq!(case.hand.started(), 3);
+    assert!(case.told.watch.complete());
+}
+
+#[test]
+fn a_root_that_went_is_seen_before_anything_is_told() {
+    let case = Case::new();
+    let held = case.hold_git();
+    // Git answers long before what is heard has gathered.
+    case.hand.say(case.hand.started(), Event::Root);
+    held.let_go();
+    case.assert_one_all();
+    assert!(case.told.watch.complete());
 }
