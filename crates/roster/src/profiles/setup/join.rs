@@ -1,9 +1,10 @@
 //! Joining a profile another machine is home to, through `agent-interface setup`:
-//! the profiles open for joining on the local network (`discover_profiles`),
-//! the join itself (`join_profile`), sent again unchanged until it ends, and
-//! its cancellation (`cancel_join_profile`). The join's ID on this machine is
-//! the request's own ID. A join from discovery waits while an approver on the
-//! profile checks this machine's fingerprint; [`crate::joining`] follows it.
+//! the join itself (`join_profile`), by a code the profile's owner issued and
+//! sent again unchanged until it ends, and its cancellation
+//! (`cancel_join_profile`). The join's ID on this machine is the request's own
+//! ID. Where setup asks for approval all the same, the join waits while an
+//! approver on the profile checks this machine's fingerprint;
+//! [`crate::joining`] follows it.
 
 use super::{
     DataWire, DecodedLine, Error, LineBuffer, REQUEST_LIMIT, SCHEMA_VERSION, decode_line_version,
@@ -16,8 +17,6 @@ use serde_json::{Value, json};
 /// The setup actions of a join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// List the profiles announced on the local network.
-    Discover,
     /// Start the join, or ask again where it stands.
     Join,
     /// Give the join up.
@@ -27,7 +26,6 @@ pub enum Action {
 impl Action {
     fn name(self) -> &'static str {
         match self {
-            Action::Discover => "discover_profiles",
             Action::Join => "join_profile",
             Action::Cancel => "cancel_join_profile",
         }
@@ -52,20 +50,6 @@ pub enum Start {
         /// The code as typed.
         code: String,
     },
-}
-
-/// A profile announced on the local network.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Announced {
-    /// The profile's ID.
-    pub profile_id: String,
-    /// Its name.
-    pub profile_name: String,
-    /// The machine that is its home.
-    pub home: String,
-    /// Where the home listens.
-    #[serde(default)]
-    pub addresses: Vec<String>,
 }
 
 /// The profile's name in a join code, to say it before joining and to suggest a
@@ -95,21 +79,6 @@ pub struct Request {
 }
 
 impl Request {
-    /// Look for profiles open for joining.
-    pub fn discover(request_id: &str) -> Result<Self, Error> {
-        if !request_id_form(request_id) {
-            return Err(Error::Invalid);
-        }
-        let body = json!({"schema_version":SCHEMA_VERSION,"request_id":request_id,"action":"discover_profiles","service":"user"});
-        Ok(Self {
-            request_id: request_id.into(),
-            profile_id: None,
-            first: serde_json::to_vec(&body).map_err(|_| Error::Invalid)?,
-            cancel: None,
-            action: Action::Discover,
-        })
-    }
-
     /// Join the profile `start` names, starting this machine's service if
     /// it isn't running.
     pub fn join(request_id: &str, start: &Start) -> Result<Self, Error> {
@@ -219,8 +188,6 @@ pub struct Pending {
 /// What a result says, for the results this app acts on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Profiles open for joining.
-    Discovered(Vec<Announced>),
     /// An approver checks the fingerprint; send the request again for the
     /// answer.
     AwaitApproval(Pending),
@@ -312,11 +279,6 @@ fn fingerprint(value: &str) -> bool {
                     !group.is_empty() && group.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
         })
-}
-
-#[derive(Deserialize)]
-struct DiscoveredData {
-    profiles: Vec<Announced>,
 }
 
 /// The profile a denied or lapsed join was for.
@@ -455,7 +417,6 @@ impl Decoder {
     ) -> Result<Outcome, Error> {
         // The status and retry each known code comes with, by action.
         let expected: Option<(&str, &str)> = match (self.action, code) {
-            (Action::Discover, "discovered") => Some(("completed", "same_request")),
             (Action::Join, "approval_required") => Some(("action_required", "same_request")),
             (Action::Join | Action::Cancel, "joined") => Some(("completed", "none")),
             (Action::Join | Action::Cancel, "join_denied" | "join_expired" | "join_failed") => {
@@ -514,20 +475,6 @@ impl Decoder {
             })
         };
         Ok(match code {
-            "discovered" => {
-                let found: DiscoveredData = data(bytes)?;
-                let mut profiles = Vec::new();
-                for profile in found.profiles {
-                    if !valid_id(&profile.profile_id) || !crate::is_lower_hex(&profile.home, 64) {
-                        return Err(Error::Invalid);
-                    }
-                    profiles.push(Announced {
-                        profile_name: one_line(&profile.profile_name),
-                        ..profile
-                    });
-                }
-                Outcome::Discovered(profiles)
-            }
             "approval_required" => Outcome::AwaitApproval(pending(bytes)?),
             "joined" => {
                 let joined: JoinedData = data(bytes)?;

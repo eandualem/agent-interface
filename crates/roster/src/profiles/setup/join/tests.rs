@@ -204,21 +204,6 @@ fn reads_cores_result_fixtures() {
             "{fixture}"
         );
     }
-    let discover = Request::discover("019a8f3e7c2b7d4e9a1f2b3c4d5e6f73").unwrap();
-    assert_eq!(
-        outcome(
-            &discover,
-            Action::Discover,
-            &line(include_str!("../fixtures/setup-event-discovered.json")),
-        )
-        .unwrap(),
-        Outcome::Discovered(vec![Announced {
-            profile_id: "0190c3a2c1107a3b8c9d0e1f2a3b4c5d".into(),
-            profile_name: "Team".into(),
-            home: HOME.into(),
-            addresses: vec!["192.168.1.20:7480".into()],
-        }])
-    );
     let failed = outcome(
         &request,
         Action::Join,
@@ -234,14 +219,7 @@ fn reads_cores_result_fixtures() {
 }
 
 #[test]
-fn request_bytes_match_service_fixtures_and_expose_cancel_only_for_join() {
-    let discover = Request::discover("019a8f3e7c2b7d4e9a1f2b3c4d5e6f73").unwrap();
-    assert_eq!(
-        value(discover.bytes(Action::Discover).unwrap()),
-        value(include_bytes!("../fixtures/setup-discover-profiles.json"))
-    );
-    assert!(discover.bytes(Action::Cancel).is_none());
-
+fn request_bytes_match_service_fixtures() {
     let join = from_discovery();
     assert_eq!(
         value(join.bytes(Action::Join).unwrap()),
@@ -257,8 +235,6 @@ fn request_bytes_match_service_fixtures_and_expose_cancel_only_for_join() {
 
 #[test]
 fn request_constructors_reject_invalid_ids_homes_and_codes() {
-    assert!(Request::discover("").is_err());
-    assert!(Request::discover("bad id with spaces").is_err());
     assert!(
         Request::join(
             JOIN,
@@ -392,26 +368,6 @@ fn stream_finish_after_progress_without_result_returns_invalid() {
     );
     assert_eq!(stream.push(progress.as_bytes()).unwrap().len(), 1);
     assert!(stream.finish().is_err());
-}
-
-#[test]
-fn stream_rejects_discovered_profile_with_invalid_home() {
-    let discover = Request::discover(JOIN).unwrap();
-    let bad_home = result(
-        "discover_profiles",
-        "completed",
-        "discovered",
-        "same_request",
-        json!({
-            "profiles": [{
-                "profile_id": "1a2b3c4d5e6f",
-                "profile_name": "Team",
-                "home": "not-64-hex",
-                "addresses": [],
-            }]
-        }),
-    );
-    assert!(outcome(&discover, Action::Discover, &bad_home).is_err());
 }
 
 #[test]

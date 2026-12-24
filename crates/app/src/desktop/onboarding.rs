@@ -316,9 +316,8 @@ pub(in crate::desktop) struct Onboarding {
     /// The service was started once for a first run carried on with; only
     /// Try again repeats it.
     repaired: bool,
-    /// That start's setup request, while setup says the same request may
-    /// follow: Try again sends it again. It is kept in memory only.
-    setup_request: Option<String>,
+    /// That start's setup request, for Try again. It is kept in memory only.
+    setup_request: resume::Kept,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,
     directory: Option<PathBuf>,
