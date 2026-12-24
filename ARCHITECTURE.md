@@ -1852,9 +1852,13 @@ spanning them, which can hide page between them) is cut out of it
 `Surface::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
 a `hitTest:` override on macOS, an X11 bounding and input shape on Linux), so
 the rest of the page stays live and the panel or menu shows and takes the
-pointer where it lies over the page. Opening a bar menu releases the page's
-focus (`Surface::release_focus`) so Escape and reader keys stay with the menu,
-and a press on the visible page (`ViewEvent::Focus`) closes any open bar menu.
+pointer where it lies over the page. A tooltip is cut out of the pages it
+reaches in the frame that draws it: every tooltip's card is made with
+`components::over_pages`, which notes where it lies as GPUI lays it out, and
+the window hands that to its pages (`Surface::cut_tip`) as it paints. Opening
+a bar menu releases the page's focus (`Surface::release_focus`) so Escape and
+reader keys stay with the menu, and a press on the visible page
+(`ViewEvent::Focus`) closes any open bar menu.
 In a document pane narrower than `conversation_width + conversation_page_min`,
 an open conversation covers the pane on `surface` without a resize handle and
 uses the same per-frame cutout (`Room::chat` united with `Room::menu` in
