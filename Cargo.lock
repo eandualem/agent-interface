@@ -194,6 +194,7 @@ name = "agent-interface-code"
 version = "0.5.6"
 dependencies = [
  "agent-interface-native-fs",
+ "libc",
  "regex",
  "rustix",
  "serde",
