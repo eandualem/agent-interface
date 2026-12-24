@@ -431,3 +431,86 @@ fn perf_r2_load4_encode_input() {
         );
     }
 }
+
+/// Taking the rows above the screen out of one engine and writing them into
+/// the next, as after lost output. Each run hands its rows to the next one.
+#[test]
+#[ignore = "headless --release perf benchmark"]
+fn perf_r2_carried_history() {
+    const COLS: u16 = 120;
+    const ROWS: u16 = 40;
+    let warmups = 2;
+    let runs = 10;
+
+    // A line as an agent prints it: a few colours, almost half of it empty.
+    let agent = |row: usize| {
+        format!(
+            "\x1b[38;5;{}m●\x1b[0m \x1b[1mUpdate\x1b[0m(src/module_{row:05}.rs) \x1b[2mline {row:05}\x1b[0m \x1b[32m+ let value = compute(row);\x1b[0m\r\n",
+            16 + row % 216
+        )
+    };
+    // Every column written, in another of 24 direct colours every six.
+    let full = |row: usize| {
+        let mut line = String::new();
+        for word in 0..usize::from(COLS) / 6 {
+            let colour = (row + word) % 24;
+            line.push_str(&format!(
+                "\x1b[38;2;{};{};200m{:05} ",
+                100 + colour,
+                250 - colour,
+                (row * 20 + word) % 100_000
+            ));
+        }
+        line.push_str("\x1b[0m\r\n");
+        line
+    };
+    let make = |lines: usize, line: &dyn Fn(usize) -> String| {
+        let mut terminal = Terminal::for_stream(COLS, ROWS).unwrap();
+        for row in 0..lines + usize::from(ROWS) - 1 {
+            terminal.write_stream(line(row).as_bytes());
+        }
+        terminal
+    };
+
+    for (case, lines, mut terminal) in [
+        ("agent_10k", Some(10_000), make(10_000, &agent)),
+        ("full_width_10k", Some(10_000), make(10_000, &full)),
+        // As many as a terminal of this width has room for.
+        ("agent_all_it_holds", None, make(60_000, &agent)),
+    ] {
+        let mut take = Vec::with_capacity(runs);
+        let mut write = Vec::with_capacity(runs);
+        let mut bytes = 0;
+        for iter in 0..(warmups + runs) {
+            let held = terminal.history().unwrap();
+            if let Some(lines) = lines {
+                assert_eq!(held, lines, "{case}: rows lost before run {iter}");
+            }
+            let mut next = Terminal::for_stream(COLS, ROWS).unwrap();
+            let t0 = Instant::now();
+            let history = terminal.into_history().unwrap();
+            let taken = t0.elapsed().as_secs_f64() * 1000.0;
+            let t0 = Instant::now();
+            next.write_history(&history).unwrap();
+            let written = t0.elapsed().as_secs_f64() * 1000.0;
+            bytes = history.output.len();
+            terminal = next;
+            if iter >= warmups {
+                take.push(taken);
+                write.push(written);
+            }
+        }
+        let extra = format!(
+            "\"cols\":{COLS},\"rows\":{ROWS},\"history\":{},\"output_bytes\":{bytes}",
+            terminal.history().unwrap()
+        );
+        for (step, samples) in [("take", &take), ("write", &write)] {
+            emit(
+                &format!("perf_r2_carried_history/{step}_{case}"),
+                warmups,
+                samples,
+                &extra,
+            );
+        }
+    }
+}

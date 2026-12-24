@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod controls;
+pub mod history;
 pub mod input;
 mod rename;
 pub mod restore;

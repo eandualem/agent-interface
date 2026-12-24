@@ -123,8 +123,8 @@ impl Eq for Screen {}
 /// One cell of a [`Screen`]. Its text is read through [`Screen::cell`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cell {
-    text_start: u32,
-    text_len: u32,
+    pub(crate) text_start: u32,
+    pub(crate) text_len: u32,
     /// How the cell's text spans columns.
     pub width: Width,
     /// The cell's colours and attributes.
