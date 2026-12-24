@@ -871,6 +871,8 @@ mod tests {
     /// Unsaved code is asked about as an unsent draft is, before the window closes.
     #[gpui::test]
     fn closing_asks_about_code_that_cannot_be_stored(cx: &mut gpui::TestAppContext) {
+        // A thread of its own stores it.
+        cx.executor().allow_parking();
         let folder = tempfile::tempdir().unwrap();
         // Below a file nothing can be stored.
         let above = folder.path().join("above");

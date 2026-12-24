@@ -275,7 +275,8 @@ impl Store {
         Ok((kept, unreadable))
     }
 
-    /// The text that was kept. In the background.
+    /// The text that was kept. In the background. Nobody but a test asks for it yet.
+    #[cfg(test)]
     pub(super) fn text(&self, kept: &Kept) -> Result<Vec<u8>, Unreadable> {
         let read = || -> Result<Vec<u8>, Why> {
             let name = kept.file.file_name().and_then(OsStr::to_str);
