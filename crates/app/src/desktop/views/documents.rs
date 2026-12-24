@@ -547,6 +547,8 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
     else {
         return;
     };
+    // The page's as it loaded: a change of theme from here on drops the picture.
+    let colours = page_colours();
     pane.documents.picturing = Some(cx.spawn(async move |pane, cx| {
         for attempt in 0..PICTURE_TRIES {
             cx.background_executor().timer(PICTURE_AFTER).await;
@@ -604,12 +606,12 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
                         .loaded
                         .as_ref()
                         .is_some_and(|open| revision(open) == revision(&metadata));
-                open.then(|| (surface.picture(), page_colours()))
+                open.then(|| surface.picture())
             }) else {
                 return;
             };
             // Another revision or generation is open now: its own load pictures it.
-            let Some((shot, colours)) = shot else {
+            let Some(shot) = shot else {
                 return;
             };
             // Hidden or covered now: try once it may be back.
@@ -623,7 +625,7 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
                 );
                 return;
             };
-            // Verify neither generation nor theme changed while snapshotting.
+            // Verify neither generation nor theme changed since the load.
             let Ok(still_current) = pane.update(cx, |pane, _| {
                 page_colours() == colours
                     && pane.documents.surface.borrow().page_generation() == generation
