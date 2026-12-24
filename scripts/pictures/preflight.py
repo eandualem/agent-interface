@@ -26,6 +26,7 @@ from linux_smoke import DEFAULT_MACHINE, prepare_profile_env, send_json, start_u
 from window import READINGS, open_window, window_manager
 
 NARROW = 900  # a window that leaves Access too narrow for the list beside the agent
+TOP = 100  # the title of Access pulled up as far as it goes stands above this: the panes begin near 50
 SIDEBAR = 280  # what is left of it is the navigation panel's
 # Access is lifted over the panes, centred beside the navigation panel. All in it
 # is found from its title, which stands TITLE from its left and top edges.
@@ -161,7 +162,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             ui.command("xdotool", "mousemove", "--window", ui.id, str(edge + 5), str(top + 5), "mousedown", "1")
             ui.command("xdotool", "mousemove", "--window", ui.id, str(edge + 5), str(top // 2))
             ui.command("xdotool", "mousemove", "--window", ui.id, str(edge + 5), "5", "mouseup", "1")
-            edge, _ = title(max_y=60)
+            edge, _ = title(max_y=TOP)
             # Chosen by hand, the agent is what a narrow Access shows, not the list.
             press(*see(ui, RECORD["name"], min_x=edge, max_x=edge + LIST))
             label, = see(ui, "Swarm", min_x=edge + LIST, max_x=edge + LIST + 200)
@@ -206,7 +207,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             ui.click_at(*switch, settle=0)
             came(changed, "the change back")
             ui.resize(NARROW, H)
-            edge, _ = title(max_y=60)
+            edge, _ = title(max_y=TOP)
             see(ui, "older", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=H // 3)
             see(ui, "Swarm", min_x=edge, max_x=edge + 200)
             ui.shot("7-narrow", rest=False)
