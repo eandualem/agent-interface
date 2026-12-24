@@ -19,6 +19,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::moved_agents::{open_worker, place_worker};
+use super::reconnecting::worker_on_another_machine;
 use super::{
     SCENARIO_TIMEOUT, close_browser, copy_chord, end_session, focus_terminal_pane,
     open_bound_browser, paste_chord, reload_layout, route_default_core, split_current_pane,
@@ -719,6 +720,47 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
     let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
     vcx.simulate_click(bounds.center(), Modifiers::none());
     assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
+    close_browser(window, &mut vcx);
+}
+
+/// Files go to the session they were dropped on and to no other. The view that
+/// would say so is gone once the pane has opened its terminal again.
+#[gpui::test]
+fn a_file_on_its_way_when_the_connection_is_lost_is_said_not_to_be_pasted(cx: &mut TestAppContext) {
+    let core = FakeCore::start("file-lost");
+    let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    let file = dir.path().join("Shot.png");
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+    let view = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, cx| {
+                browser.terminals[&pane].read(cx).terminal_view().unwrap()
+            })
+            .unwrap()
+    };
+    let lost = view(&vcx);
+    let bounds = lost.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    let position = bounds.center();
+
+    core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    // Within one turn, so that the session ends before the file has arrived.
+    vcx.update(|window, cx| {
+        assert!(drop_file(window, cx, position, &file));
+        core.end_remote_terminal("connection_lost");
+        let deadline = Instant::now() + SCENARIO_TIMEOUT;
+        while !lost.read(cx).ended() {
+            assert!(Instant::now() < deadline, "the session did not end");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    let said = view(&vcx).read_with(&vcx, |view, _| view.message());
+    assert!(
+        said.as_ref()
+            .is_some_and(|said| said.contains("No paths were pasted.")),
+        "after the reconnect the pane says {said:?}"
+    );
     close_browser(window, &mut vcx);
 }
 

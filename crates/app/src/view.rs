@@ -3436,6 +3436,42 @@ mod tests {
             assert!(message(vcx).starts_with("Input was not sent"));
         }
 
+        /// Files still on their way go nowhere once their view is gone, and
+        /// it may have said so a moment before. Typed input comes first.
+        #[gpui::test]
+        fn files_that_were_not_pasted_are_said_by_every_next_view(cx: &mut TestAppContext) {
+            const FILES: &str = "The agent or pane changed. No paths were pasted.";
+            let terminal = || TestBackend::with_text(PaneId(1), b"$ ");
+            let (lost, vcx) = mount_terminal(terminal(), cx);
+            let (next, vcx) = mount_terminal(terminal(), vcx);
+            let (last, vcx) = mount_terminal(terminal(), vcx);
+            let unsent = remote::NOT_SENT;
+            for (transferring, said, then) in [
+                (true, None, FILES.to_owned()),
+                (
+                    false,
+                    Some(format!("a.txt: Machine unreachable. · {FILES}")),
+                    FILES.to_owned(),
+                ),
+                (
+                    true,
+                    Some(until_clicked(unsent)),
+                    format!("{unsent} {FILES}"),
+                ),
+            ] {
+                lost.update(vcx, |lost, _| {
+                    lost.transferring = transferring;
+                    lost.input_rejection = said;
+                });
+                next.update(vcx, |next, cx| next.replace(lost.read(cx)));
+                last.update(vcx, |last, cx| last.replace(next.read(cx)));
+                for view in [&next, &last] {
+                    let message = view.read_with(vcx, |view, _| view.message());
+                    assert_eq!(message, Some(until_clicked(&then)));
+                }
+            }
+        }
+
         #[gpui::test]
         fn mouse_drag_selection_and_copy_puts_selected_cells_on_clipboard(cx: &mut TestAppContext) {
             let backend = TestBackend::with_text(PaneId(1), b"hello world");
