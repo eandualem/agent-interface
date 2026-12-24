@@ -320,7 +320,7 @@ impl Pane {
             let retry = if ready {
                 self.in_view(retry, None, &scroll, window, cx)
             } else {
-                retry.opacity(0.35)
+                retry
             };
             return panel
                 .child(
