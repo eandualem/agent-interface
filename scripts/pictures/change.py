@@ -173,8 +173,8 @@ def compare(out, view, size, themes):
     width, height = sizes.pop()
     columns, rows = -(-width // SQUARE), -(-height // SQUARE)
 
-    moving = set().union(*(differing(drawn[theme, "before-1"], drawn[theme, "before-2"]) for theme in NAMES))
-    left_out = {(x, y) for x, y in around(moving) if 0 <= x < columns and 0 <= y < rows}
+    # Not the squares beside them: a colour that stayed there must be seen.
+    left_out = set().union(*(differing(drawn[theme, "before-1"], drawn[theme, "before-2"]) for theme in NAMES))
     share = len(left_out) / (columns * rows)
     print(f"{name}: {share:.2%} left out, which moves without a change")
     listed(places(left_out, width, height))
