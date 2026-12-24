@@ -739,8 +739,10 @@ impl Render for BrowserView {
             refused.is_none(),
             SharedString::from(format!("browser-open-{}", self.agent)),
             "Open in Chrome",
-            ui::Button::Secondary,
+            ui::Button::Quiet,
         )
+        .debug_selector(|| format!("browser-open-{}", self.agent))
+        .h(px(t.size.chip))
         .child(ui::icon("arrow-up-right", t.size.icon - 2.0, arrow))
         .when_some(refused, |button, why| {
             button.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(why)).into())
@@ -785,6 +787,7 @@ impl Render for BrowserView {
             && state != Some(State::Unreachable);
         let handed = self.handover_parts(cx);
         let header = ui::view_header("globe", "Browser")
+            .debug_selector(|| "browser-header".into())
             .child(names)
             .children(handed.button)
             // Core's own browser is shown to the person from the Access quick view.

@@ -478,6 +478,52 @@ fn quick_presses_on_not_now_never_reach_the_page(cx: &mut TestAppContext) {
     drop(dir);
 }
 
+/// The buttons in a view's header lie within it: a taller one is cut at both
+/// edges.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_buttons_of_a_views_header_lie_within_it(cx: &mut TestAppContext) {
+    use crate::desktop::browser_view::{BrowserView, Shapes};
+
+    let (core, held) = core_with_hold("handover-header");
+    let [endpoint] = dead(["only"]);
+    route(&core, &hold(&held, None, Some(&endpoint)), &[]);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    let since = held["holder"]["since"].as_str().unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser(ID, since, None, None, window, cx);
+        })
+        .expect("open the held browser");
+    // A view of an agent's own session has the other button.
+    let own = cx
+        .add_window(|_, cx| BrowserView::new("worker".into(), None, Shapes::default(), cx))
+        .into();
+    let mut own = VisualTestContext::from_window(own, cx);
+    let cut = |vcx: &mut VisualTestContext, selector| {
+        let button = drawn(vcx, selector);
+        let header = drawn(vcx, "browser-header");
+        let within = button.top() >= header.top() && button.bottom() <= header.bottom();
+        (!within).then_some(selector)
+    };
+    assert_eq!(
+        [
+            cut(&mut vcx, "browser-offer-window"),
+            cut(&mut own, "browser-open-worker"),
+        ],
+        [None, None],
+        "cut by its header"
+    );
+
+    own.update(|window, _| window.remove_window());
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
 /// A window the machine refuses to open changes nothing: the view says why and
 /// goes on with the page the person chose. Nor does a reading of the browser
 /// stop it that answers after a later one.
