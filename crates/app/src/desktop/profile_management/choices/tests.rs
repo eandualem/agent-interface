@@ -2,6 +2,9 @@ use super::*;
 use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
+
+mod sandbox;
+
 /// A profile the Rust service serves: the only kind setup schema 4 takes.
 fn profile() -> Profile {
     let entry = json!({
@@ -374,6 +377,19 @@ fn fake_runtimes_cli(
         std::fs::write(&setup_exit, code.to_string()).unwrap();
     }
     let script = r#"#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> calls
+if [ "$*" = "sandbox check --json" ] && [ -f sandbox.json ]; then
+    /bin/cat sandbox.json
+    exit 0
+fi
+if [ "$*" = "service restart" ]; then
+    [ ! -f restart_fails ]
+    exit
+fi
+if [ "$*" = "profiles list --json" ] && [ -f profiles.json ]; then
+    /bin/cat profiles.json
+    exit 0
+fi
 if [ "$1" = "runtimes" ]; then
     /bin/cat "$RUNTIMES_FILE"
     exit 0
