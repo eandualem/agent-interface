@@ -326,10 +326,11 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
         guide_card(by_id("codex"), false, Some(&Needs::SignIn), None),
         ("Not signed in", false, false, None)
     );
+    // An account doesn't make up for a tool that can't be used.
     assert_eq!(
         guide_card(
             by_id("codex"),
-            false,
+            true,
             Some(&Needs::Other("why".into())),
             None
         ),
@@ -1119,21 +1120,44 @@ fn settle(cx: &mut gpui::VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// A tool that can be signed in to, with `account` or none.
+fn usable(account: Value) -> (Value, Value) {
+    let capabilities = json!({"sign_in": true, "managed_modes": ["sandboxed", "unsandboxed"]});
+    (account, capabilities)
+}
+
+/// A guide where no tool has an account, and a sign-in to Codex waits for the
+/// person until it is cancelled.
+fn guide_without_accounts<'a>(
+    label: &str,
+    root: &Path,
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    crate::desktop::tests::FakeCore,
+    Entity<Form>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use crate::desktop::tests::FakeReply;
+    let (server, profile, connection, client) =
+        setup_guide_fixture(label, root, Some((3, &sandbox_refused())), &[]);
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!(null)), usable(json!(null))),
+    );
+    let waiting = codex_sign_in("waiting", json!(null));
+    server.route("POST", SIGN_INS, FakeReply::ok(&waiting));
+    server.route("GET", SIGN_IN, FakeReply::ok(&waiting));
+    server.route("DELETE", SIGN_IN, FakeReply::raw(204, ""));
+    let (form, cx) = opened_guide(root, (profile, connection, client), cx);
+    (server, form, cx)
+}
+
 #[gpui::test]
 fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let refused = sandbox_refused();
-    let (server, profile, connection, client) =
-        setup_guide_fixture("choices-sign-in-first", &root, Some((3, &refused)), &[]);
-    let can = || json!({"sign_in": true, "managed_modes": ["sandboxed", "unsandboxed"]});
-    let none = || (json!(null), can());
-    server.route("GET", ACCOUNTS, pools(none(), none()));
-    let waiting = crate::desktop::tests::FakeReply::ok(codex_sign_in("waiting", json!(null)));
-    server.route("POST", SIGN_INS, waiting);
-    let gone = crate::desktop::tests::FakeReply::raw(204, "");
-    server.route("DELETE", SIGN_IN, gone);
-    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    let (server, form, cx) = guide_without_accounts("choices-sign-in-first", &root, cx);
     let sent = root.join("setup_reply.json.sent");
 
     // No tool has an account: the first one listed is signed in to first, and
@@ -1149,27 +1173,28 @@ fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::
     assert!(!sent.exists());
 
     // Enter does what the button says. Cancel, clicked where it is drawn, and
-    // Escape come back to the choices.
-    for click in [true, false] {
+    // Escape come back to the choices, also before Core has answered.
+    for (keys, click) in [("enter", true), ("enter", false), ("enter escape", false)] {
         let since = server.request_cursor();
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes(keys);
         settle(cx);
         let asked = server.wait_for_request(since, "POST", SIGN_INS);
         assert_eq!(
             asked.json(),
             json!({"runtime": "codex", "surface": "usage"})
         );
-        assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+        let open = form.read_with(cx, |view, _| view.signing_in.is_some());
+        assert_eq!(open, keys == "enter");
         if click {
             cx.refresh().unwrap();
             let cancel = cx.debug_bounds("sign-in-cancel-running").unwrap();
             cx.simulate_click(cancel.center(), gpui::Modifiers::none());
-        } else {
+        } else if open {
             cx.simulate_keystrokes("escape");
         }
         settle(cx);
         form.update_in(cx, |view, window, cx| {
-            assert!(view.signing_in.is_none(), "click {click}");
+            assert!(view.signing_in.is_none(), "{keys}, click {click}");
             assert!(view.name_focus(cx).is_focused(window));
             assert_eq!(view.sign_in_first(cx), first);
         });
@@ -1179,8 +1204,11 @@ fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::
     // Signed in: the choices are back, and Enter starts the agent in it.
     let done = crate::desktop::tests::FakeReply::ok(codex_sign_in("signed_in", json!("a")));
     server.route("POST", SIGN_INS, done);
-    let signed_in = (json!("a"), can());
-    server.route("GET", ACCOUNTS, pools(signed_in, none()));
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!("a")), usable(json!(null))),
+    );
     cx.simulate_keystrokes("enter");
     settle(cx);
     form.update_in(cx, |view, _, cx| {
@@ -1197,6 +1225,94 @@ fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn a_sign_in_that_finished_as_it_was_cancelled_counts(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_without_accounts("choices-late-cancel", &root, cx);
+    let late = json!({
+        "code": "conflict", "reason": "already_completed", "message": "This sign-in has ended."
+    });
+    server.route(
+        "DELETE",
+        SIGN_IN,
+        crate::desktop::tests::FakeReply::json(409, json!({"detail": late})),
+    );
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!("a")), usable(json!(null))),
+    );
+    // Refused, so it stays to read the outcome; the person closes it first.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.signing_in.is_none());
+        assert_eq!(view.sign_in_first(cx), None);
+        assert!(view.can_start(cx));
+    });
+}
+
+#[gpui::test]
+fn a_sign_in_behind_another_workspace_opens_no_page_and_takes_no_keys(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::desktop::tests::FakeReply;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_without_accounts("choices-sign-in-hidden", &root, cx);
+    let mut waiting = codex_sign_in("waiting", json!(null));
+    waiting["next_action"] = json!("paste_into_app");
+    waiting["url"] = json!("https://example.org/login");
+    server.route("POST", SIGN_INS, FakeReply::ok(&waiting));
+    server.route("GET", SIGN_IN, FakeReply::ok(&waiting));
+    let beat = |cx: &mut gpui::VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+    };
+
+    // The person goes to another workspace before Core has answered.
+    let elsewhere = form.update_in(cx, |view, window, cx| {
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        view.shown.set(false);
+        let elsewhere = cx.focus_handle();
+        window.focus(&elsewhere, cx);
+        elsewhere
+    });
+    settle(cx);
+    beat(cx);
+    assert_eq!(cx.opened_url(), None);
+    form.read_with(cx, |view, _| view.shown.set(true));
+    beat(cx);
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://example.org/login")
+    );
+
+    // Away again, it finishes: the keyboard stays where the person is.
+    form.read_with(cx, |view, _| view.shown.set(false));
+    let done = codex_sign_in("signed_in", json!("a"));
+    server.route("GET", SIGN_IN, FakeReply::ok(&done));
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!("a")), usable(json!(null))),
+    );
+    beat(cx);
+    form.update_in(cx, |view, window, cx| {
+        assert!(view.signing_in.is_none());
+        assert!(view.can_start(cx));
+        assert!(elsewhere.is_focused(window));
+    });
+}
+
+#[gpui::test]
 fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1208,13 +1324,13 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
     server.route(
         "GET",
         ACCOUNTS,
-        pools((json!(null), old), (json!(null), sign_in.clone())),
+        pools((json!("a"), old), (json!(null), sign_in.clone())),
     );
     let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
 
     let since = server.request_cursor();
     form.update_in(cx, |view, window, cx| {
-        // Codex is listed first, but Claude Code can be signed in to.
+        // Codex is listed first and signed in, but only Claude Code can start.
         assert_eq!(view.runtime.as_deref(), Some("claude"));
         view.step_tool(1, cx);
         assert_eq!(view.runtime.as_deref(), Some("codex"));

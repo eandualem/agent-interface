@@ -7,17 +7,14 @@ use agent_interface_roster::profiles::{Connection, runtime_accounts::Snapshot};
 use gpui::{Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*};
 use std::{cell::Cell, rc::Rc};
 
-/// How it ended.
-pub(in crate::desktop) enum SignInEnded {
-    /// An account is signed in.
-    SignedIn,
-    /// Closed or cancelled.
-    Closed,
-}
+/// It is over: signed in, cancelled or closed. The machine's accounts say
+/// which, since a sign-in can finish as it is cancelled.
+pub(in crate::desktop) struct SignInEnded;
 
 pub(in crate::desktop) struct FirstSignIn {
     dialog: Entity<Dialog>,
     focus: FocusHandle,
+    shown: Rc<Cell<bool>>,
     _events: [Subscription; 3],
 }
 
@@ -25,11 +22,13 @@ impl EventEmitter<SignInEnded> for FirstSignIn {}
 
 impl FirstSignIn {
     /// Sign in to `runtime` on this machine, at once: the button that opened
-    /// it said so. `snapshot` is the machine's accounts as just read.
+    /// it said so. `snapshot` is the machine's accounts as just read. While
+    /// `shown` is false, no page opens and the clipboard is left alone.
     pub(in crate::desktop) fn new(
         connection: Connection,
         snapshot: &Snapshot,
         runtime: String,
+        shown: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -50,14 +49,14 @@ impl FirstSignIn {
         // keyboard only from what had it then.
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let visible = shown.clone();
         let dialog = cx.new(|cx| {
-            let shown = Rc::new(Cell::new(true));
             let accounts = Some((snapshot, true));
             let mut dialog = Dialog::add(
                 connection,
                 spots,
                 place,
-                shown,
+                visible,
                 accounts,
                 Some(runtime),
                 window,
@@ -68,12 +67,7 @@ impl FirstSignIn {
             dialog
         });
         let events = [
-            cx.subscribe(&dialog, |_, _, ended: &Ended, cx| {
-                cx.emit(match ended {
-                    Ended::SignedIn { .. } => SignInEnded::SignedIn,
-                    Ended::Closed | Ended::Apply { .. } => SignInEnded::Closed,
-                })
-            }),
+            cx.subscribe(&dialog, |_, _, _: &Ended, cx| cx.emit(SignInEnded)),
             cx.subscribe(&dialog, move |first, _, _: &Picked, cx| {
                 first.read(asked.clone(), cx)
             }),
@@ -90,8 +84,14 @@ impl FirstSignIn {
         Self {
             dialog,
             focus,
+            shown,
             _events: events,
         }
+    }
+
+    /// Whether the keyboard is with it, or a field in it.
+    pub(in crate::desktop) fn has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     /// Read the machine's accounts for the dialog, when it asks for them.
@@ -115,12 +115,21 @@ impl FirstSignIn {
 
 impl Render for FirstSignIn {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // One that ran out while it was hidden sleeps until it shows again.
+        if self.shown.get() {
+            self.dialog.update(cx, |dialog, cx| dialog.follow(cx));
+        }
         div()
             .w_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|first, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    first.dialog.update(cx, |dialog, cx| dialog.close(cx));
+                    if first.dialog.read(cx).starting() {
+                        // Once dropped, the dialog cancels what Core answers.
+                        cx.emit(SignInEnded);
+                    } else {
+                        first.dialog.update(cx, |dialog, cx| dialog.close(cx));
+                    }
                     cx.stop_propagation();
                 }
             }))

@@ -160,6 +160,9 @@ pub(in crate::desktop) struct Flow {
     setup: Option<(Entity<setup::Pane>, Subscription)>,
     ticket: Ticket,
     pub focus: FocusHandle,
+    /// Whether the window shows it now, as whoever draws it says: New profile
+    /// stays behind while another workspace is open.
+    pub(in crate::desktop) shown: std::rc::Rc<std::cell::Cell<bool>>,
     /// This is the person's first profile, made as the app is set up.
     first: bool,
     /// First run's setup, which makes or keeps the first profile.
@@ -291,6 +294,7 @@ impl Flow {
             setup: None,
             ticket: Ticket::default(),
             focus: cx.focus_handle(),
+            shown: std::rc::Rc::new(std::cell::Cell::new(true)),
             first: false,
             first_run_setup: None,
             adopted: None,
@@ -836,10 +840,12 @@ impl Flow {
     ) {
         let client = self.client.clone();
         let (first, connection) = (self.first, self.connection.clone());
+        let shown = self.shown.clone();
         let skip = "Skip for now";
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
+            form.shown = shown;
             form
         });
         window.focus(&form.read(cx).name_focus(cx), cx);

@@ -31,8 +31,10 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, atomic::Ordering},
 };
 
@@ -153,6 +155,8 @@ pub(super) struct Form {
     accounts_due: bool,
     /// The sign-in a guide's main button opened, in place of its choices.
     signing_in: Option<(Entity<FirstSignIn>, Subscription)>,
+    /// Whether the window shows the form now, as whoever draws it says.
+    pub(super) shown: Rc<Cell<bool>>,
     /// The guide's start, while it runs or after it stopped.
     start: Option<(Entity<setup::Pane>, Vec<Subscription>)>,
     /// The revision of the start's saved request after which the tools and
@@ -247,6 +251,7 @@ impl Form {
             held: None,
             accounts_due: false,
             signing_in: None,
+            shown: Rc::new(Cell::new(true)),
             start: None,
             refreshed: None,
             changed: false,
@@ -629,6 +634,7 @@ impl Form {
                 .find(|r| {
                     eligible(r, self.guide)
                         && self.accounts.get(&r.id) == Some(&Authentication::Authenticated)
+                        && !matches!(self.needs(&r.id), Some(Needs::Other(_)))
                 })
                 .map(|r| r.id.clone())
         {
@@ -706,22 +712,27 @@ impl Form {
         let (Some(connection), Some(held)) = (self.connection.clone(), self.held.as_ref()) else {
             return;
         };
-        let sign_in = cx.new(|cx| FirstSignIn::new(connection, held, runtime, window, cx));
+        let shown = self.shown.clone();
+        let sign_in = cx.new(|cx| FirstSignIn::new(connection, held, runtime, shown, window, cx));
         let ended = cx.subscribe_in(
             &sign_in,
             window,
-            move |form, _, ended: &SignInEnded, window, cx| {
+            |form, sign_in, _: &SignInEnded, window, cx| {
+                // Another workspace may have them by now.
+                let keys = sign_in.read(cx).has_keys(window, cx);
                 form.signing_in = None;
-                if let SignInEnded::SignedIn = ended {
-                    // Start follows once Core says the tool has an account.
-                    form.picked = true;
-                    form.read_accounts(cx);
+                // However it ended: Start follows once Core says the tool has
+                // an account, as it does after a cancel that came too late.
+                form.read_accounts(cx);
+                if keys {
+                    window.focus(&form.name_focus(cx), cx);
                 }
-                window.focus(&form.name_focus(cx), cx);
                 cx.notify();
             },
         );
         self.signing_in = Some((sign_in, ended));
+        // Signing in to a tool is choosing it.
+        self.picked = true;
         cx.notify();
     }
 
@@ -1475,9 +1486,9 @@ fn guide_card(
             false,
             installable.then_some("Install"),
         ),
+        None if matches!(needs, Some(Needs::Other(_))) => ("Can't be used yet", true, false, None),
         None if signed_in => ("Signed in", false, false, None),
-        None if needs == Some(&Needs::SignIn) => ("Not signed in", false, false, None),
-        None if needs.is_some() => ("Can't be used yet", true, false, None),
+        None if needs.is_some() => ("Not signed in", false, false, None),
         None => ("Installed", false, false, None),
     }
 }

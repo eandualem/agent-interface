@@ -1786,12 +1786,18 @@ impl Dialog {
         }
     }
 
+    /// Whether Core hasn't answered yet which sign-in it began: there is
+    /// nothing to cancel by name.
+    pub(super) fn starting(&self) -> bool {
+        self.busy && self.stage == Stage::Starting
+    }
+
     /// Close the dialog; a sign-in under way is cancelled first, and the
     /// dialog closes once Core says it was.
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         let under_way = self.under_way().map(|action| action.id.clone());
         let Some(id) = under_way else {
-            if !(self.busy && self.stage == Stage::Starting) {
+            if !self.starting() {
                 self.clear_challenge(cx, true);
                 cx.emit(Ended::Closed);
                 cx.notify();

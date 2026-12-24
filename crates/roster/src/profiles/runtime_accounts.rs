@@ -102,7 +102,8 @@ impl Pool {
     }
 
     /// Whether Core says that this CLI has no account at all. A Core that
-    /// doesn't say is not taken to mean it.
+    /// doesn't say is not taken to mean it, nor are accounts of which none is
+    /// the default: another one added wouldn't become it either.
     pub fn without_account(&self) -> bool {
         self.effective_default_account_id == Some(None) && self.items.is_empty()
     }
