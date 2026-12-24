@@ -48,7 +48,7 @@ pub enum Side {
 /// A place that this app can read, or none, so that one of another form does not hide
 /// what stands around it. Not from raw JSON, as what is not sent yet is kept in tagged
 /// values, which have none.
-pub(super) fn known<'de, D: Deserializer<'de>>(place: D) -> Result<Option<Place>, D::Error> {
+pub(super) fn known<'de, D: Deserializer<'de>>(place: D) -> Result<Option<Box<Place>>, D::Error> {
     let place = serde_json::Value::deserialize(place)?;
     Ok(serde_json::from_value(place).ok())
 }

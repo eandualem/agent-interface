@@ -163,13 +163,14 @@ pub struct Anchor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Sheets: the selected cells.
     pub sheet: Option<SheetAnchor>,
-    /// Code: the file, or lines of it.
+    /// Code: the file, or lines of it. Apart, as every message has an anchor and few
+    /// are about code.
     #[serde(
         default,
         deserialize_with = "code::known",
         skip_serializing_if = "Option::is_none"
     )]
-    pub code: Option<code::Place>,
+    pub code: Option<Box<code::Place>>,
     /// The text shown when it was written, such as `Runs!B3:D5`; display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
