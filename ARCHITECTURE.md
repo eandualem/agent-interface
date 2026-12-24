@@ -4347,6 +4347,18 @@ opens fills a pane both wider and taller than the page (1440x900 points)
 until its first live frame, larger than its own size and, on a 2x screen,
 slightly soft.
 
+Chrome answers every start of the screencast with a frame, also of a page that
+stands still. `stream::owed` holds it to that: when neither the first start nor
+a later one has brought a frame within five seconds, the page is silent. On
+macOS the page of a minimised or hidden Chrome window is. A page that Chrome calls
+hidden owes nothing until it shows again. The view then says that the browser
+sends no picture, or, over the last one, **View only** and **Refresh failed**,
+and the client drops the person's input as on a hidden page, until the view
+draws a new frame. It sends no request for this: the client starts the
+screencast at a rest, at the input that ends it and at a new address anyway,
+and one of these finds nearly every stop. So a click on a page that has just
+stopped is still sent, and is what finds it.
+
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
 into the pane, keeping the desktop layout rather than a narrow one. 300 ms

@@ -587,9 +587,17 @@ fn own_header(own: &OwnView) -> Vec<gpui::AnyElement> {
 }
 
 /// The header's mark on a page hidden behind the one its agent uses: its
-/// picture is a screenshot, and the page takes no input until it shows.
-fn view_only(stale: bool) -> impl IntoElement {
-    let (id, label, tone, tip) = if stale {
+/// picture is a screenshot, and the page takes no input until it shows. Also
+/// on a `silent` one, whose last picture stays until another comes.
+fn view_only(stale: bool, silent: bool) -> impl IntoElement {
+    let (id, label, tone, tip) = if silent {
+        (
+            "browser-silent",
+            "View only · Refresh failed",
+            ui::Tone::Attention,
+            "The browser sends no new picture, so this one may be out of date. You can use the page once a new one comes.",
+        )
+    } else if stale {
         (
             "browser-refresh-failed",
             "View only · Refresh failed",
@@ -736,13 +744,15 @@ impl Render for BrowserView {
             )
             .when_some(site, |names, site| names.child("·").child(named(site)));
         let stale = self.stream.as_ref().is_some_and(Stream::stale_picture);
+        let silent = self.stream.as_ref().is_some_and(Stream::silent);
+        // Without a picture, the body says that none comes.
+        let tagged =
+            self.stream.as_ref().is_some_and(Stream::still) && !(silent && self.frame.is_none());
         let header = ui::view_header("globe", "Browser")
             .child(names)
             // Core's own browser is shown to the person from the Access quick view.
             .when(self.watched.is_none(), |header| header.child(open))
-            .when(self.stream.as_ref().is_some_and(Stream::still), |header| {
-                header.child(view_only(stale))
-            })
+            .when(tagged, |header| header.child(view_only(stale, silent)))
             .when_some(self.own.as_ref(), |header, own| {
                 header.children(own_header(own))
             });
@@ -777,6 +787,9 @@ impl Render for BrowserView {
                 quiet("Can't reach the browser's page. Trying again…").into_any_element()
             }
             (_, _, Some(State::Closed)) => quiet("This page was closed.").into_any_element(),
+            (_, None, _) if silent => {
+                quiet("The browser sends no picture. Waiting for one…").into_any_element()
+            }
             (_, None, _) if stale => {
                 quiet("Couldn't refresh the picture. Trying again…").into_any_element()
             }

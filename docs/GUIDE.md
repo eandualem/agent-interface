@@ -1386,7 +1386,10 @@ one the agent is using doesn't show live, so its view shows a picture that
 refreshes every second, the header marks it **View only**, and it takes no
 input until it shows live again. If the header says **Refresh failed**,
 the picture may be out of date. The app keeps trying and clears the warning
-when a new picture arrives. When the browser closes the view says
+when a new picture arrives. The same warning shows over the last picture when
+the browser stops sending any for another reason, and the page takes no input
+until a new one comes; if none has come yet, the view says **The browser sends no
+picture. Waiting for one…** When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
 
 ### An agent's preview browser

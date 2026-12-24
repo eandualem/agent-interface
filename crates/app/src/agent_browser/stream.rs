@@ -50,7 +50,8 @@
 //! screencast starts and whenever it changes. While the page is hidden the
 //! client shows a screenshot of it every `SHOT` instead, and the person's
 //! input is dropped until the view draws a screencast frame again
-//! ([`Stream::still`]).
+//! ([`Stream::still`]). The same holds once a start of the screencast has
+//! brought no frame in time ([`owed`], [`Stream::silent`]).
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -75,6 +76,9 @@ use serde_json::Value;
 use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
 mod endpoint;
+mod owed;
+
+use owed::Owed;
 
 /// Whether `endpoint` is a browser endpoint a stream can watch: one on this
 /// machine's loopback, `ws://127.0.0.1:<port>/devtools/browser/<token>`.
@@ -425,6 +429,9 @@ struct Latest {
     /// Set while Chrome says the page is hidden: a frame that still comes
     /// is acknowledged and dropped.
     hidden: bool,
+    /// Set once a frame the screencast owes is overdue, until the view takes
+    /// one or the page is hidden.
+    silent: bool,
     /// Consecutive unusable captures since the view last took a picture.
     shot_failures: u8,
     /// How many frames have come, and which of them was shown last: one that
@@ -672,6 +679,7 @@ impl Stream {
         latest.acks.extend(frame.id);
         // A live frame drawn: the page shows, and takes input again.
         latest.still &= frame.id.is_none();
+        latest.silent &= frame.id.is_none();
         latest.shot_failures = 0;
         drop(latest);
         self.shared.ring();
@@ -679,11 +687,11 @@ impl Stream {
     }
 
     /// Send the person's `input` to the page, after what came before it.
-    /// While the page is hidden nothing is sent but a release: the picture
-    /// may be a second old.
+    /// While the page is hidden or silent nothing is sent but a release: the
+    /// picture may be old.
     pub fn send(&self, input: Input) {
         let mut latest = self.latest();
-        if latest.still && !matches!(input, Input::Released(_)) {
+        if (latest.still || latest.silent) && !matches!(input, Input::Released(_)) {
             return;
         }
         push(&mut latest.input, input);
@@ -699,15 +707,23 @@ impl Stream {
         self.shared.ring();
     }
 
-    /// Whether the page is hidden behind another, so the view shows a
-    /// screenshot and sends no input.
+    /// Whether the view sends no input: the page is hidden behind another,
+    /// so the view shows a screenshot, or it is silent.
     pub fn still(&self) -> bool {
-        self.latest().still
+        let latest = self.latest();
+        latest.still || latest.silent
     }
 
+    /// Whether the picture shown may be out of date.
     pub fn stale_picture(&self) -> bool {
         let latest = self.latest();
-        latest.still && latest.shot_failures >= STALE_AFTER
+        latest.silent || latest.still && latest.shot_failures >= STALE_AFTER
+    }
+
+    /// Whether the page shows but sends no picture where Chrome owes one. The
+    /// client goes on waiting: the next one ends this.
+    pub fn silent(&self) -> bool {
+        self.latest().silent
     }
 
     fn latest(&self) -> std::sync::MutexGuard<'_, Latest> {
@@ -837,7 +853,7 @@ fn run(source: &Source, shared: &Arc<Shared>, bell: Option<&UnixStream>, wake: &
             Found::Gone => {
                 let mut latest = lock(shared);
                 latest.frame = None;
-                latest.still = false;
+                (latest.still, latest.silent) = (false, false);
                 reset(&mut latest, State::Closed);
                 drop(latest);
                 wake();
@@ -876,6 +892,8 @@ fn restart(shared: &Shared) {
 fn hide(latest: &mut Latest) {
     latest.still = true;
     latest.hidden = true;
+    // Screenshots stand in for the frame it may have owed.
+    latest.silent = false;
     // Nor one still being decoded.
     latest.shown = latest.arrived;
     latest
@@ -884,6 +902,16 @@ fn hide(latest: &mut Latest) {
     if let Some(frame) = latest.frame.take_if(|frame| frame.id.is_some()) {
         latest.acks.extend(frame.id);
     }
+}
+
+/// The frame the screencast owes is overdue: from now on the picture may be
+/// old, so the person's input, but a release, is dropped. Whether the view
+/// has not heard of it yet.
+fn fall_silent(latest: &mut Latest) -> bool {
+    latest
+        .input
+        .retain(|input| matches!(input, Input::Released(_)));
+    !std::mem::replace(&mut latest.silent, true)
 }
 
 /// The page shows, as Chrome also says after each start. If it was hidden,
@@ -973,6 +1001,8 @@ struct Cast {
     moved: Instant,
     /// When the last key or text was sent.
     typed: Option<Instant>,
+    /// The frame that a start still has to bring.
+    owed: Owed,
     /// Chrome's time of the first frame since the last start, once it came. It
     /// is sent for the start, not because the page changed.
     first: Option<f64>,
@@ -996,6 +1026,7 @@ impl Cast {
             rests: false,
             moved: now,
             typed: None,
+            owed: Owed::default().start(now),
             first: None,
             drawn: None,
             restarted: false,
@@ -1041,6 +1072,7 @@ impl Cast {
     /// A frame came in the format asked for, sent `at` by Chrome's clock.
     fn came(&mut self, at: f64, now: Instant) {
         self.moved = now;
+        self.owed = Owed::default();
         self.refused = None;
         let Some(first) = self.first else {
             self.first = Some(at);
@@ -1100,6 +1132,7 @@ impl Cast {
             rests: self.rests,
             restarted: true,
             typed: self.typed,
+            owed: self.owed.start(Instant::now()),
             refused: self.refused,
             ..Self::new(id, limit, self.moved)
         };
@@ -1160,6 +1193,10 @@ fn watch(
             )
         };
         let now = Instant::now();
+        // A hidden page owes nothing.
+        if hidden.is_none() && cast.owed.overdue(now) && fall_silent(&mut lock(shared)) {
+            wake();
+        }
         // Neither a hidden page nor a view that is not painting needs a PNG,
         // and input about to be sent would end the rest at once.
         if idle && !input && hidden.is_none() {
@@ -1302,7 +1339,10 @@ fn watch(
                     }
                     Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
-                        hidden = None;
+                        // Showing again, it owes a frame as after a start.
+                        if hidden.take().is_some() {
+                            cast.owed = Owed::default().start(Instant::now());
+                        }
                         unhide(&mut lock(shared));
                     }
                     Received::Shown(false) => {
