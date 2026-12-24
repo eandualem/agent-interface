@@ -888,8 +888,36 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ui.key("Escape")
                 ui.still()
                 column = dict(min_x=PANEL, max_x=PANEL + 260, min_y=60)
-                if require_click("saved", "27-code-not-saved-list", tries=8, **column):
-                    shots("27-code-not-saved-list")
+                if not require_click("saved", "27-code-not-saved-list", tries=8, **column):
+                    return
+                shots("27-code-not-saved-list")
+
+                # In slim panes, and once a kept text could not be read.
+                # The window gets no narrower than this, so the panel is drawn wider.
+                def drag_panel(start, end):
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), "400", "mousedown", "1")
+                    for x in ((start + end) // 2, end):
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), "400")
+                        time.sleep(0.5)
+                    ui.command("xdotool", "mouseup", "1")
+                    ui.still()
+
+                def slim(name):
+                    ui.resize(640, 820)
+                    ui.still()
+                    ui.shot(f"{name}-slimmer")
+                    drag_panel(PANEL, PANEL + 70)
+                    ui.shot(f"{name}-slimmest")
+                    drag_panel(PANEL + 70, PANEL)
+                    ui.resize(W, H)
+                    ui.still()
+
+                slim("27-code-not-saved-list")
+                for kept in root.rglob("code-drafts/*.kept"):
+                    kept.chmod(0)
+                if require_click("Copy", "28-code-not-copied", tries=8, min_x=PANEL):
+                    shots("28-code-not-copied", "could")
+                    slim("28-code-not-copied")
 
             if TYPING or UNDO:
                 wait_for(lambda: polls["n"] >= 1, "initial agents poll", 60)
