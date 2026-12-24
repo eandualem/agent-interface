@@ -2469,6 +2469,84 @@ mod tests {
         }
     }
 
+    /// A page of its own that answers those starts of the screencast, counted
+    /// from 1, that `answers` says, and draws once more when told to. With it
+    /// the text it is given.
+    fn page_answering(
+        answers: impl Fn(i64) -> bool + Send + 'static,
+    ) -> (Stream, mpsc::Receiver<String>, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (typed, received) = mpsc::channel();
+        let draw = Arc::new(AtomicBool::new(false));
+        let drawing = draw.clone();
+        thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            let wait = Some(Duration::from_millis(20));
+            socket.get_ref().set_read_timeout(wait).unwrap();
+            let (mut starts, mut format) = (0, image::ImageFormat::Jpeg);
+            loop {
+                let drawn = match socket.read() {
+                    Ok(Message::Text(text)) => {
+                        let message: Value = serde_json::from_str(&text).unwrap();
+                        let params = &message["params"];
+                        match message["method"].as_str().unwrap() {
+                            "Page.startScreencast" => {
+                                format = match params["format"].as_str() {
+                                    Some("png") => image::ImageFormat::Png,
+                                    _ => image::ImageFormat::Jpeg,
+                                };
+                                starts += 1;
+                                answers(starts)
+                            }
+                            "Input.insertText" => {
+                                let _ = typed.send(params["text"].as_str().unwrap().to_owned());
+                                false
+                            }
+                            _ => false,
+                        }
+                    }
+                    Ok(_) => false,
+                    Err(tungstenite::Error::Io(error))
+                        if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                    {
+                        drawing.swap(false, Ordering::Relaxed)
+                    }
+                    Err(_) => return,
+                };
+                if drawn {
+                    let sent = frame(starts, &picture(4, 2, format));
+                    let _ = socket.send(Message::text(sent));
+                }
+            }
+        });
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            || {},
+        );
+        (stream, received, draw)
+    }
+
+    /// Draw each of `streams`, as a view that paints does, until all of them
+    /// say that their picture may be old, or none does.
+    fn until_stale<const N: usize>(streams: [&Stream; N], stale: bool) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let said = streams.map(|stream| {
+                stream.take_frame();
+                stream.stale_picture()
+            });
+            if said == [stale; N] {
+                return;
+            }
+            assert!(Instant::now() < deadline, "wanted {stale}, said {said:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// A start brings a picture even of a page that stands still. When none
     /// comes, the view has an old one or none at all: it says so, and what the
     /// person does to a page they don't see as it is goes nowhere, until a
@@ -2476,90 +2554,30 @@ mod tests {
     #[test]
     fn a_page_that_answers_a_start_with_no_picture_takes_no_input_until_one_comes() {
         // Silent from the first start on, and from the one after a picture.
-        let pages = [0, 1].map(|answered| {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let (typed, received) = mpsc::channel();
-            let draw = Arc::new(AtomicBool::new(false));
-            let drawing = draw.clone();
-            thread::spawn(move || {
-                let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
-                let wait = Some(Duration::from_millis(20));
-                socket.get_ref().set_read_timeout(wait).unwrap();
-                let (mut starts, mut format) = (0, image::ImageFormat::Jpeg);
-                loop {
-                    let drawn = match socket.read() {
-                        Ok(Message::Text(text)) => {
-                            let message: Value = serde_json::from_str(&text).unwrap();
-                            let params = &message["params"];
-                            match message["method"].as_str().unwrap() {
-                                "Page.startScreencast" => {
-                                    format = match params["format"].as_str() {
-                                        Some("png") => image::ImageFormat::Png,
-                                        _ => image::ImageFormat::Jpeg,
-                                    };
-                                    starts += 1;
-                                    starts <= answered
-                                }
-                                "Input.insertText" => {
-                                    let _ = typed.send(params["text"].as_str().unwrap().to_owned());
-                                    false
-                                }
-                                _ => false,
-                            }
-                        }
-                        Ok(_) => false,
-                        Err(tungstenite::Error::Io(error))
-                            if matches!(
-                                error.kind(),
-                                ErrorKind::WouldBlock | ErrorKind::TimedOut
-                            ) =>
-                        {
-                            drawing.swap(false, Ordering::Relaxed)
-                        }
-                        Err(_) => return,
-                    };
-                    if drawn {
-                        let sent = frame(starts, &picture(4, 2, format));
-                        let _ = socket.send(Message::text(sent));
-                    }
-                }
-            });
-            let stream = Stream::open_on(
-                Source::Port {
-                    port: Box::new(move || Some((port, None))),
-                    target: Box::new(|_| Some("PAGE".into())),
-                },
-                || {},
-            );
-            (stream, received, draw)
-        });
-        let until = |stale: bool| {
-            let deadline = Instant::now() + Duration::from_secs(12);
-            loop {
-                // As a view that paints does.
-                for (stream, ..) in &pages {
-                    stream.take_frame();
-                }
-                let said = pages.each_ref().map(|(stream, ..)| stream.stale_picture());
-                if said == [stale; 2] {
-                    return;
-                }
-                assert!(Instant::now() < deadline, "wanted {stale}, said {said:?}");
-                thread::sleep(Duration::from_millis(5));
-            }
-        };
-        until(true);
+        let pages = [0, 1].map(|answered| page_answering(move |start| start <= answered));
+        let streams = pages.each_ref().map(|(stream, ..)| stream);
+        until_stale(streams, true);
         for (stream, _, draw) in &pages {
             stream.send(Input::Text("unseen".into()));
             draw.store(true, Ordering::Relaxed);
         }
-        until(false);
+        until_stale(streams, false);
         for (stream, received, _) in &pages {
             stream.send(Input::Text("seen".into()));
             let typed = received.recv_timeout(Duration::from_secs(5));
             assert_eq!(typed.as_deref(), Ok("seen"));
         }
+    }
+
+    /// A page that can be drawn again but stands still sends nothing by itself,
+    /// and takes no input that would start the screencast. It comes back all
+    /// the same, with nobody doing anything.
+    #[test]
+    fn a_silent_page_that_stands_still_comes_back_by_itself() {
+        // Nothing for the first start or the one after it.
+        let (stream, ..) = page_answering(|start| start > 2);
+        until_stale([&stream], true);
+        until_stale([&stream], false);
     }
 
     #[test]
