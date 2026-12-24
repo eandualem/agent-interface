@@ -132,6 +132,31 @@ fn nothing_is_put_back_while_another_base_is_compared(cx: &mut TestAppContext) {
     assert_eq!(whole(&surface, cx), before);
 }
 
+/// It is still drawn then, and below it is a line to type in.
+#[gpui::test]
+fn a_button_that_can_do_nothing_is_no_place_in_the_text(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let row = surface.read_with(cx, |surface, _| surface.open.rows().row_of(19));
+    let (from, to) = (spot(&surface, row, 4, cx), spot(&surface, row, 9, cx));
+    press(from, 1, cx);
+    drag(to, cx);
+    release(to, cx);
+    assert_eq!(selected(&surface, cx), ["", "value"]);
+    // Lines were only put in there.
+    let button = point_to(1, &surface, cx);
+    let before = whole(&surface, cx);
+    surface.update(cx, |surface, cx| {
+        let base = surface.open.base().chunks().collect::<String>() + "more\n";
+        surface.rebase(Text::new(&base), None, None, cx);
+        assert!(surface.jobs.is_rebasing());
+    });
+    press(button, 1, cx);
+    release(button, cx);
+    assert!(!surface.read_with(cx, |surface, _| surface.has_caret()));
+    assert_eq!(selected(&surface, cx), ["", "value"]);
+    assert_eq!(whole(&surface, cx), before);
+}
+
 /// The first line is changed, so it stands at the same height in the whole file.
 #[gpui::test]
 fn the_button_goes_as_the_file_is_shown_the_other_way(cx: &mut TestAppContext) {

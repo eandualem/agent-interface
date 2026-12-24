@@ -60,8 +60,7 @@ impl Surface {
     }
 
     /// The number of the change with this name, if it can be put back now. The frame that
-    /// draws the button, the pointer that finds it and the click all ask here, as each of
-    /// them can be the first after something has changed.
+    /// draws the button and the click both ask here, as something can change in between.
     fn to_put_back(&self, named: Named) -> Option<usize> {
         let rows = self.open.rows();
         // Until a comparison is there these can be other changes, or of the base before.
@@ -100,11 +99,11 @@ impl Surface {
         Some(self.name(&self.open.rows().changes()[change_of(&line)?]))
     }
 
-    /// The change whose button was drawn here in the last frame.
+    /// The change whose button was drawn here in the last frame, also if that can do
+    /// nothing any more: a press on it is none on the text below it.
     pub(super) fn back_at(&self, at: Point<Pixels>) -> Option<Named> {
-        let named = self.last.over?;
         let is_on = self.last.back?.bounds.contains(&at);
-        (is_on && self.to_put_back(named).is_some()).then_some(named)
+        self.last.over.filter(|_| is_on)
     }
 
     /// Over which change the pointer is. None while it selects. On the button this is the
