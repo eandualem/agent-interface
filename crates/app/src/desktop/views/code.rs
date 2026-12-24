@@ -23,6 +23,7 @@ use crate::desktop::{
     name::{NameEvent, NameField},
 };
 
+mod bar;
 mod file;
 mod files;
 mod first_row;

@@ -720,7 +720,8 @@ impl Render for BrowserView {
                 let address = view.address();
                 view.check_window(pid, true, address, cx);
             }))
-        });
+        })
+        .map(ui::keep_double_click);
         let named = |name: String| {
             div()
                 .min_w_0()
