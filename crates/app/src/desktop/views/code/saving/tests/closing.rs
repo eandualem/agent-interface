@@ -71,6 +71,21 @@ fn keep_mine_alone_is_stored_too(cx: &mut TestAppContext) {
     assert_eq!((desk.text(0), desk.says(0)), ("xone\n".into(), None));
 }
 
+/// Its view is there until the next frame, and here for longer.
+#[gpui::test]
+fn a_text_that_was_discarded_is_not_stored_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.keys(0, "enter x");
+    let view = desk.view(0);
+    fs::remove_file(desk.folder.path().join("a")).unwrap();
+    desk.refresh(&Base::Same);
+    desk.click(0, "Discard");
+    assert!(!desk.is_unsaved());
+    desk.wait(SOON);
+    assert_eq!(desk.draft(), None);
+    drop(view);
+}
+
 /// Nothing runs in the background of this test while the end waits.
 #[gpui::test]
 fn the_end_does_not_wait_for_ever_for_a_save_that_hangs(cx: &mut TestAppContext) {

@@ -317,18 +317,25 @@ impl Saving {
     /// Store at once what the store does not have yet.
     pub(super) fn store_now(&mut self, open: &Open, cx: &mut Context<Surface>) {
         let is_stored = self.stored == Some(self.versions(open.text()));
-        if self.is_unsaved && !is_stored && self.is_holder(cx) {
+        if self.is_unsaved && !is_stored {
             self.store(open, cx);
         }
     }
 
+    /// Only the view that holds the file does this. One that has let it go can live
+    /// on until the next frame, with its timer.
     fn store(&mut self, open: &Open, cx: &mut Context<Surface>) {
         self.unstored = None;
+        if !self.is_holder(cx) {
+            return;
+        }
+        // Before the draft is made: a save can end between the two. The draft is then
+        // newer than it is taken for, and is written once more.
+        let versions = self.versions(open.text());
         let draft = self.disk.draft(open.text(), open.selection());
         let (Some(target), Some(draft)) = (&self.target, draft) else {
             return;
         };
-        let versions = self.versions(open.text());
         let storing = holders::put(target, draft, cx);
         self.stored = Some(versions);
         cx.spawn(async move |surface, cx| {

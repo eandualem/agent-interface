@@ -56,6 +56,14 @@ impl Jobs {
         self.measured = None;
     }
 
+    /// Somebody types by now, so the file stays as it is shown, and they stay where
+    /// they are, when it is compared with another base.
+    pub(super) fn stay(&mut self) {
+        if let Some(rebasing) = &mut self.rebasing {
+            (rebasing.mode, rebasing.go_to) = (None, None);
+        }
+    }
+
     /// How the file is to be shown once it is compared with another base, if that
     /// waits.
     pub(super) fn mode_to_come(&mut self) -> Option<&mut Mode> {

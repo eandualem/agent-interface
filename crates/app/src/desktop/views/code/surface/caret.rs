@@ -49,6 +49,7 @@ impl Surface {
         if !IS_OPEN || self.has_caret() {
             return;
         }
+        self.jobs.stay();
         let leaves = cx.on_blur(&self.focus, window, |surface, window, cx| {
             // A window that goes to the background keeps its focus.
             if !surface.focus.is_focused(window) {

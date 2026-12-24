@@ -12,7 +12,7 @@
 //! that writes wins.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     ffi::OsStr,
     fs::{self, File},
     io::{self, ErrorKind, Read as _},
@@ -209,7 +209,11 @@ impl Store {
             return Ok(failed.draft.clone());
         }
         drop(state);
-        read_draft(&self.folder, target)
+        let read = read_draft(&self.folder, target);
+        if read.is_err() {
+            self.queue.lock().unread.insert(target.clone());
+        }
+        read
     }
 
     /// All paths that have a draft, and the files that do not tell theirs. A path
@@ -349,6 +353,9 @@ struct State {
     writing: Option<Target>,
     /// The last put of each path where that could not be written.
     failed: Vec<Failed>,
+    /// The paths whose draft could not be read when somebody asked for it. The file
+    /// can be read well again by now, but nobody has seen what is in it.
+    unread: HashSet<Target>,
     is_closed: bool,
 }
 
@@ -407,16 +414,23 @@ fn write_puts(folder: &Path, queue: &Queue) {
             return;
         };
         state.writing = Some(target.clone());
+        let is_unread = state.unread.contains(&target);
         drop(state);
 
         let outcome = match &draft {
-            Some(draft) => write_draft(folder, &target, draft),
+            Some(draft) => write_draft(folder, &target, draft, is_unread),
+            None if is_unread => Outcome {
+                result: Ok(()),
+                aside: None,
+            },
             None => Outcome {
                 result: delete_draft(folder, &target),
                 aside: None,
             },
         };
         let error = outcome.result.as_ref().err().map(copy_of);
+        // What nobody has read is elsewhere then, or it was gone before.
+        let is_out_of_the_way = draft.is_some() && (error.is_none() || outcome.aside.is_some());
         // Nobody has to wait for it.
         let _ = tell.send(outcome);
         if let Some(error) = &error {
@@ -425,6 +439,9 @@ fn write_puts(folder: &Path, queue: &Queue) {
 
         let mut state = queue.lock();
         state.writing = None;
+        if is_out_of_the_way {
+            state.unread.remove(&target);
+        }
         state.failed.retain(|failed| failed.target != target);
         if let Some(error) = error {
             state.failed.push(Failed {
@@ -439,14 +456,20 @@ fn write_puts(folder: &Path, queue: &Queue) {
 }
 
 /// Another copy of the app can have put a file there since the last draft, so
-/// this looks each time whether there is one that cannot be read.
-fn write_draft(folder: &Path, target: &Target, draft: &Draft) -> Outcome {
+/// this looks each time whether there is one that cannot be read. One that was
+/// `is_unread` when somebody asked for it is moved aside as well, whatever it reads
+/// like now.
+fn write_draft(folder: &Path, target: &Target, draft: &Draft, is_unread: bool) -> Outcome {
     let file = folder.join(draft_name(target));
     let mut aside = None;
     let mut replace = || {
         // Nothing is moved in a folder that is not ours, as behind a link.
         make_folder(folder)?;
-        if read_draft(folder, target).is_err() {
+        let is_in_the_way = match read_draft(folder, target) {
+            Ok(there) => there.is_some() && is_unread,
+            Err(_) => true,
+        };
+        if is_in_the_way {
             let place = folder.join(new_name(target, "aside"));
             fs::rename(&file, &place)?;
             aside = Some(place);

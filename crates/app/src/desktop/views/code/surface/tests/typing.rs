@@ -53,6 +53,25 @@ fn above(surface: &Entity<Surface>, cx: &mut VisualTestContext) -> f64 {
     })
 }
 
+/// The base is there, but the text is not compared with it yet.
+#[gpui::test]
+fn who_begins_to_type_stays_there_when_the_first_base_comes(cx: &mut TestAppContext) {
+    let text: String = (0..300).map(|n| format!("line {n}\n")).collect();
+    let base = text.replace("line 200\n", "other\n");
+    let text = Text::new(&text);
+    let (surface, cx) = shown(compared(text.clone(), text, Mode::Whole), cx);
+    surface.update_in(cx, |surface, window, cx| {
+        let base = Text::new(&base);
+        surface.rebase(base, Some(Mode::Changed), Some(GoTo::First), cx);
+        assert!(surface.bring_caret_by_key(window, cx));
+    });
+    cx.run_until_parked();
+    surface.read_with(cx, |surface, _| {
+        assert_eq!(surface.base(), base);
+        assert_eq!((surface.mode(), surface.first_line()), (Mode::Whole, 0));
+    });
+}
+
 #[gpui::test]
 fn words_are_typed_and_taken_back_one_by_one(cx: &mut TestAppContext) {
     let (surface, cx) = typing("\nuse one;\n", cx);

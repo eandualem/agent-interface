@@ -1,4 +1,4 @@
-use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 
 use futures::executor::block_on;
 
@@ -159,6 +159,34 @@ fn a_file_that_cannot_be_read_is_never_lost() {
         assert_eq!(fs::read_to_string(outcome.aside.unwrap()).unwrap(), bytes);
         assert!(store.has(&file, Some("new")), "{bytes}");
         assert!(store.puts(&file, Some("newer")).aside.is_none());
+    }
+}
+
+/// The person was told that it could not be read, and where it is.
+#[test]
+fn a_draft_that_was_not_read_is_kept_also_if_it_reads_well_again() {
+    for text in [Some("new"), None] {
+        let (_folder, store) = new();
+        let file = target("/w", "a");
+        store.puts(&file, Some("typed")).result.unwrap();
+        let place = store.draft_of(&file);
+        let typed = fs::read(&place).unwrap();
+        let allow = |mode| fs::set_permissions(&place, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o000);
+        let unreadable = store.read(&file).unwrap_err();
+        assert!(matches!(unreadable.why, Why::Failed(_)));
+        allow(0o600);
+
+        let outcome = store.puts(&file, text);
+        outcome.result.unwrap();
+        assert_eq!(outcome.aside.is_some(), text.is_some());
+        let old = outcome.aside.unwrap_or(place);
+        assert_eq!(fs::read(&old).unwrap(), typed);
+        if text.is_some() {
+            // That one was written here, and nobody was told anything else of it.
+            assert!(store.puts(&file, Some("newer")).aside.is_none());
+            assert!(store.has(&file, Some("newer")));
+        }
     }
 }
 
