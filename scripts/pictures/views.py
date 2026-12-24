@@ -519,7 +519,8 @@ def answer(path, q, served):
     if path == "/api/browsers":
         return 200, dict(items=BROWSERS)
     if len(p) == 3 and p[:2] == ["api", "browsers"]:
-        return next(((200, dict(browser=b, sites=SITES, sites_revision=b["sites_revision"])) for b in BROWSERS if b["id"] == p[2]), (404, {}))
+        return next(((200, dict(browser=b, sites=SITES, sites_revision=b["sites_revision"],
+                                  signed_in_to=[dict(domain=site, account=site, note=None) for site in b["signed_in_to"]])) for b in BROWSERS if b["id"] == p[2]), (404, {}))
     if len(p) == 4 and p[:2] == ["api", "browsers"] and p[3] == "sessions":
         items = [dict(id=i, agent=who, started_at=ago(a), ended_at=ago(z), tabs=3, waited=0, summary="")
                  for i, (who, a, z) in sorted(enumerate([] if empty("activity") else BSESS.get(p[2], [])), key=lambda s: s[1][1])]  # newest first

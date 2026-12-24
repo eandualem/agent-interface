@@ -1756,12 +1756,13 @@ with **New browser** after them, each naming its sites
 and who is using it now (**Take it back** ends an agent's hold and closes its
 tabs at once; **Watch** opens it in a Browser view, as described under
 [A signed-in browser an agent holds](#a-signed-in-browser-an-agent-holds)) or
-how many agents may use it, with **Open it yourself**.
+how many agents may use it, with **Open it yourself**, which opens its window for
+you to browse and sign in.
 Only one agent drives a browser at a time. Click a card to open it in place,
 closing the one open before; click it again to close it. An open card shows
-**Signed in** (its sites, when its session was checked, and **Sign in to
-another site**; the check knows only some sites, so the browser can be signed
-in to one that isn't listed), **Agents** (who may use it, acting as you on its
+**Signed in** (its sites, when its session was checked, and, while nobody is
+using it, **Open it to sign in to another site**; the check knows only some
+sites, so the browser can be signed in to one that isn't listed), **Agents** (who may use it, acting as you on its
 sites, with **Let an agent use it**),
 **Given out by** (the agents with the profile-wide **Named browsers**
 capability, with **Let an agent give named browsers out**), **Limits**

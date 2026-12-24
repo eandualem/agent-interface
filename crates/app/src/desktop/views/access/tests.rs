@@ -4116,6 +4116,30 @@ impl AccessHarness {
     }
 }
 
+/// What a browser is signed in to offers opening it, also where Core keeps
+/// its sites, but not while an agent is using it.
+#[gpui::test]
+fn the_signed_in_part_opens_the_browser_unless_an_agent_uses_it(cx: &mut gpui::TestAppContext) {
+    let line = "access-browser-sign-in";
+    let mut h = AccessHarness::open_default_browser(cx, "browser-held", DEFAULT_HELD_FIXTURE);
+    assert!(h.visual.debug_bounds(line).is_none());
+    h.finish();
+
+    let mut free: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    assert!(free["sites_revision"].is_u64());
+    free["browser"]["state"] = json!("given");
+    free["browser"]["holder"] = Value::Null;
+    let mut h = AccessHarness::open_default_browser(cx, "browser-free", &free.to_string());
+    let opens = format!("{DEFAULT_PATH}/window");
+    h.core.enqueue("POST", &opens, FakeReply::ok(&free));
+    let at = h.visual.debug_bounds(line).expect("it can be opened here");
+    let cursor = h.core.request_cursor();
+    h.visual
+        .simulate_click(at.center(), gpui::Modifiers::none());
+    drive_until_request(&h.core, &mut h.visual, cursor, "POST", &opens, TEST_TIMEOUT);
+    h.finish();
+}
+
 #[gpui::test]
 fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     cx: &mut gpui::TestAppContext,

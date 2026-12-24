@@ -377,11 +377,17 @@ impl Pane {
                 if browser.state != State::SigningIn {
                     head = head.child(
                         self.busy(
-                            small(ui::button_if(
+                            small(ui::icon_label_button_if(
                                 self.sending.is_none(),
                                 SharedString::from(format!("access-browser-window-{id}")),
+                                "arrow-up-right",
                                 "Open it yourself",
-                                Button::Secondary,
+                                // The first thing to do with the card open.
+                                if open {
+                                    Button::Primary
+                                } else {
+                                    Button::Secondary
+                                },
                             ))
                             .on_click(cx.listener({
                                 let id = id.clone();
@@ -867,15 +873,17 @@ impl Pane {
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
             lines = lines.child(note_line(note));
         }
-        // Where Core keeps sites, one is added under them instead.
-        if detail.sites_revision.is_none() {
+        // Not while it is in use, as in the card's head, nor while a site's
+        // sign-in has the window.
+        if browser.holder.is_none() && detail.sign_in.is_none() {
             let id = browser.id.clone();
             lines = lines.child(
                 self.busy(add_line(
                     self.sending.is_none(),
                     "access-browser-sign-in",
-                    "Sign in to another site",
+                    "Open it to sign in to another site",
                 ))
+                .debug_selector(|| "access-browser-sign-in".into())
                 .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
             );
         }
