@@ -152,6 +152,8 @@ pub enum Outcome {
     Joined {
         /// The profile's ID and name, when this machine now serves it.
         served: Option<(String, String)>,
+        /// It served the profile before the request, which changed nothing.
+        already: bool,
     },
     /// The profile's owner, or an agent with the Machines capability,
     /// denied the request.
@@ -374,7 +376,9 @@ impl Decoder {
         // The status and retry each known code comes with, by action.
         let expected: Option<(&str, &str)> = match (self.action, code) {
             (Action::Join, "approval_required") => Some(("action_required", "same_request")),
-            (Action::Join | Action::Cancel, "joined") => Some(("completed", "none")),
+            (Action::Join | Action::Cancel, "joined") | (Action::Join, "already_joined") => {
+                Some(("completed", "none"))
+            }
             (Action::Join | Action::Cancel, "join_denied" | "join_expired" | "join_failed") => {
                 Some(("failed", "new_request"))
             }
@@ -435,7 +439,7 @@ impl Decoder {
         };
         Ok(match code {
             "approval_required" => Outcome::AwaitApproval(pending(bytes)?),
-            "joined" => {
+            "joined" | "already_joined" => {
                 let joined: JoinedData = data(bytes)?;
                 // A profile served here says which it is.
                 let named = joined.profile["profile_id"].as_str();
@@ -451,6 +455,7 @@ impl Decoder {
                         let name = joined.profile["display_name"].as_str();
                         (id.to_owned(), one_line(name.unwrap_or_default()))
                     }),
+                    already: code == "already_joined",
                 }
             }
             "join_denied" | "join_expired" => {

@@ -116,6 +116,7 @@ impl Render for Browser {
                 view.read(cx).focus_native();
             }
         });
+        let pages = cx.entity().downgrade();
         let pane_drag_end = cx.listener(|browser, event: &gpui::MouseUpEvent, _, cx| {
             if event.button == gpui::MouseButton::Left
                 && browser.pane_drag.as_ref().is_some_and(|drag| drag.dragging)
@@ -1644,10 +1645,18 @@ impl Render for Browser {
             )
             // Last painted means first in the bubble phase. Let every button
             // clear its press in capture before suppressing drag-generated clicks.
+            // The panes' pages are placed by now, above all that GPUI draws:
+            // the tooltip of this frame is cut out of those it lies over.
             .child(
                 gpui::canvas(
                     |_, _, _| (),
-                    move |_, (), window, _| {
+                    move |_, (), window, cx| {
+                        let tip = components::take_tip(window);
+                        if let Some(browser) = pages.upgrade() {
+                            for (view, _) in browser.read(cx).views.values() {
+                                view.read(cx).cut_tip(tip);
+                            }
+                        }
                         window.on_mouse_event(
                             move |event: &gpui::MouseUpEvent, phase, window, cx| {
                                 if phase.bubble() {

@@ -14,9 +14,9 @@
     "selected": "#e1ddcc",
     "line": "#ddd6c1",
     "line_strong": "#d3cbb7",
-    "text": "#53676e",
-    "text_2": "#53676e",
-    "muted": "#637880",
+    "text": "#495b61",
+    "text_2": "#495d62",
+    "muted": "#566b73",
     "faint": "#7c8888",
     "accent": "#947000",
     "accent_text": "#1b6497",
@@ -48,11 +48,11 @@
     "chrome_fade": 0.06
   },
   "terminal": {
-    "text": "#53676e",
+    "text": "#495b61",
     "background": "#fdf6e3",
     "cursor": "#586e75",
     "selection": "#eee8d5",
-    "selection_text": "#53676e",
+    "selection_text": "#495b61",
     "palette": [
       "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
       "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3"

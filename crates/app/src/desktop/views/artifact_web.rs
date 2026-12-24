@@ -480,6 +480,8 @@ pub(super) struct Surface {
     over: Option<Bounds<Pixels>>,
     /// The open bar menu's outer rectangle for this frame, united with `over`.
     menu: Option<Bounds<Pixels>>,
+    /// The tooltip shown over the window, wherever it lies.
+    pub(super) tip: Option<Bounds<Pixels>>,
     /// The page's size and the part of it cut out, from its top-left, as
     /// last applied.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -792,6 +794,16 @@ impl Surface {
         self.apply_hole();
     }
 
+    /// Cut the `tip` shown over the window in this frame out of the page,
+    /// where it lies over it. Told as the window paints, after its panes.
+    pub fn cut_tip(&mut self, tip: Option<Bounds<Pixels>>) {
+        if self.tip != tip {
+            self.tip = tip;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            self.apply_hole();
+        }
+    }
+
     /// Record the open bar menu's rectangle for this frame, releasing page
     /// focus when a menu opens so Escape and reader keys stay with it.
     pub fn set_menu(&mut self, menu: Option<Bounds<Pixels>>) {
@@ -823,13 +835,13 @@ impl Surface {
         let scale = self.scale;
         // The cut is made against the rounded page's size: a page sized again
         // needs it again, even with the hole where it was.
-        let cut = self.cut_bounds().and_then(|over| {
-            let over = Bounds::new(
+        let native = |over: Bounds<Pixels>| {
+            Bounds::new(
                 gpui::point(over.origin.x * scale, over.origin.y * scale),
                 gpui::size(over.size.width * scale, over.size.height * scale),
-            );
-            page_hole(page, over)
-        });
+            )
+        };
+        let cut = hole_with_tip(page, self.cut_bounds().map(native), self.tip.map(native));
         if self.hole == cut && !self.stale {
             return;
         }
@@ -970,6 +982,46 @@ impl Surface {
         None
     }
 
+    /// Lay the page's own ground under it, after WebKit has laid one: on Linux
+    /// it puts its own white or near-black there each time a page turns light
+    /// or dark, and the scroll bar's track shows it. Called once a page has
+    /// loaded and each time it gets another theme.
+    pub fn ground_last(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(view) = &self.view {
+            use gtk::prelude::ObjectExt;
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            // The theme's, as the page has it, also in a quick view.
+            let ground = crate::desktop::design::tokens().colors.surface;
+            let native = view.webview();
+            let page = native.downgrade();
+            // Reading the page's style has WebKit work it out, and so lay its
+            // ground, before the answer comes.
+            native.run_javascript(
+                "getComputedStyle(document.documentElement).colorScheme",
+                gtk::gio::Cancellable::NONE,
+                move |_| {
+                    let Some(page) = page.upgrade() else {
+                        return;
+                    };
+                    // WebKit passes over the colour it was last given, also
+                    // when it has laid its own since: one beside it goes first.
+                    let step = 1. / 255.;
+                    let beside = if ground.r > 0.5 { -step } else { step };
+                    for red in [ground.r + beside, ground.r] {
+                        page.set_background_color(&gtk::gdk::RGBA::new(
+                            f64::from(red),
+                            f64::from(ground.g),
+                            f64::from(ground.b),
+                            1.,
+                        ));
+                    }
+                },
+            );
+        }
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn failure_handler(&self, cx: &gpui::App) -> impl Fn(String) + use<> {
         let failure = std::rc::Rc::downgrade(&self.failure);
@@ -1108,6 +1160,7 @@ impl Surface {
                         .map_err(|error| (self.page_generation, error.to_string()))?;
                     view.evaluate_script(theme)
                         .map_err(|error| (self.page_generation, error.to_string()))?;
+                    self.ground_last();
                 }
                 // In place again: show a parked page, cut where it now
                 // stands before it is mapped.
@@ -1324,6 +1377,21 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
     CARDS.with(|cards| {
         cards.borrow_mut().insert(key, inside);
     });
+}
+
+/// What [`page_hole`] cuts out of `page` for what lies `over` it and for the
+/// `tip` shown in the window: the one rectangle spanning both. One of them
+/// beside the page widens no cut.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn hole_with_tip(
+    page: Bounds<Pixels>,
+    over: Option<Bounds<Pixels>>,
+    tip: Option<Bounds<Pixels>>,
+) -> Option<(gpui::Size<Pixels>, Bounds<Pixels>)> {
+    let over = (over.into_iter().chain(tip))
+        .filter(|over| page_hole(page, *over).is_some())
+        .reduce(|a, b| a.union(&b))?;
+    page_hole(page, over)
 }
 
 /// The rounded page's size and the part of it cut out by `over`, relative to
@@ -2032,6 +2100,40 @@ mod tests {
         assert_eq!(surface.cut_bounds(), Some(over));
         surface.over = None;
         assert_eq!(surface.cut_bounds(), None);
+    }
+
+    #[test]
+    fn a_tip_is_cut_out_of_the_page_it_reaches_and_of_no_other() {
+        use gpui::{point, px, size};
+
+        let hole = |x, y, w, h| {
+            let hole = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+            Some((size(px(600.), px(800.)), hole))
+        };
+        let page = Bounds::new(point(px(700.), px(60.)), size(px(600.), px(800.)));
+        let menu = Bounds::new(point(px(1200.), px(60.)), size(px(80.), px(100.)));
+        // From a pane's header at the left, over the page's top left corner.
+        let reaching = Bounds::new(point(px(660.), px(40.)), size(px(240.), px(70.)));
+        let beside = Bounds::new(point(px(100.), px(400.)), size(px(240.), px(70.)));
+        assert_eq!(hole_with_tip(page, None, None), None);
+        assert_eq!(
+            hole_with_tip(page, None, Some(reaching)),
+            hole(0., 0., 200., 50.)
+        );
+        assert_eq!(hole_with_tip(page, None, Some(beside)), None);
+        assert_eq!(
+            hole_with_tip(page, Some(menu), Some(beside)),
+            hole(500., 0., 80., 100.)
+        );
+        assert_eq!(
+            hole_with_tip(page, Some(menu), Some(reaching)),
+            hole(0., 0., 580., 100.)
+        );
+        // Every page is told of a quick view, also of one over another pane.
+        assert_eq!(
+            hole_with_tip(page, Some(beside), Some(reaching)),
+            hole(0., 0., 200., 50.)
+        );
     }
 
     #[test]

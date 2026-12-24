@@ -108,6 +108,12 @@ draw a Browser view of a stand-in browser at that scale; add `ZOOM=200` to see
 them as on a 2x screen. From another computer, run either in a copy of your
 checkout on a Linux host with `scripts/on-linux.sh HOST FOLDER COMMAND`.
 
+`change:library` and `change:document`, drawn only when named, ask whether an
+open view keeps a colour of the theme before. Each is drawn from a start in Dark
+and from one in Light, then changed in Settings to the other theme, and each
+theme is compared with itself. The places that differ are framed in
+`change-VIEW-SIZE/`, and the script exits 1.
+
 ### Before you submit
 
 Run focused tests while a change grows. Before submitting it, run the local

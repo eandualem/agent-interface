@@ -1107,6 +1107,17 @@ impl ViewPane {
         self.documents.surface.borrow_mut().cut(over);
     }
 
+    /// Cut the `tip` shown over the window in this frame out of its page.
+    pub(super) fn cut_tip(&self, tip: Option<gpui::Bounds<gpui::Pixels>>) {
+        self.documents.surface.borrow_mut().cut_tip(tip);
+    }
+
+    /// Where the tip its page was last cut for lies in the window.
+    #[cfg(test)]
+    pub(super) fn tip_for_test(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.documents.surface.borrow().tip
+    }
+
     pub fn focus_native(&self) {
         self.documents.surface.borrow().focus_parent();
     }
