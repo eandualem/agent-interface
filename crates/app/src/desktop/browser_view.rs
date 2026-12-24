@@ -2821,6 +2821,11 @@ mod tests {
             page_label(&page("https://example.com/a", " ")),
             "example.com"
         );
+        // Pages an agent serves itself differ by their port alone.
+        assert_eq!(
+            page_label(&page("http://127.0.0.1:42010/", "")),
+            "127.0.0.1:42010"
+        );
         assert_eq!(page_label(&page("about:blank", "")), "about:blank");
         assert_eq!(page_label(&page("", "")), "Browser");
     }
