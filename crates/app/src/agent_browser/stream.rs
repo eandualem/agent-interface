@@ -897,8 +897,11 @@ fn restart(shared: &Shared) {
 fn hide(latest: &mut Latest) {
     latest.still = true;
     latest.hidden = true;
-    // Screenshots, with a warning of their own, stand in for its frames.
-    latest.silent = false;
+    // Screenshots stand in for its frames. The picture of a silent page is no
+    // newer for that: the warning stays until another one is drawn.
+    if std::mem::take(&mut latest.silent) {
+        latest.shot_failures = STALE_AFTER;
+    }
     // Nor one still being decoded.
     latest.shown = latest.arrived;
     latest
@@ -2647,6 +2650,10 @@ mod tests {
         restart(&stream.shared);
         assert!(show(9, &mut inputs));
         assert!(stream.take_frame().is_some() && !stream.still());
+        // A picture that may be old says so on, whatever hides its page.
+        lock(&stream.shared).silent = true;
+        hide(&mut lock(&stream.shared));
+        assert!(stream.stale_picture() && !stream.silent());
     }
 
     #[test]

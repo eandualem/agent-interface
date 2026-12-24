@@ -4365,8 +4365,9 @@ sends nothing by itself, and the input that would start it is dropped. Before
 that no request is sent for this: the client starts the screencast at a rest, at
 the input that ends it and at a new address anyway. A known limit: a page that
 rests on a good picture and then stops at the same address is found only by the
-next input or resize, so that first click is still sent; and a browser that
-answers with an old picture is not found at all.
+next input or resize, so that first click is still sent; typing without a pause
+puts the rest off, so those keys are sent until about six seconds after the last
+one; and a browser that answers with an old picture is not found at all.
 
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled

@@ -745,9 +745,12 @@ impl Render for BrowserView {
             .when_some(site, |names, site| names.child("·").child(named(site)));
         let stale = self.stream.as_ref().is_some_and(Stream::stale_picture);
         let silent = self.stream.as_ref().is_some_and(Stream::silent);
-        // Without a picture, the body says that none comes.
-        let tagged =
-            self.stream.as_ref().is_some_and(Stream::still) && !(silent && self.frame.is_none());
+        let state = self.stream.as_ref().map(Stream::state);
+        // Without a picture, the body says that none comes, or that the page
+        // is out of reach.
+        let tagged = self.stream.as_ref().is_some_and(Stream::still)
+            && !(silent && self.frame.is_none())
+            && state != Some(State::Unreachable);
         let header = ui::view_header("globe", "Browser")
             .child(names)
             // Core's own browser is shown to the person from the Access quick view.
@@ -771,7 +774,6 @@ impl Render for BrowserView {
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .child(text)
         };
-        let state = self.stream.as_ref().map(Stream::state);
         let ended = self.own.as_ref().is_some_and(|own| own.ended);
         let body = match (&self.session, &self.frame, state) {
             _ if ended => quiet("The agent's browser was closed.").into_any_element(),
