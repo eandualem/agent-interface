@@ -165,14 +165,38 @@ impl Store {
         told
     }
 
-    /// Wait until all that was put is written, but not longer than this. Returns
-    /// `false` if something still waits, or if the last put for a path failed.
-    pub(super) fn wait(&self, at_most: Duration) -> bool {
+    /// Wait until all that was put is written, but not longer than this. It is an
+    /// error if something still waits, or if the last put for a path failed.
+    pub(super) fn wait(&self, at_most: Duration) -> io::Result<()> {
         let changed = &self.queue.changed;
         let (state, _) = changed
             .wait_timeout_while(self.queue.lock(), at_most, |state| !state.is_idle())
             .unwrap_or_else(PoisonError::into_inner);
-        state.is_idle() && state.failed.is_empty()
+        if !state.is_idle() {
+            let words = "the disk takes too long";
+            return Err(io::Error::new(ErrorKind::TimedOut, words));
+        }
+        let failed = state.failed.first();
+        failed.map_or(Ok(()), |failed| Err(copy_of(&failed.error)))
+    }
+
+    /// Put all again that could not be written, but for the paths that have
+    /// something newer: that would be written over, or deleted.
+    pub(super) fn retry(&self) {
+        let mut state = self.queue.lock();
+        let failed = state.failed.iter();
+        let again = failed.filter(|failed| !state.has(&failed.target));
+        let again: Vec<_> = again
+            .map(|failed| Put {
+                target: failed.target.clone(),
+                draft: failed.draft.clone(),
+                // Nobody waits for it.
+                tell: oneshot::channel().0,
+            })
+            .collect();
+        state.waiting.extend(again);
+        drop(state);
+        self.queue.changed.notify_all();
     }
 
     /// The draft of this path. What was put for it is written before, however
@@ -181,8 +205,8 @@ impl Store {
     pub(super) fn read(&self, target: &Target) -> Result<Option<Draft>, Unreadable> {
         let state = self.queue.wait_while(|state| state.has(target));
         let mut failed = state.failed.iter();
-        if let Some((_, draft)) = failed.find(|(failed, _)| failed == target) {
-            return Ok(draft.clone());
+        if let Some(failed) = failed.find(|failed| failed.target == *target) {
+            return Ok(failed.draft.clone());
         }
         drop(state);
         read_draft(&self.folder, target)
@@ -324,8 +348,14 @@ struct State {
     /// The path that is written for just now.
     writing: Option<Target>,
     /// The last put of each path where that could not be written.
-    failed: Vec<(Target, Option<Draft>)>,
+    failed: Vec<Failed>,
     is_closed: bool,
+}
+
+struct Failed {
+    target: Target,
+    draft: Option<Draft>,
+    error: io::Error,
 }
 
 struct Put {
@@ -358,6 +388,11 @@ impl State {
     }
 }
 
+/// An error can be told more than once and has no copy of its own.
+fn copy_of(error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), error.to_string())
+}
+
 /// Write what is put, one after the other. There is one thread for it, so an
 /// older draft never comes after a newer one.
 fn write_puts(folder: &Path, queue: &Queue) {
@@ -381,15 +416,22 @@ fn write_puts(folder: &Path, queue: &Queue) {
                 aside: None,
             },
         };
-        let is_written = outcome.result.is_ok();
+        let error = outcome.result.as_ref().err().map(copy_of);
         // Nobody has to wait for it.
         let _ = tell.send(outcome);
+        if let Some(error) = &error {
+            tracing::warn!(event = "code_draft_not_stored", error_kind = ?error.kind(), "Unsaved code was not stored");
+        }
 
         let mut state = queue.lock();
         state.writing = None;
-        state.failed.retain(|(failed, _)| *failed != target);
-        if !is_written {
-            state.failed.push((target, draft));
+        state.failed.retain(|failed| failed.target != target);
+        if let Some(error) = error {
+            state.failed.push(Failed {
+                target,
+                draft,
+                error,
+            });
         }
         drop(state);
         queue.changed.notify_all();

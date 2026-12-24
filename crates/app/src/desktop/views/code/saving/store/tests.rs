@@ -107,7 +107,7 @@ fn the_newest_draft_of_a_path_wins() {
     drop(store.put(one.clone(), None));
     assert!(store.has(&one, None));
     assert_eq!(store.list().unwrap().0, [other]);
-    assert!(store.wait(LONG));
+    store.wait(LONG).unwrap();
 }
 
 /// Also one from before the app was started.
@@ -230,11 +230,12 @@ fn a_draft_that_could_not_be_written_is_told_until_one_is() {
     let file = target("/w", "a");
     // A file stands where the folder is to be.
     fs::write(&store.folder, "x").unwrap();
-    assert!(store.puts(&file, Some("typed")).result.is_err());
-    assert!(!store.wait(LONG));
+    let error = store.puts(&file, Some("typed")).result.unwrap_err();
+    let said = store.wait(LONG).unwrap_err();
+    assert_eq!(said.to_string(), error.to_string());
     fs::remove_file(&store.folder).unwrap();
     store.puts(&file, Some("typed")).result.unwrap();
-    assert!(store.wait(LONG));
+    store.wait(LONG).unwrap();
 }
 
 /// It could still be there, and come back after a restart.
@@ -245,10 +246,55 @@ fn a_draft_that_nobody_could_look_at_does_not_count_as_deleted() {
     ensure_private_dir(&store.folder).unwrap();
     fs::create_dir(store.draft_of(&file)).unwrap();
     assert!(store.puts(&file, None).result.is_err());
-    assert!(!store.wait(LONG));
+    assert!(store.wait(LONG).is_err());
     fs::remove_dir(store.draft_of(&file)).unwrap();
     store.puts(&file, None).result.unwrap();
-    assert!(store.wait(LONG));
+    store.wait(LONG).unwrap();
+}
+
+/// A deletion failed, and somebody types in the same file again.
+#[test]
+fn what_failed_is_put_again_only_where_nothing_newer_is() {
+    let (_folder, store) = new();
+    let (file, other) = (target("/w", "a"), target("/w", "b"));
+    for file in [&file, &other] {
+        store.puts(file, Some("old")).result.unwrap();
+    }
+    store.wait(LONG).unwrap();
+    let fail = |state: &mut State, file: &Target| {
+        state.failed.push(Failed {
+            target: file.clone(),
+            draft: None,
+            error: io::Error::other("a test"),
+        });
+    };
+    let waiting = |store: &Store| {
+        let state = store.queue.lock();
+        let paths = state.waiting.iter().map(|put| put.target.path.clone());
+        paths.collect::<Vec<_>>()
+    };
+    let mut state = store.queue.lock();
+    // The thread is busy with a newer draft, as far as anybody can tell.
+    state.writing = Some(file.clone());
+    fail(&mut state, &file);
+    drop(state);
+    store.retry();
+    assert!(waiting(&store).is_empty());
+
+    let mut state = store.queue.lock();
+    state.writing = None;
+    fail(&mut state, &other);
+    // The newer one still waits. The thread sleeps until it is told.
+    state.waiting.push_back(Put {
+        target: file.clone(),
+        draft: Some(draft("newer")),
+        tell: oneshot::channel().0,
+    });
+    drop(state);
+    store.retry();
+    store.wait(LONG).unwrap();
+    assert!(store.has(&file, Some("newer")));
+    assert!(!store.draft_of(&other).exists());
 }
 
 /// Put this where a draft is already, while nothing can be written, and read it.

@@ -100,10 +100,12 @@ impl Surface {
         let is_made = made.is_ok();
         self.saving.unmade = made.err().map(|why| (why, again));
         self.settle(cx);
-        self.caret_moved(cx);
-        if is_made && !self.has_caret() {
-            // The next frame only follows a caret.
-            self.open.show_cursor(self.heights());
+        if is_made {
+            self.caret_moved(cx);
+            if !self.has_caret() {
+                // The next frame only follows a caret.
+                self.open.show_cursor(self.heights());
+            }
         }
     }
 
@@ -145,10 +147,9 @@ impl Surface {
                     copy_all(text, cx);
                 }
             }
-            Act::ForgetPutAway => self.saving.forget_put_away(cx),
-            Act::CloseAside => self.saving.forget_aside(cx),
-            // It belongs to the file and not to this view.
-            Act::CloseFailure(_) => {}
+            Act::ClosePutAway => self.saving.close_put_away(cx),
+            // They belong to the file and not to this view.
+            Act::CloseFailure(_) | Act::CloseAside | Act::BringHere => {}
         }
     }
 

@@ -1,6 +1,6 @@
 //! Somebody types in a file on the disk, in one of two panes beside each other.
 
-use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Duration};
+use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf, thread, time::Duration};
 
 use agent_interface_code_text::{rows::Mode, write::Unwritten};
 use gpui::{
@@ -13,14 +13,18 @@ use super::{
     strip::{Act, Strip},
     *,
 };
-use crate::desktop::views::code::{
-    file::{Begin, File},
-    reading::Base,
+use crate::desktop::views::{
+    code::{
+        file::{Begin, File},
+        reading::Base,
+    },
+    test_core::draw_window,
 };
 
 const ELSEWHERE: &str = "This file has unsaved changes in another pane.";
 const CHANGED: &str = "This file has changed on disk.";
 const GONE: &str = "This file is no longer on disk. Your text is still here.";
+const BRING: &str = "Bring them here";
 
 struct Panes([Entity<File>; 2]);
 
@@ -78,6 +82,14 @@ impl<'a> Desk<'a> {
 
     fn close(&mut self, pane: usize) {
         self.files[pane].update(self.cx, File::clear);
+        // The last frame holds the view until there is another one.
+        draw_window(self.cx);
+        self.settle();
+    }
+
+    /// Let some time go by.
+    fn wait(&mut self, time: Duration) {
+        self.cx.executor().advance_clock(time);
         self.settle();
     }
 
@@ -171,10 +183,7 @@ impl<'a> Desk<'a> {
 
     fn strip(&mut self, pane: usize) -> Option<Strip> {
         let file = self.files[pane].clone();
-        self.cx.update(|_, cx| {
-            let file = file.read(cx);
-            Strip::of(file.on_screen()?, file.surface(), cx)
-        })
+        self.cx.update(|_, cx| Strip::of(file.read(cx), cx))
     }
 
     /// Put a line at the top of the first pane.
@@ -196,8 +205,14 @@ impl<'a> Desk<'a> {
     }
 
     fn act(&mut self, pane: usize, act: Act) {
-        self.view(pane)
-            .update(self.cx, |view, cx| view.act(act, cx));
+        let target = self.target();
+        self.files[pane].update(self.cx, |file, cx| match act {
+            Act::BringHere => file.bring_here(&target, cx),
+            _ => {
+                let view = file.surface().unwrap().clone();
+                view.update(cx, |view, cx| view.act(act, cx));
+            }
+        });
         self.settle();
     }
 
@@ -217,6 +232,7 @@ fn what_is_typed_is_stored_until_it_is_saved(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     assert!(!desk.is_unsaved());
     desk.keys(0, "enter x");
+    desk.wait(SOON);
     assert!(desk.is_unsaved() && desk.has_draft());
     // The second letter comes before the save has run.
     desk.keys(0, "secondary-s y");
@@ -231,6 +247,7 @@ fn what_is_typed_is_stored_until_it_is_saved(cx: &mut TestAppContext) {
     assert_eq!(desk.says(0), None);
     // Undo is a change like any other then.
     desk.keys(0, "secondary-z");
+    desk.wait(SOON);
     assert!(desk.is_unsaved() && desk.has_draft());
     // Also without a caret.
     desk.keys(0, "escape secondary-s");
@@ -248,6 +265,12 @@ fn only_a_step_that_was_made_takes_the_reader_to_it(cx: &mut TestAppContext) {
     desk.go_to_line(200);
     desk.keys(0, "secondary-shift-z");
     assert_eq!(desk.first_line(), 200, "there is none");
+    desk.keys(0, "enter");
+    desk.go_to_line(100);
+    desk.keys(0, "secondary-shift-z");
+    assert_eq!(desk.first_line(), 100, "nor is there with a caret");
+    desk.keys(0, "escape");
+    desk.go_to_line(200);
 
     desk.write(text("two\n"));
     desk.keys(0, "secondary-z");
@@ -269,14 +292,16 @@ fn only_one_pane_has_something_unsaved_in_a_file(cx: &mut TestAppContext) {
     desk.keys(0, "enter x");
     desk.keys(1, "enter y");
     assert_eq!(desk.text(1), "one\n");
-    assert_eq!((desk.says(0), desk.says(1)), (None, says(ELSEWHERE, &[])));
+    let elsewhere = says(ELSEWHERE, &[BRING]);
+    assert_eq!((desk.says(0), desk.says(1)), (None, elsewhere.clone()));
 
     desk.keys(0, "secondary-s");
     assert_eq!((desk.text(1), desk.says(1)), ("xone\n".into(), None));
     desk.keys(1, "y");
-    assert_eq!(desk.says(0), says(ELSEWHERE, &[]));
+    assert_eq!(desk.says(0), elsewhere);
     // It has let the file go, so nothing of the other one goes with it.
     desk.close(0);
+    desk.wait(SOON);
     assert!(desk.is_unsaved() && desk.has_draft());
     desk.keys(1, "secondary-s");
     assert!(desk.disk().contains('y'));
@@ -291,7 +316,11 @@ fn a_save_that_failed_is_said_until_one_succeeds(cx: &mut TestAppContext) {
     desk.keys(0, "enter x secondary-s");
     let failed = says("Not saved: this file is read-only.", &["Try again"]);
     assert_eq!(desk.says(0), failed);
-    assert_eq!(desk.says(1), says(ELSEWHERE, &[]), "nothing to try there");
+    assert_eq!(
+        desk.says(1),
+        says(ELSEWHERE, &[BRING]),
+        "nothing to try there"
+    );
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     desk.click(0, "Try again");
     assert_eq!((desk.says(0), desk.disk()), (None, "xone\n".into()));
@@ -372,15 +401,23 @@ fn the_new_text_goes_in_once_theirs_is_kept(cx: &mut TestAppContext) {
         "what they had last, and only that"
     );
     let (words, buttons) = desk.says(0).unwrap();
-    assert!(words.starts_with("Your text is kept until "), "{words}");
+    assert!(
+        words.starts_with("Your text is in \"Not saved\" until "),
+        "{words}"
+    );
     assert_eq!(buttons, ["Copy it"]);
     desk.click(0, "Copy it");
     let copied = desk.cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("xyone\n"));
     desk.keys(0, "secondary-z");
     assert_eq!(desk.text(0), "two\n");
-    desk.act(0, Act::ForgetPutAway);
-    assert_eq!((desk.says(0), desk.kept()), (None, vec![]));
+    desk.act(0, Act::ClosePutAway);
+    let kept = vec!["xyone\n".to_owned()];
+    assert_eq!(
+        (desk.says(0), desk.kept()),
+        (None, kept),
+        "only the line goes"
+    );
 }
 
 #[gpui::test]

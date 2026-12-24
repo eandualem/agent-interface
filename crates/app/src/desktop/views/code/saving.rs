@@ -1,21 +1,22 @@
 //! What somebody typed in the code view and has not saved yet.
 //!
-//! `holders` knows which view may be typed in, `store` keeps what must not be lost,
-//! and `strip` says below the text what the person has to know. Here is what one
-//! view knows beside its text, and what follows for the path from each change of
-//! that text, each news of the disk and each end of a save.
+//! `holders` knows which view may be typed in, `left` has what no view shows any
+//! more, `store` keeps what must not be lost, also when the app ends, for which
+//! `closing` waits, and `strip` says below the text what the person has to know.
+//! Here is what one view knows beside its text, and what follows for the path from
+//! each change of that text, each news of the disk and each end of a save.
 
 use std::{
     io, mem,
-    path::{Path, PathBuf},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use agent_interface_code_text::{
     open::Open,
     text::Text,
     undo::Unmade,
-    unsaved::{Disk, OnDisk, Question, Reading, Stand},
+    unsaved::{Disk, OnDisk, Question, Reading, Stand, Unsaved},
 };
 use gpui::{App, Context, Task};
 
@@ -24,14 +25,21 @@ use super::{
     file::Target,
     surface::{Surface, SurfaceEvent},
 };
-use holders::Claim;
-use store::{Kept, Outcome, Whose};
+use store::{Kept, Whose};
 
+pub(super) mod closing;
 pub(super) mod holders;
+pub(super) mod left;
 mod store;
 pub(super) mod strip;
 #[cfg(test)]
 mod tests;
+
+/// What is typed is stored so long after the last letter.
+const SOON: Duration = Duration::from_secs(1);
+
+/// But at the latest so long after the first one that is not stored.
+const AT_LATEST: Duration = Duration::from_secs(5);
 
 /// What the view of a file knows of the disk, and of its path there.
 pub(super) struct Saving {
@@ -51,11 +59,11 @@ pub(super) struct Saving {
     not_kept: Option<String>,
     /// What the person gave up for the text of the disk.
     put_away: Option<PutAway>,
-    /// A draft was handed to the store since the path was claimed.
-    is_stored: bool,
+    /// What the store was given last, by its [`Saving::versions`]. `None` if that
+    /// has failed or if nothing is unsaved.
+    stored: Option<[u64; 2]>,
+    unstored: Option<Unstored>,
     not_stored: Option<String>,
-    /// A draft that could not be read, where the store has put it.
-    aside: Option<PathBuf>,
     /// Why the last press of Undo did nothing, or that of Redo if this is `true`.
     pub(super) unmade: Option<(Unmade, bool)>,
 }
@@ -90,6 +98,16 @@ struct PutAway {
     kept: Kept,
 }
 
+/// What the store does not have yet. There is one timer for it, and not one for
+/// each letter.
+struct Unstored {
+    versions: [u64; 2],
+    /// When the first letter came that is not stored, and the last one.
+    first: Instant,
+    last: Instant,
+    _timer: Task<()>,
+}
+
 fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| since.as_millis() as u64)
@@ -108,9 +126,9 @@ impl Saving {
             choosing: None,
             not_kept: None,
             put_away: None,
-            is_stored: false,
+            stored: None,
+            unstored: None,
             not_stored: None,
-            aside: None,
             unmade: None,
         }
     }
@@ -140,27 +158,41 @@ impl Saving {
     }
 
     /// Whether the person may change the text. Whoever does is asked for it right
-    /// before, in the same call. Not while another view has something unsaved in
+    /// before, in the same call. Not while somebody else has something unsaved in
     /// this file.
     pub(super) fn claim(&mut self, cx: &mut Context<Surface>) -> bool {
         if let Some(target) = &self.target {
-            match holders::claim(target, cx.weak_entity(), cx) {
-                Claim::Refused => return false,
-                Claim::Held => {}
-                Claim::New => self.is_stored = false,
+            if !holders::claim(target, cx.weak_entity(), cx) {
+                return false;
             }
             if !self.is_typed {
                 let (target, view) = (target.clone(), cx.entity_id());
                 cx.on_release(move |surface, cx| {
-                    let failures = surface.saving.disk.take_failures();
-                    holders::failed(&target, failures, cx);
-                    holders::leave(&target, view, cx);
+                    let left = surface.give_up(cx);
+                    left::leave(&target, view, left, cx);
                 })
                 .detach();
             }
         }
         self.is_typed = true;
         true
+    }
+
+    /// Go on with what was left of this file, for a view that is made for it. It
+    /// claims the file at once: without a letter it hands it on all the same.
+    pub(super) fn resume(&mut self, disk: Disk, cx: &mut Context<Surface>) {
+        self.disk = disk;
+        let is_claimed = self.claim(cx);
+        debug_assert!(is_claimed, "whoever took it is alone with it");
+    }
+
+    /// The view gives up its text. Returns what is unsaved of it.
+    pub(super) fn leave(mut self, open: Open, cx: &mut App) -> Option<Unsaved> {
+        if let Some(target) = &self.target {
+            // First, as they would go with the text.
+            holders::failed(target, self.disk.take_failures(), cx);
+        }
+        Unsaved::new(open, self.disk)
     }
 
     /// Find out how the text stands to the disk now, and what follows from that for
@@ -175,14 +207,18 @@ impl Saving {
         if asked != self.asked() {
             cx.notify();
         }
+        if self.question.is_none() {
+            // It is about a question that is over.
+            self.not_kept = None;
+        }
         if let Some(target) = self.target.clone() {
             // First, as they are lost with the view.
             holders::failed(&target, self.disk.take_failures(), cx);
             if !self.is_unsaved {
-                self.not_stored = None;
+                (self.stored, self.unstored, self.not_stored) = (None, None, None);
                 holders::let_go(&target, cx.entity_id(), cx);
-            } else if !self.is_stored && self.is_holder(cx) {
-                self.store(target, open, cx);
+            } else if self.is_holder(cx) {
+                self.store_soon(open, cx);
             }
         }
         self.go_on_choosing(open.text(), cx);
@@ -190,8 +226,8 @@ impl Saving {
     }
 
     fn is_holder(&self, cx: &Context<Surface>) -> bool {
-        let holder = self.target.as_ref().map(|one| holders::holder(one, cx));
-        holder == Some(Some(cx.entity_id()))
+        let target = self.target.as_ref();
+        target.is_some_and(|target| holders::is_held_by(target, cx.entity_id(), cx))
     }
 
     fn weigh(&mut self, text: &Text) -> Option<(OnDisk, Reading)> {
@@ -222,34 +258,104 @@ impl Saving {
         }
     }
 
-    /// Store a draft of what is unsaved now.
-    fn store(&mut self, target: Target, open: &Open, cx: &mut Context<Surface>) {
-        let Some(draft) = self.disk.draft(open.text(), open.selection()) else {
+    /// What a draft is made from: the text, and the one of the disk below it. That
+    /// one is another after a save, or once the person has kept theirs.
+    fn versions(&self, text: &Text) -> [u64; 2] {
+        [text.version(), self.disk.shown().version()]
+    }
+
+    /// Have what is unsaved now stored, but not while somebody types without a
+    /// pause.
+    fn store_soon(&mut self, open: &Open, cx: &mut Context<Surface>) {
+        let versions = self.versions(open.text());
+        if self.stored == Some(versions) {
+            self.unstored = None;
+            return;
+        }
+        let now = cx.background_executor().now();
+        if let Some(unstored) = &mut self.unstored {
+            if unstored.versions != versions {
+                (unstored.versions, unstored.last) = (versions, now);
+            }
+            return;
+        }
+        let timer = cx.spawn(async move |surface, cx| {
+            let mut wait = SOON;
+            loop {
+                cx.background_executor().timer(wait).await;
+                match surface.update(cx, Surface::store_if_due) {
+                    Ok(Some(rest)) => wait = rest,
+                    _ => return,
+                }
+            }
+        });
+        self.unstored = Some(Unstored {
+            versions,
+            first: now,
+            last: now,
+            _timer: timer,
+        });
+    }
+
+    /// Store what is unsaved if it is time for that. Else this says how long it is
+    /// until then.
+    pub(super) fn store_if_due(
+        &mut self,
+        open: &Open,
+        cx: &mut Context<Surface>,
+    ) -> Option<Duration> {
+        let Unstored { first, last, .. } = self.unstored.as_ref()?;
+        let due = (*last + SOON).min(*first + AT_LATEST);
+        let rest = due.saturating_duration_since(cx.background_executor().now());
+        if rest.is_zero() {
+            self.store(open, cx);
+            return None;
+        }
+        Some(rest)
+    }
+
+    /// Store at once what the store does not have yet.
+    pub(super) fn store_now(&mut self, open: &Open, cx: &mut Context<Surface>) {
+        let is_stored = self.stored == Some(self.versions(open.text()));
+        if self.is_unsaved && !is_stored && self.is_holder(cx) {
+            self.store(open, cx);
+        }
+    }
+
+    fn store(&mut self, open: &Open, cx: &mut Context<Surface>) {
+        self.unstored = None;
+        let draft = self.disk.draft(open.text(), open.selection());
+        let (Some(target), Some(draft)) = (&self.target, draft) else {
             return;
         };
-        self.is_stored = true;
-        let told = match holders::store(cx) {
-            Ok(store) => store.put(target, Some(draft)),
-            Err(error) => {
-                self.not_stored = Some(error.to_string());
-                return cx.notify();
-            }
-        };
+        let versions = self.versions(open.text());
+        let storing = holders::put(target, draft, cx);
+        self.stored = Some(versions);
         cx.spawn(async move |surface, cx| {
             // Nothing comes of one that gave way to a newer one.
-            let Ok(Outcome { result, aside }) = told.await else {
-                return;
-            };
-            let _ = surface.update(cx, |surface, cx| {
-                let saving = &mut surface.saving;
-                saving.not_stored = result.err().map(|error| error.to_string());
-                if aside.is_some() {
-                    saving.aside = aside;
-                }
-                cx.notify();
-            });
+            if let Some(result) = storing.await {
+                let _ = surface.update(cx, |surface, cx| {
+                    surface.saving.was_stored(versions, result, cx);
+                });
+            }
         })
         .detach();
+    }
+
+    fn was_stored(
+        &mut self,
+        versions: [u64; 2],
+        result: io::Result<()>,
+        cx: &mut Context<Surface>,
+    ) {
+        // Else it is about a text that is saved by now, or a newer one was put.
+        if self.stored == Some(versions) {
+            if result.is_err() {
+                self.stored = None;
+            }
+            self.not_stored = result.err().map(|error| error.to_string());
+            cx.notify();
+        }
     }
 
     /// Save this text, if it is unsaved and nothing has to be answered before. The
@@ -262,11 +368,13 @@ impl Saving {
         let Some(save) = self.disk.save(text) else {
             return;
         };
-        holders::save_begins(&target, cx);
+        let running = holders::save_begins(&target, cx);
         let Target { worktree, path } = target.clone();
-        let ran = cx
-            .background_executor()
-            .spawn(async move { save.run(&worktree, Path::new(&path)) });
+        let ran = cx.background_executor().spawn(async move {
+            let ran = save.run(&worktree, Path::new(&path));
+            drop(running);
+            ran
+        });
         cx.spawn(async move |_, cx| {
             let ran = ran.await;
             cx.update(|cx| holders::save_ended(&target, &ran, cx));
@@ -386,22 +494,14 @@ impl Saving {
         }
     }
 
-    /// Delete what was given up, as the person has closed the line that says where
-    /// it is.
-    pub(super) fn forget_put_away(&mut self, cx: &mut Context<Surface>) {
-        if let Some(put_away) = self.put_away.take() {
-            forget(put_away.kept, cx);
-            cx.notify();
-        }
+    /// The person has read where the text is that they gave up. It stays there.
+    pub(super) fn close_put_away(&mut self, cx: &mut Context<Surface>) {
+        self.put_away = None;
+        cx.notify();
     }
 
     pub(super) fn put_away(&self) -> Option<&Text> {
         self.put_away.as_ref().map(|put_away| &put_away.text)
-    }
-
-    pub(super) fn forget_aside(&mut self, cx: &mut Context<Surface>) {
-        self.aside = None;
-        cx.notify();
     }
 
     /// What was said about the last press of Undo is over with the next key.

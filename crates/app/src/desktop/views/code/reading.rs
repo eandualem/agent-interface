@@ -6,7 +6,7 @@
 
 use std::{
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::Instant,
 };
@@ -19,7 +19,7 @@ use agent_interface_code::{
 use agent_interface_code_text::{
     reading::{self, Unread, Working},
     text::Text,
-    unsaved::{News, OnDisk},
+    unsaved::{Draft, News, OnDisk},
 };
 
 const LINK: &str = "This is a link, which Code does not follow";
@@ -60,9 +60,16 @@ impl Base {
     }
 }
 
+/// The draft of a file that an earlier run has left, if there is one, or the file
+/// it is in if that cannot be read.
+pub(super) type Stored = Result<Option<Draft>, PathBuf>;
+
 /// What was read, as it becomes known.
 #[derive(Debug)]
 pub(super) enum Answer {
+    /// What is unsaved of an earlier run. It comes first, and with a draft nothing
+    /// follows: the file is then read for that one.
+    Stored(Stored),
     /// The file. Its base follows, unless that is [`Base::Pending`].
     Text(OnDisk),
     /// The text to compare it with. `None` if Git cannot give it.
@@ -162,6 +169,13 @@ pub(super) fn read(
         tell(Answer::Text(on_disk));
     }
     tell(Answer::Base(base));
+}
+
+/// What the file holds now. `others` are the texts it may be the same as.
+pub(super) fn news(worktree: &Path, path: &str, others: &[&Text]) -> News {
+    let read = working(worktree, path, &AtomicBool::new(false));
+    read.map(|read| OnDisk::new(&read, others))
+        .map_err(|(_, why)| why)
 }
 
 /// The working file, or what to say in place of its text, and why.

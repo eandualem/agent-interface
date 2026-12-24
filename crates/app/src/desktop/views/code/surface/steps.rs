@@ -89,6 +89,13 @@ impl Surface {
         self.go_to(Wanted::Line(line, byte), cx);
     }
 
+    /// Have the cursor in sight, for whoever comes back to what they typed. This
+    /// waits as the others do.
+    pub(in super::super) fn go_to_cursor(&mut self, cx: &mut Context<Self>) {
+        self.beside = None;
+        self.go_to(Wanted::Cursor, cx);
+    }
+
     /// The first line of the current text in the view, or the one that is
     /// still to be gone to. Of a fold it is the first one hidden, and where
     /// lines taken out come first, the one after them.
@@ -144,6 +151,7 @@ impl Surface {
         let last = self.open.rows().changes().len().checked_sub(1);
         match (self.wanted.take(), last) {
             (Some(Wanted::Line(line, byte)), _) => self.put_line(line, byte),
+            (Some(Wanted::Cursor), _) => self.open.show_cursor(self.heights()),
             (Some(Wanted::Change(GoTo::First)), Some(_)) => self.put(0),
             (Some(Wanted::Change(GoTo::Last)), Some(last)) => self.put(last),
             (_, None) | (None, _) => {}

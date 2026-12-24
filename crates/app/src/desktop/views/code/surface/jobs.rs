@@ -20,13 +20,13 @@ use std::{
 use agent_interface_code_text::{
     columns::widest,
     diff,
-    rows::Hunk,
+    rows::{Hunk, Mode},
     text::Text,
     unsaved::{self, News, OnDisk, Prepared},
 };
 use gpui::{Context, Task};
 
-use super::{Surface, seen::Seen, wrap::Measured};
+use super::{GoTo, Surface, seen::Seen, wrap::Measured};
 
 /// How long the first frame waits for the background: less than an eye sees,
 /// and enough for most files.
@@ -39,7 +39,7 @@ pub(super) struct Jobs {
     /// The newest text of the disk that may be shown, until it is.
     arriving: Option<(OnDisk, unsaved::Reading)>,
     /// Another base, until the text is compared with it.
-    rebasing: Option<Text>,
+    rebasing: Option<Rebasing>,
     /// Takes, compares, measures or counts a text. A comparison cannot be
     /// stopped, so there is never another one beside it.
     comparing: Option<Task<()>>,
@@ -55,6 +55,21 @@ impl Jobs {
     pub(super) fn measure_again(&mut self) {
         self.measured = None;
     }
+
+    /// How the file is to be shown once it is compared with another base, if that
+    /// waits.
+    pub(super) fn mode_to_come(&mut self) -> Option<&mut Mode> {
+        self.rebasing.as_mut()?.mode.as_mut()
+    }
+}
+
+/// Another base, and what waits for it.
+struct Rebasing {
+    base: Text,
+    /// In a view that was made before anybody knew a base: how the file is to be
+    /// shown, and where to begin in it. Until then nothing seems to have changed.
+    mode: Option<Mode>,
+    go_to: Option<GoTo>,
 }
 
 /// The colours of a text that are being read. It stops when this is dropped.
@@ -138,12 +153,49 @@ impl Surface {
         self.work(cx);
     }
 
+    /// Store what is unsaved if it is time for that. Else this says how long it is
+    /// until then.
+    pub(in super::super) fn store_if_due(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        self.saving.store_if_due(&self.open, cx)
+    }
+
+    /// Store what is unsaved now, as the app is about to end. A save can have ended
+    /// that this was not told of yet.
+    pub(in super::super) fn store_now(&mut self, cx: &mut Context<Self>) {
+        self.settle(cx);
+        self.saving.store_now(&self.open, cx);
+    }
+
     /// Count the changes from another base from now on, once that is compared. All
-    /// else stays as it is.
-    pub(in super::super) fn rebase(&mut self, base: Text, cx: &mut Context<Self>) {
-        let is_other = base.version() != self.open.base().version();
-        self.jobs.rebasing = is_other.then_some(base);
+    /// else stays as it is, but for the `mode` and where to go if they are given.
+    pub(in super::super) fn rebase(
+        &mut self,
+        base: Text,
+        mode: Option<Mode>,
+        go_to: Option<GoTo>,
+        cx: &mut Context<Self>,
+    ) {
+        // They are given only once, and this base can take the place of that one.
+        let before = self.jobs.rebasing.take();
+        let (mode, go_to) = match before {
+            Some(before) => (mode.or(before.mode), go_to.or(before.go_to)),
+            None => (mode, go_to),
+        };
+        if base.version() == self.open.base().version() {
+            self.begin_with(mode, go_to, cx);
+        } else {
+            self.jobs.rebasing = Some(Rebasing { base, mode, go_to });
+        }
         self.work(cx);
+    }
+
+    fn begin_with(&mut self, mode: Option<Mode>, go_to: Option<GoTo>, cx: &mut Context<Self>) {
+        if let Some(mode) = mode {
+            self.set_mode(mode, cx);
+        }
+        if let Some(change) = go_to {
+            self.go_to_change(change, cx);
+        }
     }
 
     fn compare_with(&mut self, base: Text, cx: &mut Context<Self>) {
@@ -164,17 +216,22 @@ impl Surface {
     /// Take a base that was compared with the text of this version. If the text or
     /// the wanted base is another one by now, it begins anew.
     fn take_base(&mut self, version: u64, base: Text, changes: Vec<Hunk>, cx: &mut Context<Self>) {
-        let wanted = self.jobs.rebasing.as_ref().map(Text::version);
-        if wanted != Some(base.version()) || version != self.open.text().version() {
+        let is_of_text = version == self.open.text().version();
+        let rebasing = self
+            .jobs
+            .rebasing
+            .take_if(|wanted| is_of_text && wanted.base.version() == base.version());
+        let Some(Rebasing { mode, go_to, .. }) = rebasing else {
             return self.work(cx);
-        }
+        };
         // Of the base there was, as is what was selected in it.
-        (self.jobs.rebasing, self.jobs.base, self.jobs.measured) = (None, None, None);
+        (self.jobs.base, self.jobs.measured) = (None, None);
         self.forget_removed();
         self.seen = Seen::No;
         self.change(cx, |open, heights| {
             open.rebase(heights, version, base, changes)
         });
+        self.begin_with(mode, go_to, cx);
     }
 
     fn prepare(&mut self, (on_disk, reading): (OnDisk, unsaved::Reading), cx: &mut Context<Self>) {
@@ -213,8 +270,8 @@ impl Surface {
         if self.jobs.comparing.is_some() {
             return;
         }
-        if let Some(base) = self.jobs.rebasing.clone() {
-            return self.compare_with(base, cx);
+        if let Some(rebasing) = &self.jobs.rebasing {
+            return self.compare_with(rebasing.base.clone(), cx);
         }
         if let Some(arriving) = self.jobs.arriving.clone() {
             return self.prepare(arriving, cx);

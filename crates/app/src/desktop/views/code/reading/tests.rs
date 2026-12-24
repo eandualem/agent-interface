@@ -22,6 +22,7 @@ fn told(worktree: &Path, path: &str, base: &Base) -> Vec<String> {
                 Answer::Base(Some(text)) => format!("base {:?}", text.slice(0..text.end())),
                 Answer::Base(None) => "no base".to_owned(),
                 Answer::Words(words, _) => words,
+                Answer::Stored(_) => unreachable!("the store is asked elsewhere"),
             });
         },
     );
@@ -41,6 +42,7 @@ fn read_again(top: &Path, base: &Base, held: &Held) -> (Text, Text) {
             Answer::Text(read) => text = Some(read.text().clone()),
             Answer::Base(read) => before = read,
             Answer::Words(words, _) => panic!("{words}"),
+            Answer::Stored(_) => unreachable!("the store is asked elsewhere"),
         },
     );
     (text.unwrap(), before.unwrap())

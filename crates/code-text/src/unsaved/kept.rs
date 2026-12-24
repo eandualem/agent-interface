@@ -46,6 +46,11 @@ impl Unsaved {
         (open.resume(self.steps, self.selection), self.disk)
     }
 
+    /// What the person has.
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
     /// See [`Disk::draft`]. To be stored anew when a save has ended, and after
     /// each news.
     pub fn draft(&self) -> Option<Draft> {

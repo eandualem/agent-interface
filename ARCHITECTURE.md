@@ -3817,7 +3817,8 @@ itself, as bytes, so that all of them are found after a restart. `Store::put`
 never waits. One thread writes, for each path only the newest draft, beside the
 old one and renamed, with file and folder synced. What could not be written
 stays in memory, and `Store::read` answers from that and not with the older
-draft on the disk. A file that cannot be read is never written over or deleted,
+draft on the disk. `Store::retry` puts it once more, but not where something newer
+waits or is being written. A file that cannot be read is never written over or deleted,
 so the thread looks at the one there before each `put`. A new draft moves it
 aside first, and what comes of the `put` says where to. `Store::keep` gives a
 text a file of its own for 30 days: what the person gave up for the text of the
@@ -3830,8 +3831,33 @@ In the app the first change in a view claims the file, in the same call
 a letter, so there is never more than one unsaved text of a file, and that view
 alone stores or deletes its draft. After each change, each news of the disk and
 each end of a save `Surface::settle` asks `Disk::weigh`, and with nothing unsaved
-the claim ends. A draft is stored with the first change; until later ones are too,
-and a text that was left stays, nobody but a test can type.
+the claim ends. A draft is stored a second after the last letter and at most five
+after the first one that is not stored, by one timer for each view. What was stored
+is known by the versions of its two texts, so nothing is written twice, and a new
+draft follows where only the text of the disk is another one. Nobody but a test can
+type yet.
+
+What is unsaved in a file has one holder there: a view, or what a view has left, or
+the store, for a draft of an earlier run whose file nobody has opened since. A view
+hands on what it has when it goes, or when another pane asks for it, as the one in a
+hidden tab stays. `Surface::give_up` is the only way to that: it takes the text, its
+steps and the `Disk` out, and leaves the view empty. The first pane that shows the
+file and was not typed in takes them at once, and else the next one that opens it
+(`saving/left.rs`, `file/stays.rs`). If a save ends while nobody shows the file, what
+follows from it is settled there, with one read of the file if only that can tell.
+Such a view claims the file in the call that makes it, so it hands on what it has
+also if nobody types in it. Until its base is known it shows the whole text without
+marks. The thread that reads a file first asks the store for a draft, until it has
+one answer. Each claim and each release of a file is counted, and a draft that was
+read before the last of them is not used: the text can have been saved since.
+
+At the end of the app `saving/closing.rs` stores all that is unsaved, and nobody is
+asked what is to become of it. Closing the last window and quitting do so before
+that, and ask only if it could not be stored, in the same question as for unsent
+drafts. Where the app is ended from outside, it waits for the saves that run and
+then for the store, for each two seconds at most. It waits on the thread of the
+interface, so the background says when a save has run, and what follows is settled
+by the one who waits.
 
 `Save::run` runs in the background and belongs to no view. When it has ended, the
 view that holds the file then settles, and each pane with this worktree reads its

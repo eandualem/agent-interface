@@ -4,18 +4,18 @@
 //! `agent-interface-code-text`, which knows nothing of how it looks. Here they
 //! are drawn, as one element, and the wheel moves them.
 
-use std::{ops::Range, sync::Arc, time::Instant};
+use std::{mem, ops::Range, sync::Arc, time::Instant};
 
 use agent_interface_code_text::{
     open::Open,
     place::Heights,
     rows::{Hunk, Mode},
     text::Text,
-    unsaved::Disk,
+    unsaved::{Disk, Unsaved},
     walk::{Walk, sight::Sight},
 };
 use gpui::{
-    Bounds, Context, CursorStyle, ElementInputHandler, EventEmitter, FocusHandle, Focusable,
+    App, Bounds, Context, CursorStyle, ElementInputHandler, EventEmitter, FocusHandle, Focusable,
     HitboxBehavior, IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas,
     div, prelude::*, px,
 };
@@ -64,6 +64,8 @@ pub(super) enum SurfaceEvent {
     Seen,
     /// What was typed is kept elsewhere, and this view is over.
     GivenUp,
+    /// The same, as another pane has what was typed. This view is empty.
+    GaveUp,
 }
 
 /// Where to begin in a file that was just opened.
@@ -80,6 +82,8 @@ enum Wanted {
     /// A line of the current text, and the byte of it that the view is to start
     /// at where the line is broken.
     Line(usize, usize),
+    /// Where somebody has typed last.
+    Cursor,
 }
 
 /// One open file as it is shown.
@@ -188,6 +192,29 @@ impl Surface {
     pub(super) fn of(mut self, target: Target) -> Self {
         self.saving.set_target(target);
         self
+    }
+
+    /// Go on with what was left unsaved in this file, which `open` is made from. For
+    /// a new view that knows its file.
+    pub(super) fn resumed(mut self, disk: Disk, cx: &mut Context<Self>) -> Self {
+        self.saving.resume(disk, cx);
+        self.settle(cx);
+        self
+    }
+
+    /// Take out what is unsaved, for whoever shows the file next. Nothing is left
+    /// here: this is as a view before its first frame, and is never drawn again.
+    pub(super) fn give_up(&mut self, cx: &mut App) -> Option<Unsaved> {
+        let nothing = Text::new("");
+        let empty = Open::new(None, nothing.clone(), nothing.clone(), Mode::Whole);
+        let open = mem::replace(&mut self.open, empty);
+        let saving = mem::replace(&mut self.saving, Saving::new(nothing));
+        // What still runs for it is of no use to anybody.
+        self.jobs = jobs::Jobs::default();
+        (self.lines, self.last) = (None, Frame::default());
+        (self.caret, self.drag, self.removed) = (None, None, None);
+        (self.wanted, self.stepped, self.switched) = (None, None, None);
+        saving.leave(open, cx)
     }
 
     /// Edit the file, take what the background made for it or go somewhere in

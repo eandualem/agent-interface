@@ -54,7 +54,7 @@ mod archive;
 pub(super) mod artifact_web;
 mod bound_snapshot;
 mod clock;
-mod code;
+pub(super) mod code;
 mod connections;
 pub(super) use connections::clock as local_clock;
 mod decisions;

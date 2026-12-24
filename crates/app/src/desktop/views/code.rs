@@ -43,6 +43,7 @@ use list::format_count;
 use open::*;
 use repositories::*;
 pub(super) use repositories::{Repositories, shared};
+pub(in crate::desktop) use saving::closing::{edit_generation, finish_saves, store_unsaved};
 use workers::*;
 
 // ---------------------------------------------------------------- Code pane

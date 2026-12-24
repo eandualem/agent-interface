@@ -3,14 +3,14 @@
 
 use agent_interface_code_text::{undo::Unmade, unsaved::Reading, write::Unwritten};
 use chrono::{DateTime, Local};
-use gpui::{App, Context, Div, Entity, Focusable, Stateful, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Focusable, Stateful, Window, div, prelude::*, px};
 
 use super::{Asked, Saving, holders};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
     views::{
-        code::{Code, file::Target, surface::Surface},
+        code::{Code, file::File},
         selection,
     },
 };
@@ -27,8 +27,10 @@ pub(in super::super) enum Act {
     /// Of the failure with this number.
     CloseFailure(u64),
     CopyPutAway,
-    ForgetPutAway,
+    ClosePutAway,
     CloseAside,
+    /// What another pane has unsaved in this file.
+    BringHere,
 }
 
 impl Act {
@@ -40,7 +42,8 @@ impl Act {
             Self::CopyMine | Self::CopyPutAway => ("code-strip-copy", "Copy it"),
             Self::Discard => ("code-strip-discard", "Discard"),
             Self::TryAgain => ("code-strip-again", "Try again"),
-            Self::CloseFailure(_) | Self::ForgetPutAway | Self::CloseAside => {
+            Self::BringHere => ("code-strip-bring", "Bring them here"),
+            Self::CloseFailure(_) | Self::ClosePutAway | Self::CloseAside => {
                 ("code-strip-close", "")
             }
         }
@@ -80,19 +83,20 @@ impl Strip {
         }
     }
 
-    /// The first thing there is to say of the file, in the order in which it
-    /// matters.
-    pub(super) fn of(target: &Target, view: Option<&Entity<Surface>>, cx: &App) -> Option<Self> {
-        let saving = view.map(|view| &view.read(cx).saving);
+    /// The first thing there is to say of the file on screen, in the order in which
+    /// it matters.
+    pub(super) fn of(file: &File, cx: &App) -> Option<Self> {
+        let target = file.on_screen()?;
+        let saving = file.surface().map(|view| &view.read(cx).saving);
         if let Some(saving) = saving
             && let Some(asked) = saving.asked()
         {
             return Some(Self::ask(asked, saving));
         }
-        let holder = holders::holder(target, cx);
-        if holder.is_some() && holder != view.map(|view| view.entity_id()) {
+        // Not where this pane has them already and is about to show them.
+        if holders::is_held_elsewhere(target, file.views(), cx) {
             let words = "This file has unsaved changes in another pane.";
-            return Some(Self::news(words, &[], None));
+            return Some(Self::news(words, &[Act::BringHere], None));
         }
         let is_unsaved = saving.is_some_and(Saving::is_unsaved);
         if let Some((number, why)) = holders::failure(target, cx) {
@@ -105,7 +109,15 @@ impl Strip {
             let closes = Some(Act::CloseFailure(number));
             return Some(Self::new(words, again, closes));
         }
-        Self::of_view(saving?)
+        if let Some(strip) = saving.and_then(Self::of_view) {
+            return Some(strip);
+        }
+        let aside = holders::aside(target, cx)?.display();
+        Some(Self::new(
+            format!("An earlier unsaved text of this file could not be read. It is in {aside}."),
+            &[],
+            Some(Act::CloseAside),
+        ))
     }
 
     fn ask(asked: Asked, saving: &Saving) -> Self {
@@ -145,9 +157,9 @@ impl Strip {
             let until = until.and_then(DateTime::from_timestamp_millis)?;
             let day = until.with_timezone(&Local).format("%-d %B");
             return Some(Self::news(
-                format!("Your text is kept until {day}. Undo does not bring it back."),
+                format!("Your text is in \"Not saved\" until {day}. Undo does not bring it back."),
                 &[Act::CopyPutAway],
-                Some(Act::ForgetPutAway),
+                Some(Act::ClosePutAway),
             ));
         }
         if let Some((Unmade::Touched, is_redo)) = saving.unmade {
@@ -165,12 +177,7 @@ impl Strip {
             let words = format!("Your unsaved text could not be stored for a restart: {why}.");
             return Some(Self::new(words, &[], None));
         }
-        let file = saving.aside.as_ref()?.display();
-        Some(Self::new(
-            format!("An earlier unsaved text of this file could not be read. It is in {file}."),
-            &[],
-            Some(Act::CloseAside),
-        ))
+        None
     }
 }
 
@@ -184,8 +191,7 @@ impl Code {
     /// The line below the file on screen, if there is something to say.
     pub(in super::super) fn strip(&self, cx: &Context<Self>) -> Option<Div> {
         let (t, c) = (tokens(), colors());
-        let file = self.file.read(cx);
-        let strip = Strip::of(file.on_screen()?, file.surface(), cx)?;
+        let strip = Strip::of(self.file.read(cx), cx)?;
         let more = strip.more.as_ref().map(|more| {
             ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(self, more, cx))
         });
@@ -204,9 +210,6 @@ impl Code {
         let closes = strip.closes.map(|act| {
             let (name, _) = act.words();
             let button = ui::icon_button(name, "x").debug_selector(move || name.into());
-            let button = button.when(act == Act::ForgetPutAway, |button| {
-                button.tooltip(|_, cx| cx.new(|_| ui::Tip::new("Delete it now")).into())
-            });
             self.clickable(button, act, strip.is_ready, cx)
         });
         let buttons = div()
@@ -256,13 +259,21 @@ impl Code {
         let (focus, view) = (file.focus_handle(cx), file.surface().cloned());
         let target = file.on_screen().cloned();
         window.focus(&focus, cx);
-        if let Act::CloseFailure(number) = act {
-            // Also where no text is on screen.
-            if let Some(target) = target {
-                holders::close_failure(&target, number, cx);
+        let Some(target) = target else {
+            return;
+        };
+        match act {
+            // These are about the file, also where no text is on screen.
+            Act::CloseFailure(number) => holders::close_failure(&target, number, cx),
+            Act::CloseAside => holders::close_aside(&target, cx),
+            Act::BringHere => self
+                .file
+                .update(cx, |file, cx| file.bring_here(&target, cx)),
+            _ => {
+                if let Some(view) = view {
+                    view.update(cx, |view, cx| view.act(act, cx));
+                }
             }
-        } else if let Some(view) = view {
-            view.update(cx, |view, cx| view.act(act, cx));
         }
     }
 }

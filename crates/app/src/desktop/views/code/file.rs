@@ -19,7 +19,7 @@ use agent_interface_code_text::{
     open::Open,
     rows::Mode,
     text::Text,
-    unsaved::{News, OnDisk, Reading},
+    unsaved::{News, OnDisk, Reading, Unsaved},
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -30,9 +30,11 @@ use gpui::{
 use super::{
     open::CancelOnDrop,
     reading::{self, Answer, Base, Held},
-    saving::holders,
+    saving::{holders, left},
     surface::{GoTo, Next, Surface, SurfaceEvent},
 };
+
+mod stays;
 
 /// How long the file before stays while this one is read.
 const PATIENCE: Duration = Duration::from_millis(150);
@@ -109,6 +111,8 @@ struct View {
 
 /// A file that is being read. No answer of it is taken once this is dropped.
 struct Job {
+    /// See [`holders::changes`], as this read began.
+    changes: u64,
     _cancel: CancelOnDrop,
     _answers: Task<()>,
 }
@@ -139,6 +143,9 @@ pub(super) struct File {
     /// The view there was when the read that runs began, and the number it gave
     /// for that. It alone is told what the file holds, and once.
     asked: Option<(EntityId, Reading)>,
+    /// Each read first looks for what an earlier run has left of the open file,
+    /// until one has said whether there is any.
+    asks_store: bool,
     turn: Turn,
     /// The last read of this file gave only words, shown or not.
     read_failed: bool,
@@ -169,6 +176,7 @@ impl File {
             words: None,
             job: None,
             asked: None,
+            asks_store: false,
             turn: Turn::default(),
             read_failed: false,
             patience: None,
@@ -190,11 +198,15 @@ impl File {
     ) {
         self.stop();
         self.start_anew();
-        self.target = Some(target);
+        self.target = Some(target.clone());
         (self.base, self.mode, self.begin, self.next) = (base, mode, begin, None);
+        (self.text, self.asks_store, self.is_slow) = (None, true, false);
+        if let Some(unsaved) = left::take_left(&target, cx) {
+            self.go_on_with(target, unsaved, cx);
+            return cx.notify();
+        }
         // The reader can come back to a file that has not left the screen yet.
         self.text = self.current().map(|view| view.text.clone().into());
-        self.is_slow = false;
         self.patience = Some(cx.spawn(async move |file, cx| {
             cx.background_executor().timer(PATIENCE).await;
             let _ = file.update(cx, Self::lose_patience);
@@ -428,6 +440,7 @@ impl File {
         let (tell, mut told) = mpsc::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         self.job = Some(Job {
+            changes: holders::changes(&target, cx),
             _cancel: CancelOnDrop(Arc::clone(&cancel)),
             _answers: cx.spawn(async move |file, cx| {
                 while let Some(answer) = told.next().await {
@@ -460,9 +473,18 @@ impl File {
             texts: texts.into_iter().flatten().chain(last).collect(),
             base: view.and_then(|view| view.base.clone()),
         };
+        let earlier = self.asks_store.then(|| left::ask(&target, cx)).flatten();
         let unread = tell.clone();
         let thread = std::thread::Builder::new().name("code-file".to_owned());
         let begun = thread.spawn(move || {
+            if let Some(earlier) = earlier {
+                let stored = earlier.read();
+                let is_over = matches!(stored, Ok(Some(_)));
+                let _ = tell.unbounded_send(Answer::Stored(stored));
+                if is_over {
+                    return;
+                }
+            }
             let Target { worktree, path } = &target;
             reading::read(worktree, path, &base, &held, &cancel, |answer| {
                 let _ = tell.unbounded_send(answer);
@@ -476,6 +498,10 @@ impl File {
 
     /// Take what the read that runs has found, and say whether it goes on.
     fn take(&mut self, answer: Answer, cx: &mut Context<Self>) -> bool {
+        let answer = match answer {
+            Answer::Stored(stored) => return self.take_stored(stored, cx),
+            answer => answer,
+        };
         let goes_on = matches!(answer, Answer::Text(_)) && self.base != Base::Pending;
         if !goes_on {
             self.job = None;
@@ -484,6 +510,8 @@ impl File {
         let failed_before = self.read_failed;
         self.read_failed = matches!(answer, Answer::Words(..));
         match answer {
+            // Taken already.
+            Answer::Stored(_) => {}
             Answer::Text(text) => {
                 self.text = Some(text);
                 // Marks on screen stay until this text has its own, but for those
@@ -540,18 +568,6 @@ impl File {
         }
     }
 
-    /// Whether the view of the open file stays as long as that has a text.
-    pub(super) fn stays(&self, cx: &App) -> bool {
-        self.current()
-            .is_some_and(|view| view.surface.read(cx).stays())
-    }
-
-    /// Whether it stays also where the disk has no text.
-    fn keeps_text(&self, cx: &App) -> bool {
-        let surface = self.current().map(|view| view.surface.read(cx));
-        surface.is_some_and(|surface| surface.stays() && !surface.saving.lacks_text())
-    }
-
     fn lose_patience(&mut self, cx: &mut Context<Self>) {
         (self.is_slow, self.patience) = (true, None);
         if self.current().is_some() {
@@ -590,44 +606,17 @@ impl File {
                 return self.hand_on(Ok(read), cx);
             }
         }
-        self.bring(target, text, base, mode, cx);
+        self.bring(target, text, base, mode, None, cx);
     }
 
-    /// Tell a view that stays what was read. Where nothing is unsaved the text goes
-    /// into it, and another base takes the place of the one there is.
-    fn go_on(&mut self, read: OnDisk, base: Option<Text>, cx: &mut Context<Self>) {
-        let base = base.filter(|base| self.is_base(base, cx));
-        if let Some(view) = self.coming.as_mut().or(self.shown.as_mut()) {
-            view.text = read.text().clone();
-            if let Some(base) = base {
-                view.surface
-                    .update(cx, |surface, cx| surface.rebase(base.clone(), cx));
-                view.base = Some((self.base.clone(), base));
-            }
-        }
-        self.hand_on(Ok(read), cx);
-    }
-
-    /// Whether the changes in the view that stays are to be counted from this one
-    /// now. Where Git says that nothing has changed, that is the text of the disk.
-    /// But if it is the one that was saved here, Git can have been asked before.
-    fn is_base(&self, base: &Text, cx: &App) -> bool {
-        let Some(view) = self.current() else {
-            return false;
-        };
-        let [_, shown] = view.surface.read(cx).texts();
-        self.base != Base::Same
-            || view.base.is_none()
-            || base.version() != shown.version()
-            || holders::knows_last_save(&view.target, self.git_asked, cx)
-    }
-
+    /// Make a view of this text. With something `unsaved` it is the text of that.
     fn bring(
         &mut self,
         target: Target,
         text: Text,
         base: Option<(Base, Text)>,
         mode: Mode,
+        unsaved: Option<Unsaved>,
         cx: &mut Context<Self>,
     ) {
         // No more than the first piece: a line can be as long as the file.
@@ -637,11 +626,20 @@ impl File {
         let language = Language::of(path, line.as_bytes());
         let is_prose = is_prose(path, language);
         let before = base.as_ref().map_or(&text, |(_, base)| base).clone();
-        let open = Open::new(language, before, text.clone(), mode);
+        let (open, disk) = match unsaved {
+            Some(unsaved) => {
+                let (open, disk) = unsaved.open(language, before, mode);
+                (open, Some(disk))
+            }
+            None => (Open::new(language, before, text.clone(), mode), None),
+        };
         let surface = cx.new(|cx| {
             let mut surface = Surface::new(open, cx)
                 .focused_as(&self.focus)
                 .of(target.clone());
+            if let Some(disk) = disk {
+                surface = surface.resumed(disk, cx);
+            }
             if is_prose {
                 surface = surface.wrapped(cx);
             }
@@ -677,13 +675,14 @@ impl File {
 
     /// Put the view that comes on screen, as soon as it can be drawn.
     fn swap(&mut self, cx: &mut Context<Self>) {
-        if self.coming.is_none() {
+        let Some(coming) = &self.coming else {
             return;
-        }
+        };
         let shown = self.shown.as_ref().filter(|view| self.is_open(view));
-        if shown.is_some_and(|view| view.surface.read(cx).stays()) {
+        let stays = |view: &View| view.surface.read(cx).stays();
+        if shown.is_some_and(stays) && !stays(coming) {
             // Somebody has begun to type meanwhile. What was read for the other
-            // one, this one is to be told.
+            // one, this one is to be told. Only what is unsaved comes all the same.
             self.coming = None;
             return self.read_again(cx);
         }
@@ -695,6 +694,7 @@ impl File {
             (_, Some(line)) => Begin::Line(line),
             (begin, None) => begin,
         };
+        let is_on_screen = self.line(cx).is_some();
         let stays = matches!(begin, Begin::Line(_));
         let before = self
             .shown
@@ -714,6 +714,8 @@ impl File {
             return;
         };
         view.surface.update(cx, |surface, cx| match begin {
+            // Nobody has asked for a line, so it is where they have typed last.
+            Begin::Line(0) if !is_on_screen && surface.stays() => surface.go_to_cursor(cx),
             Begin::Line(line) => surface.go_to_line(line, cx),
             Begin::Change(change) => surface.go_to_change(change, cx),
         });
@@ -733,45 +735,20 @@ impl File {
         }
     }
 
-    /// Read the file again if nothing is unsaved any more in a view that stayed
-    /// without a text on the disk. What the disk has instead is said then.
-    fn look_for_text(&mut self, surface: &Entity<Surface>, cx: &mut Context<Self>) {
-        let is_current = self.current().is_some_and(|view| view.surface == *surface);
-        if is_current && self.job.is_none() && surface.read(cx).saving.lacks_text() {
-            self.read_again(cx);
-        }
-    }
-
-    fn read_again(&mut self, cx: &mut Context<Self>) {
-        self.turn.changed(Instant::now());
-        self.read_if_due(cx);
-    }
-
-    /// What was typed in a view is given up. The file opens as if for the first
-    /// time, and shows what the disk has.
-    fn open_anew(&mut self, from: &Entity<Surface>, cx: &mut Context<Self>) {
-        let is_from = |view: &mut View| view.surface == *from;
-        if let Some(line) = self.line(cx) {
-            self.begin = Begin::Line(line);
-        }
-        let Some(view) = self.shown.take_if(is_from) else {
-            return;
-        };
-        cx.notify();
-        if let Some(target) = self.target.clone().filter(|open| *open == view.target) {
-            let (base, next) = (self.base.clone(), self.next.clone());
-            self.open(target, base, self.mode, self.begin, cx);
-            self.next = next;
-        }
-    }
-
     /// Hear of a step past the changes, unless it was made in the file before,
     /// which stays on screen for a while, or while nobody knows the changes.
     fn hear(&mut self, from: &Entity<Surface>, event: SurfaceEvent, cx: &mut Context<Self>) {
         let step = match event {
             SurfaceEvent::NextFile => Step::Next,
             SurfaceEvent::PreviousFile => Step::Previous,
-            SurfaceEvent::GivenUp => return self.open_anew(from, cx),
+            SurfaceEvent::GivenUp => {
+                if let Some(line) = self.line(cx) {
+                    self.begin = Begin::Line(line);
+                }
+                return self.open_anew(from, cx);
+            }
+            // The view is empty and knows its line no more.
+            SurfaceEvent::GaveUp => return self.open_anew(from, cx),
             SurfaceEvent::Moved { .. } | SurfaceEvent::Seen => return,
         };
         let shown = self.shown.as_ref().filter(|view| view.surface == *from);
