@@ -1089,9 +1089,10 @@ pub(super) fn block_element(pane: &ViewPane, block: &Block, cx: &Context<ViewPan
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(selectable(pane, text, cx))
             .into_any_element(),
-        Block::Lead { text } | Block::Paragraph { text } => {
-            div().child(selectable(pane, text, cx)).into_any_element()
-        }
+        Block::Lead { text }
+        | Block::Paragraph { text }
+        | Block::Image { text, .. }
+        | Block::Video { text, .. } => div().child(selectable(pane, text, cx)).into_any_element(),
         Block::List { ordered, items } => div()
             .flex()
             .flex_col()

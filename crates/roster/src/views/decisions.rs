@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::{Api, UNAVAILABLE, UNREADABLE};
 use crate::profiles::{Connection, Error};
 
+pub mod pictures;
+
 /// The most answers one submission holds.
 const MOST_ANSWERS: usize = 100;
 /// The longest note, in characters.
@@ -134,9 +136,59 @@ pub enum Block {
         /// Its text.
         text: String,
     },
+    /// A picture, kept with a revision of a Document.
+    Image {
+        /// The Document it is in.
+        document_id: String,
+        /// The Document's revision it is in.
+        revision_id: u64,
+        /// Its ID there.
+        media_id: String,
+        /// Its type, such as `image/png`.
+        media_type: String,
+        /// Its length in bytes.
+        bytes: u64,
+        /// What it shows.
+        text: String,
+    },
+    /// One version of a Video.
+    Video {
+        /// The Video, the same through all its versions.
+        video_id: String,
+        /// The version, numbered over all Videos.
+        revision_id: u64,
+        /// Its title when the decision was written.
+        title: String,
+        /// Whether it was found then.
+        #[serde(default)]
+        state: LinkState,
+        /// Its length in milliseconds.
+        duration_ms: u64,
+        /// Its width as shown, in pixels.
+        width: u32,
+        /// Its height as shown, in pixels.
+        height: u32,
+        /// The picture that stands for it; none for a Video without one.
+        #[serde(default)]
+        still: Option<crate::videos::Still>,
+        /// What it shows.
+        text: String,
+    },
     /// A kind this version cannot show; the rest are kept.
     #[serde(other)]
     Unknown,
+}
+
+/// Blocks read one by one: a kind this version knows in a form it does not
+/// is one it cannot show, and never costs the others or the record.
+pub(super) fn blocks<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Block>, D::Error> {
+    let blocks = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(blocks
+        .into_iter()
+        .map(|block| serde_json::from_value(block).unwrap_or(Block::Unknown))
+        .collect())
 }
 
 /// What a link points at.
@@ -183,6 +235,11 @@ pub enum Target {
         repository: String,
         /// Its number.
         number: u64,
+    },
+    /// The latest version of a Video.
+    Video {
+        /// The Video, the same through all its versions.
+        video_id: String,
     },
     /// A kind this version does not know: its title, opening nothing.
     #[serde(other)]
@@ -324,7 +381,7 @@ pub struct Decision {
     #[serde(default)]
     pub note_accepted: bool,
     /// What the agent wrote under the question.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "blocks")]
     pub details: Vec<Block>,
     /// The plan items waiting on it.
     #[serde(default)]
@@ -623,6 +680,38 @@ mod tests {
         assert!(history.items[2].chosen().is_none());
         assert_eq!(history.items[0].state, DecisionState::Withdrawn);
         assert!(history.items[0].closed_at().is_some());
+    }
+
+    #[test]
+    fn pictures_and_videos_read_and_a_broken_one_costs_only_itself() {
+        let queue = page(include_str!("fixtures/decisions-pictures.json"));
+        let details = &queue.items[0].details;
+        assert_eq!(details.len(), 5);
+        assert!(matches!(
+            &details[0],
+            Block::Image { revision_id: 412, bytes: 48_213, media_type, .. }
+                if media_type == "image/png"
+        ));
+        // Its `revision_id` is missing.
+        assert_eq!(details[1], Block::Unknown);
+        assert!(matches!(&details[2], Block::Paragraph { .. }));
+        assert!(matches!(
+            &details[3],
+            Block::Video { revision_id: 57, duration_ms: 42_000, still: Some(still), .. }
+                if still.bytes == 20_480
+        ));
+        assert!(matches!(
+            &details[4],
+            Block::Video {
+                state: LinkState::Missing,
+                still: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &queue.items[0].context[0].target,
+            Target::Video { video_id } if video_id == "019b4a10c2f07d138e5a6b7c8d9e2b01"
+        ));
     }
 
     #[test]
