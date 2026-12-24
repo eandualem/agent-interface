@@ -1,9 +1,10 @@
 //! Which of many names or paths a person means by the few letters they typed,
 //! the likeliest first.
 //!
-//! What is typed is parted at its spaces. A text is found when it holds every
-//! part, wherever and in whatever order, capital or small. The name of a file
-//! counts before the folders it is in, and a text without a `/` is all name.
+//! What is typed is parted at every space and `/`. A text is found when it holds
+//! every part, wherever and in whatever order, capital or small. So a folder can
+//! be left out: `code/watch` finds `code/src/watch.rs`. The name of a file counts
+//! before the folders it is in, and a text without a `/` is all name.
 
 #[cfg(test)]
 mod tests;
@@ -19,7 +20,10 @@ mod tests;
 pub fn rank<'a>(typed: &str, texts: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
     let (mut wanted, mut text) = (String::new(), String::new());
     lower(typed, &mut wanted);
-    let parts: Vec<&str> = wanted.split_whitespace().collect();
+    let parts: Vec<&str> = wanted
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .filter(|part| !part.is_empty())
+        .collect();
     if parts.is_empty() {
         return (0..texts.into_iter().count()).collect();
     }
