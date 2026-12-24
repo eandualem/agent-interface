@@ -231,3 +231,21 @@ fn an_agent_at_the_home_or_here_is_as_the_home_lists_it() {
     snapshot.machines[0].last_seen = None;
     assert_eq!(home.take(&snapshot), None);
 }
+
+/// Core can also list such an agent as not known, and as stopped only once its
+/// machine has reported it.
+#[test]
+fn an_agent_that_the_home_does_not_know_waits_for_its_machines_report() {
+    const UNKNOWN: (&str, &str) = ("unknown", "default");
+    let mut home = Home::with_a_stopped_worker();
+    for minute in 1..4 {
+        assert_eq!(home.read(UNKNOWN, (ONLINE, minute)), UNREPORTED);
+    }
+    assert_eq!(home.read(("offline", "push"), (ONLINE, 4)), None);
+    // Its machine has reported it, and cannot say.
+    assert_eq!(home.read(("unknown", "push"), (ONLINE, 5)), None);
+
+    let mut home = Home::new();
+    let unread = home.roster(UNKNOWN, None);
+    assert_eq!(home.take(&unread), UNREPORTED, "no machines were read");
+}

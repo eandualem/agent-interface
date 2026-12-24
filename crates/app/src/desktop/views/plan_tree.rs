@@ -1504,6 +1504,36 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_whose_agent_may_run_is_not_among_the_stopped() {
+        let mut fleet = Fleet {
+            plans: vec![plan("keeper", vec![], vec![])],
+        };
+        let shown = |fleet: &Fleet, state: &str, source: &str| -> Vec<Group> {
+            let identity = Identity {
+                profile_id: "profile".into(),
+                installation_id: "installation".into(),
+                lifecycle_id: "lifecycle".into(),
+            };
+            let mut snapshot = Snapshot::default();
+            let items = json!({ "items": [{
+                "name": "keeper", "registration_id": "keeper",
+                "state": state, "state_source": source,
+                "machine": { "id": "other-machine", "name": "laptop" },
+            }] });
+            snapshot.update(items.to_string().as_bytes());
+            let agents = LiveAgents::for_identity(identity, snapshot);
+            let groups = groups(fleet, &agents).into_iter();
+            groups.map(|(group, _)| group).collect()
+        };
+        assert_eq!(shown(&fleet, "offline", "default"), [Group::Unknown]);
+        assert_eq!(shown(&fleet, "unknown", "default"), [Group::Unknown]);
+        assert_eq!(shown(&fleet, "offline", "push"), [Group::Stopped]);
+        // What is not known is how the agent is that has the name now.
+        fleet.plans[0].author_id = "earlier".into();
+        assert_eq!(shown(&fleet, "offline", "default"), [Group::Stopped]);
+    }
+
+    #[test]
     fn kept_prunes_missing_agent_direction_and_work_while_preserving_unloaded_closed_direction() {
         let w1 = node("w1", NodeState::Active, Shown::Now, None);
         let d_open = node("d1", NodeState::Active, Shown::Now, Some(vec![w1]));

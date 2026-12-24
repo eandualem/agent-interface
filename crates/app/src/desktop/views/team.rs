@@ -396,7 +396,9 @@ fn agent_row(
         })
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
-        ui::button_if(!busy, format!("{id}-resume"), "Resume", ui::Button::Quiet)
+        let id = format!("{id}-resume");
+        ui::button_if(!busy, id.clone(), "Resume", ui::Button::Quiet)
+            .debug_selector(move || id)
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
     let has_card = row_event(&name, registration.as_deref(), true).is_some();
@@ -822,6 +824,90 @@ mod tests {
             harness.read(|pane, _| pane.team_notice.clone()),
             Some("Stopped coord.".into())
         );
+        harness.finish();
+    }
+
+    /// The home lists an agent as stopped, or as not known, until its machine has
+    /// reported it. It may run, so nobody is offered to start it.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn an_agent_that_may_run_is_neither_called_offline_nor_offered_to_start(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const UNREPORTED: &str = "No report from its machine yet";
+        let agent = |name: &str, state: &str, source: &str| {
+            json!({
+                "name": name, "runtime": "claude", "dir": "", "tags": [],
+                "state": state, "state_source": source,
+                "machine": { "id": "other-machine", "name": "laptop" }
+            })
+        };
+        let list = json!([
+            agent("silent", "offline", "default"),
+            agent("unknown", "unknown", "default"),
+            agent("stopped", "offline", "push"),
+        ]);
+        let mut harness = open_team(
+            "team-silent",
+            move |core| {
+                let payload = json!({ "items": list, "agents": list });
+                core.route("GET", "/api/agents", FakeReply::ok(payload));
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| pane.agents.registered("silent") == Some(true));
+        harness.draw();
+        for (name, [more, resume, start, restart], says) in [
+            (
+                "silent",
+                [
+                    "team--silent-more",
+                    "team--silent-resume",
+                    "team--silent-start",
+                    "team--silent-restart",
+                ],
+                UNREPORTED,
+            ),
+            (
+                "unknown",
+                [
+                    "team--unknown-more",
+                    "team--unknown-resume",
+                    "team--unknown-start",
+                    "team--unknown-restart",
+                ],
+                UNREPORTED,
+            ),
+            (
+                "stopped",
+                [
+                    "team--stopped-more",
+                    "team--stopped-resume",
+                    "team--stopped-start",
+                    "team--stopped-restart",
+                ],
+                "offline",
+            ),
+        ] {
+            let tip = harness.read(|pane, _| {
+                let Some(Data::Team(team)) = &pane.data else {
+                    unreachable!()
+                };
+                let member = team.members.iter().find(|member| member.name == name);
+                about(pane, member.unwrap())
+            });
+            assert_eq!(tip.lines().next(), Some(says), "{name}");
+            harness.click(more);
+            let drawn = [resume, start, restart]
+                .map(|selector| harness.visual.debug_bounds(selector).is_some());
+            let stopped = name == "stopped";
+            assert_eq!(drawn, [stopped, stopped, !stopped], "{name}");
+            harness.update(|pane, _, cx| {
+                pane.team_menu = None;
+                cx.notify();
+            });
+            harness.draw();
+        }
         harness.finish();
     }
 

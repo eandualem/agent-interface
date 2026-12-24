@@ -712,6 +712,43 @@ mod tests {
         harness.close(&mut vcx);
     }
 
+    /// The home lists an agent as stopped, or as not known, until its machine has
+    /// reported it.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn the_card_of_an_agent_that_may_run_says_why_nothing_is_known(cx: &mut TestAppContext) {
+        for (label, state, source, silent) in [
+            ("peek-silent", "offline", "default", true),
+            ("peek-unknown", "unknown", "default", true),
+            ("peek-stopped", "offline", "push", false),
+        ] {
+            let mut snapshot = Snapshot::default();
+            let agents = json!({ "items": [{
+                "name": "builder", "registration_id": BUILDER,
+                "state": state, "state_source": source,
+                "machine": { "id": "other-machine", "name": "laptop" },
+            }] });
+            snapshot.update(agents.to_string().as_bytes());
+            let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+            harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    browser.peek_agent("builder", true, point(px(240.), px(200.)), cx);
+                })
+                .unwrap();
+            vcx.executor().advance_clock(REST);
+            harness.wait_until(&mut vcx, |browser| {
+                let open = browser.peek.open.as_ref();
+                open.is_some_and(|open| open.shown && open.read.is_some())
+            });
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("plan-peek").is_some(), "{label}");
+            let says = vcx.debug_bounds("plan-peek-silence").is_some();
+            assert_eq!(says, silent, "{label}");
+            harness.close(&mut vcx);
+        }
+    }
+
     #[test]
     fn what_follows_is_said_from_the_plan_and_the_roster() {
         let node = |id: &str, shown: &str| json!({ "node_id": id, "title": format!("Title {id}"), "shown_as": shown });
