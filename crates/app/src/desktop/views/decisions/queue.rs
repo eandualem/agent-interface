@@ -407,6 +407,9 @@ fn card(
     let waiting = &pane.reports.waiting;
     let id = decision.decision_id.clone();
     let who = decision.asked_by.name().to_owned();
+    // Said beside the note alone: a decision that takes none any more has
+    // nothing to say it about.
+    let pictured = open && note.is_some() && waiting.pictured.as_ref() == Some(&id);
     let fold = {
         let id = id.clone();
         cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
@@ -519,7 +522,7 @@ fn card(
             .child(selectable(pane, &decision.outline, cx)),
         );
     }
-    if open && waiting.pictured.as_ref() == Some(&id) {
+    if pictured {
         card = card.child(
             ui::text(div().text_color(c.attention_text), &t.text.status)
                 .debug_selector(|| "waiting-picture".into())

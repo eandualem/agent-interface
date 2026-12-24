@@ -943,16 +943,53 @@ mod view_tests {
             gpui::ImageFormat::Png,
             b"\x89PNG\r\n\x1a\n".to_vec(),
         ));
-        let mut with_text = ClipboardItem::new_string("Resume them.".into());
-        with_text.entries.extend(picture.entries.clone());
-        for (copied, said, text) in [(picture, true, ""), (with_text, false, "Resume them.")] {
+        let with = |text: &str| {
+            let mut item = ClipboardItem::new_string(text.into());
+            item.entries.extend(picture.entries.clone());
+            item
+        };
+        let words = "Resume them.";
+        for (keys, copied, said, text) in [
+            // Text with nothing in it is no text.
+            ("secondary-v", with("\r"), true, ""),
+            ("secondary-v", with(words), false, words),
+            ("secondary-v", picture.clone(), true, words),
+            // The same words over themselves change nothing.
+            ("secondary-a secondary-v", with(words), true, words),
+        ] {
             h.visual.write_to_clipboard(copied);
-            h.visual.simulate_keystrokes("secondary-v");
+            h.visual.simulate_keystrokes(keys);
             draw_window(&mut h.visual);
             assert_eq!(h.visual.debug_bounds("waiting-picture").is_some(), said);
             let kept = note.read_with(&h.visual, |note, _| note.value().to_owned());
             assert_eq!(kept, text);
         }
+
+        // Gone once the person has looked at the history, and with the note.
+        let takes_notes = |h: &mut WaitingHarness, takes: bool| {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    let Some(Data::Decisions(page)) = &mut pane.data else {
+                        panic!("no decisions");
+                    };
+                    for item in &mut page.items {
+                        item.note_accepted = takes;
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+            draw_window(&mut h.visual);
+            h.visual.debug_bounds("waiting-picture").is_some()
+        };
+        assert!(takes_notes(&mut h, true));
+        assert!(!takes_notes(&mut h, false));
+        h.window
+            .update(&mut h.visual, |pane, _, _| {
+                pane.reports.waiting.show_history(true);
+                pane.reports.waiting.show_history(false);
+            })
+            .unwrap();
+        assert!(!takes_notes(&mut h, true));
 
         h.finish();
     }

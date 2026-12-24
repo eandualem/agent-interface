@@ -315,6 +315,7 @@ impl State {
         self.choosing_agent = false;
         self.failure = None;
         self.link_failure = None;
+        self.pictured = None;
         // A link chosen before opens nothing over the other list.
         self.links += 1;
         if !history {
@@ -914,7 +915,7 @@ fn note_field(
     let id = decision.decision_id.clone();
     let pasted = cx.subscribe(&field, move |pane, field, PastedImages(item), cx| {
         // Text copied together with a picture goes in, as in any field.
-        if let Some(text) = item.text() {
+        if let Some(text) = item.text().filter(|text| !text.trim().is_empty()) {
             field.update(cx, |field, cx| field.insert(&text, cx));
         } else {
             pane.reports.waiting.pictured = Some(id.clone());
@@ -1343,6 +1344,7 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     lock(waiting, cx);
     waiting.sending = true;
     waiting.failure = None;
+    waiting.pictured = None;
     waiting.sent = None;
     waiting.gone.clear();
     cx.notify();
