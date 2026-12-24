@@ -14,7 +14,7 @@ use std::{
 use agent_interface_code::{
     Until, blob,
     changes::{self, ChangeStatus, SafePathError, WorktreeChanges},
-    git,
+    endings, git,
 };
 use agent_interface_code_text::{
     reading::{self, Unread},
@@ -118,10 +118,19 @@ pub(super) fn read(
         (Base::Pending, _) => return,
         (Base::Same, _) => Some(text.clone()),
         (Base::Empty, _) => Some(Text::new("")),
-        // What a commit holds never changes.
-        (Base::At { .. }, Some((from, before))) if from == base => Some(before.clone()),
-        (Base::At { commit, path }, _) => {
-            blob::text_at(worktree, commit, path, &until).map(|text| Text::new(&text))
+        // What a commit holds never changes. Whether Git turns the line endings of
+        // the file can change, and does not matter where there is no CR.
+        (Base::At { .. }, Some((from, before)))
+            if from == base && !has_cr(before) && !has_cr(&text) =>
+        {
+            Some(before.clone())
+        }
+        (Base::At { commit, path: name }, _) => {
+            let mut before = blob::text_at(worktree, commit, name, &until);
+            if has_cr(&text) && endings::is_crlf(text.chunks()) {
+                before = before.map(|before| endings::as_crlf(worktree, path, before, &until));
+            }
+            before.map(|before| Text::new(&before))
         }
     };
     let base = before.map(|before| {
@@ -198,6 +207,10 @@ fn missing(worktree: &Path, path: &str) -> String {
 
 fn failed(why: impl std::fmt::Display) -> String {
     format!("Could not read this file: {why}")
+}
+
+fn has_cr(text: &Text) -> bool {
+    text.chunks().any(|piece| piece.contains('\r'))
 }
 
 #[cfg(test)]

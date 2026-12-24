@@ -3575,6 +3575,20 @@ not changed. Before there is a `WorktreeRead` nobody knows, and the text comes
 alone. Of texts with the same bytes only the one already shown is kept, so
 versions tell what changed.
 
+Where most lines of the file end in CRLF and Git keeps LF for it, the base is given
+CRLF once, as it is read (`agent_interface_code::endings`), and nothing after that
+knows of it. `git ls-files --eol` says so, by the attributes and by what the index
+and the disk hold, with the repository's `core.autocrlf` where the attributes say
+nothing. For such a file the base is read and Git is asked at every reading, as each
+of these can have changed; one without a CR costs no more than before. CRLF that a
+later commit brought into the index is always shown, whatever the attribute. So more
+is marked than `git diff` shows in such a file under `text` once it was written
+since, and in the lines of a file with mixed endings that have the rarer kind. Less
+is marked only in a file whose base has CRLF itself, under `text`.
+`cat-file --filters` gives what Git would write and not what is there: with LF on the
+disk in spite of `eol=crlf`, or with CRLF under `core.autocrlf=input`, every line
+would differ.
+
 `desktop::views::code::file` (`File`) holds what is open and decides what is on
 screen. It knows no repository: `Code::sync_file` tells it the file, the base
 and whether only the changes are wanted, and has it read again when
