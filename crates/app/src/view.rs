@@ -34,6 +34,8 @@ pub(crate) mod backend;
 #[cfg(test)]
 mod perf_r2;
 pub(crate) mod remote;
+#[cfg(test)]
+pub(crate) mod seen;
 use backend::Backend;
 mod clipboard;
 pub(crate) mod files;

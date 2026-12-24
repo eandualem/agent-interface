@@ -2,6 +2,7 @@ use super::*;
 use crate::desktop::reads::contrast;
 
 mod contrast;
+mod terminal_colours;
 
 #[test]
 fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
