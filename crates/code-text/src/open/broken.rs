@@ -51,6 +51,20 @@ fn top(open: &Open) -> (String, f64) {
     (text, spot.above)
 }
 
+/// Counting takes long, and a commit can come before it ends.
+#[test]
+fn what_was_counted_for_another_base_is_not_taken() {
+    let mut open = open(&paragraph(), &text(0), Mode::Changed);
+    let counting = open.wants_counting().unwrap();
+    let base = Text::new("");
+    let changes = diff::compare(&base, open.text());
+    assert!(open.rebase(HEIGHTS, open.text().version(), base, changes));
+    assert!(!open.counted(counting.count()));
+    let counting = open.wants_counting().unwrap();
+    assert!(open.counted(counting.count()));
+    assert!(open.wants_counting().is_none());
+}
+
 /// An arrow at an edge goes on by one screen line, and only from far away is the
 /// cursor put where the reader looks.
 #[test]

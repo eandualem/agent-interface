@@ -41,8 +41,8 @@ pub struct Open {
     /// What lines are broken for. This is the only one there is, for the place
     /// as for the drawing. `None` where no line is broken.
     room: Option<Room>,
-    /// The text and the room that the screen lines were counted for last.
-    counted: Option<(u64, Room)>,
+    /// Both texts and the room that the screen lines were counted for last.
+    counted: Option<([u64; 2], Room)>,
     end: End,
     sight: Kept,
     place: Place,
@@ -110,14 +110,15 @@ pub struct Counting {
     base: Text,
     text: Text,
     room: Room,
-    /// Those of the base text, which stays as it is, if they are counted.
+    /// Those of the base text, if they are counted.
     of_base: Option<Arc<Wraps>>,
 }
 
 /// The screen lines, for [`Open::counted`].
 #[derive(Debug)]
 pub struct Counted {
-    text: u64,
+    /// The versions of the base and the text.
+    texts: [u64; 2],
     room: Room,
     screen_lines: Wrapped,
 }
@@ -125,11 +126,12 @@ pub struct Counted {
 impl Counting {
     /// Count them. This looks at all of both texts.
     pub fn count(self) -> Counted {
+        let texts = [self.base.version(), self.text.version()];
         let count = |text: &Text| Arc::new(Wraps::new(text, &self.room));
         let base = self.of_base.unwrap_or_else(|| count(&self.base));
         let current = count(&self.text);
         Counted {
-            text: self.text.version(),
+            texts,
             screen_lines: Wrapped { base, current },
             room: self.room,
         }
@@ -274,11 +276,11 @@ impl Open {
     /// [`Open::wants_comparison`], never more than once at a time.
     pub fn wants_counting(&self) -> Option<Counting> {
         let room = self.room.as_ref()?;
-        let (version, same_room) = match &self.counted {
-            Some((version, counted)) => (Some(*version), counted.is(room)),
+        let (texts, same_room) = match &self.counted {
+            Some((texts, counted)) => (Some(*texts), counted.is(room)),
             None => (None, false),
         };
-        (!same_room || version != Some(self.text.version())).then(|| Counting {
+        (!same_room || texts != Some(self.versions())).then(|| Counting {
             base: self.base.clone(),
             text: self.text.clone(),
             room: room.clone(),
@@ -286,20 +288,25 @@ impl Open {
         })
     }
 
+    /// The versions of the base and the text.
+    fn versions(&self) -> [u64; 2] {
+        [self.base.version(), self.text.version()]
+    }
+
     /// Take the screen lines that were counted. Returns `false` if they are of
-    /// another text or room by now.
+    /// another text, base or room by now.
     pub fn counted(&mut self, counted: Counted) -> bool {
         let Counted {
-            text,
+            texts,
             room,
             screen_lines,
         } = counted;
         let is_room = self.room.as_ref().is_some_and(|now| now.is(&room));
-        if text != self.text.version() || !is_room {
+        if texts != self.versions() || !is_room {
             return false;
         }
         self.rows.wrap(Some(screen_lines));
-        self.counted = Some((text, room));
+        self.counted = Some((texts, room));
         true
     }
 
