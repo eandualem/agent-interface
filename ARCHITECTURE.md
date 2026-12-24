@@ -5888,7 +5888,8 @@ seconds; with no service folder to follow, the page asks every five seconds. A
 request that gets no answer is asked again five seconds later, since a step the
 stream already showed is not shown again. The page's line then says that this
 machine hasn't joined yet, or that the join isn't cancelled yet, and that the app
-keeps trying; the note under it has the reason.
+keeps trying; the note under it has the reason. From Cancel until its answer the
+line says that it cancels, whatever the join's own request still brings.
 Where no login service can run, as in WSL without systemd, Core answers a join
 with `service_unavailable` and `new_request`: nothing began, so the join ends
 with Core's own sentence, which says how to start its service, and **Start

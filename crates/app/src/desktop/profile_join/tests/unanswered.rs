@@ -68,7 +68,12 @@ fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::Tes
         let _leaves = cx
             .update(|_, cx| cx.subscribe(&pane, move |_, _: &Back, _| count.set(count.get() + 1)));
         join_by_code(&pane, cx);
-        pane.update(cx, first);
+        pane.update(cx, |view, cx| {
+            first(view, cx);
+            let (_, line) = view.words().unwrap();
+            assert_eq!(line.as_ref(), "Cancelling\u{2026}");
+            assert!(view.note.is_none());
+        });
         cx.run_until_parked();
         assert_eq!(left.get(), 0, "it waited for the cancellation");
         pane.read_with(cx, |view, _| {
@@ -80,7 +85,7 @@ fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::Tes
             );
             assert!(!view.note_is_quiet());
             let (_, line) = view.words().unwrap();
-            assert_eq!(line, "Not cancelled yet. The app keeps trying.");
+            assert_eq!(line.as_ref(), "Not cancelled yet. The app keeps trying.");
         });
         assert_eq!(read_captured(&capture).len(), 2);
 
@@ -100,6 +105,48 @@ fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::Tes
     }
 }
 
+/// Cancel is pressed while the join's own request runs, which then comes back
+/// without an answer: the page goes on saying that it cancels, and not why the
+/// join wasn't taken on.
+#[gpui::test]
+fn a_late_answer_to_the_join_hides_no_cancellation(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let replies = [not_yet("join_profile"), not_yet("cancel_join_profile")];
+    let (client, capture) = fake_setup_cli(dir.path(), &replies);
+    let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+    let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = shown.clone();
+    let _drawn = cx.update(|_, cx| {
+        cx.observe(&pane, move |pane, cx| {
+            let view = pane.read(cx);
+            // Before Cancel the page asks for the code.
+            if view.cancelling {
+                let (_, line) = view.words().unwrap();
+                seen.borrow_mut()
+                    .push((line.to_string(), view.note.is_some()));
+            }
+        })
+    });
+    join_by_code_and(&pane, |view, cx| view.cancel(cx), cx);
+    let actions: Vec<_> = read_captured(&capture)
+        .iter()
+        .map(|sent| sent["action"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(actions, ["join_profile", "cancel_join_profile"]);
+    let shown = shown.borrow();
+    let (last, before) = shown.split_last().unwrap();
+    // The press, and the join's late answer.
+    assert!(before.len() > 1, "{shown:?}");
+    assert!(
+        before
+            .iter()
+            .all(|(line, note)| line == "Cancelling\u{2026}" && !note),
+        "{shown:?}"
+    );
+    assert_eq!(last.0, "Not cancelled yet. The app keeps trying.");
+    assert!(last.1);
+}
+
 /// An answer that can't be read is no word of Core's: it stands out.
 #[gpui::test]
 fn a_join_core_said_nothing_readable_about_stands_out(cx: &mut gpui::TestAppContext) {
@@ -110,6 +157,6 @@ fn a_join_core_said_nothing_readable_about_stands_out(cx: &mut gpui::TestAppCont
     pane.read_with(cx, |view, _| {
         assert!(view.note.is_some() && !view.note_is_quiet());
         let (_, line) = view.words().unwrap();
-        assert_eq!(line, "Not joined yet. The app keeps trying.");
+        assert_eq!(line.as_ref(), "Not joined yet. The app keeps trying.");
     });
 }

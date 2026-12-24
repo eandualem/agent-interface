@@ -602,7 +602,11 @@ impl Pane {
             return;
         }
         self.cancelling = true;
-        self.note = Some("Cancelling…".into());
+        // The page's line says so. Why the join isn't through is no matter now;
+        // the way out after a cancellation without an answer is.
+        if !self.cancel_unanswered {
+            self.note = None;
+        }
         self.ask(cx);
     }
 
@@ -640,10 +644,15 @@ impl Pane {
                     }
                 };
                 (self.unanswered, self.not_yet) = (!answered, !answered && not_yet);
-                // With a change to ask about, this was still the join's answer.
-                if self.cancelling && !answered && !self.changed {
-                    self.cancel_unanswered = true;
-                    self.note = self.note.take().map(|note| still_given_up(&note));
+                if self.cancelling && !answered {
+                    if !self.changed {
+                        self.cancel_unanswered = true;
+                        self.note = self.note.take().map(|note| still_given_up(&note));
+                    } else if !self.cancel_unanswered {
+                        // With a change to ask about, this was still the join's
+                        // answer: no reason for one that is being given up.
+                        self.note = None;
+                    }
                 }
                 // A join still in progress that got no answer is asked
                 // again shortly, as a step the stream already showed won't

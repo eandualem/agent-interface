@@ -64,14 +64,13 @@ impl Pane {
             }
         })
     }
-    /// Where a join stands that Core hasn't answered for; none while it is on its
-    /// way. The note says why.
+    /// Where a join stands that Core hasn't answered for, or that is being given
+    /// up; none while it is on its way. The note says why.
     fn standing(&self) -> Option<&'static str> {
         if self.cancel_unanswered {
             Some("Not cancelled yet. The app keeps trying.")
         } else if self.cancelling {
-            // The note says that much.
-            Some("")
+            Some("Cancelling\u{2026}")
         } else if self.unanswered {
             Some("Not joined yet. The app keeps trying.")
         } else {
