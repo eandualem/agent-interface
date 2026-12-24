@@ -821,7 +821,11 @@ fn rules_that_change_with_every_stream_come_to_an_end() {
     let (hand, system) = Hand::system_that_waits(Duration::from_secs(3_600));
     let rules = repo.top.join(".gitignore");
     let hook = move |number: usize| {
-        let text = if number % 2 == 0 { "" } else { "target/\n" };
+        let text = if number.is_multiple_of(2) {
+            ""
+        } else {
+            "target/\n"
+        };
         fs::write(&rules, text).unwrap();
     };
     assert!(hand.starting.set(Box::new(hook)).is_ok());
