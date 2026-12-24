@@ -787,7 +787,7 @@ impl SettingsWindow {
             return true;
         }
         editing.discarding = true;
-        cx.emit(Asks);
+        let _ = Asks;
         self.select_page(Page::Appearance, cx);
         cx.notify();
         false
