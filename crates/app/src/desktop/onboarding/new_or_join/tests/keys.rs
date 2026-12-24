@@ -243,7 +243,10 @@ fn a_join_without_an_answer_is_tried_again_and_cancelled_with_keys(cx: &mut Test
     machine.answers("cancel_join_profile", 0, answer, &cancelled);
     press("tab", cx);
     press("enter", cx);
-    assert!(machine.actions().len() > 1, "Try again");
+    // The same request once more, and by this key alone.
+    let sent = machine.sent();
+    assert_eq!(machine.actions(), ["join_profile", "join_profile"]);
+    assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
 
     press("tab", cx);
     press("enter", cx);

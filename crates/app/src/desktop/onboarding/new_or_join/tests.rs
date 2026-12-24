@@ -21,6 +21,10 @@ struct Machine {
     dir: tempfile::TempDir,
     team: FakeCore,
     core: PathBuf,
+    /// Its service's socket, which takes a connection and says nothing. Where a
+    /// join can't be followed the page asks again by itself, from a thread and at
+    /// any moment, so no test could count what a key sends.
+    _quiet: std::os::unix::net::UnixListener,
 }
 
 impl Machine {
@@ -53,7 +57,16 @@ esac
 "#
             ),
         );
-        Self { dir, team, core }
+        let service = dir.path().join("service");
+        std::fs::create_dir(&service).unwrap();
+        let quiet = agent_interface_test_support::unix_http::bind_private(&service, "service.sock");
+        let (_, _quiet) = quiet.unwrap();
+        Self {
+            dir,
+            team,
+            core,
+            _quiet,
+        }
     }
 
     fn write(&self, name: &str, body: &str) {
@@ -122,6 +135,7 @@ esac
         ];
         let tmux = Some(PathBuf::from("/usr/bin/tmux"));
         let mut probe = Probe::for_test("/usr/bin:/bin", found, tmux, Core::NotSetUp);
+        probe.core_dir = Some(self.dir.path().join("service"));
         probe.ask();
         probe
     }

@@ -72,6 +72,9 @@ pub struct Probe {
     /// A profile this computer only joined, served or not, where it has no
     /// other and Core says so.
     pub joined: Option<String>,
+    /// The Core folder a test's client uses, not that of whoever runs it.
+    #[cfg(test)]
+    pub(super) core_dir: Option<PathBuf>,
 }
 
 impl Probe {
@@ -109,6 +112,8 @@ impl Probe {
             tmux_refused,
             core: Core::NotSetUp,
             joined: None,
+            #[cfg(test)]
+            core_dir: None,
         };
         // The same executable and PATH a second login shell would find.
         probe.ask();
@@ -133,7 +138,12 @@ impl Probe {
     /// A profile client for the Agent Interface Core CLI this check found, with its PATH.
     pub fn client(&self) -> Option<crate::profiles::Client> {
         let executable = self.path("agent-interface")?.clone();
-        crate::profiles::Client::new(executable, self.path_env.clone().into()).ok()
+        let client = crate::profiles::Client::new(executable, self.path_env.clone().into()).ok()?;
+        #[cfg(test)]
+        if let Some(dir) = &self.core_dir {
+            return Some(client.with_core_dir(dir));
+        }
+        Some(client)
     }
 
     /// Where a terminal finds this command, if it does.
@@ -158,6 +168,7 @@ impl Probe {
             tmux_refused: None,
             core,
             joined: None,
+            core_dir: None,
         }
     }
 }
