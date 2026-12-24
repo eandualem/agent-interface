@@ -213,16 +213,13 @@ pub(in crate::desktop::views::decisions) fn video(
     let missing = *state == LinkState::Missing;
     let screen = (!missing).then(|| {
         let (across, down) = match (*width, *height) {
-            (0, _) | (_, 0) => (16.0, 9.0),
+            (0, _) | (_, 0) => (1920.0, 1080.0),
             (width, height) => (width as f32, height as f32),
         };
-        let fit = (t.size.decision_prose / across).min(t.size.decision_picture / down);
-        // Never larger than the Video, whose size says so when it is known.
-        let fit = if *width > 0 && *height > 0 {
-            fit.min(1.0)
-        } else {
-            fit
-        };
+        // Never larger than the Video itself.
+        let fit = (t.size.decision_prose / across)
+            .min(t.size.decision_picture / down)
+            .min(1.0);
         let source = picture(block).map(|(source, _)| source);
         let held = source
             .as_ref()
