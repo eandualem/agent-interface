@@ -69,8 +69,8 @@ pub(super) fn may_go(folder: &OwnedFd, name: &OsStr, is: &Traits) -> Result<(), 
 }
 
 /// See that nobody can open the new file through what its folder hands on to
-/// the files in it. It must still be empty.
-pub(super) fn unshare(old: &File, new: &File) -> Result<(), Unwritten> {
+/// the files in it. It must still be empty. There is not always an `old` one.
+pub(super) fn unshare(old: Option<&File>, new: &File) -> Result<(), Unwritten> {
     // On Linux the mode it was made with lets nobody in through such a list.
     if cfg!(not(target_os = "macos")) {
         return Ok(list::clear(new)?);
@@ -78,7 +78,7 @@ pub(super) fn unshare(old: &File, new: &File) -> Result<(), Unwritten> {
     // On a Mac somebody can have opened it already. The list of the old file
     // lets in nobody who could not read that one.
     let handed = List::of(new)?;
-    if handed.is_some() && handed != List::of(old)? {
+    if handed.is_some() && handed != old.map_or(Ok(None), List::of)? {
         return Err(Refused::Shared.into());
     }
     Ok(())
