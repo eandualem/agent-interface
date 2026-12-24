@@ -225,7 +225,17 @@ impl TerminalView {
         cx.spawn(async move |this, cx| {
             let mut paths = ExternalPaths(Default::default());
             let mut errors = Vec::new();
+            // Each goes by the agent's name, which can change hands meanwhile.
+            let same = |cx: &mut gpui::AsyncApp| {
+                live(&backend)
+                    && this
+                        .update(cx, |view, cx| route.same_upload(&view.destination(cx)))
+                        .unwrap_or(false)
+            };
             for file in files {
+                if !same(cx) {
+                    break;
+                }
                 let name = file.name();
                 let mime = match &file {
                     Source::Image(image) => image.format.mime_type(),
@@ -233,12 +243,8 @@ impl TerminalView {
                 };
                 let read = cx.background_executor().spawn(async move { file.read() });
                 let read = read.await;
-                // Asked once it is read, which can take long: it goes by the
-                // agent's name, which can have changed hands since.
-                let same = this
-                    .update(cx, |view, cx| route.same_upload(&view.destination(cx)))
-                    .unwrap_or(false);
-                if !same || !live(&backend) {
+                // To read it can take long.
+                if !same(cx) {
                     break;
                 }
                 let (connection, agent, backend) =

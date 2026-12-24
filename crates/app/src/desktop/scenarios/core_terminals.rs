@@ -1938,8 +1938,8 @@ fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut Test
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }));
 
-    // Submit a staged screenshot, then invalidate the roster in the same
-    // foreground turn, before the successful reply can paste its path.
+    // Submit a staged screenshot, then invalidate the roster once it was sent,
+    // before the successful reply can paste its path.
     let (view, roster) = window
         .read_with(&vcx, |b, cx| {
             (
@@ -1971,6 +1971,15 @@ fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut Test
                 .unwrap()
                 .contains("already in progress")
         );
+    });
+    let sent = || {
+        let requests = service.requests();
+        requests.iter().any(|r| r.path.ends_with("name=Shot.png"))
+    };
+    while !sent() {
+        assert!(vcx.executor().tick(), "the screenshot is never sent");
+    }
+    vcx.update(|w, cx| {
         roster.stop_updates();
         roster.update(agent_interface_roster::Snapshot::default());
         assert!(!drop_file(w, cx, position, &shot));

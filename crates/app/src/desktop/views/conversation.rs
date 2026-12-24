@@ -4009,7 +4009,7 @@ impl Conversation {
             self.edit_refused(index, refused_id, profile_id, window, cx);
             return;
         }
-        self.take_back(index, window, cx);
+        self.take_back(index, true, window, cx);
     }
 
     /// [`Self::edit`] of a message whose refusal is kept on disk. Another copy
@@ -4026,10 +4026,13 @@ impl Conversation {
         let read = cx
             .background_executor()
             .spawn(async move { drafts::take_other_copies(&profile_id) });
+        let keys = window.focused(cx);
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
+            // Other windows show drafts too, also if this one has closed.
+            let app: &gpui::AsyncApp = cx;
+            app.update(drafts::notify_changed);
             let _ = this.update_in(cx, |conversation, window, cx| {
-                drafts::notify_changed(cx);
                 conversation.sync_draft(cx);
                 let refused = conversation.messages.get(index).is_some_and(|message| {
                     matches!(message.delivery, Delivery::NotSent(_))
@@ -4043,7 +4046,11 @@ impl Conversation {
                 } else if !conversation.composer_is_free(cx) {
                     NEWER_DRAFT
                 } else {
-                    conversation.take_back(index, window, cx);
+                    // The person may type elsewhere by now.
+                    let stayed = conversation.open
+                        && conversation.shown()
+                        && window.focused(cx) == keys;
+                    conversation.take_back(index, stayed, window, cx);
                     return;
                 };
                 conversation.messages[index].delivery = Delivery::NotSent(why.into());
@@ -4053,8 +4060,15 @@ impl Conversation {
         .detach();
     }
 
-    /// Put message `index`, which was not sent, into the empty composer.
-    fn take_back(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Put message `index`, which was not sent, into the empty composer, with
+    /// the keys if `focus` says so.
+    fn take_back(
+        &mut self,
+        index: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let existing_record = self
             .draft_binding
             .as_ref()
@@ -4118,8 +4132,10 @@ impl Conversation {
             .update(cx, |field, cx| field.set_value(&text, cx));
         self.persist_draft(cx);
         self.presented_draft = self.draft_state(cx);
-        let focus = self.field.read(cx).focus.clone();
-        window.focus(&focus, cx);
+        if focus {
+            let field = self.field.read(cx).focus.clone();
+            window.focus(&field, cx);
+        }
         cx.notify();
     }
 

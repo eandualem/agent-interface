@@ -6475,6 +6475,61 @@ mod view_tests {
         drop(core);
     }
 
+    /// The file may be read late, when the person types elsewhere already.
+    #[gpui::test]
+    fn edit_takes_the_keys_only_if_the_person_stayed(cx: &mut gpui::TestAppContext) {
+        for left in [false, true] {
+            let core = FakeCore::start(&format!("conv-edit-keys-{left}"));
+            let _ = leave_refused(&core);
+            let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+            win.update(&mut vis, |c, _, _| c.open = true).unwrap();
+            draw_window(&mut vis);
+            let elsewhere = win.update(&mut vis, |c, window, cx| {
+                let elsewhere = cx.focus_handle();
+                c.edit(0, window, cx);
+                if left {
+                    window.focus(&elsewhere, cx);
+                }
+                elsewhere
+            });
+            vis.run_until_parked();
+            let (typed_here, text) = win
+                .update(&mut vis, |c, window, cx| {
+                    let field = c.field.read(cx).focus.clone();
+                    (field.is_focused(window), c.draft(cx).to_owned())
+                })
+                .unwrap();
+            drop(elsewhere);
+            close_doc_conv(win, &mut vis);
+            drop(core);
+            assert_eq!(text, "Message A");
+            assert_eq!(typed_here, !left);
+        }
+    }
+
+    /// Other windows show the drafts that were taken over, too.
+    #[gpui::test]
+    fn drafts_taken_over_for_edit_are_announced_though_its_window_closed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let core = FakeCore::start("conv-edit-closed");
+        let _ = leave_refused(&core);
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let told = Rc::new(Cell::new(false));
+        let listener = told.clone();
+        let _listening =
+            cx.update(|cx| cx.observe_global::<drafts::Changed>(move |_| listener.set(true)));
+        win.update(&mut vis, |c, window, cx| {
+            c.edit(0, window, cx);
+            window.remove_window();
+        })
+        .unwrap();
+        told.set(false);
+        cx.run_until_parked();
+        drop(core);
+        assert!(told.get());
+    }
+
     /// Edited as a refused one, it would be sent twice without a warning.
     #[gpui::test]
     fn a_refused_message_sent_again_under_its_id_is_shown_as_unconfirmed(
