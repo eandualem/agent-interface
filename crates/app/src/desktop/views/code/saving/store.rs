@@ -209,17 +209,20 @@ impl Store {
             return Ok(failed.draft.clone());
         }
         drop(state);
-        let read = read_draft(&self.folder, target);
-        if read.is_err() {
-            self.queue.lock().unread.insert(target.clone());
-        }
-        read
+        read_draft(&self.folder, target)
     }
 
-    /// Somebody has the text of this draft now. It goes as any other from here on, also
-    /// if it could not be read at first.
-    pub(super) fn taken(&self, target: &Target) {
-        self.queue.lock().unread.remove(target);
+    /// The person was told that the draft of this path cannot be read. So it is not
+    /// written over or deleted before somebody has its text, whatever it reads like
+    /// until then.
+    pub(super) fn not_read(&self, target: &Target) {
+        self.queue.lock().unread.insert(target.clone());
+    }
+
+    /// Somebody has the text of this draft now, and it goes as any other from here on.
+    /// Returns whether it was one that could not be read.
+    pub(super) fn taken(&self, target: &Target) -> bool {
+        self.queue.lock().unread.remove(target)
     }
 
     /// All paths that have a draft, and the files that do not tell theirs. A path
@@ -360,8 +363,7 @@ struct State {
     writing: Option<Target>,
     /// The last put of each path where that could not be written.
     failed: Vec<Failed>,
-    /// The paths whose draft could not be read when somebody asked for it. The file
-    /// can be read well again by now, but nobody has seen what is in it.
+    /// See [`Store::not_read`].
     unread: HashSet<Target>,
     is_closed: bool,
 }
@@ -463,9 +465,8 @@ fn write_puts(folder: &Path, queue: &Queue) {
 }
 
 /// Another copy of the app can have put a file there since the last draft, so
-/// this looks each time whether there is one that cannot be read. One that was
-/// `is_unread` when somebody asked for it is moved aside as well, whatever it reads
-/// like now.
+/// this looks each time whether there is one that cannot be read. One that
+/// `is_unread`, see [`Store::not_read`], is moved aside as well.
 fn write_draft(folder: &Path, target: &Target, draft: &Draft, is_unread: bool) -> Outcome {
     let file = folder.join(draft_name(target));
     let mut aside = None;

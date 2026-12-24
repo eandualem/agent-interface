@@ -175,6 +175,7 @@ fn a_draft_that_was_not_read_is_kept_also_if_it_reads_well_again() {
         allow(0o000);
         let unreadable = store.read(&file).unwrap_err();
         assert!(matches!(unreadable.why, Why::Failed(_)));
+        store.not_read(&file);
         allow(0o600);
 
         let outcome = store.puts(&file, text);

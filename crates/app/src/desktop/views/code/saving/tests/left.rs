@@ -243,10 +243,12 @@ fn a_draft_that_could_be_read_at_last_goes_once_it_is_given_up_or_saved(cx: &mut
         allow(0o000);
         desk.open(0);
         assert_eq!(desk.text(0), "one\n");
+        let (words, _) = desk.says(0).unwrap();
+        assert!(words.starts_with("An earlier unsaved text"), "{words}");
         allow(0o600);
         desk.close(0);
         desk.open(0);
-        assert_eq!(desk.text(0), "xone\n");
+        assert_eq!((desk.text(0), desk.says(0)), ("xone\n".into(), None));
 
         // Within the second in which it would be stored again.
         if is_gone {
@@ -285,25 +287,31 @@ fn a_draft_is_found_also_if_git_answers_before_the_store(cx: &mut TestAppContext
 /// Two panes open the file, and the store answers one of them much later.
 #[gpui::test]
 fn a_draft_of_a_text_that_was_saved_meanwhile_does_not_come_back(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
-    desk.store_in(desk.folder.path().join(DRAFTS));
-    desk.keys(0, "enter x");
-    desk.restart();
-    let (target, store) = (desk.target(), desk.store());
-    let late = store.read(&target).unwrap();
-    desk.files[1].update(desk.cx, |file, _| file.by_hand = Some(Vec::new()));
-    desk.open(1);
-    desk.open(0);
-    desk.keys(0, "enter y secondary-s");
-    let saved = desk.disk();
-    assert!(saved.contains('y') && !desk.is_unsaved());
+    for is_read in [true, false] {
+        let mut desk = Desk::new(cx);
+        desk.store_in(desk.folder.path().join(DRAFTS));
+        desk.keys(0, "enter x");
+        desk.restart();
+        let (target, store) = (desk.target(), desk.store());
+        // This pane can have been the only one that could not read it.
+        let late = match is_read {
+            true => Ok(store.read(&target).unwrap()),
+            false => Err(PathBuf::from("a.draft")),
+        };
+        desk.files[1].update(desk.cx, |file, _| file.by_hand = Some(Vec::new()));
+        desk.open(1);
+        desk.open(0);
+        desk.keys(0, "enter y secondary-s");
+        let saved = desk.disk();
+        assert!(saved.contains('y') && !desk.is_unsaved());
 
-    let readers = desk.files[1].update(desk.cx, |file, _| file.by_hand.take());
-    let (reader, _) = &readers.as_ref().unwrap()[0];
-    reader.unbounded_send(Answer::Stored(Ok(late))).unwrap();
-    desk.settle();
-    assert_eq!((desk.text(1), desk.is_unsaved()), (saved, false));
-    assert_eq!(desk.says(1), None);
+        let readers = desk.files[1].update(desk.cx, |file, _| file.by_hand.take());
+        let (reader, _) = &readers.as_ref().unwrap()[0];
+        reader.unbounded_send(Answer::Stored(late)).unwrap();
+        desk.settle();
+        assert_eq!((desk.text(1), desk.is_unsaved()), (saved, false));
+        assert_eq!(desk.says(1), None);
+    }
 }
 
 /// It was opened before Git said what the changes are counted from.

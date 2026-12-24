@@ -164,10 +164,11 @@ impl Earlier {
     }
 }
 
-/// Somebody goes on with the draft that was read of this file.
-pub(in super::super) fn taken(target: &Target, cx: &App) {
-    if let Some(store) = holders::opened_store(cx) {
-        store.taken(target);
+/// Somebody goes on with the draft that was read of this file. If it could not be read
+/// before, that is over. A file that was moved aside is another one, and stays named.
+pub(in super::super) fn taken(target: &Target, cx: &mut App) {
+    if holders::opened_store(cx).is_some_and(|store| store.taken(target)) {
+        holders::close_aside(target, cx);
     }
 }
 
@@ -180,6 +181,9 @@ pub(in super::super) fn answered(target: &Target, unreadable: Option<PathBuf>, c
         .take_if(|holder| matches!(holder, Holder::Stored));
     if unreadable.is_some() {
         known.aside = unreadable;
+        if let Some(store) = holders::opened_store(cx) {
+            store.not_read(target);
+        }
     }
     holders::draw_again(cx);
 }

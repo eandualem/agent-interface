@@ -167,25 +167,26 @@ impl File {
         let (Some(target), Some(job)) = (self.target.clone(), &self.job) else {
             return false;
         };
-        let draft = match stored {
-            Ok(Some(draft)) => draft,
+        let is_late = job.changes != holders::changes(&target, cx);
+        match stored {
+            // Somebody has typed in the file since this read began, and can have saved
+            // that. Or they have the draft that could not be read here.
+            Ok(Some(_)) | Err(_) if is_late => {
+                self.job = None;
+                self.turn.end(Instant::now());
+                self.read_again(cx);
+                false
+            }
+            Ok(Some(draft)) => {
+                left::taken(&target, cx);
+                self.go_on_with(target, draft.into(), cx);
+                false
+            }
             stored => {
                 self.asks_store = false;
                 left::answered(&target, stored.err(), cx);
-                return true;
+                true
             }
-        };
-        if job.changes == holders::changes(&target, cx) {
-            // Not where it was read: an answer that is given up is seen by nobody.
-            left::taken(&target, cx);
-            self.go_on_with(target, draft.into(), cx);
-        } else {
-            // Somebody has typed in the file since this read began, and can have
-            // saved that.
-            self.job = None;
-            self.turn.end(Instant::now());
-            self.read_again(cx);
         }
-        false
     }
 }

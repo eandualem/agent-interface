@@ -3819,10 +3819,10 @@ old one and renamed, with file and folder synced. What could not be written
 stays in memory, and `Store::read` answers from that and not with the older
 draft on the disk. `Store::retry` puts it once more, but not where something newer
 waits or is being written. A file that cannot be read is never written over or deleted,
-so the thread looks at the one there before each `put`. It also remembers which one
-`Store::read` could not give: that one can be read again a moment later, but nobody
-has seen it, so it is neither written over nor deleted before somebody goes on with
-it. A new draft moves it
+so the thread looks at the one there before each `put`. The store is also told which
+one the person could not be shown: that one can be read again a moment later, but
+nobody has seen it, so it is neither written over nor deleted before somebody goes on
+with it. The line that names it goes in the same call. A new draft moves it
 aside first, and what comes of the `put` says where to. `Store::keep` gives a
 text a file of its own for 30 days: what the person gave up for the text of the
 disk, and what another program wrote into a file that had given way. Two copies
