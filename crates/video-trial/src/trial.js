@@ -4,10 +4,32 @@
   const now = () => performance.timeOrigin + performance.now();
   const tell = (name, more = {}) => window.ipc.postMessage(JSON.stringify({ name, at: now(), ...more }));
   const rest = time => new Promise(done => setTimeout(done, time));
-  const late = (time, what) => rest(time).then(() => { throw new Error(`${what} took over ${time} ms`); });
   const PIECE = 1024 * 1024;
 
-  // The parts stay blobs, which WebKit keeps outside the page's process.
+  // When `yes` came true, or null when it had not by `limit`.
+  const when = async (yes, limit) => {
+    while (now() < limit) {
+      if (yes()) return now();
+      await rest(10);
+    }
+    return null;
+  };
+
+  // How long the page did nothing else at the longest, from here until that is asked for.
+  const standstill = () => {
+    let [last, longest] = [now(), 0];
+    const look = () => {
+      const at = now();
+      [last, longest] = [at, Math.max(longest, at - last)];
+    };
+    const timer = setInterval(look, 5);
+    return () => {
+      clearInterval(timer);
+      look();
+      return longest;
+    };
+  };
+
   const whole = async () => {
     const parts = [];
     for (let at = 0; at < ABOUT.size; at += PIECE) {
@@ -19,53 +41,54 @@
     return new Blob(parts, { type: 'video/mp4' });
   };
 
-  const digest = async blob => {
-    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
-    return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
-  };
+  const address = blob => new Promise((done, fail) => {
+    const reader = new FileReader();
+    reader.onload = () => done(reader.result);
+    reader.onerror = () => fail(reader.error);
+    reader.readAsDataURL(blob);
+  });
 
   const play = async video => {
-    const picture = () => new Promise(done => video.requestVideoFrameCallback
-      ? video.requestVideoFrameCallback((_, frame) => done(frame.mediaTime))
-      : video.addEventListener('timeupdate', () => done(video.currentTime), { once: true }));
+    const quality = () => video.getVideoPlaybackQuality?.() ?? {};
+    const shown = () => quality().totalVideoFrames ?? 0;
     let waits = 0;
     video.addEventListener('waiting', () => waits++);
+    let going = false;
+    video.addEventListener('timeupdate', () => going ||= video.currentTime > 0);
     const failed = new Promise((_, fail) => {
       const look = () => video.error && fail(new Error(`media error ${video.error.code}: ${video.error.message}`));
       video.addEventListener('error', look);
       look(); // It may have failed before anyone listened.
     });
     failed.catch(() => {});
-    for (const name of ['loadedmetadata', 'playing', 'timeupdate']) {
-      video.addEventListener(name, () => tell(name, { time: video.currentTime }), { once: true });
+    const unlessFailed = work => Promise.race([failed, work]);
+    for (const name of ['loadedmetadata', 'playing']) {
+      video.addEventListener(name, () => tell(name), { once: true });
     }
-    // A picture may be shown and never told, so the time going on counts too.
-    const first = Promise.race([
-      picture().then(() => 'a picture'),
-      new Promise(done => video.addEventListener('timeupdate', () => video.currentTime > 0 && done('the time'))),
-    ]);
-    if (ABOUT.way === 'blob') {
+
+    let stood = standstill();
+    if (ABOUT.way === 'data') {
       const blob = await whole();
       tell('there');
-      if (ABOUT.brief) {
-        await digest(blob).then(is => tell('compared', { same: is === ABOUT.brief }),
-          error => tell('compared', { same: String(error) }));
-      }
-      video.src = URL.createObjectURL(blob);
-    }
-    if (ABOUT.hangs) {
-      // Only playing, a stream is read as far as the place where the reader hangs.
-      if (ABOUT.way === 'stream') video.play().catch(() => {});
-      return;
+      stood();
+      stood = standstill();
+      const made = await address(blob);
+      tell('made', { length: made?.length, stood: stood() });
+      stood = standstill();
+      video.src = made;
     }
     video.play().catch(error => tell('play was refused', { why: String(error) }));
-    const by = await Promise.race([first, failed, late(20000, 'the first picture')]);
-    tell('first', { by, duration: video.duration });
+    // Only playing, a stream is read as far as the place where the reader hangs.
+    if (ABOUT.hangs) return;
+    const limit = now() + 20000;
+    const [picture, time] = await unlessFailed(Promise.all([when(() => shown() > 0, limit), when(() => going, limit)]));
+    tell('first', { picture, time, stood: stood(), duration: video.duration });
+    if (!picture && !time) throw new Error('neither a picture nor the time going on within 20 s');
 
-    const quality = () => video.getVideoPlaybackQuality?.() ?? {};
     const [clock, place, before] = [now(), video.currentTime, quality()];
     waits = 0;
-    await Promise.race([rest(ABOUT.brief ? 5000 : 10000), failed]);
+    // Not to the end of a clip that has only 10 s itself.
+    await unlessFailed(rest(Math.min(10000, video.duration * 400)));
     const after = quality();
     tell('played', {
       clock: now() - clock, came: (video.currentTime - place) * 1000, waits,
@@ -73,34 +96,29 @@
       dropped: after.droppedVideoFrames - before.droppedVideoFrames,
     });
 
-    for (const part of ABOUT.brief ? [] : [0.8, 0.1, 0.95, 0.4]) {
-      const [asked, to] = [now(), part * video.duration];
+    for (const part of [0.8, 0.1, 0.95, 0.4]) {
+      // So far from the end that it is never reached.
+      const to = part * (video.duration - 3);
+      let done = false;
+      video.addEventListener('seeked', () => done = true, { once: true });
+      const asked = now();
       video.currentTime = to;
-      const there = async () => {
-        for (;;) {
-          const at = await picture();
-          if (at > to - 0.2 && at < to + 3) return at;
-        }
-      };
-      try {
-        const at = await Promise.race([there(), failed, late(8000, 'a seek')]);
-        tell('seek', { to, shows: at, took: now() - asked });
-      } catch (error) {
-        tell('seek', { to, took: now() - asked, why: String(error) });
-      }
-      await rest(500);
+      const limit = asked + 8000;
+      const seeked = await unlessFailed(when(() => done, limit));
+      const [had, from] = [shown(), video.currentTime];
+      const goes = () => video.currentTime > Math.max(from, to - 0.2) && video.currentTime < to + 3;
+      const [picture, time] = await unlessFailed(Promise.all([when(() => shown() > had, limit), when(goes, limit)]));
+      const took = at => at && at - asked;
+      tell('seek', { to, seeked: took(seeked), picture: took(picture), time: took(time) });
+      await unlessFailed(rest(1000));
+      tell('look', { time: video.currentTime });
+      await unlessFailed(rest(1000));
     }
     tell('measured');
   };
 
   addEventListener('DOMContentLoaded', () => {
     const video = document.querySelector('video');
-    tell('can', {
-      avc: video.canPlayType('video/mp4; codecs="avc1.42E01E"'),
-      high: video.canPlayType('video/mp4; codecs="avc1.640028"'),
-      aac: video.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
-    });
-    if (ABOUT.way === 'can') return tell('measured');
     play(video).catch(error => tell('broken', {
       why: String(error), time: video.currentTime, ready: video.readyState,
       pictures: video.getVideoPlaybackQuality?.().totalVideoFrames,
