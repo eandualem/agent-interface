@@ -255,7 +255,7 @@ impl Place {
             edited.line(line)
         } else {
             let byte = edited.before().start_of(line) + self.byte;
-            let byte = edited.follow(byte, Keeps::Before);
+            let byte = edited.follow(byte, Keeps::After);
             let line = edited.after().line_of(byte);
             self.byte = byte - edited.after().start_of(line);
             line
@@ -757,6 +757,8 @@ mod tests {
             // Many screen lines before it, in the same line, and after it.
             (line.start, "agent ".repeat(80)),
             (line.start + 400, "agent ".repeat(80)),
+            // Right before the first word in sight.
+            (line.start + 200, "agent ".repeat(80)),
             // The line is parted before it, and one is put in above.
             (line.start + 100, "\n".to_owned()),
             (line.start, "agent\n".to_owned()),
