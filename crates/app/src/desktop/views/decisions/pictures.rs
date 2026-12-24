@@ -16,7 +16,7 @@ use agent_interface_roster::{
 use futures::channel::oneshot;
 use gpui::{
     AnyElement, App, Context, FocusHandle, Pixels, RenderImage, Size, Subscription, Task, Window,
-    prelude::*, px, size,
+    px, size,
 };
 
 use super::super::{
