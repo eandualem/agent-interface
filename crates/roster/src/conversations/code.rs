@@ -127,6 +127,21 @@ impl Worktree {
     }
 }
 
+/// Tell Core that the worktree with the conversation `id` is gone. What was said there can
+/// still be read, and [`Worktree::register`] takes this back. A Core that does not know
+/// the worktree has nothing left to do. Runs on an I/O worker.
+pub fn remove(connection: &Connection, id: &str) -> Result<(), Error> {
+    let path = format!("{WORKTREES}/{id}");
+    let response = connection
+        .write("DELETE", &path, None, None)
+        .map_err(Error::Connection)?;
+    match response.status {
+        200 | 404 => Ok(()),
+        400..=499 => Err(Error::Forbidden),
+        _ => Err(Error::Unavailable),
+    }
+}
+
 /// Whether the profile's Core keeps conversations about code, asked through a machine
 /// that cannot say it itself: one without them does not know the list.
 fn lists_worktrees(connection: &Connection) -> Result<bool, Error> {

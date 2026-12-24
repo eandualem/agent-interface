@@ -1132,6 +1132,17 @@ impl Repositories {
             .is_some_and(|state| state.gone.contains(top))
     }
 
+    /// What was last read of this repository, if that says that Git has no worktree at
+    /// `top` any more. It does not while the folder of any worktree is away, as Git can
+    /// list that one under another path, or after a read that failed.
+    pub(super) fn read_without(&self, common: &Path, top: &Path) -> Option<&Arc<Repository>> {
+        let state = self.repos.get(common)?;
+        let repo = state.repo.as_ref().filter(|_| state.repo_error.is_none())?;
+        let mut worktrees = repo.worktrees.iter();
+        let is_gone = worktrees.all(|worktree| !worktree.missing && worktree.top != top);
+        is_gone.then_some(repo)
+    }
+
     pub(super) fn worktree_error(&self, common: &Path, top: &Path) -> Option<&str> {
         self.repos
             .get(common)?
