@@ -816,11 +816,14 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
     close_browser(window, &mut vcx);
 }
 
-/// Files go to the session they were dropped on and to no other. The view that
-/// would say so is gone once the pane has opened its terminal again.
-#[gpui::test]
-fn a_file_on_its_way_when_the_connection_is_lost_is_said_not_to_be_pasted(cx: &mut TestAppContext) {
-    let core = FakeCore::start("file-lost");
+/// Lose the session of a pane while a file is on its way to it, do `then` in
+/// the same turn, and wait for the next session. What its two views say.
+fn lose_a_file(
+    name: &str,
+    cx: &mut TestAppContext,
+    then: impl FnOnce(&mut gpui::Window, &mut gpui::App),
+) -> [Option<String>; 2] {
+    let core = FakeCore::start(name);
     let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     let file = dir.path().join("Shot.png");
     std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
@@ -846,15 +849,39 @@ fn a_file_on_its_way_when_the_connection_is_lost_is_said_not_to_be_pasted(cx: &m
             assert!(Instant::now() < deadline, "the session did not end");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        then(window, cx);
     });
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
-    let said = view(&vcx).read_with(&vcx, |view, _| view.message());
+    let said = [lost, view(&vcx)].map(|view| view.read_with(&vcx, |view, _| view.message()));
+    close_browser(window, &mut vcx);
+    said
+}
+
+/// Files go to the session they were dropped on and to no other. The view that
+/// would say so is gone once the pane has opened its terminal again.
+#[gpui::test]
+fn a_file_on_its_way_when_the_connection_is_lost_is_said_not_to_be_pasted(cx: &mut TestAppContext) {
+    let [_, said] = lose_a_file("file-lost", cx, |_, _| {});
     assert!(
         said.as_ref()
             .is_some_and(|said| said.contains("No paths were pasted.")),
         "after the reconnect the pane says {said:?}"
     );
-    close_browser(window, &mut vcx);
+}
+
+/// The file is given up after the key was refused, and must not hide that.
+#[gpui::test]
+fn a_key_refused_while_a_file_is_on_its_way_is_said_beside_it(cx: &mut TestAppContext) {
+    let said = lose_a_file("file-and-key-lost", cx, |window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("a").unwrap(), cx);
+    });
+    for (view, said) in ["lost", "next"].into_iter().zip(said) {
+        let said = said.unwrap_or_default();
+        assert!(
+            said.contains("was not sent") && said.contains("No paths were pasted."),
+            "the {view} view says {said:?}"
+        );
+    }
 }
 
 /// A connected terminal takes the keys when Jump goes to it, and when closing

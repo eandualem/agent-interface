@@ -3553,6 +3553,51 @@ mod tests {
             }
         }
 
+        /// A key can be refused after that, in the view whose session is over
+        /// or in the next one before its own screen. Neither hides the other.
+        #[gpui::test]
+        fn a_refused_key_leaves_what_is_said_of_files(cx: &mut TestAppContext) {
+            const FILES: &str = "The agent or pane changed. No paths were pasted.";
+            let both = until_clicked(&format!("{} {FILES}", remote::NOT_SENT));
+            let pane = PaneId(1);
+            let type_into = |view: &gpui::Entity<TerminalView>,
+                             vcx: &mut gpui::VisualTestContext,
+                             keys: &str| {
+                vcx.refresh().unwrap();
+                vcx.simulate_keystrokes(keys);
+                view.read_with(vcx, |view, _| view.message())
+            };
+            let session = TestBackend::with_text(pane, b"$ ");
+            let (lost, vcx) = mount_terminal(Arc::clone(&session), cx);
+            assert!(lost.update_in(vcx, |lost, window, cx| lost.focus_terminal(window, cx)));
+            session.closed.store(true, Ordering::Release);
+            session.finished.store(true, Ordering::Release);
+            lost.update(vcx, |lost, _| {
+                lost.input_rejection = Some(format!("a.txt: Machine unreachable. · {FILES}"));
+            });
+            let in_the_lost = type_into(&lost, vcx, "a");
+
+            let session = TestBackend::with_text(pane, b"$ ");
+            session.take_update();
+            let (next, vcx) = mount_terminal(session, vcx);
+            // Another file, so that the next view begins with both.
+            lost.update(vcx, |lost, _| lost.transferring = true);
+            next.update(vcx, |next, cx| {
+                next.keep_last_screen(lost.read(cx));
+                next.replace(lost.read(cx));
+            });
+            assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+            let in_the_next = type_into(&next, vcx, "b");
+            assert_eq!([in_the_lost, in_the_next], [Some(both.clone()), Some(both)]);
+
+            let (bounds, cell) = next
+                .read_with(vcx, |next, _| next.grid_bounds_and_cell())
+                .unwrap();
+            let inside = bounds.origin + point(cell.width * 1.5, cell.height * 1.5);
+            vcx.simulate_click(inside, Modifiers::none());
+            assert_eq!(next.read_with(vcx, |next, _| next.message()), None);
+        }
+
         #[gpui::test]
         fn mouse_drag_selection_and_copy_puts_selected_cells_on_clipboard(cx: &mut TestAppContext) {
             let backend = TestBackend::with_text(PaneId(1), b"hello world");
