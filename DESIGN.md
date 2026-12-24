@@ -159,7 +159,8 @@ extending an existing component to drawing a similar one in a view.
 - **Agents** (`sidebar/agents.rs`): at most seven rows in sight, then the
   list scrolls. The heading says how many agents need the person, by their own
   state or with a held browser they ask to be taken over, each once; "all
-  quiet" only when none does. Each level of the tree is in by a symbol and its gap, with no
+  quiet" only when none does. In a narrow panel AGENTS gives way to these
+  words. Each level of the tree is in by a symbol and its gap, with no
   lines joining the levels. A swarm's row is one line, its name, a merge
   glyph while it merges, its count and its fold; what stage it is at is its
   tooltip. A signed-in browser held on another machine is its name and, muted,

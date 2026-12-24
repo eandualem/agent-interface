@@ -329,7 +329,9 @@ fn reorder_workspace_proposal(
         .then_some((base, proposed))
 }
 
-fn section_toggle(label: &'static str, collapsed: bool) -> gpui::Stateful<gpui::Div> {
+/// A section's heading, which folds it. Where the panel is too narrow for the
+/// label and what follows it, the label is cut if it `yields`.
+fn section_toggle(label: &'static str, collapsed: bool, yields: bool) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -369,7 +371,12 @@ fn section_toggle(label: &'static str, collapsed: bool) -> gpui::Stateful<gpui::
         t.size.icon,
         c.muted,
     ))
-    .child(div().flex_1().child(label))
+    .child(
+        div()
+            .flex_1()
+            .when(yields, |el| el.min_w_0().truncate())
+            .child(label),
+    )
 }
 
 /// Whether a tab row can be dragged. A save that is running does not stop

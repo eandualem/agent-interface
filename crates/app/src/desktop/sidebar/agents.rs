@@ -58,12 +58,16 @@ impl Browser {
         let heading = section_toggle(
             if note { "DROP ON AN AGENT" } else { "AGENTS" },
             self.agents_collapsed,
+            true,
         )
         .when(note, |heading| heading.text_color(c.accent_text))
         .child(
-            ui::text(div().text_color(summary_color), &t.text.meta)
-                .debug_selector(|| format!("agents-{summary}"))
-                .child(summary),
+            ui::text(
+                div().flex_shrink_0().text_color(summary_color),
+                &t.text.meta,
+            )
+            .debug_selector(|| format!("agents-{summary}"))
+            .child(summary),
         )
         .on_click(cx.listener(|browser, _, _, cx| {
             browser.agents_collapsed = !browser.agents_collapsed;
