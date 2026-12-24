@@ -3,7 +3,10 @@
 //! Core, and the pane shows what Core returns, a refusal and its
 //! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
-use crate::desktop::components::Scrolling as _;
+use crate::desktop::{
+    browser_orders::{BrowserOrders, Settled},
+    components::Scrolling as _,
+};
 use agent_interface_roster::{
     MachineState,
     profiles::{
@@ -261,7 +264,7 @@ pub(super) struct Pane {
     /// Last explicit cancel generation, by agent and form.
     add_cancelled_gen: HashMap<(String, Slot), u64>,
     /// The control whose change to an agent is under way; one at a time.
-    /// The orders to the browsers wait in `browsing`.
+    /// The orders to the browsers wait in `orders`.
     sending: Option<String>,
     switching: Option<Switching>,
     placing: Option<Placing>,
@@ -291,6 +294,8 @@ pub(super) struct Pane {
     dismissed: Option<(Menu, std::time::Instant)>,
     /// The browsers view: the chosen browser and the new browser sheet.
     browsing: browsers::Browsing,
+    /// The orders to the profile's browsers, from any view.
+    orders: Entity<BrowserOrders>,
     /// Whether the browsers' newest sessions are to be read again, and
     /// whether a read of them is under way.
     newest_due: bool,
@@ -317,6 +322,7 @@ pub(super) struct Pane {
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
     _fields: [Subscription; 7],
+    _orders: [Subscription; 3],
 }
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
@@ -361,7 +367,7 @@ impl Pane {
 
     #[cfg(test)]
     pub(super) fn is_sending(&self) -> bool {
-        self.sending.is_some() || !self.browsing.orders.is_empty()
+        self.sending.is_some() || !self.browsing.pressed.is_empty()
     }
 
     #[cfg(test)]
@@ -610,6 +616,24 @@ impl Pane {
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
         let github = cx.new(|_| github::GitHub::new(connection.clone(), visible.clone()));
+        let orders = BrowserOrders::shared(&connection, cx);
+        let ordered = cx.observe(&orders, |pane, _, cx| {
+            if pane.visible.get() {
+                cx.notify();
+            }
+        });
+        let settled = cx.subscribe(&orders, |pane, _, settled: &Settled, cx| {
+            pane.settled(settled, cx);
+        });
+        let closed = cx.on_release(|pane, cx| {
+            pane.orders.update(cx, |orders, cx| orders.forget_seen(cx));
+        });
+        // Where what nobody has seen yet is said.
+        let shown = if orders.read(cx).unseen() > 0 {
+            Shown::Browsers
+        } else {
+            Shown::Agents
+        };
         let mut pane = Self {
             selection: Default::default(),
             connection,
@@ -627,7 +651,7 @@ impl Pane {
             again: false,
             writes: 0,
             fetch_seq: 0,
-            shown: Shown::Agents,
+            shown,
             filter: model::Filter::All,
             query,
             selected: None,
@@ -662,6 +686,7 @@ impl Pane {
             return_focus: None,
             dismissed: None,
             browsing: browsers::Browsing::default(),
+            orders,
             newest_due: true,
             reading_newest: false,
             reading_sites: false,
@@ -676,6 +701,7 @@ impl Pane {
             _poll: None,
             _stream: stream,
             _fields: [changed, added, into_find, into_add, named, opened, sited],
+            _orders: [ordered, settled, closed],
         };
         // Defer the initial read until after the caller applies the real window
         // visibility: a pane created in a hidden window starts with visible = true
@@ -733,6 +759,7 @@ impl Pane {
         // Shown again after being hidden: what was read before is read again.
         self.github.update(cx, |github, _| github.stale());
         self.cleanup_due = true;
+        self.see(cx);
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
@@ -798,6 +825,8 @@ impl Pane {
                     )
                 };
                 let before = small(pane);
+                let whole = browsers.as_ref().map(|browsers| !browsers.incomplete);
+                let asked = requests.is_some();
                 let mut changed = false;
                 if pane.writes != writes || pane.browsers_changed != forgotten {
                     // Read before a change's reply was applied, or before
@@ -828,6 +857,7 @@ impl Pane {
                             } else if requested_detail {
                                 changed |= replace(&mut pane.browsing.detail_fresh, false);
                             }
+                            pane.listed_now(whole, asked, cx);
                             pane.keep_new(cx);
                             pane.keep_browser();
                             pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
@@ -892,6 +922,7 @@ impl Pane {
                         pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                     }
                     pane.error = read_error.map(failure);
+                    pane.listed_now(whole, asked, cx);
                     pane.keep_new(cx);
                     pane.keep_browser();
                     if overview_ok {
@@ -906,6 +937,7 @@ impl Pane {
                         }
                     }
                 }
+                pane.see(cx);
                 pane.sync_commands(cx);
                 pane.sync_ssh();
                 pane.poll_restart_jobs(cx);
@@ -2418,6 +2450,7 @@ impl Pane {
             }
         }
         self.leave_field(window, cx);
+        self.see(cx);
         self.read(cx);
     }
 

@@ -264,7 +264,8 @@ extending an existing component to drawing a similar one in a view.
   (Access, Skills, Policies) and the edit control (a `muted` sliders icon,
   `status_edit` wide).
   Decisions counts open decisions, machine joins, site sign-ins and command
-  requests. Responses counts unread answers on the newest page. Usage shows
+  requests. Responses counts unread answers on the newest page. Access counts the
+  browsers that something was said of and nobody has seen. Usage shows
   a `status_dot` dot when an account needs attention. Only Notes works without a profile. A
   group starts at its divider (`row-grip`, a hairline with
   `status_item_inset` either side), which folds it to its name, its

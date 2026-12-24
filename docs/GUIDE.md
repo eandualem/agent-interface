@@ -1821,6 +1821,13 @@ machine busy, it asks you to try again shortly. If Agent Interface Core can't
 say in time whether something was done, that is said there too: check what the
 browser shows before you try again.
 
+You can close **Access** meanwhile. If something about a browser wasn't done, or
+its machine hasn't confirmed that its Chrome stopped, the status row counts it
+beside **Access** until you have seen it. **Access** then opens on its browsers,
+where the browser's card says it until you try again there or close **Access**.
+What is said of an agent's request also stands in
+[Waiting on You](#waiting-on-you).
+
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
