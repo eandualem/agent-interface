@@ -859,15 +859,24 @@ if '--write-out' in args:
         self.assertEqual((share / "LICENSE").read_text(), "MIT\n")
         self.assertEqual((share / "THIRD-PARTY-NOTICES").read_text(), "Notices\n")
 
+    def home_with_every_quote(self):
+        self.home = self.root / 'it\'s a home, $user% "name"'
+        self.home.mkdir()
+        self.env["HOME"] = str(self.home)
+
     def test_core_off_the_path_is_named_with_its_whole_path(self):
+        self.home_with_every_quote()
         self.core_releases()
         self.publish_core("0.2.0")
-        command = f"this works at once: '{self.core_cli}' doctor"
-        self.assertIn(command, self.install(None).stdout)
+        said = "this works at once: "
+        command = self.install(None).stdout.split(said, 1)[1].splitlines()[0]
+        ran = subprocess.run(["sh", "-c", command], env=self.env, capture_output=True, text=True)
+        self.assertEqual(ran.stdout, "agent-interface 0.2.0\n", ran.stderr)
         self.env["PATH"] += os.pathsep + str(self.core_cli.parent)
-        self.assertNotIn(command, self.install(None).stdout)
+        self.assertNotIn(said, self.install(None).stdout)
 
     def test_core_command_of_the_sandbox_note_works(self):
+        self.home_with_every_quote()
         self.sandbox_fixture()
         self.core_releases()
         self.publish_core("0.2.0")

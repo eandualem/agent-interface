@@ -519,7 +519,7 @@ fi
 core_command() {
     case ":${PATH:-}:" in
         *":$HOME/.local/bin:"*) printf agent-interface ;;
-        *) printf "'%s'" "$HOME/.local/bin/agent-interface" ;;
+        *) printf "'%s'" "$(printf '%s' "$HOME/.local/bin/agent-interface" | sed "s/'/'\\\\''/g")" ;;
     esac
 }
 
