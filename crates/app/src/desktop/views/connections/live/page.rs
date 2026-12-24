@@ -1620,7 +1620,10 @@ mod tests {
         });
         let (title, line) = ending(&peer, "Northwind").unwrap();
         assert_eq!(title, "The disconnect didn\u{2019}t go through");
-        assert!(!line.to_lowercase().contains("the relay"));
+        assert_eq!(
+            line,
+            "Delivery stopped here, but Northwind may not learn of it. Tell them yourself that you disconnected."
+        );
     }
 
     #[test]

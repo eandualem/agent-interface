@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(refused.words(), "Not delivered yet");
         assert_eq!(
             refused.line,
-            format!("It was refused (unauthorized). Agent Interface Core tries again at {next}.")
+            format!("The delivery was refused. Agent Interface Core tries again at {next}.")
         );
         let lost = retrying("unreachable", "2026-11-21T11:59:00Z");
         assert!(!lost.refused);

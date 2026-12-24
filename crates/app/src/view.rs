@@ -4227,6 +4227,37 @@ mod tests {
             assert_eq!(dark.alert(), (dark.palette[1], dark.background));
         }
 
+        /// Files on their way are work, no error. Typed input that was not sent
+        /// is one, also while it is said beside them.
+        #[gpui::test]
+        fn only_what_went_wrong_is_said_on_the_terminals_red(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            let red = gpui::rgb(0xcc6666);
+            view.update(vcx, |view, _| {
+                view.grid.borrow_mut().appearance.palette[1] = red;
+            });
+            for (transferring, error, alarms) in [
+                (true, None, false),
+                (true, Some(remote::NOT_SENT), true),
+                (false, Some(remote::NOT_SENT), true),
+            ] {
+                view.update(vcx, |view, cx| {
+                    view.transferring = transferring;
+                    view.input_error = error.map(Into::into);
+                    cx.notify();
+                });
+                vcx.refresh().unwrap();
+                let words = vcx.debug_bounds("terminal-message-words").unwrap();
+                let on_red = vcx.update(|window, _| {
+                    let at = words.center().scale(window.scale_factor());
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds.contains(&at) && quad.background.as_solid() == Some(red.into())
+                    })
+                });
+                assert_eq!(on_red, alarms, "{transferring} {error:?}");
+            }
+        }
+
         #[gpui::test]
         fn an_ended_sessions_text_stays_readable_in_a_smaller_view(cx: &mut TestAppContext) {
             // Text on the first and the last of its ten rows.
