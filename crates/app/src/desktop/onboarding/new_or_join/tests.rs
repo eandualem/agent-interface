@@ -14,6 +14,8 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
+mod keys;
+
 /// This computer: its Core, and the profile Core serves here once joined.
 struct Machine {
     dir: tempfile::TempDir,

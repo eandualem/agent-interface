@@ -1,0 +1,201 @@
+//! First run's own screens by keyboard alone: Tab through what can be pressed,
+//! Enter on what has the keys or on the main button, Escape as Back.
+
+use super::*;
+use gpui::{ClipboardItem, KeyUpEvent, Keystroke};
+
+/// Press `key` and let it go, as a person does: a focused button acts on that.
+fn press(key: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    let keystroke = Keystroke::parse(key).unwrap();
+    cx.simulate_event(KeyUpEvent { keystroke });
+    settle(cx);
+}
+
+/// `key`, still held from an earlier press, then let go.
+fn held(key: &str, cx: &mut VisualTestContext) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    for _ in 0..3 {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        settle(cx);
+    }
+    cx.simulate_event(KeyUpEvent { keystroke });
+    settle(cx);
+}
+
+fn tabs(count: usize, cx: &mut VisualTestContext) {
+    for _ in 0..count {
+        press("tab", cx);
+    }
+}
+
+/// From the question to the Join page and its fields, with keys only.
+fn fill_by_keys(folder: &std::path::Path, cx: &mut VisualTestContext) {
+    tabs(2, cx);
+    press("enter", cx);
+    assert!(shows("join-folder", cx));
+    cx.write_to_clipboard(ClipboardItem::new_string("e".repeat(400)));
+    press("secondary-v", cx);
+    press("tab", cx);
+    cx.simulate_keystrokes(select_all_chord());
+    cx.simulate_input(folder.to_str().unwrap());
+    settle(cx);
+}
+
+#[gpui::test]
+fn a_profile_is_joined_with_keys_only(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.joins(true, &[machine.team(Some(false))]);
+    let (_view, bound, cx) = alone(&machine, None, cx);
+    let folder = machine.dir.path().join("work");
+    fill_by_keys(&folder, cx);
+
+    // Past Choose… to Join, back over it to the folder, and there again.
+    tabs(2, cx);
+    press("shift-tab", cx);
+    press("shift-tab", cx);
+    cx.simulate_keystrokes(select_all_chord());
+    cx.simulate_input(folder.to_str().unwrap());
+    tabs(2, cx);
+    assert!(machine.sent().is_empty());
+    press("enter", cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+    let sent = machine.sent();
+    assert_eq!(machine.actions(), ["join_profile"]);
+    assert_eq!(sent[0]["join"]["code"], json!("e".repeat(400)));
+    assert_eq!(sent[0]["join"]["root"], json!(folder));
+}
+
+#[gpui::test]
+fn tab_stays_in_first_run_and_reaches_skip(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (_library, window, mut vcx) = first_run_on(&machine, cx);
+    let cx = &mut vcx;
+    let view = window.read_with(cx, |browser, _| {
+        browser.onboarding.as_ref().unwrap().0.clone()
+    });
+    let view = view.unwrap();
+    // The window under it has stops of its own.
+    for key in ["tab", "shift-tab"] {
+        for _ in 0..12 {
+            press(key, cx);
+            let inside = cx.update(|window, cx| {
+                let focus = view.read(cx).focus.clone();
+                focus.contains_focused(window, cx) && !focus.is_focused(window)
+            });
+            assert!(inside, "{key} left first run, or went nowhere");
+        }
+    }
+    window
+        .update(cx, |_, window, cx| {
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx)
+        })
+        .unwrap();
+    settle(cx);
+    tabs(3, cx);
+    press("enter", cx);
+    wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+    assert!(machine.sent().is_empty());
+    close_browser(window, cx);
+}
+
+#[gpui::test]
+fn a_joined_profile_is_tried_again_with_enter(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.lists(&[machine.team(Some(false))]);
+    machine.team.unroute("GET", "/api/agents");
+    let (view, bound, cx) = alone(&machine, None, cx);
+    assert_not_reached(&view, cx);
+    // There is nothing to go back to, and a key held from before is no answer.
+    press("escape", cx);
+    held("enter", cx);
+    assert_not_reached(&view, cx);
+    let asked = |view: &Entity<Onboarding>, cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| std::mem::take(&mut view.recheck))
+    };
+    // A check under way is only asked for again: none of this computer runs.
+    view.update(cx, |view, _| view.checking = true);
+    press("enter", cx);
+    assert!(asked(&view, cx), "Enter is Try again");
+    view.update(cx, |view, cx| {
+        view.service = Service::Failed("It doesn't answer.".into());
+        cx.notify();
+    });
+    settle(cx);
+    tabs(2, cx);
+    press("enter", cx);
+    assert!(!asked(&view, cx) && bound.borrow().is_empty());
+    assert!(Settings::current().setup_done, "Continue with terminals");
+}
+
+#[gpui::test]
+fn escape_goes_back_once_and_never_gives_a_join_up(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let waiting = json!({
+        "join_id": "__ID__", "profile_id": "profile-team", "profile_name": "team",
+        "fingerprint": "SHA256:4A7F:9C12", "exchange": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f90",
+        "expires_at": "2026-12-24T12:05:00Z",
+    });
+    let answer = ("action_required", "approval_required", "same_request");
+    machine.answers("join_profile", 3, answer, &waiting);
+    let cancelled = json!({"cancelled_request_id": "__ID__", "can_start_new_request": true});
+    let answer = ("completed", "join_cancelled", "new_request");
+    machine.answers("cancel_join_profile", 0, answer, &cancelled);
+    let (_view, _bound, cx) = alone(&machine, None, cx);
+
+    press("escape", cx);
+    assert_asked(cx);
+    tabs(2, cx);
+    press("enter", cx);
+    press("tab", cx);
+    press("escape", cx);
+    assert_asked(cx);
+    // The question has the keys again, and the first answer is marked.
+    held("escape", cx);
+    assert_asked(cx);
+
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    press("escape", cx);
+    assert!(
+        !machine
+            .actions()
+            .iter()
+            .any(|sent| sent == "cancel_join_profile")
+    );
+    assert!(!shows("first-join", cx));
+    // Cancel is reached while it runs, and the end is left with Enter.
+    press("tab", cx);
+    press("enter", cx);
+    assert!(
+        machine
+            .actions()
+            .iter()
+            .any(|sent| sent == "cancel_join_profile")
+    );
+    assert!(!shows("join-folder", cx));
+    press("enter", cx);
+    assert!(shows("join-folder", cx), "Start again");
+}
+
+#[gpui::test]
+fn enter_opens_a_joined_profile_only_when_pressed_anew(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.joins(true, &[machine.team(Some(false))]);
+    machine.write("taken", "");
+    let (_view, bound, cx) = alone(&machine, None, cx);
+    fill_by_keys(&machine.dir.path().join("taken/team"), cx);
+    // From the folder's own field, and held past the end of the join.
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(shows("join-go-on", cx));
+    held("enter", cx);
+    assert!(shows("join-go-on", cx) && bound.borrow().is_empty());
+    press("enter", cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+}
