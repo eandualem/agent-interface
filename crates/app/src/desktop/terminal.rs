@@ -375,8 +375,8 @@ pub(super) struct LiveTerminal {
     registration: Option<String>,
     /// The machine that the session on the screen runs on, or ran.
     machine: Option<String>,
-    /// When the session opened, until a roster read since then has said on which
-    /// machine it runs: the one before can be from before a move.
+    /// When a session opened over the last one's screen, until a roster read since
+    /// then has said on which machine it runs.
     opened: Option<Instant>,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
@@ -1199,8 +1199,11 @@ impl LiveTerminal {
         }
         // Another window of a session still shown is no new session.
         if !self.attached(cx) {
-            self.opened = Some(Instant::now());
-            if !view.read(cx).shows_last_screen() {
+            // With the last screen it takes over the machine, which may be
+            // another by now. Else the roster names it, once.
+            let takes_over = view.read(cx).shows_last_screen();
+            self.opened = takes_over.then(Instant::now);
+            if !takes_over {
                 self.machine = None;
             }
         }

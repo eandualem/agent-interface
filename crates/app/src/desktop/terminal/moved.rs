@@ -47,8 +47,9 @@ impl LiveTerminal {
     /// Note whose session it shows, and on which machine, whatever state the
     /// roster gives the agent. The agent only once: a name that changes hands is
     /// not its agent's, and a person says when the pane goes on with the other.
-    /// The machine once more with the first read since the session opened. While
-    /// the screen is still the last session's, only one that names the same.
+    /// The machine once a session. One that opened over the last one's screen has
+    /// that one's, until the first read since. While that screen is still there,
+    /// only a read that names the same machine counts.
     pub(super) fn note_session(&mut self, agents: &LiveAgents, name: &str, cx: &gpui::App) {
         if !self.attached(cx) || self.placed_here(agents, name) != Some(true) {
             return;
