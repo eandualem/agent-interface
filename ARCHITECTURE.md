@@ -2199,14 +2199,15 @@ gets the message though another is responsible by then; once it takes part no mo
 person chooses again.
 
 Once Git has a worktree no more, Core is told that as well
-(`DELETE /api/code/worktrees/{id}`), for each one whose conversation was opened in the
-pane, also if another is open by then (`Code::tell_of_removed`). That goes by the last read
+(`DELETE /api/code/worktrees/{id}`), for each one whose conversation the pane still has,
+also if another is open by then (`Code::tell_of_removed`). That goes by the last read
 of the repository. It waits while that failed or the folder of any worktree is away, as Git can
 list that one under another path, and it leaves out the main worktree, which is not always
 listed. Core is told once, and if it does not answer, again with the next read that brings
 something new. What was said there can still be read. If the worktree comes back, it is
 registered again before anything is sent, also where Core did not answer, as it can have
-heard it. One that is removed while the app is closed is not told.
+heard it. One that is removed while the app is closed, or once the pane has let its
+conversation go, is not told.
 
 `views/code/asking.rs` has the conversations of a pane, one for each worktree that
 somebody asked about there, made by the first press of the key or the pill. Until then
