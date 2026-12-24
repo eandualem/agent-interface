@@ -72,12 +72,6 @@ unicode-width = "=0.2.2"
 ropey = { version = "=1.6.1", default-features = false, features = ["simd"] }
 # Compares that text with its base (Apache-2.0).
 imara-diff = { version = "=0.2.0", default-features = false }
-# Colours that text by the syntaxes of Sublime Text (MIT), with regular
-# expressions in Rust alone, no C.
-syntect = { version = "=5.3.0", default-features = false, features = ["parsing", "dump-load", "regex-fancy"] }
-# The syntaxes for it that its own set leaves out, such as TypeScript and TOML
-# (MIT OR Apache-2.0; each syntax has a licence of its own).
-two-face = { version = "=0.5.3", default-features = false, features = ["syntect-fancy"] }
 # Finds text in the open file and in all files of a worktree (MIT OR
 # Apache-2.0). GPUI already brings this version, so it adds no package.
 regex = "=1.13.1"

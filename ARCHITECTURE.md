@@ -2821,14 +2821,6 @@ build-time advisory exception are described below.
   a background job reads a copy that costs nothing.
 - **`imara-diff` 0.2.0:** Apache-2.0, pinned exactly with default features off.
   Compares the lines and words of that text with its base in `code-text`.
-- **`syntect` 5.3.0:** MIT, pinned exactly with default features off. Reads a
-  line of code by the syntaxes of Sublime Text. The app does not use it yet:
-  `code-text` compares it with the project's own lexers.
-  `regex-fancy` keeps it to regular expressions in Rust, without the C library
-  Oniguruma. It adds `fancy-regex` 0.16.2 and `bincode` 1.3.3 (both MIT).
-- **`two-face` 0.5.3:** MIT OR Apache-2.0, pinned exactly with default features
-  off. Brings the syntaxes that `syntect` reads by, also those its own set
-  leaves out, such as TypeScript and TOML.
 - **`unicode-properties` 0.1.4:** MIT/Apache-2.0, pinned exactly with only its
   general categories, with which `core`, `store`, `tmux` and the app's name
   field classify the characters of names and queries, such as keeping out
@@ -2861,17 +2853,15 @@ build-time advisory exception are described below.
   Core Graphics. They are the versions GPUI's macOS backend uses, so they add
   no second copies.
 
-`deny.toml` ignores nine advisories, each for an unmaintained crate with no
+`deny.toml` ignores eight advisories, each for an unmaintained crate with no
 known vulnerability: `proc-macro-error` (RUSTSEC-2024-0370, through GTK, above),
 `paste` (RUSTSEC-2024-0436, through GPUI's `metal` and `image`), `rustybuzz`
 (RUSTSEC-2026-0206, through GPUI's `usvg`), `ttf-parser` (RUSTSEC-2026-0192,
 in `gpui-pre` and `usvg`), `zvariant`, `zbus_names` and `zvariant_derive`
 (RUSTSEC-2026-0370, RUSTSEC-2026-0371 and RUSTSEC-2026-0372, through GPUI's
-Linux backend, `accesskit_unix` and `zbus` 5), `chrono` (RUSTSEC-2026-0543,
-with no safe upgrade) and `bincode` 1 (RUSTSEC-2025-0141, through `syntect`,
-which reads only its bundled syntaxes with it). Beside the allowed licences, it
-makes three narrow exceptions: Apache-2.0 WITH LLVM-exception for
-`target-lexicon` (above), and
+Linux backend, `accesskit_unix` and `zbus` 5) and `chrono` (RUSTSEC-2026-0543,
+with no safe upgrade). Beside the allowed licences, it makes three narrow
+exceptions: Apache-2.0 WITH LLVM-exception for `target-lexicon` (above), and
 MPL-2.0 for `cbindgen`, a build dependency of GPUI's Apple backend, and
 `option-ext`, through `dirs-sys`, each unmodified.
 
