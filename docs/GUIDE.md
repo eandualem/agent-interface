@@ -2090,9 +2090,10 @@ In Pro's last 7 days a banner in each workspace window says when it ends, with
 in the banner, which says "Pro continues" for a few seconds once it's done;
 **×** hides the banner until the days left change. When Pro ends while the app
 is open, or on the day it ends, the banner says so, with **Renew Pro** or
-**Sign in**, and **See what's locked**, which opens Settings → Profiles. When Pro comes back, it says how
-many profiles are unlocked. In a narrow window the banner keeps a shorter
-sentence and one button, **Plan details** while Pro can't be bought.
+**Sign in**, and **See what's locked**, which opens Settings → Profiles. When
+Pro comes back, it says how many profiles are unlocked. In a narrow window the
+banner keeps a shorter sentence and one button; in the last days that is **Plan
+details** while Pro can't be bought.
 
 When Pro ends, your main profile, the machine's first, stays fully usable.
 Other profiles are locked and their sign-ins are signed out: they show as
