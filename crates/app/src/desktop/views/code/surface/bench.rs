@@ -14,8 +14,15 @@
 //! that the text stands past its end, the view asks for a second one. Both are in
 //! the time then, as nobody sees the file as it is before that, and the table says
 //! how often it was so. Any other frame that comes twice stops the run.
+//!
+//! `letters` beside `frames` types at the caret, as the input method does. After each
+//! letter the whole file is compared, counted and coloured before the next one, so it
+//! has fewer of them, and each series ends in time also where that takes long.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use agent_interface_code_text::{
     rows::Row,
@@ -37,6 +44,16 @@ const SAMPLES: usize = 1000;
 
 /// Fewer where the background has to come to its end after each one.
 const SWITCHES: usize = 50;
+
+/// As many letters are typed, but none after a series has run for this long.
+const LETTERS: usize = 200;
+const SERIES: Duration = Duration::from_secs(40);
+
+/// Of fewer samples only the slowest is said, and not the 99th of 100.
+const HUNDRED: usize = 100;
+
+/// The size of the pane, in pixels.
+const SIZES: [(f32, f32); 2] = [(900.0, 1000.0), (1700.0, 1100.0)];
 
 /// Lines as code has them: short and long ones, no two of them the same. Every
 /// `every`th is another one.
@@ -99,6 +116,29 @@ fn sorted(samples: Vec<Sample>) -> (Vec<f64>, String) {
         None => "none with two frames".to_owned(),
     };
     (times, said)
+}
+
+/// The fonts of the system.
+fn fonts() -> Arc<dyn PlatformTextSystem> {
+    #[cfg(target_os = "linux")]
+    {
+        gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS).text_system()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(gpui_apple::AppleTextSystem::new())
+    }
+}
+
+/// One very long line, number 100 of its file, and a page of long lines in wide
+/// characters.
+fn long_files() -> [(&'static str, String); 2] {
+    let long: String = (0..5_700).map(|n| format!("let a{n}=b({n});")).collect();
+    let minified = code(100, 0) + &long + "\n" + &code(1000, 0);
+    [
+        ("one line of 100000, down only the 99th counts", minified),
+        ("wide characters", wide(1000)),
+    ]
 }
 
 struct Bench {
@@ -247,14 +287,44 @@ impl Bench {
         }
     }
 
-    /// A letter at the caret, as the input method brings it, in one line after
-    /// another: in the middle of the view, or at the end of the line before that. A
-    /// line that ends left of the view is none of them, as the view would go there.
-    /// The lines typed in.
+    /// A letter at the end of one line in sight after another. The lines typed
+    /// in.
     fn letters(&mut self) -> Vec<usize> {
-        let places = self.window.update(&mut self.cx, |surface, window, cx| {
-            window.focus(&surface.focus, cx);
-            surface.bring_caret(window, cx);
+        let mut lines: Vec<usize> = self.with(|surface| {
+            let sight = surface.sight();
+            let lines = sight.lines.iter();
+            lines
+                .filter_map(|line| match line.on {
+                    Row::Same { current, .. } | Row::Added { current, .. } => Some(current),
+                    Row::Removed { .. } | Row::Fold(_) => None,
+                })
+                .collect()
+        });
+        // Where changes are shown, each line typed in gets one more above it.
+        lines.truncate(lines.len() / 2);
+        self.samples("a letter typed", |bench, n| {
+            bench
+                .window
+                .update(&mut bench.cx, |surface, _, cx| {
+                    surface.change(cx, |open, heights| {
+                        let at = open.text().line(lines[n % lines.len()]).end;
+                        let cursor = Selection {
+                            anchor: at + 1,
+                            head: at + 1,
+                        };
+                        open.edit(heights, &[(at..at, "x")], cursor);
+                    });
+                })
+                .unwrap();
+        });
+        lines
+    }
+
+    /// Where to type, a line and a byte in it, one line in sight after another: in
+    /// the middle of the view, or at the end of the line before that. A line that
+    /// ends left of the view is none of them, as the view would go there.
+    fn places(&mut self) -> Vec<(usize, usize)> {
+        let places = self.window.update(&mut self.cx, |surface, window, _| {
             let (sight, room) = (surface.sight(), width(surface.last.text.size.width));
             let across = surface.across.min(surface.last.across);
             let (open, lines) = (&surface.open, surface.lines.as_mut().unwrap());
@@ -272,41 +342,54 @@ impl Bench {
             }
             places
         });
-        let mut places: Vec<(usize, usize)> = places.unwrap();
+        let mut places = places.unwrap();
         // Where changes are shown, each line typed in gets one more above it.
         places.truncate(places.len().div_ceil(2));
-        self.samples("a letter typed at the caret", |bench, n| {
-            bench
-                .window
-                .update(&mut bench.cx, |surface, window, cx| {
+        places
+    }
+
+    /// Letters at the caret, as the input method brings them.
+    fn typed(&mut self) {
+        let focused = self.window.update(&mut self.cx, |surface, window, cx| {
+            window.focus(&surface.focus, cx);
+            surface.bring_caret(window, cx);
+        });
+        focused.unwrap();
+        let places = self.places();
+        let (begun, mut samples) = (Instant::now(), Vec::new());
+        while samples.is_empty() || samples.len() < LETTERS && begun.elapsed() < SERIES {
+            let n = samples.len();
+            samples.push(self.sample(n, |bench| {
+                let typed = bench.window.update(&mut bench.cx, |surface, window, cx| {
                     let (line, within) = places[n % places.len()];
                     let at = surface.open.text().start_of(line) + within;
                     let heights = surface.heights();
                     surface.open.select(heights, Selection::at(at));
                     surface.replace_text_in_range(None, "x", window, cx);
-                })
-                .unwrap();
-        });
-        places.into_iter().map(|(line, _)| line).collect()
+                });
+                typed.unwrap();
+            }));
+        }
+        let (times, twice) = sorted(samples);
+        let of = times.len();
+        let ninety_ninth = match of {
+            HUNDRED.. => format!("99th {:.2}, ", times[of * 99 / 100]),
+            _ => String::new(),
+        };
+        let (middle, slowest) = (times[of / 2], times[of - 1]);
+        println!("  {of} letters: {middle:.2}, {ninety_ninth}slowest {slowest:.2}; {twice}");
     }
 }
 
 #[test]
 #[ignore = "a --release timing benchmark with the fonts of the system"]
 fn frames() {
-    #[cfg(target_os = "linux")]
-    let platform = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS);
-    #[cfg(target_os = "linux")]
-    let fonts = platform.text_system();
-    #[cfg(target_os = "macos")]
-    let fonts: Arc<dyn PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
-
+    let fonts = fonts();
     println!("milliseconds a sample, {SAMPLES} each: the middle one, 99th of 100, the slowest");
-    let sizes = [(900.0, 1000.0), (1700.0, 1100.0)];
     for lines in [20_000, 200_000] {
         let (base, text) = (code(lines, 0), code(lines, 100));
         for mode in [Mode::Changed, Mode::Whole] {
-            for size in sizes {
+            for size in SIZES {
                 println!("{lines} lines, {mode:?}, {size:?}");
                 let open = compared(Text::new(&base), Text::new(&text), mode);
                 let mut bench = Bench::new(&fonts, size, open);
@@ -318,17 +401,11 @@ fn frames() {
         }
     }
 
-    // One very long line, and a page of long lines in wide characters. Far
-    // to the right, each line in sight shapes the pieces near its start too.
+    // Far to the right, each line in sight shapes the pieces near its start too.
     // Going down, the one long line is in few of the frames: some 40 of the
     // small steps. So there only the 99th says what it takes.
-    let long: String = (0..5_700).map(|n| format!("let a{n}=b({n});")).collect();
-    let minified = code(100, 0) + &long + "\n" + &code(1000, 0);
-    for (what, text) in [
-        ("one line of 100000, down only the 99th counts", minified),
-        ("wide characters", wide(1000)),
-    ] {
-        let size = sizes[1];
+    for (what, text) in long_files() {
+        let size = SIZES[1];
         println!("{what}, {size:?}");
         let open = compared(Text::new(&text), Text::new(&text), Mode::Whole);
         let mut bench = Bench::new(&fonts, size, open);
@@ -343,5 +420,39 @@ fn frames() {
         assert!(typed.contains(&100), "the long line is out of sight");
         bench.down("far to the right, small steps", 12.5);
         bench.down("far to the right, jumps, cold", 1.1 * f64::from(size.1));
+    }
+}
+
+/// To be run as `frames` is. It is done within some 7 minutes, and says what each
+/// series gave as soon as that is over.
+#[test]
+#[ignore = "a --release timing benchmark with the fonts of the system"]
+fn letters() {
+    let fonts = fonts();
+    println!(
+        "milliseconds a letter, {LETTERS} each or as many as {SERIES:?} give: the middle one, \
+         99th of 100, the slowest"
+    );
+    for lines in [20_000, 200_000] {
+        let (base, text) = (code(lines, 0), code(lines, 100));
+        for mode in [Mode::Changed, Mode::Whole] {
+            for size in SIZES {
+                println!("{lines} lines, {mode:?}, {size:?}");
+                let open = compared(Text::new(&base), Text::new(&text), mode);
+                Bench::new(&fonts, size, open).typed();
+            }
+        }
+    }
+    for (what, text) in long_files() {
+        println!("{what}, {:?}", SIZES[1]);
+        let open = compared(Text::new(&text), Text::new(&text), Mode::Whole);
+        let mut bench = Bench::new(&fonts, SIZES[1], open);
+        // The long line comes into sight, and then its middle.
+        bench.wheel(0.0, 1500.0);
+        let far = bench.with(|surface| 0.6 * surface.last.across - surface.across);
+        bench.wheel(far, 0.0);
+        let typed = bench.places();
+        assert!(typed.iter().any(|(line, _)| *line == 100), "out of sight");
+        bench.typed();
     }
 }
