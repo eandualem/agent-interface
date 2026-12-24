@@ -65,9 +65,9 @@ pub(super) fn scroll_offset_for_row(row_idx: usize, total: usize, viewport_h: f3
 }
 
 impl Code {
-    /// Full body when a repository is open: the files column on the left and
-    /// the file area on the right, measuring pane width so slim layout tracks
-    /// pane resizes.
+    /// Full body when a repository is open: the files column on the left, unless
+    /// it is away, and the file area on the right, measuring pane width so slim
+    /// layout tracks pane resizes.
     pub(super) fn open_body(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         div()
             .relative()
@@ -76,7 +76,7 @@ impl Code {
             .w_full()
             .flex()
             .child(listing::measure(&self.width, &cx.entity()))
-            .child(self.files_column(cx))
+            .children(self.shows_files().then(|| self.files_column(cx)))
             .child(self.file_area(cx))
             .into_any_element()
     }
@@ -88,7 +88,12 @@ impl Code {
     fn file_area(&self, cx: &Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let file = self.file.read(cx);
-        let area = div().flex_1().min_w_0().min_h_0().h_full();
+        let area = div()
+            .debug_selector(|| "code-file-area".into())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full();
         if let Some(surface) = file.surface() {
             return area.child(surface.clone());
         }

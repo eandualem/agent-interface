@@ -1,12 +1,12 @@
 //! The one bar over an opened document or sheet: the way back to its list,
 //! its title and writer, then its own controls at the end. In a pane
 //! narrower than the lists' slim width the way back is its arrow alone and
-//! the writer goes, so the title keeps its room.
+//! the writer goes, so the title keeps its room, and an open file its name.
 
 use crate::desktop::components::Scrolling as _;
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, px, relative};
 
 use super::{Shown, ViewPane, listing, reports};
 use crate::desktop::{
@@ -18,6 +18,8 @@ use crate::desktop::{
 pub(super) struct Reader {
     pub title: String,
     pub writer: String,
+    /// The path of the file open in a repository, while no list names it.
+    pub file: Option<String>,
     /// Its controls, at the bar's end.
     pub controls: gpui::Div,
 }
@@ -187,15 +189,46 @@ pub(super) fn frame(
     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
     .child(reader.title);
     let writer = (!narrow).then(|| {
+        let tip = SharedString::from(reader.writer.clone());
         ui::text(
             div()
-                .flex_shrink_0()
+                .id("reader-writer")
                 .ml(px(t.space.s4))
                 .whitespace_nowrap()
                 .text_color(c.muted),
             &t.text.status,
         )
+        .map(|el| match reader.file {
+            // It and the title share what the file's name leaves.
+            Some(_) => el
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
+            None => el.flex_shrink_0(),
+        })
         .child(reader.writer)
+    });
+    let file = reader.file.map(|path| {
+        let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+        let tip = SharedString::from(path);
+        ui::text(
+            div()
+                .id("reader-file")
+                // Nothing else says which file it is, so the other names give
+                // way to this one.
+                .flex_shrink_0()
+                .max_w(relative(0.4))
+                .ml(px(t.space.s4))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(c.text)
+                .debug_selector(|| "reader-file".into()),
+            &t.text.status,
+        )
+        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+        .child(name)
     });
     let bar = div()
         .debug_selector(|| "reader-bar".into())
@@ -211,6 +244,7 @@ pub(super) fn frame(
         .child(back(pane, narrow, cx))
         .child(title)
         .children(writer)
+        .children(file)
         .child(div().flex_1())
         .child(reader.controls.flex_shrink_0());
     div()

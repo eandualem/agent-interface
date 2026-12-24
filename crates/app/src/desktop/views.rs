@@ -3165,6 +3165,7 @@ impl ViewPane {
                     let reader = reader_bar::Reader {
                         title,
                         writer,
+                        file: code.read(cx).unlisted_file(),
                         controls: code.update(cx, |code, cx| code.bar_controls(cx)),
                     };
                     reader_bar::frame(self, reader, code, cx)
@@ -3189,6 +3190,7 @@ impl ViewPane {
                         let reader = reader_bar::Reader {
                             title,
                             writer,
+                            file: None,
                             controls,
                         };
                         reader_bar::frame(self, reader, sheets, cx)
