@@ -66,14 +66,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.events(out + [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 10}}, {"type": "message_stop"}])
     def codex(self, asked):
         text = json.dumps(asked.get("input", [])); names = {t.get("name") for t in asked.get("tools") or []}
-        items = [{"type": "message", "role": "assistant", "id": "m1", "content": [{"type": "output_text", "text": SAYS}]}]
+        items = [{"type": "message", "role": "assistant", "id": "m1", "content": [{"type": "output_text", "text": "I will change it."}]}]
         if "call_1" not in text:
             shell = f"apply_patch <<'EOF'\n{PATCH}EOF"
             if "apply_patch" in names: items.append({"type": "custom_tool_call", "id": "c1", "call_id": "call_1", "name": "apply_patch", "input": PATCH})
             elif "exec_command" in names: items.append({"type": "function_call", "id": "c1", "call_id": "call_1", "name": "exec_command", "arguments": json.dumps({"cmd": shell})})
             elif names: items.append({"type": "function_call", "id": "c1", "call_id": "call_1", "name": "shell_command" if "shell_command" in names else "shell",
                 "arguments": json.dumps({"command": shell if "shell_command" in names else ["bash", "-lc", shell]})})
-        else: items = [{"type": "message", "role": "assistant", "id": "m2", "content": [{"type": "output_text", "text": "Done."}]}]
+        else:
+            # Codex folds all but the last message away once the turn has ended.
+            items = [{"type": "message", "role": "assistant", "id": "m2", "content": [{"type": "output_text", "text": SAYS}]}]
         usage = {"input_tokens": 10, "input_tokens_details": None, "output_tokens": 10, "output_tokens_details": None, "total_tokens": 20}
         self.events([{"type": "response.created", "response": {"id": "r1"}}] + [{"type": "response.output_item.done", "output_index": n, "item": i} for n, i in enumerate(items)]
             + [{"type": "response.completed", "response": {"id": "r1", "usage": usage}}])

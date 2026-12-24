@@ -80,19 +80,29 @@ def case(which):
     out = [f"\n######## {program} setting={setting} tmux={version} told={answer} COLORTERM={'truecolor' if colorterm else 'unset'}"]
     try:
         if answer in ("light", "dark", "change", "silent"): pane.attach({"light": LIGHT, "silent": None}.get(answer, DARK))
+        # The pane's own style, set before the program starts and with no client at all.
+        if answer.startswith("style"): style(pane, DARK if answer == "style-change" else LIGHT)
         pane.start()
         if program == "ask":
             pane.settle(until="LISTENING", most=10)
             if answer == "change": pane.tell(LIGHT)
+            if answer == "style-change": style(pane, LIGHT)
             pane.settle(until="DONE", most=10); return "\n".join(out + [pane.screen().strip(), f"errors: {pane.errors()}"])
         if program == "shell": pane.settle(until=r"\$ $|\$\s*\Z", most=25, least=4); return "\n".join(out + ["LINES", lines(program, pane)])
         pane.settle(least=3, quiet=2)
         if answer.startswith("late"): pane.attach(LIGHT if answer == "late" else None); pane.settle()
-        if program in ("claude", "codex"): pane.keys(text="Show me the change"); time.sleep(0.6); pane.keys("Enter"); pane.settle(least=4, quiet=2.5, most=25)
+        if program in ("claude", "codex"): pane.keys(text="Show me the change"); time.sleep(0.6); pane.keys("Enter")
+        open_edit, title = [], f"{program}/{setting}/{answer}{'/truecolor' if colorterm else ''}"
+        if program in ("claude", "codex"): pane.settle(least=4, quiet=2.5, most=25)
         before = styles(pane.screen(True)); out += [f"asked: {asked(pane.raw.read_bytes())} errors: {pane.errors()}", f"kinds: {kinds(pane.screen(True))}", "SCREEN", pane.screen().rstrip()]
-        out += ["LINES", lines(f"{program}/{setting}/{answer}{'/truecolor' if colorterm else ''}", pane)]
-        if answer == "change":
-            size = pane.raw.stat().st_size; pane.tell(LIGHT); pane.settle(least=2.5); new = pane.raw.read_bytes()[size:]
+        main_lines = lines(title, pane)
+        if program == "codex":
+            # Its whole transcript, with the edit that the main screen folds away, in the same colours.
+            pane.keys("C-t"); pane.settle(); out += ["TRANSCRIPT", pane.screen().rstrip()]
+            open_edit = [lines(title + "/transcript", pane)]; pane.keys("C-t"); pane.settle()
+        out += ["LINES", main_lines, *open_edit]
+        if answer.endswith("change"):
+            size = pane.raw.stat().st_size; pane.tell(LIGHT) if answer == "change" else style(pane, LIGHT); pane.settle(least=2.5); new = pane.raw.read_bytes()[size:]
             after = styles(pane.screen(True))
             out += [f"AFTER THE CHANGE: {len(new)} bytes, asked {asked(new)}; colours now {'the same' if set(before) == set(after) else 'others: ' + repr(sorted(set(after) - set(before))[:12])}"]
             pane.keys(text="x"); pane.settle(); after = styles(pane.screen(True))
@@ -101,18 +111,20 @@ def case(which):
     except Exception: return "\n".join(out + [traceback.format_exc()])
     finally: pane.close()
 
+def style(pane, colours): pane.run("set-option", "-p", "-t", pane.pane, "window-style", f"fg=#{colours[0]},bg=#{colours[1]}")
+
 def lines(name, pane):
     return "\n".join(f"{name}\t{sample}\t{fg}\t{bg}\t{attrs}\t{count}" for (fg, bg, attrs), (count, sample) in styles(pane.screen(True)).items())
 
 def main():
     begin = time.time(); setup(); port = serve(); print(f"set up in {time.time() - begin:.0f} s", flush=True)
-    cases = [("ask", "-", v, a) for v in ("3.4", "3.6", "3.8a") for a in ("none", "silent", "light", "change")] + [("shell", "-", "3.6", "none")]
-    cases += [("claude", "auto", "3.6", a) for a in ("none", "silent", "light", "dark", "late", "late-silent", "change")] + [("claude", "auto", "3.8a", "change")]
-    cases += [("claude", t, "3.6", "light") for t in ("dark", "light", "dark-ansi", "light-ansi")]
-    cases += [("codex", "-", "3.6", a) for a in ("none", "silent", "light", "dark", "late", "change")] + [("codex", "-", "3.8a", "change")]
-    cases += [("agy", "terminal", "3.6", "light")] + [("agy", "adaptive", "3.6", a) for a in ("none", "silent", "light", "late", "change")] + [("agy", "adaptive", "3.8a", "change")]
-    # As Core starts them, without COLORTERM; and one of each with it.
-    cases = [(*c, False) for c in cases] + [(p, s, "3.6", "light", True) for p, s in (("claude", "auto"), ("codex", "-"), ("agy", "adaptive"))]
+    # What the first run left open: Codex with its edit in sight, the pane's own style, a late client on 3.8a.
+    cases = [("ask", "-", v, a) for v in ("3.4", "3.8a") for a in ("style", "style-change")]
+    cases += [("codex", "-", "3.6", a) for a in ("none", "silent", "light", "dark", "late")]
+    cases += [(p, s, v, "style") for p, s in (("codex", "-"), ("claude", "auto"), ("agy", "adaptive")) for v in ("3.4", "3.6", "3.8a")]
+    cases += [("claude", "auto", v, "style-change") for v in ("3.4", "3.6", "3.8a")] + [("codex", "-", "3.6", "style-change")]
+    cases += [("claude", "auto", "3.8a", "late"), ("agy", "adaptive", "3.8a", "late"), ("agy", "adaptive", "3.6", "dark")]
+    cases = [(*c, False) for c in cases] + [("codex", "-", "3.6", "light", True)]
     with ThreadPoolExecutor(6) as pool:
         for text in pool.map(lambda c: case((*c, port)), cases): print(text, flush=True)
     print(f"all in {time.time() - begin:.0f} s"); shutil.rmtree(WORK, ignore_errors=True)
