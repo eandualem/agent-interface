@@ -1,0 +1,46 @@
+  The [1mcounter[0m starts at [38;5;153mone[39m now, see the notes (]8;id=16q8g8w;https://example.com/notes\https://example.com/notes]8;;\) and [3mthe test[0m.
+
+  - a first point
+  - a second point with [38;5;153minline code[39m
+
+  [2m▎[0m [3mA quoted line.[0m
+
+  ┌──────┬───────┐
+  │ Name │ Value │
+  ├──────┼───────┤
+  │ one  │ 1     │
+  └──────┴───────┘
+
+  [32m// A comment[39m
+  [94mfn[39m [33mmain[39m() {
+      [94mlet[39m count: [2m[36mu32[0m = [32m42[39m;
+      [36mprintln![39m([31m"hello {count}"[39m);
+  }
+
+[38;5;114m●[39m [1mWrite[0m(sample.py)
+[38;5;248m  ⎿  [39mWrote [1m6[0m lines to [1msample.py[0m
+     [2m 1 [0m[38;5;204mimport[39m os
+     [2m 2 [0m
+     [2m 3 [0m[38;5;246m# A comment[39m
+     [2m 4 [0m[38;5;81mdef[39m [38;5;148mgreet[39m([38;5;208mname[39m):
+     [2m 5 [0m    count = [38;5;141m1[39m
+     [2m 6 [0m    [38;5;204mreturn[39m [38;5;186m"hello "[39m + name
+
+[38;5;114m●[39m [1mUpdate[0m(sample.py)
+[38;5;248m  ⎿  [39mAdded [1m2[0m lines, removed [1m2[0m lines
+     [2m 2 [0m
+     [2m 3 [0m [38;5;246m# A comment[39m
+     [2m 4 [0m [38;5;81mdef[39m [38;5;148mgreet[39m([38;5;208mname[39m):
+     [38;5;174m[48;5;52m 5 -[38;5;231m    count = 1                                                                                           [39m[49m
+     [38;5;174m[48;5;52m 6 -[38;5;231m    return "hello " + name                                                                              [39m[49m
+     [38;5;114m[48;5;22m 5 +[38;5;231m    count = [48;5;28m42[48;5;22m                                                                                          [39m[49m
+     [38;5;114m[48;5;22m 6 +[38;5;231m    [38;5;218mreturn[38;5;231m [38;5;186m"[38;5;231m[48;5;28mgood[38;5;186m[48;5;22m [38;5;231m[48;5;28mday [38;5;186m[48;5;22m"[38;5;231m + name                                                                           [39m[49m
+
+[38;5;231m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mCogitated for 0s · done 4:59 PM[39m
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ [7m [0m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;147m⏵⏵ accept edits on[38;5;248m (shift+tab to cycle) · ← for agents[39m

@@ -209,6 +209,11 @@ background, cursor and selection colours, and Light is Tomorrow, darkened so
 the default text and the red, green, yellow, blue, magenta and cyan colours
 (normal and bright) reach at least 4.5:1 against that background.
 
+Text that a program draws in a colour with less than 4.5:1 on its ground, or
+3:1 where the program asks for dim text, is shown a little lighter or darker,
+just as far as it needs to be read. That holds in every theme; colours that
+read already are shown exactly as the theme or the program has them.
+
 ### Fonts and type (`font`, `text`)
 
 `font`: `ui` (the interface font) and `mono` (keys, numbers and terminals,
