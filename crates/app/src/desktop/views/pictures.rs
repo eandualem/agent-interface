@@ -5,8 +5,9 @@
 //!
 //! One picture is kept per document, by profile and `document_id`, with the
 //! digest of the revision it shows, so a card can say when its picture is of
-//! an earlier version. At most [`CAP`] pictures are kept, none larger than
-//! [`LIMIT`]: past that the oldest goes, a document that is not pinned
+//! an earlier version, and the colours its page was in, so no card shows a
+//! picture of another theme. At most [`CAP`] pictures are kept, none larger
+//! than [`LIMIT`]: past that the oldest goes, a document that is not pinned
 //! before any pinned one.
 
 use std::{
@@ -18,6 +19,8 @@ use std::{
 use agent_interface_roster::views::DocumentMetadata;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use super::reading::page_colours;
 
 /// How many pictures are kept.
 const CAP: usize = 64;
@@ -48,6 +51,10 @@ struct Picture {
     /// for slim cards.
     #[serde(default)]
     slim: bool,
+    /// The page's colours, as [`page_colours`] gave them; none in a list
+    /// written before they were noted.
+    #[serde(default)]
+    colours: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -188,11 +195,13 @@ pub(super) fn taken(gone: Vec<PathBuf>, cx: &mut gpui::App) {
 }
 
 /// Keep `png` as the picture of `metadata`'s document, as opened under the
-/// profile `origin_key`. It writes files, so it runs off the main thread.
+/// profile `origin_key` in the page's `colours`. It writes files, so it runs
+/// off the main thread.
 /// Returns the pictures no longer kept, or `None` when this one was not kept.
 pub(super) fn keep(
     origin_key: &str,
     metadata: &DocumentMetadata,
+    colours: String,
     png: &[u8],
 ) -> Option<Vec<PathBuf>> {
     static WRITE: Mutex<()> = Mutex::new(());
@@ -216,6 +225,7 @@ pub(super) fn keep(
         file: file.clone(),
         at,
         slim: false,
+        colours: Some(colours),
     };
     if !next.put(&key, picture, super::pins::holds_document) {
         return None;
@@ -338,16 +348,21 @@ pub(super) struct Lookup<'a> {
     pictures: &'a Pictures,
     origin: &'a str,
     directory: Option<PathBuf>,
+    /// The colours a page has now.
+    colours: String,
 }
 
 impl Lookup<'_> {
-    /// The picture kept of `metadata`'s document, if any.
+    /// The picture kept of `metadata`'s document, if any in the colours a
+    /// page has now. One in others stays kept, for when they are back; one
+    /// whose colours were never noted is shown as it is.
     pub(super) fn of(&self, metadata: &DocumentMetadata) -> Option<Shot> {
         let picture = self
             .pictures
             .documents
             .get(&key(self.origin, &metadata.document_id))?;
-        if !plain(&picture.file) {
+        let other = |colours: &String| *colours != self.colours;
+        if !plain(&picture.file) || picture.colours.as_ref().is_some_and(other) {
             return None;
         }
         let directory = self.directory.as_ref()?;
@@ -371,6 +386,7 @@ pub(super) fn lookup<R>(origin_key: &str, f: impl FnOnce(&Lookup<'_>) -> R) -> R
         pictures: &guard,
         origin: origin_key,
         directory: directory(),
+        colours: page_colours(),
     })
 }
 
@@ -399,6 +415,7 @@ mod tests {
             file: file.into(),
             at,
             slim: false,
+            colours: None,
         }
     }
 
@@ -420,6 +437,7 @@ mod tests {
             pictures: &pictures,
             origin: "a",
             directory: Some(PathBuf::from("/pictures")),
+            colours: String::new(),
         };
         assert_eq!(lookup.of(&metadata("doc", &"0".repeat(64))), None);
     }
@@ -428,7 +446,7 @@ mod tests {
     fn a_picture_is_shown_only_in_the_colours_it_was_taken_in() {
         let document = metadata("doc", &"0".repeat(64));
         let shown = || lookup("a", |pictures| pictures.of(&document)).is_some();
-        keep("a", &document, PNG).expect("the picture was not kept");
+        keep("a", &document, page_colours(), PNG).expect("the picture was not kept");
         assert!(shown());
         assert!(with_quick(shown), "a quick view has the theme's pictures");
 
@@ -524,6 +542,7 @@ mod tests {
             pictures: &pictures,
             origin: "a",
             directory: Some(dir.path().to_path_buf()),
+            colours: String::new(),
         };
         let with_slim = lookup
             .of(&metadata("with-slim", &"0".repeat(64)))

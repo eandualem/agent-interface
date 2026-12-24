@@ -26,6 +26,7 @@ use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 use super::{
     ViewEvent, ViewPane,
     artifact_web::{Notice, Page, PageSource, Patch, Surface},
+    reading::page_colours,
 };
 use crate::desktop::{
     components as ui,
@@ -603,12 +604,12 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
                         .loaded
                         .as_ref()
                         .is_some_and(|open| revision(open) == revision(&metadata));
-                open.then(|| surface.picture())
+                open.then(|| (surface.picture(), page_colours()))
             }) else {
                 return;
             };
             // Another revision or generation is open now: its own load pictures it.
-            let Some(shot) = shot else {
+            let Some((shot, colours)) = shot else {
                 return;
             };
             // Hidden or covered now: try once it may be back.
@@ -622,9 +623,10 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
                 );
                 return;
             };
-            // Verify generation did not change while snapshotting.
+            // Verify neither generation nor theme changed while snapshotting.
             let Ok(still_current) = pane.update(cx, |pane, _| {
-                pane.documents.surface.borrow().page_generation() == generation
+                page_colours() == colours
+                    && pane.documents.surface.borrow().page_generation() == generation
                     && pane
                         .documents
                         .loaded
@@ -641,7 +643,7 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
             // being let go.
             let kept = cx
                 .background_executor()
-                .spawn(async move { super::pictures::keep(&origin, &metadata, &png) });
+                .spawn(async move { super::pictures::keep(&origin, &metadata, colours, &png) });
             cx.spawn(async move |cx| {
                 if let Some(gone) = kept.await {
                     cx.update(|cx| super::pictures::taken(gone, cx));

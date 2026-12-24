@@ -2491,7 +2491,9 @@ document has been corrected since, the card keeps the picture and marks it
 **Earlier version**; opening the document takes a new
 one. Pictures are kept on this computer only, in the `pictures` folder beside
 the app's settings, at most 64 of them; past that the oldest goes, a pinned
-document's last. They show the page in the theme it was opened in.
+document's last. A picture shows only in the theme it was taken in: in another
+the card shows the summary or title again, until you open the document there or
+go back.
 
 An open Document has a
 conversation with its author: **Chat** at the right end of the reader's toolbar. Choose it, or press **C**, to open it

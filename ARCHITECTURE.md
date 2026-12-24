@@ -2397,7 +2397,10 @@ listed twice.
 Pictures (`desktop::views::pictures`) are what a pinned document's card
 shows: one PNG of the top of the page per document, in `pictures/` beside
 `pins.json`, listed in `pictures.json` by profile and `document_id` with the
-`content_sha256` of the revision pictured. The reader's web view reports when
+`content_sha256` of the revision pictured and the page's main colours then
+(`reading::page_colours`). A card shows it only while a page has those colours,
+so none stands in another theme; one listed without colours, as before 0.5.6,
+shows in any. The reader's web view reports when
 its page has loaded (`artifact_web::Notice::Loaded`, from Wry's page-load
 handler); 700 ms later, so the page's own scripts have drawn, the reader asks
 the page how far it is scrolled and, only while it is at its top, the view
