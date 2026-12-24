@@ -92,6 +92,7 @@ impl Code {
         let common_key = open.common.to_string_lossy();
         let id = SharedString::from(format!("code-wt-{common_key}\0{folder}"));
         let (click_common, click_top) = (open.common.clone(), wt.top.clone());
+        let name = wt.name.clone();
         let row = ui::text(
             div()
                 .id(id)
@@ -143,6 +144,7 @@ impl Code {
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
+                .debug_selector(move || format!("code-worktree-row-{name}"))
                 .child(words.of(self, &wt.name, cx)),
         )
         // After the name, as a selection goes through the words in this order.

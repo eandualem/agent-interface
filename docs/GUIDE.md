@@ -1774,10 +1774,14 @@ is unknown, **Access** reports it as unknown (never as stopped or unchanged)
 and hides **Restart now**.
 
 **Manages** is what the agent may do for others:
-whether it manages no agents, a team of named agents (added and removed
-there), or the whole profile, and the ten capabilities, each with Agent Interface
-Core's sentence on what it lets this agent do. A capability can be switched
-only once that sentence has been read.
+whether it manages no agents, a team, or the whole profile, and the ten
+capabilities, each with Agent Interface Core's sentence on what it lets this
+agent do. A capability can be switched only once that sentence has been read.
+A team lists the agents added to it by hand, which can be removed there. From
+an Agent Interface Core that tells who is in a team because they stand below the
+agent, these follow, marked **by its place**, and each swarm below it has one line
+with how many agents it is. To take an agent out that is in by its place, change
+**Answers to** under its **Role**; a swarm's agents leave when the swarm ends.
 
 The toolbar's chips narrow the list, each with how many agents it keeps:
 **All**, **Manage others** (those set to manage their team or every agent),
@@ -1820,12 +1824,30 @@ limits after its card was drawn, a switch there is not made: the card shows
 the limits as they are now and says so, and you switch again if you still
 want to.
 
+A machine does one thing at a time for its browsers, and opening a sign-in or
+taking a browser back can take minutes. Until it is done, the buttons of that
+machine's other browsers rest and say **Waits for** the browser it is busy with.
+You can still change browsers on other machines and what your agents may do. If
+Agent Interface Core refuses, the browser's card, or the agent's request, says
+why until you try again there. When another window, agent or computer keeps the
+machine busy, it asks you to try again shortly. If Agent Interface Core can't
+say in time whether something was done, that is said there too: check what the
+browser shows before you try again.
+
+You can close **Access** meanwhile. If something about a browser wasn't done, or
+its machine hasn't confirmed that its Chrome stopped, the status row counts it
+beside **Access** until you have seen it. **Access** then opens on its browsers,
+where the browser's card says it until you try again there or close **Access**.
+What is said of an agent's request also stands in
+[Waiting on You](#waiting-on-you).
+
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
-and deletes that Chrome, and a browser left signing in offers **Finish signing
-in** on its card later.
+and deletes that Chrome, unless it was saved in another window or on another
+computer meanwhile: then it only closes the card. A browser left signing in
+offers **Finish signing in** on its card later.
 
 ### Give an agent's swarms tools and folders
 

@@ -322,6 +322,27 @@ fn a_face_is_asked_for_what_it_may_have() {
     assert_eq!(between('"', "각", &mut system, &attrs), [(only_mac, 7)]);
 }
 
+/// Up to eight faces are looked for in another way than more of them.
+#[test]
+fn a_character_that_many_faces_have_comes_from_the_first_of_them() {
+    let attrs = Attrs::new().family(Family::Name("Letters"));
+    for count in [1, 8, 9, 20] {
+        let mut fontdb = Database::new();
+        fontdb.load_font_data(letters());
+        fontdb.load_font_data(font("Without", &[unicode(['か'])]));
+        for _ in 0..count {
+            fontdb.load_font_data(font("Han", &[unicode(['か', '海'])]));
+        }
+        let ids: Vec<ID> = fontdb.faces().map(|face| face.id).collect();
+        let mut system = FontSystem::new_with_locale_and_db("en-US".into(), fontdb);
+        assert_eq!(system.faces_with(&['海']), ids[2..], "{count} faces");
+        for mark in ['»', '"'] {
+            let found = between(mark, "海", &mut system, &attrs);
+            assert_eq!(found, [(ids[2], 2)], "{count} faces");
+        }
+    }
+}
+
 /// A font from a file is only opened to stay once it is tried.
 #[test]
 fn a_font_without_the_character_is_not_even_loaded() {

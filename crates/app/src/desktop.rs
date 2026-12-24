@@ -9,6 +9,7 @@ use gpui::{Bounds, Task, actions};
 use crate::library::{Library, WindowLayout};
 mod agent_groups;
 mod agent_status;
+mod browser_orders;
 mod browser_view;
 mod chooser;
 mod chooser_source;
