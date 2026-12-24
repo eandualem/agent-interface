@@ -2656,7 +2656,8 @@ The view is hidden while native overlays or pane dragging need that space. A
 saved view pane lives while its pane is in the layout (quick views live in
 `QuickViews`, and Access is dropped whenever hidden so its browser stream ends):
 when another tab or workspace hides a saved view pane, its web view is hidden
-and kept, with its scroll, and shown again in place. The tradeoff is one idle web view per hidden open
+and kept, with its scroll, and shown again in place. What plays in its page is
+paused by a script then, which the page's own code can undo. The tradeoff is one idle web view per hidden open
 document. Closing the document or its pane releases the web view, so
 reopening starts a fresh document runtime. Native terminals, menus and report views do not use WebKit.
 WebKit's platform processes belong to the renderer; the app adds no daemon.

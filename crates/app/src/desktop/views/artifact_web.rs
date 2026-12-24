@@ -446,6 +446,24 @@ impl Surface {
         self.policy
     }
 
+    /// Hide the page, keeping it with its scroll, and pause the videos and sounds
+    /// in it: put away, they would be heard with no controls anywhere. The
+    /// page's own code can still start them again.
+    pub fn park(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !self.placing.away()
+            && !self.placing.parked().get()
+            && let Some(view) = self.placing.view()
+        {
+            const PAUSE: &str =
+                "document.querySelectorAll('video, audio').forEach((media) => media.pause())";
+            if let Err(error) = view.evaluate_script(PAUSE) {
+                tracing::warn!(event = "document_pause_failed", %error);
+            }
+        }
+        self.placing.park();
+    }
+
     pub fn clear(&mut self) {
         self.page_generation = self.page_generation.wrapping_add(1);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
