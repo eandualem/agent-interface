@@ -107,6 +107,11 @@ fn an_agent_listed_by_default_has_not_stopped_while_no_machines_were_read() {
         let unread = home.roster(listed, None);
         assert_eq!(home.take(&unread), None, "{listed:?}");
     }
+    // Out of reach meanwhile, it may have started the agent again.
+    let unread = home.roster(("offline", "stale"), None);
+    assert_eq!(home.take(&unread), None);
+    let unread = home.roster(DEFAULT, None);
+    assert_eq!(home.take(&unread), UNREPORTED);
     // Nor does an agent of this machine.
     let mut home = Home::new();
     home.machine = "this-machine";

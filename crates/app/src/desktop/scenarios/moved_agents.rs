@@ -995,6 +995,37 @@ fn a_pane_takes_files_for_a_session_that_opened_before_the_move_was_read(cx: &mu
     close_browser(away.window, &mut away.vcx);
 }
 
+/// But where a roster has placed a session, it stays, however late its screen
+/// comes. The agent may have moved meanwhile.
+#[gpui::test]
+fn a_late_first_screen_is_of_the_machine_that_the_session_opened_on(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-late-screen", cx);
+    focus_terminal_pane(away.window, &mut away.vcx, &away.pane);
+    away.core
+        .enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    end_session(away.window, &mut away.vcx, &away.pane, || {
+        away.core.end_remote_terminal("connection_lost");
+    });
+    wait_until(&mut away.vcx, away.window, |browser, cx| {
+        let terminal = browser.terminals[&away.pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    away.wait_for_next_read();
+    away.wait_for_next_read();
+    place_worker(&away.core, "second-machine", "busy");
+    wait_until(&mut away.vcx, away.window, |browser, _| {
+        let machine = browser.active_agents().unwrap().machine("worker");
+        machine.is_some_and(|at| at.id == "second-machine")
+    });
+    away.core.repaint_remote_terminal(b"STILL_THE_FIRST");
+    wait_for_terminal_text(away.window, &mut away.vcx, &away.pane, "STILL_THE_FIRST");
+    away.wait_for_next_read();
+    let (taken, _, sent) = away.drop_note();
+    assert!(!sent, "sent to the other machine");
+    assert!(!taken, "said to be on its way");
+    close_browser(away.window, &mut away.vcx);
+}
+
 /// Nor does the pane forget over such a session which agent is its own.
 #[gpui::test]
 fn a_pane_knows_its_agent_over_a_session_that_ended_before_a_roster_was_read(
