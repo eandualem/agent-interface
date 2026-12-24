@@ -137,7 +137,8 @@ waits 15 seconds of its own and is then refused while the repaint goes on, so
 that it never arrives long after it was typed.
 A stream that opens again sends its whole screen before anything else, which on
 a slow link takes seconds. The pane asks for it at the size its last session had,
-as Core repaints nothing after a resize; a first open asks for 80 x 24.
+as Core repaints nothing after a resize; a first open asks for the size its pane
+was just painted at, or for 80 x 24 if that is not shown or is being moved.
 The new view shows the last one's screen until then,
 at its size, and the terminal holds what is typed. The lines above the screen
 come along as after an overrun: the last worker leaves them behind when its stream
