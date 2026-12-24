@@ -873,6 +873,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 steps(ui)
         except Exception as error:  # Keep the other runs going.
             print(f"missing the rest of run {tag}: {error!r}")
+            if DECISIONS_MODE:
+                raise
 
     # --- Run A: one Documents pane. -------------------------------------------
 
@@ -968,16 +970,20 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
     # --- Run J: a decision with pictures, over an open Document. --------------
 
     def decisions_run(ui):
+        def shot(name):
+            """Shoot Decisions; closed, the run ends red rather than draw the Document."""
+            ui.shot(name)
+            if not any(ui.find(word, min_x=W // 4, max_y=H - 48) for word in ("History", "Submit", "submit")):
+                raise RuntimeError(f"Decisions is not open in {name}")
+
         ui.feed("/api/documents?", "Documents")
         ui.open_record("sandboxed", "/api/documents/3", exact=True)
         if not ui.find("Decisions", min_y=H - 48):
             ui.click("you", min_y=H - 48, tries=5)  # A narrow status row folds it under For you.
-        if not ui.click("Decisions", min_y=H - 48, tries=5, last=True):
-            ui.shot("60-no-decisions")
-            return
+        ui.click("Decisions", min_y=H - 48, tries=5, last=True)
         ui.poll(lambda: ui.requested("/api/documents/3/media/", 0), 15)
         time.sleep(3)
-        ui.shot("60-decision-pictures")
+        shot("60-decision-pictures")
         # The wide picture stands right over the words "The four steps": down to them.
         said = ui.find("four", min_x=W // 4, max_y=H - 48)
         for _ in range(20):
@@ -985,18 +991,19 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 break
             ui.scroll(W // 2, H // 2, times=1)
             said = ui.find("four", min_x=W // 4, max_y=H - 48)
-        if said:
-            ui.shot("60b-wide-picture")
-            ui.click_at(said["left"] + 40, said["top"] - 60, settle=3)
-            ui.shot("61-large-picture")
-            ui.key("Escape", settle=2)
-            ui.shot("62-large-picture-closed")
-        else:
-            print("missing the picture")
+        if not said:
+            raise RuntimeError("the wide picture did not come into sight")
+        shot("60b-wide-picture")
+        ui.click_at(said["left"] + 40, said["top"] - 60, settle=3)
+        ui.shot("61-large-picture")
+        if ui.find("History", min_x=W // 4, max_y=H - 48):
+            raise RuntimeError("the press did not show the picture large")
+        ui.key("Escape", settle=2)
+        shot("62-large-picture-closed")
         # The rest of the card, each shot about where the one before ended.
         for at in range(16 if H < 600 else 7):
             ui.scroll(W // 2, H // 2, times=3 if H < 600 else 6)
-            ui.shot(f"{63 + at}-further-down")
+            shot(f"{63 + at}-further-down")
 
     # --- Run B: one Sheets pane. ----------------------------------------------
 
