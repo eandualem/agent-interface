@@ -376,7 +376,7 @@ impl Code {
         let c = colors();
         let body = if self.is_open() {
             let body = self.open_body(window, cx);
-            self.beside_chat(body, cx)
+            self.beside_chat(body, window, cx)
         } else {
             self.catalog_body(window, cx)
         };

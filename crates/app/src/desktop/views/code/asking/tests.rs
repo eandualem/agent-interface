@@ -11,6 +11,7 @@ use super::*;
 use crate::desktop::views::{
     Section,
     code::{
+        file::Step,
         surface::Surface,
         test_support::{fixtures, wait_for},
     },
@@ -220,6 +221,10 @@ impl Desk {
         self.update(|_, _, cx| chat.is_some_and(|chat| chat.read(cx).panel_is_open()))
     }
 
+    fn is_in_file(&mut self) -> bool {
+        self.update(|code, window, cx| code.is_in_file(window, cx))
+    }
+
     fn is_there(&mut self, part: &'static str) -> bool {
         self.harness.visual.debug_bounds(part).is_some()
     }
@@ -375,7 +380,7 @@ fn what_was_written_stays_about_its_lines_until_others_are_chosen(cx: &mut TestA
     desk.write("Why?");
     desk.keys("escape");
     assert!(!desk.is_open());
-    assert!(desk.update(|code, window, cx| code.is_in_file(window, cx)));
+    assert!(desk.is_in_file());
 
     desk.open("b.rs");
     let written = (desk.place(Some((3, 5))), false);
@@ -441,6 +446,50 @@ fn the_chat_is_beside_the_code_or_over_it_and_the_bar_keeps_its_room(cx: &mut Te
         assert_eq!(desk.is_there("code-files-column"), has_column, "{pane}");
         assert_eq!(desk.is_there("reader-title"), has_title, "{pane}");
     }
+    desk.close();
+}
+
+#[gpui::test]
+fn a_chat_over_the_code_closes_for_what_is_done_there(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-over"), cx);
+    desk.resize(480.0);
+    let presses: [fn(&mut Desk); 2] = [
+        |desk| desk.harness.click("code-files-button"),
+        |desk| desk.update(|code, window, cx| code.step(Step::Next, window, cx)),
+    ];
+    for press in presses {
+        desk.ask();
+        assert!(desk.is_open());
+        press(&mut desk);
+        assert!(!desk.is_open());
+        assert!(desk.is_in_file());
+    }
+    desk.close();
+}
+
+#[gpui::test]
+fn a_chat_that_comes_to_lie_over_the_code_takes_the_keys(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-narrower"), cx);
+    desk.ask();
+    desk.type_a_letter();
+    assert!(desk.is_open() && desk.is_in_file());
+    desk.resize(480.0);
+    desk.keys("y");
+    let chat = desk.chat().unwrap();
+    let text = desk.update(|_, _, cx| chat.read(cx).draft(cx).to_owned());
+    assert_eq!(text, "y");
+    drop(chat);
+    desk.close();
+}
+
+#[gpui::test]
+fn escape_closes_the_chat_after_a_click_on_what_it_says(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-escape"), cx);
+    desk.ask();
+    desk.harness.click("conversation-header");
+    desk.keys("escape");
+    assert!(!desk.is_open());
+    assert!(desk.is_in_file());
     desk.close();
 }
 

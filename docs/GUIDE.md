@@ -3126,7 +3126,8 @@ points. What your message is about stands above the message box: "render.rs, lin
 40–52", or "render.rs, old lines 40–52" for lines that were taken out. With nothing
 selected it is about the file. It stays so when you select something else, until you
 press Cmd+L again. Write your question and press Enter. **Escape** closes the chat, and
-the keys are in the code again.
+the keys are in the code again. Where the chat lies over the code, the arrows, the files
+button and the menus of the top bar close it too, so that you see what they do.
 
 The agent reads the file on the disk. While it has unsaved changes, line 40 can be
 another line there, so your message is about the file only, and **Save** above the

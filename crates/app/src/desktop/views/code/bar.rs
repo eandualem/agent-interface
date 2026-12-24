@@ -59,8 +59,12 @@ impl Code {
             .children(self.chat_pill(cx))
     }
 
-    /// Give the file the keyboard, as after a click in the bar.
+    /// Give the file the keyboard, as after a click in the bar. A conversation over the
+    /// code closes, or nobody would see what is done and typed there.
     pub(super) fn focus_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_over(cx) {
+            chat.update(cx, |chat, cx| chat.toggle(window, cx));
+        }
         let focus = self.file.focus_handle(cx);
         window.focus(&focus, cx);
     }

@@ -1302,7 +1302,7 @@ impl Conversation {
 
     /// Around what the chat says outside its message box: a press there
     /// takes focus from the message box, so the copy and select-all keys act
-    /// on the text selected in it.
+    /// on the text selected in it. Escape closes the chat from here too.
     fn reading(&self, el: gpui::Div, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         el.id("conversation-reading")
             .track_focus(&self.thread_focus)
@@ -1310,14 +1310,15 @@ impl Conversation {
                 window.focus(&conversation.thread_focus, cx);
             }))
             .on_key_down(
-                cx.listener(|conversation, event: &gpui::KeyDownEvent, _, cx| {
-                    if conversation
-                        .selection
-                        .borrow_mut()
-                        .key(&event.keystroke, cx)
-                    {
-                        cx.stop_propagation();
+                cx.listener(|conversation, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    let is_escape = key.key == "escape" && !key.modifiers.modified();
+                    if is_escape && !event.is_held {
+                        conversation.close(window, cx);
+                    } else if !conversation.selection.borrow_mut().key(key, cx) {
+                        return;
                     }
+                    cx.stop_propagation();
                 }),
             )
             .on_action(

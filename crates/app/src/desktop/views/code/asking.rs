@@ -276,14 +276,28 @@ impl Code {
 
     // --------------------------------------------------------- Where it stands
 
+    /// The conversation, while it lies over the code.
+    pub(super) fn chat_over(&self, cx: &App) -> Option<Entity<Conversation>> {
+        let is_over = |chat: &Conversation| chat.panel_is_open() && chat.covers();
+        self.chat().filter(|chat| is_over(chat.read(cx))).cloned()
+    }
+
     /// The open repository with the conversation beside it, or over it in a pane too
     /// narrow for both. The files column goes by the room that is left.
-    pub(super) fn beside_chat(&self, body: AnyElement, cx: &App) -> AnyElement {
-        let Some(chat) = self.chat() else {
+    pub(super) fn beside_chat(
+        &self,
+        body: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(panel) = self.chat().cloned() else {
             return body;
         };
-        let (panel, chat) = (chat.clone(), chat.read(cx));
-        let is_over = chat.panel_is_open() && chat.covers();
+        let over = self.chat_over(cx);
+        if let Some(chat) = over.as_ref().filter(|_| self.is_in_file(window, cx)) {
+            // The pane has become too narrow for both. What is typed goes where it is seen.
+            chat.update(cx, |chat, cx| chat.take_keys(window, cx));
+        }
         div()
             .relative()
             .flex_1()
@@ -291,7 +305,7 @@ impl Code {
             .w_full()
             .flex()
             .child(body)
-            .map(|row| match is_over {
+            .map(|row| match over.is_some() {
                 true => row.child(div().absolute().inset_0().flex().child(panel)),
                 false => row.child(panel),
             })

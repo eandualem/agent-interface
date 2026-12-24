@@ -2107,7 +2107,10 @@ selection. As the agent reads the disk, lines of a text with unsaved changes are
 offered. `Code::follow_place` takes them back once the file named is typed in, and names
 those selected by then once it is saved. Text written before keeps its place where the
 panel is opened without new lines. The body measures the room that the panel leaves,
-which the files column goes by, and the bar goes by the pane.
+which the files column goes by, and the bar goes by the pane. Nothing is typed into code
+that the panel covers: `Code::focus_file`, through which every control gives the file the
+keys, closes it, and in a pane that becomes too narrow for both the message box takes
+them.
 
 `roster::conversations::Client` owns a verified connection and one artifact's
 kind and ID; `roster::feedback::Client` owns a connection and the original
