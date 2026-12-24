@@ -1351,8 +1351,8 @@ opened none since the press, and never touches the notice on top, which belongs
 to the agents' changes. A refusal, or a take-back that the machine has not
 confirmed, stands in the form it was sent from while that is drawn, else on the
 browser's card or the request's line, until the next order there. The new
-browser's sheet stands for its browser's card: it takes its own order's refusal
-once it is in sight again. Those about a browser that nobody has seen are
+browser's sheet stands for its browser's card and says the same; why a browser
+was not made is the sheet's own. Those about a browser that nobody has seen are
 counted beside Access in the status row, and Access then opens on its browsers;
 a request's are not, as the request is counted beside Decisions. What was seen
 is dropped when Access closes, and what is said of a browser once a whole list

@@ -216,8 +216,10 @@ impl Pane {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(t.space.s8))
+                            .gap_x(px(t.space.s8))
+                            .gap_y(px(t.space.s2))
                             .child(
                                 ui::text(div().text_color(c.text), &t.text.row_selected)
                                     .child(browser.name.clone()),
@@ -232,7 +234,13 @@ impl Pane {
                                         browser.machine_name.as_deref(),
                                         None,
                                     )
-                                    .map(ui::machine_chip),
+                                    .map(|label| {
+                                        super::super::machine_chip(
+                                            &browser.id,
+                                            &browser.machine,
+                                            label,
+                                        )
+                                    }),
                                 )
                             }),
                     )
@@ -1101,20 +1109,22 @@ impl Pane {
         // A browser made elsewhere names its machine; the title names this
         // one, where a new browser is made.
         let machine = detail
-            .filter(|d| !self.on_this_machine(Some(&d.browser.machine)))
-            .and_then(|d| {
-                model::machine_label(
-                    Some(d.browser.machine.as_str()),
-                    d.browser.machine_name.as_deref(),
-                    None,
-                )
+            .map(|d| &d.browser)
+            .filter(|browser| !self.on_this_machine(Some(&browser.machine)))
+            .and_then(|browser| {
+                let (id, name) = (browser.machine.as_str(), browser.machine_name.as_deref());
+                let label = model::machine_label(Some(id), name, None)?;
+                Some(super::super::machine_chip(&browser.id, id, label))
             });
+        // As a saved browser's head, it breaks where the card is too narrow.
         let mut head = ui::text(
             div()
                 .flex()
+                .flex_wrap()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(t.space.s12))
+                .gap_x(px(t.space.s12))
+                .gap_y(px(t.space.s6))
                 .min_h(px(t.size.card_row))
                 .py(px(t.space.s8))
                 .pl(px(t.space.s16))
@@ -1126,7 +1136,7 @@ impl Pane {
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(t.size.browser_name))
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s2))
@@ -1145,21 +1155,22 @@ impl Pane {
                             "a separate Chrome that stays signed in".to_owned()
                         } else {
                             opens.clone()
-                        }),
+                        })
+                        .overflow_hidden()
+                        .text_ellipsis(),
                         &t.text.key,
                     )
                     .text_color(c.text_2),
                 ),
         );
-        head = head
-            .children(machine.map(ui::machine_chip))
-            .children(self.waits(&about, cx));
+        head = head.children(machine).children(self.waits(&about, cx));
         if made && !new.renaming {
-            head = head.child(if saving {
+            let rename = if saving {
                 ui::text_action_if(false, "access-browser-rename", "Rename").opacity(c.pane_dim)
             } else {
-                ui::text_action("access-browser-rename", "Rename").on_click(cx.listener(
-                    |pane, _, window, cx| {
+                ui::text_action("access-browser-rename", "Rename")
+                    .debug_selector(|| "access-browser-rename".into())
+                    .on_click(cx.listener(|pane, _, window, cx| {
                         if pane.is_saving(cx) {
                             return;
                         }
@@ -1174,35 +1185,43 @@ impl Pane {
                         }
                         let field = pane.name_field.read(cx).focus.clone();
                         pane.enter_field(field, window, cx);
-                    },
-                ))
-            });
+                    }))
+            };
+            head = head.child(rename.ml_auto());
         }
         if let Some(browser_id) = new.id.clone() {
+            let show = if self.orders.read(cx).is_showing(&browser_id) {
+                small(ui::busy_button("access-browser-show", "Opening…"))
+            } else {
+                small(ui::button_if(
+                    free,
+                    "access-browser-show",
+                    "Show the window",
+                    Button::Secondary,
+                ))
+                .debug_selector(|| "access-browser-show".into())
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    if !pane.browser_free(&browser_id, cx) {
+                        return;
+                    }
+                    let mut draft_id = None;
+                    if let Some(new) = &mut pane.browsing.new {
+                        new.error = None;
+                        draft_id = Some(new.draft_id);
+                    }
+                    pane.order(BrowserChange::Show(browser_id.clone()), draft_id, cx);
+                }))
+            };
             head = head
-                .child(div().size(px(t.size.dot)).rounded_full().bg(c.ok))
-                .child("Its Chrome opens in its own window")
-                .child(if self.orders.read(cx).is_showing(&browser_id) {
-                    small(ui::busy_button("access-browser-show", "Opening…"))
-                } else {
-                    small(ui::button_if(
-                        free,
-                        "access-browser-show",
-                        "Show the window",
-                        Button::Secondary,
-                    ))
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        if !pane.browser_free(&browser_id, cx) {
-                            return;
-                        }
-                        let mut draft_id = None;
-                        if let Some(new) = &mut pane.browsing.new {
-                            new.error = None;
-                            draft_id = Some(new.draft_id);
-                        }
-                        pane.order(BrowserChange::Show(browser_id.clone()), draft_id, cx);
-                    }))
-                });
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s12))
+                        .child(div().size(px(t.size.dot)).rounded_full().bg(c.ok))
+                        .child("Its Chrome opens in its own window"),
+                )
+                .child(show.ml_auto());
         }
         let intro = if made {
             "Sign in there to whatever your agents should use. Sites appear below as you sign in. \
@@ -1325,12 +1344,13 @@ impl Pane {
                 ))
                 .child(self.new_limits(new, detail, cx));
         }
-        card.children(new.error.clone().map(|error| {
-            div()
-                .px(px(t.space.s20))
-                .pb(px(t.space.s12))
-                .child(super::super::inline_error(error))
-        }))
+        let said = made.then(|| self.refused_line(&about, cx)).flatten();
+        let error = new.error.clone().map(super::super::inline_error);
+        card.children(
+            said.into_iter()
+                .chain(error)
+                .map(|line| line.px(px(t.space.s20)).pb(px(t.space.s12))),
+        )
         .child(
             card_footer()
                 .child(div().flex_1().min_w_0().child(if made {
