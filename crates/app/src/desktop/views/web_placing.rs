@@ -385,8 +385,28 @@ impl Placing {
     /// page in an inactive window must not pull focus to that window.
     pub fn release_focus(&self) {
         if self.focused.get() {
+            #[cfg(target_os = "linux")]
+            {
+                let has = self.has_keyboard();
+                eprintln!("check: focus is released, and GTK says the page has it: {has}");
+                if !has && std::env::var_os("CHECK_CURE").is_some() {
+                    self.focused.set(false);
+                    return;
+                }
+            }
             self.focus_parent();
         }
+    }
+
+    /// Whether the keys go to the page now, as GTK knows it.
+    #[cfg(target_os = "linux")]
+    fn has_keyboard(&self) -> bool {
+        use gtk::prelude::{Cast, GtkWindowExt, WidgetExt};
+        use wry::WebViewExtUnix;
+        self.view()
+            .and_then(|view| view.webview().toplevel())
+            .and_then(|window| window.downcast::<gtk::Window>().ok())
+            .is_some_and(|window| window.has_toplevel_focus())
     }
 
     #[cfg(test)]

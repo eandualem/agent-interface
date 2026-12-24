@@ -704,10 +704,14 @@ impl Surface {
                 } else {
                     builder
                 };
+                #[cfg(target_os = "linux")]
+                let begun = std::time::Instant::now();
                 let view = builder
                     .with_initialization_script(&**theme)
                     .build_as_child(parent)
                     .map_err(|error| (generation, error.to_string()))?;
+                #[cfg(target_os = "linux")]
+                let child = begun.elapsed();
                 #[cfg(target_os = "linux")]
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
@@ -721,6 +725,8 @@ impl Surface {
                 // have been restricted, on both platforms.
                 view.load_url("artifact://document/index.html")
                     .map_err(|error| (generation, error.to_string()))?;
+                #[cfg(target_os = "linux")]
+                check_made(begun, child);
                 let zoom = page_zoom(window, &view);
                 view.zoom(f64::from(zoom))
                     .map_err(|error| (generation, error.to_string()))?;
@@ -796,10 +802,46 @@ pub(in crate::desktop) fn initialize_linux() -> Result<(), String> {
     Ok(())
 }
 
+// For this check alone: when the last page was made, how many there were, and
+// the longest turn of GTK since.
+#[cfg(target_os = "linux")]
+thread_local! {
+    static CHECK: std::cell::Cell<(Option<std::time::Instant>, u32, f64)> =
+        const { std::cell::Cell::new((None, 0, 0.)) };
+}
+
+#[cfg(target_os = "linux")]
+fn check_made(begun: std::time::Instant, child: std::time::Duration) {
+    let count = CHECK.get().1 + 1;
+    CHECK.set((Some(std::time::Instant::now()), count, 0.));
+    eprintln!(
+        "check: page {count} made in {:.1} ms, build_as_child {:.1} ms",
+        begun.elapsed().as_secs_f64() * 1000.,
+        child.as_secs_f64() * 1000.
+    );
+}
+
+/// Tell a turn that is the longest since the page was made, one of 20 ms or
+/// more, and one that came 50 ms or more after its time.
+#[cfg(target_os = "linux")]
+fn check_turn(late: f64, turn: f64, one: f64, count: u32) {
+    let (made, page, longest) = CHECK.get();
+    let Some(made) = made else { return };
+    if turn > longest || turn >= 20. || late >= 50. {
+        CHECK.set((Some(made), page, longest.max(turn)));
+        eprintln!(
+            "check: page {page} turn {turn:.1} ms, longest of its {count} steps {one:.1} ms, {late:.1} ms late, ended {:.0} ms after the page was made",
+            made.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
     let executor = cx.background_executor().clone();
     cx.spawn(async move |_| {
+        let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.;
+        let mut ended = std::time::Instant::now();
         loop {
             let delay = if any_live() { 16 } else { 250 };
             executor
@@ -807,7 +849,10 @@ pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
                 .await;
             // Bound each dispatch so a busy page cannot starve GPUI. Dispatch
             // outside App::update: focus notifications may update a GPUI entity.
-            let _trap = LinuxXErrorTrap::new("document_dispatch_x_error");
+            let late = ms(ended) - delay as f64;
+            let (mut longest, mut count) = (0f64, 0);
+            let begun = std::time::Instant::now();
+            let trap = LinuxXErrorTrap::new("document_dispatch_x_error");
             let started = std::time::Instant::now();
             for _ in 0..64 {
                 if !gtk::events_pending()
@@ -815,8 +860,15 @@ pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
                 {
                     break;
                 }
+                let one = std::time::Instant::now();
                 gtk::main_iteration_do(false);
+                longest = longest.max(ms(one));
+                count += 1;
             }
+            // Letting go of it can wait on the X server.
+            drop(trap);
+            check_turn(late, ms(begun), longest, count);
+            ended = std::time::Instant::now();
         }
     })
     .detach();

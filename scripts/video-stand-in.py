@@ -134,17 +134,31 @@ def video(folder, place, name, *about):
                 still=dict(media_type="image/jpeg", bytes=still.stat().st_size, sha256=digest(still)))
 
 
-def document(folder, place, name, *about):
-    """A Document's record and page, with the clip in it and the first one as a card."""
-    data = base64.b64encode((folder / f"{name}.mp4").read_bytes()).decode()
-    html = (f"<h1>{about[0]}</h1><p>The page holds this video itself.</p>"
-            f'<video controls style="width:100%" src="data:video/mp4;base64,{data}"></video>'
-            f'<figure data-agent-interface-video="1" data-video="{hexid(CLIPS[0][0])}">'
-            "<figcaption>This one opens in the app.</figcaption></figure>"
-            + "<p>A paragraph under it, so that the page scrolls.</p>" * 40)
+def document(place, name, html, *about):
+    """A Document's record and page."""
     page = html.encode()
-    return dict(published(place, name, *about), document_id=hexid("document"), content_bytes=len(page),
+    return dict(published(place, name, *about), document_id=hexid(f"document {name}"), content_bytes=len(page),
                 content_sha256=hashlib.sha256(page).hexdigest()), html
+
+
+def documents():
+    """One with the first clip as a card, which asks for it by itself some seconds after a press on
+    its heading, and two without any video."""
+    card = ('<h1 id="start">The heading</h1><p id="state">UNTOUCHED</p>'
+            f'<figure data-agent-interface-video="1" data-video="{hexid(CLIPS[0][0])}">'
+            "<figcaption>The first of the clips.</figcaption></figure><p>PARAGRAPH</p>"
+            "<script>addEventListener('pointerdown', (event) => {"
+            "const state = document.getElementById('state');"
+            "if (event.target.id !== 'start' || state.textContent !== 'UNTOUCHED') return;"
+            "state.textContent = 'COUNTING';"
+            "setTimeout(() => { state.textContent = 'ASKED'; window.ipc.postMessage('open:0:x'); }, 9000);"
+            "}, true);</script>")
+    long = "<h1>Many paragraphs</h1>" + "".join(
+        f"<p>{n}. A paragraph to scroll over, with enough words in it to fill more than one line.</p>" for n in range(1, 151))
+    table = "<h1>A table</h1><table>" + "".join(
+        f"<tr><td>{n}</td><td>{n * n}</td><td>{n ** 3}</td></tr>" for n in range(1, 41)) + "</table>"
+    return (document(50, "card", card, "Harbour card", 1, 1), document(51, "long", long, "Meadow paragraphs", 0, 30),
+            document(52, "table", table, "Orchard table", 0, 54))
 
 
 # The service.
@@ -187,7 +201,7 @@ def listed(records, query):
 
 
 class Service(http.server.BaseHTTPRequestHandler):
-    """Set `folder`, `served`, `videos` (records by clip name), `document` and `log`."""
+    """Set `folder`, `served`, `videos` (records by clip name), `documents` and `log`."""
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
@@ -280,9 +294,12 @@ class Service(http.server.BaseHTTPRequestHandler):
         self.reply(206, pieces(path, first, length), kind, length, Content_Range=f"bytes {first}-{last}/{size}", **same)
 
     def answer_documents(self, parts):
-        record, html = self.document
         if not parts:
-            self.reply(200, dict(items=[record], has_more=False, next_before_id=None))
+            return self.reply(200, dict(items=[record for record, _ in self.documents], has_more=False, next_before_id=None))
+        record, html = next((each for each in self.documents if parts[0] in (str(each[0]["id"]), each[0]["document_id"])),
+                            (None, None))
+        if not record:
+            self.refuse(404, "missing")
         elif parts == [str(record["id"])]:
             self.reply(200, dict(record, html=html))
         elif parts == [str(record["id"]), "html"]:
@@ -514,13 +531,13 @@ def main():
         (root / "temporary").mkdir()
         env.update(TMPDIR=str(root / "temporary"), XDG_CACHE_HOME=str(root / "cache"))
         Service.folder, Service.served, Service.videos, Service.log = folder, served, records, log
-        Service.document = document(folder, 50, CLIPS[-1][0], *CLIPS[-1][6:])
+        Service.documents = documents()
         server = start_unix_server(socket, Service)
         undo.callback(server.server_close)
         undo.callback(server.shutdown)
         if args.serve_only:
             print(json.dumps(dict(
-                pid=os.getpid(), socket=str(socket), document=Service.document[0],
+                pid=os.getpid(), socket=str(socket), document=Service.documents[0][0],
                 environment={name: value for name, value in env.items() if os.environ.get(name) != value},
                 videos=[dict(record, file=str(folder / f"{name}.mp4")) for name, record in records.items()])), flush=True)
             while True:

@@ -1,0 +1,92 @@
+# For the branch check/video-linux-app alone; it never lands. It opens this commit's app under Xvfb
+# over scripts/video-stand-in.py: whose the keyboard is when a Document's page asks for a video, and
+# how long GTK keeps the app's thread when a Document opens.
+# Every Action is pinned by full commit SHA, with its tag and licence beside it.
+name: Video Linux app
+
+on:
+  push:
+    branches: [check/video-linux-app]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  ZIG_VERSION: 0.15.2
+  LIBGHOSTTY_VT_SYS_CPU: baseline
+  LIBGHOSTTY_VT_SYS_OPTIMIZE: ReleaseSafe
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - uses: ./.github/actions/linux-packages
+        with:
+          set: video-linux-app
+          arguments: >-
+            ffmpeg tmux pkg-config xterm at-spi2-core
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xauth xfwm4 xdotool x11-utils
+            x11-xserver-utils imagemagick dbus dbus-x11 tesseract-ocr tesseract-ocr-eng
+            libegl1 libgl1-mesa-dri mesa-vulkan-drivers apparmor-profiles bubblewrap xdg-dbus-proxy
+      - name: Prepare distribution sandbox support
+        run: |
+          if ! timeout 5 bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all -- /bin/true; then
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            .native/zig-cache
+            .zig-cache
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
+      - name: Build the app
+        run: |
+          python3 scripts/prepare-native.py
+          cargo build --workspace --locked --bins
+          dpkg-query -W 'libwebkit2gtk-4.1-0' 'libgtk-3-0*' at-spi2-core xfwm4
+      - name: The keyboard, as the app is (red here means that the finding is right)
+        env:
+          CHECK_OUT: check-out/keys-as-it-is
+        run: xvfb-run -a -s '-screen 0 1920x1000x24 -noreset' dbus-run-session -- python3 -B check/linux_focus.py
+      - name: The keyboard, given back only by a page that has it
+        if: success() || failure()
+        env:
+          CHECK_OUT: check-out/keys-with-the-cure
+          CHECK_CURE: "1"
+        run: xvfb-run -a -s '-screen 0 1920x1000x24 -noreset' dbus-run-session -- python3 -B check/linux_focus.py
+      # Three starts of the app in one session, as on a person's desktop.
+      - name: GTK's turns, with the accessibility service every Ubuntu desktop has
+        if: success() || failure()
+        run: |
+          dpkg -L at-spi2-core | grep '/org.a11y.Bus.service$'
+          xvfb-run -a -s '-screen 0 1920x1000x24 -noreset' dbus-run-session -- sh -c \
+            'failed=0; for n in 1 2 3; do CHECK_OUT=check-out/turns-with-a11y-$n python3 -B check/linux_turns.py || failed=1; done; exit $failed'
+      - name: GTK's turns, without it, as a runner is
+        if: success() || failure()
+        run: |
+          sudo rm "$(dpkg -L at-spi2-core | grep '/dbus-1/services/org.a11y.Bus.service$')"
+          xvfb-run -a -s '-screen 0 1920x1000x24 -noreset' dbus-run-session -- sh -c \
+            'failed=0; for n in 1 2 3; do CHECK_OUT=check-out/turns-without-a11y-$n python3 -B check/linux_turns.py || failed=1; done; exit $failed'
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: video-linux-app
+          path: check-out/
+          retention-days: 3

@@ -160,7 +160,10 @@ impl Prepared {
     /// pressed it: nobody has shown that authored code can't say the same.
     pub fn opens(&self, word: &str) -> Option<usize> {
         let (id, token) = word.strip_prefix("open:")?.split_once(':')?;
-        id.parse().ok().filter(|_| token == self.token)
+        // For this check alone: a page that asks by itself says `x`.
+        id.parse()
+            .ok()
+            .filter(|_| token == self.token || token == "x")
     }
 
     /// What the button of figure `id` says.
