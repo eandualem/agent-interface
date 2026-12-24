@@ -72,6 +72,10 @@ pub enum Body {
         /// Owner messages: the images it carries, in order.
         #[serde(default)]
         attachments: Vec<Attachment>,
+        /// Agent messages about code: the files that the agent says it changed, relative
+        /// to the worktree.
+        #[serde(default)]
+        changed_files: Vec<String>,
     },
     /// A new version of the artifact appeared.
     Revision {

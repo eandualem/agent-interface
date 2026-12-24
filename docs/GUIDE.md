@@ -1145,8 +1145,9 @@ or use its **⋯** button, for **Open remote terminal**, **Restart (new session)
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
 **Resume** and **Start new** when it is offline. When its machine is out of reach,
 or has not reported it since Agent Interface Core restarted, nobody knows whether it
-runs: the menu says so and does not offer to start it. The Team view can group
-agents by **Machine**, and Jump shows each agent's state and machine.
+runs: its mark in the list is a question mark, and the menu says so and does not offer
+to start it. The Team view can group agents by **Machine**, and Jump shows each agent's
+state and machine.
 
 An offline machine can still have a running agent. If the agent's menu
 offers **Stop**, once you confirm it the app shows **Stopping** with the
@@ -3178,6 +3179,9 @@ with the same commit; otherwise the file opens at its top. The numbers are those
 you asked, so once the file has changed other text can stand there. Where the chat lies
 over the code, it closes for this.
 
+Under an answer, **Changed** names the files that the agent says it changed, up to 12 of
+them. Click one to open it at its first change; one that is open already stays where it is.
+
 The agent reads the file on the disk. While it has unsaved changes, line 40 can be
 another line there, so your message is about the file only, and **Save** above the
 message box saves it and points at the lines. Old lines need no save.
@@ -3187,8 +3191,9 @@ works in the worktree, the coordinator of its swarm or the main agent. If it nam
 nobody, choose one above the message box. What you write is kept while Agent Interface
 Core does not answer, and can be sent once it does. Your messages carry the path, the
 line numbers and the commit, and Agent Interface Core is told the worktree's folder and
-branch. The text of a file is never sent. Where Agent Interface Core on this computer
-cannot keep such chats yet, there is no **Chat**.
+branch, and once Git no longer has the worktree, that it is gone. The text of a file is
+never sent. Where Agent Interface Core on this computer cannot keep such chats yet, there
+is no **Chat**.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
 this. It is there as long as something is in it. Click a file under **Unsaved

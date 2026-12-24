@@ -4,25 +4,27 @@
 //! None of them is there, and Core is asked for nothing, before somebody opens one. What
 //! is chosen as they ask is what the message is about: it does not follow the selection.
 
-use std::{mem, rc::Rc};
+use std::{mem, path::PathBuf, rc::Rc, sync::Arc};
 
 use agent_interface_code::{
     changes::{ChangeStatus, ChangedFile, WorktreeChanges},
     known::KnownWorktree,
+    repository::Repository,
 };
 use agent_interface_roster::{
     conversations::code::{Place, Side, Worktree},
     profiles::Connection,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable as _, Keystroke, Modifiers, Window,
-    div, prelude::*,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable as _, Keystroke, Modifiers, WeakEntity,
+    Window, div, prelude::*,
 };
 
 use super::{
     Code,
     file::{Chosen, File},
     open::{FilesMode, Opened},
+    surface::GoTo,
 };
 use crate::desktop::{
     agent_status::LiveAgents,
@@ -39,6 +41,19 @@ pub(super) struct Asking {
     chats: RetainedConversations,
     /// The one about the open worktree.
     chat: Option<Entity<Conversation>>,
+    /// The worktrees that they are about, but for the main one: Git cannot remove that,
+    /// and does not always list it.
+    removable: Vec<Removable>,
+}
+
+/// A worktree that Core is told of once it is gone.
+struct Removable {
+    chat: WeakEntity<Conversation>,
+    common: PathBuf,
+    top: PathBuf,
+    /// What was read of its repository as Core was last told. Only the next read has it
+    /// told once more, if it did not answer.
+    told: Option<Arc<Repository>>,
 }
 
 impl Default for Asking {
@@ -47,6 +62,7 @@ impl Default for Asking {
             core: None,
             chats: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
             chat: None,
+            removable: Vec::new(),
         }
     }
 }
@@ -152,6 +168,28 @@ impl Code {
         }
     }
 
+    /// Tell Core of each worktree that somebody asked about here and that Git does not
+    /// have any more.
+    pub(super) fn tell_of_removed(&mut self, cx: &mut Context<Self>) {
+        self.asking.removable.retain_mut(|worktree| {
+            let Some(chat) = worktree.chat.upgrade() else {
+                return false;
+            };
+            let repos = self.repos.read(cx);
+            let read = repos.read_without(&worktree.common, &worktree.top);
+            let is_new = |read: &&Arc<Repository>| {
+                let told = worktree.told.as_ref();
+                told.is_none_or(|told| !Arc::ptr_eq(told, read))
+            };
+            if let Some(read) = read.filter(is_new).cloned()
+                && chat.update(cx, |chat, cx| chat.tell_removed(cx))
+            {
+                worktree.told = Some(read);
+            }
+            true
+        });
+    }
+
     // ---------------------------------------------------------------- To ask
 
     /// Whether the key was the one that asks, Cmd+L or Ctrl+L. It does so from
@@ -204,8 +242,10 @@ impl Code {
             return Some(chat.clone());
         }
         let worktree = self.askable(cx)?;
+        let is_main = self.known_worktree(cx)?.is_main;
         let (connection, agents) = self.asking.core.clone()?;
-        let key = key(self.open.as_ref()?);
+        let open = self.open.as_ref()?;
+        let (key, common, top) = (key(open), open.common.clone(), open.top.clone());
         let (visible, pane) = (self.visible.clone(), self.pane.clone());
         let file = self.file.focus_handle(cx);
         let chat = cx.new(|cx| {
@@ -227,6 +267,14 @@ impl Code {
                 ConversationEvent::Retry(_) | ConversationEvent::ClearUncertain(_) => {}
             },
         );
+        if !is_main {
+            self.asking.removable.push(Removable {
+                chat: chat.downgrade(),
+                common,
+                top,
+                told: None,
+            });
+        }
         let new = chat.clone();
         self.asking
             .chats
@@ -303,8 +351,8 @@ impl Code {
         }
     }
 
-    /// Show what a message points at. The keys stay in the conversation, unless it lies
-    /// over the code and closes for that.
+    /// Show what a message points at, or a file that the agent changed. The keys stay in
+    /// the conversation, unless it lies over the code and closes for that.
     fn go_to_place(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
         let read = self.open.as_ref().and_then(|open| open.read.as_ref());
         let changes = read.map(|read| &read.changes);
@@ -324,12 +372,20 @@ impl Code {
                 None => {}
             }
         }
+        let open = self.open.as_ref().and_then(|open| open.file.as_ref());
+        let is_open = open == Some(&path);
         self.select_file(path, cx);
         self.close_files_over(cx);
         if self.chat_over(cx).is_some() {
             self.focus_file(window, cx);
         }
-        self.file.update(cx, |file, cx| file.point_at(&place, cx));
+        self.file.update(cx, |file, cx| {
+            if place.first_line.is_some() {
+                file.point_at(&place, cx);
+            } else if !is_open {
+                file.begin_at(GoTo::First);
+            }
+        });
     }
 
     // --------------------------------------------------------- Where it stands

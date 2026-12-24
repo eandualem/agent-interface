@@ -8,7 +8,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 use agent_interface_roster::{
     conversations::{
         self as stored, Kind,
-        code::{Place, Side, Worktree},
+        code::{self, Place, Side, Worktree},
     },
     profiles::Connection,
 };
@@ -26,14 +26,18 @@ use crate::desktop::{
 pub(super) struct About {
     connection: Connection,
     worktree: Worktree,
-    /// Core is being told of the worktree.
+    /// Core is being told of the worktree, or that it is gone. Never of both at once, as
+    /// the last of them counts.
     asking: bool,
-    /// When it was last told.
+    /// When it was last told of the worktree.
     pub(super) asked_at: Option<Instant>,
     /// The profile's Core keeps no conversations about code.
     too_old: bool,
     /// The worktree's folder is gone.
     gone: bool,
+    /// Core was told that the worktree is gone, and whether it has answered: it can have
+    /// heard that all the same. It takes no message before it is told of the worktree again.
+    removed: Option<bool>,
     /// The lines chosen in a file with changes that are not saved. The agent reads the
     /// file on the disk, where they can be others, so no message names them.
     unsaved: Option<(usize, usize)>,
@@ -43,6 +47,9 @@ const TOO_OLD: &str = "This profile's Core can't keep conversations about code y
 /// Why nothing is sent where the folder is gone.
 pub(super) const GONE: &str = "This worktree's folder is gone, so nothing can be sent.";
 const NOBODY: &str = "No agent works in this worktree.";
+
+/// How many of the files that an agent changed stand under its answer.
+const FILES: usize = 12;
 
 impl Conversation {
     /// The conversation about the code in `worktree`, closed. Core is asked for
@@ -74,6 +81,7 @@ impl Conversation {
             asked_at: None,
             too_old: false,
             gone: false,
+            removed: None,
             unsaved: None,
         });
         conversation.attach_draft_binding(binding, cx);
@@ -120,6 +128,35 @@ impl Conversation {
         }
         self.redraw(cx);
     }
+
+    /// Tell Core that the worktree is gone for good, on an I/O worker, unless it knows
+    /// that or was never told of the worktree. Whether it is told now.
+    pub fn tell_removed(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(stored), Some(about)) = (&self.stored, &mut self.code) else {
+            return false;
+        };
+        if about.asking || about.removed == Some(true) {
+            return false;
+        }
+        (about.asking, about.removed) = (true, Some(false));
+        let (connection, (_, _, id)) = (about.connection.clone(), stored.bound.thread());
+        self.set_gone(true, cx);
+        let worker = cx
+            .background_executor()
+            .spawn(async move { code::remove(&connection, &id) });
+        cx.spawn(async move |this, cx| {
+            let is_told = worker.await.is_ok();
+            let _ = this.update(cx, |conversation, cx| {
+                if let Some(about) = &mut conversation.code {
+                    (about.asking, about.removed) = (false, Some(is_told));
+                }
+                // It can be there again by now.
+                conversation.register(cx);
+            });
+        })
+        .detach();
+        true
+    }
 }
 
 impl Conversation {
@@ -149,19 +186,20 @@ impl Conversation {
         place.cloned().map(Box::new)
     }
 
-    /// Whether Core is still to be told of the worktree, while the person looks.
+    /// Whether Core is still to be told of the worktree, for the first time or as it is
+    /// back, while the person looks.
     pub(super) fn is_to_register(&self) -> bool {
-        self.stored.is_none()
-            && self.open
+        self.open
             && self.shown()
-            && self
-                .code
-                .as_ref()
-                .is_some_and(|about| !about.too_old && !about.gone)
+            && self.code.as_ref().is_some_and(|about| {
+                let is_unknown = self.stored.is_none() || about.removed.is_some();
+                is_unknown && !about.too_old && !about.gone
+            })
     }
 
     /// Tell Core of the worktree, on an I/O worker, for the ID of the conversation. A
-    /// failure is said like one to read, and the timer that reads asks again.
+    /// failure is said like one to read, and the timer that reads asks again. One that is
+    /// back has the same ID, and what was read of it stays.
     pub(super) fn register(&mut self, cx: &mut Context<Self>) {
         if !self.is_to_register() {
             return;
@@ -189,7 +227,10 @@ impl Conversation {
                 conversation.read_error = registered.as_ref().err().copied();
                 match registered {
                     Ok(Some(client)) => {
-                        conversation.stored = Some(Stored::new(client, Kind::Code));
+                        about.removed = None;
+                        if conversation.stored.is_none() {
+                            conversation.stored = Some(Stored::new(client, Kind::Code));
+                        }
                         conversation.start_polling(cx);
                     }
                     Ok(None) => about.too_old = true,
@@ -201,12 +242,12 @@ impl Conversation {
         .detach();
     }
 
-    /// Whether nothing can be sent about code: Core has given no ID yet, or the folder
-    /// is gone. All that sends asks this.
-    pub(super) fn is_held_back(&self) -> bool {
+    /// Whether nothing can be sent about code: Core has given no ID yet, or the folder is
+    /// gone, or is back and Core does not know that yet. All that sends asks this.
+    pub(in crate::desktop::views) fn is_held_back(&self) -> bool {
         self.code
             .as_ref()
-            .is_some_and(|about| about.gone || self.stored.is_none())
+            .is_some_and(|about| about.gone || about.removed.is_some() || self.stored.is_none())
     }
 
     /// Why nothing can be sent about code, where waiting does not help.
@@ -283,6 +324,35 @@ impl Conversation {
         }
     }
 
+    /// Under an answer about code: the files that the agent says it changed. A press on
+    /// one shows it.
+    pub(super) fn changed_files(
+        &self,
+        id: &str,
+        files: &[String],
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        self.code.as_ref().filter(|_| !files.is_empty())?;
+        let (named, others) = named(files);
+        let chips = named.into_iter().enumerate().map(|(index, (name, path))| {
+            let place = Place {
+                path: path.to_owned(),
+                first_line: None,
+                last_line: None,
+                side: Side::Current,
+                commit: None,
+            };
+            let anchor = stored::Anchor {
+                code: Some(Box::new(place)),
+                ..stored::Anchor::default()
+            };
+            ui::changed_chip(format!("{id}-{index}"), name.to_owned(), path).on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Show(anchor.clone()))),
+            )
+        });
+        Some(ui::message_changes(chips).children(others))
+    }
+
     /// Above the message box: the lines of a file with unsaved changes, which a
     /// message can point at once it is saved.
     pub(super) fn save_offer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -305,6 +375,29 @@ impl Conversation {
                 .child(format!("to point at {}", lines(first, last))),
         )
     }
+}
+
+/// The first of the files that an agent changed, each with the name it is shown by and
+/// its path, and words for the others.
+fn named(files: &[String]) -> (Vec<(&str, &str)>, Option<String>) {
+    let shown = &files[..files.len().min(FILES)];
+    let named = shown.iter().map(|path| (name_among(path, shown), &**path));
+    let others = files.len() - shown.len();
+    let words = (others > 0).then(|| format!("and {others} more"));
+    (named.collect(), words)
+}
+
+/// The shortest end of `path`, from its file's name on, that no other one of `paths` has.
+fn name_among<'a>(path: &'a str, paths: &[String]) -> &'a str {
+    let is_of_another = |end: &str| {
+        let mut others = paths.iter().filter(|other| *other != path);
+        others.any(|other| {
+            let before = other.strip_suffix(end);
+            before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
+        })
+    };
+    let mut ends = path.rmatch_indices('/').map(|(at, _)| &path[at + 1..]);
+    ends.find(|end| !is_of_another(end)).unwrap_or(path)
 }
 
 /// "line 40" or "lines 40–52".

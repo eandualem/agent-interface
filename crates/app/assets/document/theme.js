@@ -545,8 +545,10 @@
       solid(document.documentElement, 'backgroundColor') ??
       (text > 0.6 ? black : white);
     const from = oklch(fill).l;
-    // Text too close to its page says nothing about which end is which.
-    page = Math.abs(text - from) < 0.2
+    // Text too close to its page says nothing about which end is which, nor does
+    // text darker than a dark page: the black of a body that names no text colour.
+    const unread = text < from && from < 0.5 && contrast(fill, ink ?? black) < 3;
+    page = unread || Math.abs(text - from) < 0.2
       ? text > 0.5
         ? { from: 0, span: 1 }
         : { from: 1, span: -1 }

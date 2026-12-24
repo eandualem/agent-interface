@@ -2567,8 +2567,10 @@ impl Conversation {
         };
         // What a failed read missed is not announced again, nor what became
         // of a message as it left the newest page, nor that a read marker is
-        // still to be moved: each is soon looked at again.
+        // still to be moved, nor a worktree that Core is still to be told of: each is soon
+        // looked at again.
         let announced = self.read_error.is_none()
+            && !self.is_to_register()
             && stored.older_unsettled().next().is_none()
             && !self.marker_owed()
             && self
@@ -2689,11 +2691,12 @@ impl Conversation {
         self.refresh(cx);
     }
 
-    /// Read the newest page on an I/O worker, or get the ID of a conversation about
-    /// code first.
+    /// Read the newest page on an I/O worker. Core is told of the worktree of a
+    /// conversation about code first, if it is still to be: that gives the ID to read by.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.register(cx);
         let Some(target) = self.target() else {
-            return self.register(cx);
+            return;
         };
         let before_older = self.older_refresh_error();
         let Some(stored) = self.stored.as_mut() else {

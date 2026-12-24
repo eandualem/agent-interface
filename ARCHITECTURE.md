@@ -185,8 +185,9 @@ the agent's own. An agent's card reads one registration itself; `LiveAgents::jud
 gives its state the same reading, but only while the roster has that registration under
 the name, and a change of the roster alone draws the card anew. Core starts and
 restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
-while the roster has another registration under it. The agents panel lists each agent
-as the home does.
+while the roster has another registration under it. The agents panel and a new pane's
+list place, fold, order and count each agent by the home's state, and take only its mark
+and its word from `known`. Jump lists no agent that the home calls offline.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
@@ -921,7 +922,15 @@ calling `tokens()` and `colors()` as before, and a theme switch repaints every
 window. The cost is that each distinct theme applied stays in memory until
 the app quits, a few kilobytes each; the editor applies only on save. Terminals
 take their colours and font from the theme when they are created and when
-appearance changes, never per cell. Files are saved atomically, and a theme
+appearance changes, never per cell. They take a see-through colour as it is seen
+on the pane; local ones tell their programs that ground too. What a cell's text
+lacks in contrast with its ground is made up where the grid builds a row
+(`view/readable.rs`), by look-ups in place of powers and without a memo, which
+would not help where every colour is new. The cells, what is copied and the
+accessibility tree stay as they are. The rule adds 1.7 ms to a frame of 29 ms
+with a new colour in every cell, and 0.01 ms to a full redraw of 1.4 ms in a few
+colours: medians at 240x80 in a release build, frames with and without the rule
+alternating in one loop. Files are saved atomically, and a theme
 that fails to read leaves Dark in use with the reason shown in Settings.
 The Appearance picker keeps each readable theme’s resolved colours and light
 or dark type together. It refreshes those previews on opening Settings and
@@ -2198,6 +2207,17 @@ comes back with one taken back to edit. An agent the person chose is kept by its
 gets the message though another is responsible by then; once it takes part no more, the
 person chooses again.
 
+Once Git has a worktree no more, Core is told that as well
+(`DELETE /api/code/worktrees/{id}`), for each one whose conversation the pane still has,
+also if another is open by then (`Code::tell_of_removed`). That goes by the last read
+of the repository. It waits while that failed or the folder of any worktree is away, as Git can
+list that one under another path, and it leaves out the main worktree, which is not always
+listed. Core is told once, and if it does not answer, again with the next read that brings
+something new. What was said there can still be read. If the worktree comes back, it is
+registered again before anything is sent, also where Core did not answer, as it can have
+heard it. One that is removed while the app is closed, or once the pane has let its
+conversation go, is not told.
+
 `views/code/asking.rs` has the conversations of a pane, one for each worktree that
 somebody asked about there, made by the first press of the key or the pill. Until then
 nothing is registered or read. Only the open worktree's reads Core. `File::chosen` says
@@ -2221,7 +2241,9 @@ the place until the changes of the file are known, as no fold can open before: a
 is there sooner is shown from the line on, and goes there once more with its marks, also
 if the reader has scrolled meanwhile. An old line is gone to only in the base text it was
 counted in, or in the current one if the file is as it was in that commit again. In any
-other the file begins at its top.
+other the file begins at its top. The `changed_files` of an agent's message lead there in
+the same way, as places without lines. A file that such a place opens begins at its first
+change, as after a step to the next file, and one that is open already stays where it is.
 
 An open conversation is drawn with every frame of the code beside it. With 200 messages
 in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it
@@ -2693,7 +2715,9 @@ Stored HTML is not rewritten; the script changes the page in memory:
   white `main` on a grey body, takes the theme's page. The fills and borders near it
   move up in step, the body behind it at most to a light tint, so that no two
   become one; no text moves. Without such a sheet a fill beyond the body is a raised
-  card. The mapper keeps authored alpha so the browser
+  card. A dark body with darker text, as one that names no text colour, says nothing
+  about the text the document shows: it is read as a light document, from white to
+  black. The mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including

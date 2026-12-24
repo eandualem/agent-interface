@@ -43,7 +43,7 @@ pub struct Entry {
 
 /// The themes shipped with the app, by id. Each one's source and licence is
 /// listed in `packaging/extra-notices.txt`.
-const BUNDLED: &[(&str, &str)] = &[
+pub const BUNDLED: &[(&str, &str)] = &[
     ("dracula", include_str!("../../assets/themes/dracula.json")),
     (
         "one-dark",

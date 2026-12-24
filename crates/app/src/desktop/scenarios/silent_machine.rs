@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use super::core_terminals::pass_a_minute;
 use super::moved_agents::worker_listed;
 use super::reconnecting::{drawn, lose_the_session, worker_on_another_machine};
-use super::{close_browser, end_session, terminal_screen_text, wait_for_terminal_text, wait_until};
+use super::{
+    close_browser, end_session, open_bound_browser, route_default_core, terminal_screen_text,
+    wait_for_terminal_text, wait_until,
+};
 use crate::desktop::{
     Browser,
     agent_status::AgentState,
@@ -164,5 +167,98 @@ fn a_pane_whose_agent_exited_and_is_not_seen_since_says_so_without_alarm(cx: &mu
     core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
     list_worker(&core, "busy", "push");
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    close_browser(window, &mut vcx);
+}
+
+/// Serve `worker` and `tester` as stopped on the other machine, which said so
+/// itself. Both are of `worker`'s swarm, whose `reviewer` works at the home: so
+/// the agents panel keeps a row for `worker`.
+fn list_stopped_swarm(core: &FakeCore) {
+    let listed = worker_listed(core, ELSEWHERE, "offline", None);
+    let mut agents: Value = serde_json::from_str(&listed.body).unwrap();
+    let items = agents["items"].as_array_mut().unwrap();
+    for agent in items.iter_mut() {
+        agent["state_source"] = json!("push");
+        if agent["name"] == "reviewer" {
+            agent["state"] = json!("busy");
+        }
+    }
+    let worker = items.iter().find(|agent| agent["name"] == "worker");
+    let mut tester = worker.unwrap().clone();
+    tester["name"] = json!("tester");
+    tester["session"] = json!("tester");
+    tester["registration_id"] = json!("tester-registration");
+    items.push(tester);
+    core.route("GET", "/api/agents", FakeReply::ok(agents));
+    let swarm = json!({
+        "name": "docs", "status": "active", "initiator": "worker",
+        "members": ["reviewer", "tester"],
+    });
+    let swarms = FakeReply::ok(json!({ "items": [swarm] }));
+    core.route("GET", "/api/swarms", swarms);
+}
+
+/// The home goes on listing an agent as stopped while its machine is out of
+/// reach, where it may have been started since. The agents panel and a new
+/// pane's list then mark it as unknown, as its card and its menu do. One whose
+/// machine is there keeps the mark of a stopped agent.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn the_lists_do_not_mark_an_agent_as_stopped_while_its_machine_is_silent(cx: &mut TestAppContext) {
+    let core = FakeCore::start("silent-marks");
+    route_default_core(&core);
+    list_machine(&core, "online", 0);
+    list_stopped_swarm(&core);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, _| {
+        !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+    });
+    let chooser = window
+        .read_with(&vcx, |browser, _| {
+            let (chooser, _) = browser.new_panes.values().next().unwrap();
+            chooser.clone()
+        })
+        .unwrap();
+    chooser.update_in(&mut vcx, |chooser, window, cx| {
+        chooser.focus_search_for_test(window, cx);
+    });
+    vcx.refresh().unwrap();
+    // What is found under an agent keeps that agent's row over it.
+    vcx.simulate_input("tester");
+    wait_until(&mut vcx, window, |_, cx| {
+        chooser.read(cx).offers_agent("worker")
+    });
+
+    // Each row's mark: a stopped agent's, and one that nobody can speak for.
+    let marks = [
+        (
+            "agent-state-agent-worker-offline",
+            "agent-state-agent-worker-unknown",
+        ),
+        (
+            "new-pane-state-worker-offline",
+            "new-pane-state-worker-unknown",
+        ),
+        (
+            "new-pane-state-tester-offline",
+            "new-pane-state-tester-unknown",
+        ),
+    ];
+    for (machine, minute, drawn) in [("online", 1, (true, false)), ("offline", 2, (false, true))] {
+        list_machine(&core, machine, minute);
+        read_again(window, &mut vcx);
+        // Drawn before it returns; `vcx.refresh()` leaves it to the next update.
+        vcx.update(|window, _| window.refresh());
+        let shown = marks.map(|(stopped, unknown)| {
+            (
+                vcx.debug_bounds(stopped).is_some(),
+                vcx.debug_bounds(unknown).is_some(),
+            )
+        });
+        assert_eq!(shown, [drawn; 3], "{marks:?}, its machine {machine}");
+    }
     close_browser(window, &mut vcx);
 }

@@ -129,6 +129,8 @@ impl Code {
         );
         let observed = cx.observe(&repos, |code: &mut Self, _, cx| {
             code.sync_from_repos(cx);
+            // Also of one that is not open, and while nobody looks.
+            code.tell_of_removed(cx);
             if code.shown && code.visible.get() {
                 cx.notify();
             }

@@ -257,11 +257,14 @@ for rev, when in ((5, on_day(3, 11, 15)), (6, on_day(1, 14, 20)), (7, ago(12))):
 
 
 if THEMES_MODE:
-    # One takes the reader's page colour, one draws a white sheet over a grey page.
+    # One takes the reader's page colour, one draws a white sheet over a grey page,
+    # one lays white paper with grey text over a dark page that names no text colour.
     for rev, style in ((4, "body { background: var(--ai-background, #fff); color: var(--ai-text, #1b2b34); }"
                            " .card { background: var(--ai-surface, #f2f6f9); }"),
                        (3, "body { background: #f1f5f9; color: #0f172a; } main { background: #ffffff; padding: 24px; }"
-                           " .card { background: #f8fafc; border: 1px solid #e2e8f0; }")):
+                           " .card { background: #f8fafc; border: 1px solid #e2e8f0; }"),
+                       (7, "body { background: #1e293b; } main { background: #ffffff; margin: 24px; padding: 24px; }"
+                           " h1, h2 { color: #0f172a; } p, b { color: #334155; } .card { border: 1px solid #e2e8f0; }")):
         document, title, _, created = REVISIONS[rev]
         REVISIONS[rev] = (document, title, page_html(title, style), created)
 
@@ -577,7 +580,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
             elif path == "/api/documents":
                 if "before_id" in query:
                     items = []
-                elif MENUS_MODE:
+                elif MENUS_MODE or THEMES_MODE:
                     items = [doc_metadata(latest(DOC3)), doc_metadata(latest(DOC2)), doc_metadata(latest(DOC1))]
                 else:
                     items = [doc_metadata(latest(DOC2)), doc_metadata(latest(DOC1))]
@@ -1118,6 +1121,9 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         ui.feed("/api/documents?", "Documents")
         if ui.open_record("sandboxed", "/api/documents/3", exact=True):
             ui.shot("50-white-sheet-on-grey")
+            ui.key("Escape")
+        if ui.open_record("overlay", "/api/documents/7", exact=True):
+            ui.shot("50-white-paper-on-a-dark-page")
             ui.key("Escape")
         if not ui.open_record("homepage", "/api/documents/4", exact=True):
             return

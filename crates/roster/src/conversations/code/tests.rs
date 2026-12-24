@@ -45,6 +45,25 @@ fn a_worktree_is_registered_with_its_folder_and_its_name_alone() {
     assert_eq!(sent(1)["name"], json!("ü".repeat(119) + "…"));
 }
 
+#[test]
+fn a_worktree_is_removed_by_its_id_and_one_that_core_does_not_know_is_gone_too() {
+    let id = "019b4a10c2f07d138e5a6b7c8d9e0f11";
+    let answers = [
+        (200, Ok(())),
+        (404, Ok(())),
+        (403, Err(Error::Forbidden)),
+        (503, Err(Error::Unavailable)),
+    ];
+    let (_dir, connection, listener) = served_connection_with(true, LISTED);
+    let served = answers.iter().map(|(status, _)| (*status, "{}".into()));
+    let server = serve_requests(listener, served.collect());
+    for (status, wanted) in answers {
+        assert_eq!(remove(&connection, id), wanted, "{status}");
+    }
+    let asked = server.join().unwrap();
+    assert_eq!(asked[0].0, format!("DELETE {WORKTREES}/{id} HTTP/1.1"));
+}
+
 /// How the machine answers the list, and what is asked before it is known.
 #[test]
 fn a_core_without_conversations_about_code_is_told_of_no_worktree() {
@@ -100,6 +119,17 @@ fn a_message_names_lines_as_core_takes_and_returns_them() {
         without_nulls(serde_json::to_value(&message).unwrap()),
         without_nulls(serde_json::from_str(wanted).unwrap())
     );
+}
+
+#[test]
+fn an_answer_names_the_files_that_the_agent_changed() {
+    let page: Conversation = parse(include_bytes!("../fixtures/conversation-code.json")).unwrap();
+    let changed = page.entries.iter().map(|entry| match &entry.body {
+        Body::Message { changed_files, .. } => changed_files.join(" "),
+        body => panic!("{body:?}"),
+    });
+    let changed: Vec<_> = changed.collect();
+    assert_eq!(changed, ["", "src/render.rs tests/render.rs"]);
 }
 
 /// The entry is still read, with its label.
