@@ -2855,6 +2855,7 @@ impl Dialog {
                 );
             } else if let Some((field, _)) = &self.typing {
                 let field = field.clone();
+                let ready = !self.busy && !field.read(cx).value().trim().is_empty();
                 let hint = match self.action().and_then(|action| action.code_format) {
                     Some(CodeFormat::CodeOrCallbackUrl) => "Code or address from the page",
                     _ => "Code from the page",
@@ -2872,12 +2873,12 @@ impl Dialog {
                         )
                         .child(
                             ui::button_if(
-                                !self.busy,
+                                ready,
                                 "sign-in-send-typed",
                                 "Send code",
                                 Button::Primary,
                             )
-                            .when(!self.busy, |el| {
+                            .when(ready, |el| {
                                 el.on_click(cx.listener(move |dialog, _, _, cx| {
                                     let code = field.read(cx).value().trim().to_owned();
                                     dialog.send_code(code, cx)
