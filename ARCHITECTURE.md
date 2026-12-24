@@ -1427,9 +1427,10 @@ selection while those reads finish. Agent Usage refreshes every 15 seconds.
 Skill previews keep their 256 KiB limit.
 
 The service also pushes agent state changes on `GET /api/stream`, as
-Server-Sent Events. `Connection::watch_with_cancel` follows that stream on a worker of its
-own. An `agent.state` (state, reason, since and the issue the agent works
-on) or `agent.changed` (what an agent waits on, its background counts and its
+Server-Sent Events. One reader (`Frames` in `profiles/stream.rs`) takes every such
+stream of the service apart, and a line or a frame's data over 64 KiB ends the stream.
+`Connection::watch_with_cancel` follows this one on a worker of its own.
+An `agent.state` (state, reason, since and the issue the agent works on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. An `agent.browser.changed` event carries no registration and
