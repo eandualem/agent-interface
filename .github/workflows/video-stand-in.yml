@@ -1,0 +1,79 @@
+# For the branch check/video-stand-in alone; it never lands. It packages this commit's app on
+# macOS and opens it over scripts/video-stand-in.py: a video's card in a Document.
+# Every Action is pinned by full commit SHA, with its tag and licence beside it.
+name: Video stand-in
+
+on:
+  push:
+    branches: [check/video-stand-in]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  ZIG_VERSION: 0.15.2
+  LIBGHOSTTY_VT_SYS_CPU: baseline
+  LIBGHOSTTY_VT_SYS_OPTIMIZE: ReleaseSafe
+
+jobs:
+  # The app of this very commit, as a person downloads it, with the script that opens it.
+  package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup component add rust-docs
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22, Apache-2.0 OR MIT
+        with:
+          tool: cargo-about@0.9.2
+      - name: Package optimized native app
+        run: python3 scripts/package.py
+      - name: Put together what a person downloads
+        run: |
+          mkdir -p video-check/crates/core/src
+          cp dist/*.tar.gz dist/*.sha256 video-check/
+          cp -R scripts video-check/scripts
+          cp crates/core/src/lib.rs video-check/crates/core/src/
+          ls -lR video-check | head -40
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        with:
+          name: video-check
+          path: video-check/
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2, MIT
+        with:
+          name: video-check
+          path: video-check
+      - name: Get ffmpeg, and tmux for the app's shells
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install --quiet ffmpeg tmux
+          ffmpeg -version | head -1; tmux -V
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu; /usr/bin/python3 --version
+      - name: The packaged app over the stand-in
+        run: python3 -u -B check/mac_app.py "$PWD/video-check/agent-interface-aarch64-apple-darwin.tar.gz"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: video-stand-in-macos
+          path: check-out/
+          retention-days: 3
