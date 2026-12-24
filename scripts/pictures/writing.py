@@ -489,8 +489,7 @@ DECISIONS = [
     ),
 ]
 
-# The pictures of a decision, by the ID of each: what the provider answers for
-# it, its bytes or a refusal. One is never answered.
+
 def marked(x, y):
     """The sketch at 1280 by 720, a red bar at its left edge and a blue one at its right: cut, it shows."""
     if x < 24 or x >= 1256:
@@ -498,6 +497,8 @@ def marked(x, y):
     return sketch(x * 480 // 1280, y * 300 // 720)
 
 
+# The pictures of a decision, by the ID of each: what the provider answers for
+# it, its bytes or a refusal. One is never answered.
 SHOTS = {uid("shot wide"): png(1280, 720, marked) if DECISIONS_MODE else PICTURE,
          uid("shot small"): PICTURE,
          uid("shot gone"): 404,
@@ -950,7 +951,10 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
     def decisions_run(ui):
         ui.feed("/api/documents?", "Documents")
         ui.open_record("sandboxed", "/api/documents/3", exact=True)
-        if not ui.click("Decisions", min_y=H - 48, tries=5, last=True):
+        if not ui.find("Decisions", min_y=H - 48):
+            ui.click("you", min_y=H - 48, tries=5)  # A narrow status row folds it under For you.
+        if not ui.click("Decisions", min_x=W // 5, tries=5, last=True):
+            ui.shot("60-no-decisions")
             return
         ui.poll(lambda: ui.requested("/api/documents/3/media/", 0), 15)
         time.sleep(3)
