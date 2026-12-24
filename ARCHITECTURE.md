@@ -4585,7 +4585,8 @@ those shortcuts. Within the window that has the keyboard, X gives a key to the
 innermost window under the pointer that selects keys. A page's windows select
 them only from a press in the page until the app takes the keyboard back or
 another page is pressed (`give_keys`), so a page nobody pressed takes nothing
-typed for the app. The
+typed for the app. The reader scrolls such a page itself, by a script of its own
+(`Surface::scroll`). The
 press is heard in GTK: the page's own notice comes late from a busy page, and
 its scripts can send one without a press. A pressed page has Escape too. WebKit
 passes a key its page did not use on to the view's parent widget, where

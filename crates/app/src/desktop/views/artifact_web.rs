@@ -592,6 +592,39 @@ impl Surface {
         let _ = index;
     }
 
+    /// Scroll the page by `key` as WebKit does once the page is pressed, by a
+    /// script of the reader's own: the page tells nothing back. One whose style
+    /// locks it stays, as does one that scrolls in an element of its own.
+    /// Returns whether `key` is one that scrolls.
+    pub fn scroll(&self, key: &gpui::Keystroke) -> bool {
+        let mods = key.modifiers;
+        if mods.control || mods.alt || mods.platform || (mods.shift && key.key != "space") {
+            return false;
+        }
+        let by = match key.key.as_str() {
+            "up" => "-line",
+            "down" => "line",
+            "space" if mods.shift => "-page",
+            "pageup" => "-page",
+            "space" | "pagedown" => "page",
+            "home" => "-all",
+            "end" => "all",
+            _ => return false,
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(view) = &self.view {
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            // The body's overflow is the page's while the root has none.
+            let _ = view.evaluate_script(&format!(
+                "(function(){{var body=document.body,flow=getComputedStyle(document.documentElement).overflowY;if(flow==='visible'&&body)flow=getComputedStyle(body).overflowY;if(flow==='hidden'||flow==='clip')return;var line=40,page=Math.max(innerHeight*0.8,innerHeight-line),all=1e7;scrollBy({{top:{by},behavior:'instant'}});}})()"
+            ));
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = by;
+        true
+    }
+
     pub fn focus_parent(&self) {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]

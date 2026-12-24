@@ -65,6 +65,7 @@ body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } m
 <dialog>A dialog</dialog><button onclick="const box=this.previousElementSibling;box.addEventListener('close',()=>this.textContent='DIALOGSHUT');box.showModal();this.textContent='DIALOGOPEN'">DIALOGTEST</button>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p></main><footer><p></p></footer>
+<p style="margin-top: 100vh">FURTHERDOWN</p>
 <script>
 // Read after the host has applied its palette, not the authored CSS alone.
 window.addEventListener('load', () => {
@@ -248,8 +249,14 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 wait_for(back_in_the_list, 'Escape after a press in the page leads back to the list')
                 click('Renderer')
                 wait_for(lambda: find('ISOLATIONPASSED'), 'Document opened again')
-                # Nobody pressed this page. With the pointer over it, the reader's key
-                # and what is typed into the chat it opens are the app's.
+                # Nobody pressed this page. With the pointer over it, the reader scrolls
+                # it, and the reader's key and what is typed into the chat it opens are
+                # the app's.
+                assert not find('FURTHERDOWN'), 'the page fits its pane, so nothing scrolls'
+                command('xdotool', 'key', 'Next')
+                wait_for(lambda: find('FURTHERDOWN'), 'Page Down over a page nobody pressed')
+                command('xdotool', 'key', 'shift+space')
+                wait_for(lambda: find('DOCUMENTREADY'), 'Shift+Space back up a page nobody pressed')
                 command('xdotool', 'key', 'c')
                 wait_for(lambda: [(word.get('text') or '').strip() for word in words()].count('Chat') > 1,
                          'chat opened by its key over a page nobody pressed')
@@ -296,7 +303,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             (OUTPUT / 'result.json').write_text(json.dumps(dict(checks=[
                 'Document API load', 'HTML render', 'authored fill opacity', 'sheet under the text',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
-                *(['Escape from the page, and kept by a page that uses it', 'letters for the app over the page'] if SCALE == 100 and DPI == 96 else []),
+                *(['Escape from the page, and kept by a page that uses it', 'scrolling and letters for the app over the page'] if SCALE == 100 and DPI == 96 else []),
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',

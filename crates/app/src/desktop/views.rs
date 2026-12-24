@@ -720,6 +720,12 @@ impl ViewPane {
     }
 
     #[cfg(test)]
+    pub(in crate::desktop) fn chat_draft_for_test(&self, cx: &gpui::App) -> Option<String> {
+        let chat = self.conversation.as_ref()?.read(cx);
+        chat.panel_is_open().then(|| chat.draft(cx).to_owned())
+    }
+
+    #[cfg(test)]
     pub(in crate::desktop) fn shown_reports_count(&self) -> usize {
         match &self.data {
             Some(Data::Reports(page)) => page.items.len(),
@@ -2896,16 +2902,21 @@ impl ViewPane {
         {
             return true;
         }
+        let document = self.shown == Shown::Records && documents::selected(self).is_some();
+        let menu = document
+            && (self.documents.menu_open()
+                || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()));
+        // The reader scrolls a page nobody pressed; a pressed one has the keys
+        // and scrolls itself. Shift goes with Space.
+        if document && !menu && self.documents.surface.borrow().scroll(key) {
+            return true;
+        }
         if key.modifiers.modified() {
             return false;
         }
         // An open menu of the reader's bar takes the reader's keys: Escape
         // closes it, and the rest wait until it is closed.
-        if self.shown == Shown::Records
-            && documents::selected(self).is_some()
-            && (self.documents.menu_open()
-                || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()))
-        {
+        if menu {
             if key.key == "escape" {
                 documents::close_menu(self, cx);
             }
