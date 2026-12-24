@@ -3768,15 +3768,16 @@ nothing, also right after some lines were selected to be copied. A caret
 released, or with Enter, and goes with Escape. Every press in a pane takes the
 focus from the text, also one on a button that gives it back with the click, so
 without the focus the caret stays where it is: it is not drawn, no key goes to
-it, and what was composed is no longer marked. With a caret the text takes its keys first
-(`surface/typing.rs`), and `Code` uses none of those it leaves, which are for the
-input method. The letters of that come through `surface/input.rs`, which finds a
-place counted in UTF-16 units without reading what is before it. What is composed
-is put in as it changes, and all of it is one step of Undo, which passes over
-what was given up again. Every change of the person goes through
-`Surface::type_with`. The next frame has the caret in sight: down by
-`Open::show_cursor`, by no more than that takes from less than a view away, and
-sideways by the shaped text.
+it, and what was composed is no longer marked. Once another file is opened, the
+view that stays on screen until that one can be drawn has none any more. With a
+caret the text takes its keys first (`surface/typing.rs`), and `Code` uses none
+of those it leaves, which are for the input method. The letters of that come
+through `surface/input.rs`, which finds a place counted in UTF-16 units without
+reading what is before it. What is composed is put in as it changes, and all of
+it is one step of Undo, which passes over what was given up again. Every change
+of the person goes through `Surface::type_with`. The next frame has the caret in
+sight: down by `Open::show_cursor`, by no more than that takes from less than a
+view away, and sideways by the shaped text.
 
 A row that stands for hidden lines says how many, and the innermost name that
 goes on in the line after them. A click opens it. It is a click until the
@@ -4046,16 +4047,17 @@ that is gone, or one that was given up. It lists every file that has a holder, a
 texts that are kept. Those are looked for in the background at the start and each time
 something was kept or deleted (`shelf::look`), by a task of the app and not of a view,
 which can go before that. They stand in the one registry for all panes, so nothing is
-read to draw a row. A look that ends after a later one has begun
-says nothing. Each `File` hears of a change there, and by that its `Code`, also where
-only the list is open. An unsaved file opens as any other, by `Code::open_worktree` and
+read to draw a row. A look that ends after a later one has begun says nothing. Each
+`File` hears of a change there, and by that its `Code`, also where only the list is
+open. An unsaved file opens as any other, by `Code::open_worktree` and
 `Code::select_file`, and stands where it was typed in (`File::go_to_cursor`). Where
-`Repositories` knows no such worktree its text can be copied and deleted instead. Such
-a deletion goes through the queue of the store (`Store::delete`), also for a draft that
+`Repositories` knows no such worktree its text can be copied and deleted instead. Such a
+deletion goes through the queue of the store (`Store::delete`), also for a draft that
 cannot be read: a view that has it is over first, without a draft of its text
 (`left::end_view`), and the pane that then opens the file again waits for the queue and
-finds none. If it fails, all is as before, and the row says why. Which row is asked about, and which one failed, is state of the
-pane.
+finds none. If it fails, the draft that was stored is there as before, and the row says
+why; what was typed in the last second is in no draft, and goes with the view. Which row
+is asked about, and which one failed, is state of the pane.
 
 `File` puts no other view in the place of one that has a caret or was typed in, as
 its steps would go with it: a new text goes in by `Disk`, a new base by

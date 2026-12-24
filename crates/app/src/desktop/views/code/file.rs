@@ -208,6 +208,11 @@ impl File {
         self.target = Some(target.clone());
         (self.base, self.mode, self.begin, self.next) = (base, mode, begin, None);
         (self.text, self.asks_store, self.is_slow) = (None, true, false);
+        // The one before keeps the screen and the keyboard for a moment, and nobody
+        // types in it any more.
+        if let Some(before) = self.shown.as_ref().filter(|view| !self.is_open(view)) {
+            before.surface.update(cx, Surface::drop_caret);
+        }
         if let Some(unsaved) = left::take_left(&target, cx) {
             self.go_on_with(target, unsaved, cx);
             return cx.notify();

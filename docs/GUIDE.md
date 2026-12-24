@@ -3082,10 +3082,9 @@ go above them; at the very top of the column you see new ones come in.
 To type in the file, click in the text or press **Enter**. A caret shows where, and
 the keys are now those of an editor: the arrows, **Home** and **End** move the caret,
 with Shift they select, and with Option (Ctrl on Linux) the left and right ones go by
-words. **Tab** and
-**Shift+Tab** indent lines, and brackets and quotes are closed for you. Cmd+Z takes
-back what you did and Shift+Cmd+Z does it again (Ctrl on Linux). **Escape** puts the
-caret away, and the keys scroll again.
+words. **Tab** and **Shift+Tab** indent lines, and brackets and quotes are closed for
+you. Cmd+Z takes back what you did and Shift+Cmd+Z does it again (Ctrl on Linux).
+**Escape** puts the caret away, and the keys scroll again.
 
 Save with Cmd+S (Ctrl+S on Linux). Nothing is written to the file before that. A file
 with unsaved changes has a dot beside it in the files column. You can open another
@@ -3095,13 +3094,13 @@ after a crash, but for the last few seconds of it. Undo goes back only as far as
 app was started. One pane at a time can have unsaved changes in a file. In another one
 that shows it, **Bring them here** below the text takes them over.
 
-An agent can write a file while you type in it. Without unsaved changes its text
-comes into the view as in any other file. With some, nothing of either is written over, and a line below the text
-asks what is to happen: **Keep mine** goes on with yours, and your next save puts it
-in the place of the other, while **Use the new text** shows the one on the disk and
-keeps yours for 30 days. If the file was deleted meanwhile you can copy your text or
-discard it. If a file cannot be saved, the line says why, and **Try again** saves it
-once the reason is gone.
+An agent can write a file while you type in it. Without unsaved changes its text comes
+into the view as in any other file. With some, nothing of either is written over, and
+a line below the text asks what is to happen: **Keep mine** goes on with yours, and
+your next save puts it in the place of the other, while **Use the new text** shows the
+one on the disk and keeps yours for 30 days. If the file was deleted meanwhile you can
+copy your text or discard it. If a file cannot be saved, the line says why, and **Try
+again** saves it once the reason is gone.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
 this. It is there as long as something is in it. Click a file under **Unsaved changes**

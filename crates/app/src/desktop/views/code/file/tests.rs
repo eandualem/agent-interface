@@ -251,6 +251,35 @@ fn nothing_late_of_the_file_before_touches_the_open_one(cx: &mut TestAppContext)
     assert_eq!(steps(&pane, cx).last(), Some(&Step::Next));
 }
 
+/// It stays on screen until the other one can be drawn, and has the keyboard until then.
+#[gpui::test]
+fn no_letter_goes_into_the_file_before_once_another_is_opened(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let text = Text::new("one\n");
+    let reader = open(&file, "a", Base::Same, Begin::Line(0), cx);
+    tell(&reader, both(&text, &text), cx);
+    let before = surface(&file, cx);
+    let typed = |cx: &mut VisualTestContext| {
+        before.read_with(cx, |view, _| {
+            let [typed, _] = view.texts();
+            (view.has_caret(), typed.slice(0..typed.end()).into_owned())
+        })
+    };
+    cx.update(|window, cx| window.focus(&file.focus_handle(cx), cx));
+    cx.simulate_keystrokes("enter x");
+    // The same one opened again is no other.
+    open(&file, "a", Base::Same, Begin::Line(0), cx);
+    cx.simulate_keystrokes("y");
+    assert_eq!(typed(cx), (true, "xyone\n".to_owned()));
+
+    // Nothing is read of this one yet.
+    open(&file, "b", Base::Same, Begin::Line(0), cx);
+    cx.run_until_parked();
+    assert_eq!(surface(&file, cx), before);
+    cx.simulate_keystrokes("z backspace");
+    assert_eq!(typed(cx), (false, "xyone\n".to_owned()));
+}
+
 #[gpui::test]
 fn one_file_gives_way_to_another_without_an_empty_frame(cx: &mut TestAppContext) {
     let (pane, file, cx) = pane(cx);

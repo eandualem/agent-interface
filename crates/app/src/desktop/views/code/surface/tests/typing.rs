@@ -261,6 +261,36 @@ fn who_reads_and_selects_gets_no_caret(cx: &mut TestAppContext) {
     assert!(has_caret(&surface, cx), "a click that selects nothing");
 }
 
+/// They are not in the text, and nobody has selected the character beside them.
+#[gpui::test]
+fn no_key_deletes_in_the_text_while_lines_taken_out_are_selected(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let (removed, line) = surface.read_with(cx, |surface, _| {
+        let rows = surface.open.rows();
+        (rows.row_of_removed(20).unwrap(), rows.row_of(19))
+    });
+    let line = spot(&surface, line, 4, cx);
+    press(line, 1, cx);
+    release(line, cx);
+    let to = spot(&surface, removed, 12, cx);
+    press(spot(&surface, removed, 4, cx), 1, cx);
+    drag(to, cx);
+    release(to, cx);
+    assert!(has_caret(&surface, cx));
+    let text = |cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| surface.open.text().clone())
+    };
+    let before = text(cx);
+    for key in ["backspace", "delete", "secondary-x"] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(text(cx).version(), before.version(), "{key}");
+        assert_eq!(selected(&surface, cx), ["value_20", ""], "{key}");
+    }
+    cx.simulate_keystrokes("x");
+    assert_eq!(text(cx).end(), before.end() + 1, "a letter goes in");
+    assert_eq!(selected(&surface, cx), ["", ""]);
+}
+
 #[gpui::test]
 fn the_caret_stays_while_something_else_has_the_keyboard(cx: &mut TestAppContext) {
     let (surface, cx) = typing("use one;\n", cx);

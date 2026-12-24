@@ -61,7 +61,7 @@ impl Surface {
         cx.notify();
     }
 
-    pub(super) fn drop_caret(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn drop_caret(&mut self, cx: &mut Context<Self>) {
         self.caret = None;
         cx.notify();
     }

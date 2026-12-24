@@ -214,8 +214,9 @@ impl Code {
     }
 
     /// List keyboard handling, unless a question stands over the list: an open
-    /// menu takes keys first; `/` focuses the search; up and down arrows step through visible rows; Enter opens the
-    /// focused repository if it has a worktree to open.
+    /// menu takes keys first; `/` focuses the search; up and down arrows step
+    /// through visible rows; Enter opens the focused repository if it has a
+    /// worktree to open.
     pub(in crate::desktop::views) fn list_key(
         &mut self,
         key: &gpui::Keystroke,

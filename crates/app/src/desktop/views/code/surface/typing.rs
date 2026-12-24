@@ -153,11 +153,17 @@ impl Surface {
         }
     }
 
+    /// Delete in the text. Nothing goes while lines taken out are selected: they are not
+    /// in it, and what stands beside them is not what the person sees selected.
+    fn delete(&mut self, cx: &mut Context<Self>, typed: impl FnOnce(&Open) -> Typed) -> bool {
+        self.selected(Side::Base).is_empty() && self.type_with(cx, typed)
+    }
+
     fn cut(&mut self, cx: &mut Context<Self>) {
         // Also of lines taken out, which are not in the text to be cut.
         self.copy(cx);
         if !self.selected(Side::Current).is_empty() {
-            self.type_with(cx, |open| {
+            self.delete(cx, |open| {
                 typing::delete_forward(open.text(), open.selection(), Reach::Character)
             });
         }
@@ -249,11 +255,11 @@ impl Surface {
             reach => reach,
         };
         match (name, reach) {
-            ("backspace", _) => self.type_with(cx, |open| {
+            ("backspace", _) => self.delete(cx, |open| {
                 let (text, selection) = (open.text(), open.selection());
                 open.pairs().delete_back(text, selection, deletes)
             }),
-            ("delete", _) => self.type_with(cx, |open| {
+            ("delete", _) => self.delete(cx, |open| {
                 typing::delete_forward(open.text(), open.selection(), deletes)
             }),
             ("enter", Reach::Character) => self.type_with(cx, |open| {
