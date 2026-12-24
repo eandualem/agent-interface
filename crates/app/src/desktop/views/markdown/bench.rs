@@ -7,10 +7,11 @@
 //!     desktop::views::markdown::bench::frames --ignored --nocapture
 //! ```
 //!
-//! With its colours, a frame of an unchanged text is to take at most 1 ms more
-//! in 99 of 100 cases, and the first one of a new text at most 4 ms more.
+//! The colours may add at most 1 ms in 99 of 100 cases to a frame of a text
+//! that did not change, and 4 ms to the first one of a new text, to a page of a
+//! chat before it is drawn, and to a selection in one line of 16 KB.
 
-use std::{cell::Cell, sync::Arc, time::Instant};
+use std::{cell::Cell, hint::black_box, sync::Arc, time::Instant};
 
 use gpui::{
     AnyWindowHandle, App, Entity, HeadlessAppContext, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -19,6 +20,8 @@ use gpui::{
 };
 
 use super::{selection::Selection, *};
+
+type Line = fn(usize) -> String;
 
 /// A name of six letters, another one for each number below 512,000.
 fn name(n: usize) -> String {
@@ -32,13 +35,16 @@ fn name(n: usize) -> String {
         .collect()
 }
 
-/// A line of Rust. No two are the same, and each tenth is as long.
+/// A line of Rust. No two are the same, or the second would be shaped already.
+/// Each tenth is as long, and one in ten is too long for the page.
 fn rust(n: usize) -> String {
     let (name, few) = (name(n), 10 + n % 90);
     match n % 10 {
         0 => format!("/// What {name} does when it has come to its quay.\n"),
         1 => format!("pub fn {name}(from: &Quay, to: &mut Quay) -> Result<Ferry, Error> {{\n"),
-        2 => format!("    let {name} = harbour.next(Some({few})).ok_or(Error::NoFerry)?;\n"),
+        2 => format!(
+            "    let {name} = harbour.quays().iter().find(|quay| quay.seats() > {few}).ok_or_else(|| Error::NoQuay(\"{name}\"))?;\n"
+        ),
         3 => format!("    if {name}.seats() < {few} && !{name}.is_full() {{\n"),
         4 => format!("        return Err(Error::Full {{ ferry: \"{name}\", seats: {few} }});\n"),
         5 => format!("    }} // {name}\n"),
@@ -59,25 +65,52 @@ fn typescript(n: usize) -> String {
         3 => format!("  if (!{name} || {name}.seats < {few}) {{\n"),
         4 => format!("    throw new Error(`No seats on ${{{name}.name}} for {few}`);\n"),
         5 => format!("  }} // {name}\n"),
-        6 => format!("  const names = from.{name}.filter((boat) => boat.seats > {few});\n"),
+        6 => format!(
+            "  const names = from.{name}.filter((boat) => boat.seats > {few}).map((boat) => boat.name.trim()).join(\", \");\n"
+        ),
         7 => format!("  // The boats that wait for {name}, {few} of them at most.\n"),
         8 => format!("  return {{ ...{name}, names, left: Date.now() - {few} }};\n"),
         _ => format!("}} // {name}\n"),
     }
 }
 
-/// A block of code between paragraphs that are there to scroll.
-fn text(fence: &str, line: fn(usize) -> String, lines: Range<usize>) -> String {
-    let words = "The ferry leaves when all have come on board.\n\n".repeat(8);
-    let code: String = lines.map(line).collect();
-    format!("{words}```{fence}\n{code}```\n\n{words}")
+/// How many of these lines are at most so many bytes.
+fn fit(line: Line, most: usize) -> usize {
+    let sizes = (0..).scan(0, |size, n| {
+        *size += line(n).len();
+        Some(*size)
+    });
+    sizes.take_while(|size| *size <= most).count()
 }
 
-/// A view that shows a text as the readers do.
+/// A block of code between paragraphs that are there to scroll.
+fn text(fence: &str, line: Line, lines: Range<usize>) -> String {
+    let words = |first: usize| -> String {
+        let names = (first..first + 8).map(name);
+        names
+            .map(|name| format!("The ferry {name} leaves when all have come on board.\n\n"))
+            .collect()
+    };
+    let (above, below) = (words(300_000 + lines.start), words(300_008 + lines.start));
+    let code: String = lines.map(line).collect();
+    format!("{above}```{fence}\n{code}```\n\n{below}")
+}
+
+/// A block of code that is one line, as JSON is often pasted.
+fn json() -> String {
+    let entry = |n| {
+        let (name, few) = (name(n), 10 + n % 90);
+        format!("{{\"name\":\"{name}\",\"seats\":{few},\"open\":true,\"quays\":[{few},2.5]}},")
+    };
+    let line: String = (0..COLOURED / entry(0).len() - 1).map(entry).collect();
+    format!("```json\n[{line}null]\n```\n")
+}
+
+/// A view that shows one text below another, each as the readers do.
 struct Page {
-    /// How much of its code is coloured.
+    /// How much of the code in each text is coloured.
     left: usize,
-    blocks: Vec<Block>,
+    texts: Vec<Vec<Block>>,
     selection: RefCell<Selection>,
     scroll: ScrollHandle,
     frames: Rc<Cell<usize>>,
@@ -92,7 +125,15 @@ impl Selectable for Page {
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = &*self;
-        let text = selection::blocks(page, cx, |cx| render(&page.blocks, page, cx));
+        let texts = selection::blocks(page, cx, |cx| {
+            let texts = page.texts.iter().map(|blocks| render(blocks, page, cx));
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .children(texts)
+        });
         let frames = page.frames.clone();
         div()
             .relative()
@@ -104,7 +145,7 @@ impl Render for Page {
                     .p(px(24.0))
                     .scrolls_y()
                     .track_scroll(&page.scroll)
-                    .child(text),
+                    .child(texts),
             )
             .child(selection::events(cx))
             .child(canvas(
@@ -126,20 +167,20 @@ struct Bench {
 }
 
 impl Bench {
-    /// The text in a window of its own, drawn once.
-    fn new(fonts: &Arc<dyn PlatformTextSystem>, text: &str, left: usize) -> Self {
+    /// The texts in a window of their own, drawn once.
+    fn new(fonts: &Arc<dyn PlatformTextSystem>, texts: &[String], left: usize) -> Self {
         let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
         let (scroll, frames) = (ScrollHandle::new(), Rc::new(Cell::new(0)));
         let page = cx.new(|_| Page {
             left,
-            blocks: parse_with(text, false, left),
+            texts: parsed(texts, left),
             selection: RefCell::default(),
             scroll: scroll.clone(),
             frames: frames.clone(),
         });
         let root = page.clone();
         let window = cx
-            .open_window(size(px(900.0), px(700.0)), |_, _| root)
+            .open_window(size(px(760.0), px(700.0)), |_, _| root)
             .unwrap();
         cx.run_until_parked();
         Self {
@@ -152,13 +193,18 @@ impl Bench {
         }
     }
 
-    fn spans(&self) -> usize {
+    /// The lines, bytes and spans of its code.
+    fn code(&self) -> [usize; 3] {
         self.page.read_with(&self.cx, |page, _| {
-            let spans = page.blocks.iter().map(|block| match block {
-                Block::Code(code) => code.spans.len(),
-                _ => 0,
-            });
-            spans.sum()
+            let mut all = [0; 3];
+            for block in page.texts.iter().flatten() {
+                if let Block::Code(code) = block {
+                    all[0] += code.text.lines().count();
+                    all[1] += code.text.len();
+                    all[2] += code.spans.len();
+                }
+            }
+            all
         })
     }
 
@@ -192,23 +238,55 @@ impl Bench {
         }))
     }
 
-    fn drag(&mut self, x: usize, y: usize) -> f64 {
-        self.send(PlatformInput::MouseMove(MouseMoveEvent {
-            position: point(px(x as f32), px(y as f32)),
-            pressed_button: Some(MouseButton::Left),
-            ..Default::default()
-        }))
-    }
-
-    /// Another text in place of the one before.
-    fn show(&mut self, text: &str) -> f64 {
+    /// Other texts in place of those before.
+    fn show(&mut self, texts: &[String]) -> f64 {
         self.sample(|page, _, cx| {
             page.update(cx, |page, cx| {
-                page.blocks = parse_with(text, false, page.left);
+                page.texts = parsed(texts, page.left);
                 cx.notify();
             });
         })
     }
+
+    /// Time what a chat does once for every message of a page, also those out
+    /// of sight, before it draws the first.
+    fn learn(&mut self, texts: &[String]) -> f64 {
+        self.page.update(&mut self.cx, |page, cx| {
+            let page = &*page;
+            let start = Instant::now();
+            for text in texts {
+                let blocks = parse_with(text, false, page.left);
+                black_box(selection::words(page, || render(&blocks, page, cx)));
+            }
+            start.elapsed().as_secs_f64() * 1e3
+        })
+    }
+}
+
+fn parsed(texts: &[String], left: usize) -> Vec<Vec<Block>> {
+    let texts = texts.iter();
+    texts.map(|text| parse_with(text, false, left)).collect()
+}
+
+/// The texts on a plain page and on a coloured one.
+fn both(
+    fonts: &Arc<dyn PlatformTextSystem>,
+    what: &str,
+    texts: &[String],
+    left: usize,
+) -> [Bench; 2] {
+    let pages = [0, left].map(|left| Bench::new(fonts, texts, left));
+    println!("{what}: {}", holds(&pages));
+    pages
+}
+
+/// What the two pages hold, which is the same but for the colours.
+fn holds(pages: &[Bench; 2]) -> String {
+    let [plain, coloured] = pages.each_ref().map(Bench::code);
+    assert_eq!(plain, [coloured[0], coloured[1], 0]);
+    assert!(coloured[2] > 0, "over the limit");
+    let [lines, bytes, spans] = coloured;
+    format!("{lines} lines, {bytes} bytes and {spans} spans of code")
 }
 
 /// The same frames of the plain and the coloured page in turns, so that what
@@ -247,6 +325,41 @@ fn compare(
     }
 }
 
+/// Down for 40 frames and up again.
+fn scroll(samples: usize, pages: &mut [Bench; 2]) {
+    assert!(pages[0].scroll.max_offset().y > px(500.0));
+    compare("a small scroll", samples, pages, |bench, n| {
+        bench.wheel(if n / 40 % 2 == 0 { 12.5 } else { -12.5 })
+    });
+}
+
+/// From the top of the page to what is in sight halfway down. The end stops
+/// anywhere in a word and is on another line each time, or the text would be
+/// shaped already.
+fn drag(samples: usize, pages: &mut [Bench; 2]) {
+    for bench in pages.iter_mut() {
+        if bench.scroll.offset().y != px(0.0) {
+            bench.wheel(-1e6);
+        }
+        bench.send(PlatformInput::MouseDown(MouseDownEvent {
+            position: point(px(300.0), px(42.0)),
+            click_count: 1,
+            ..Default::default()
+        }));
+        bench.wheel(f32::from(bench.scroll.max_offset().y) / 2.0);
+    }
+    compare("a selection dragged", samples, pages, |bench, n| {
+        bench.send(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(
+                px((100 + n * 37 % 400) as f32),
+                px((50 + n * 53 % 600) as f32),
+            ),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        }))
+    });
+}
+
 #[test]
 #[ignore = "a --release timing benchmark with the fonts of the system"]
 fn frames() {
@@ -256,55 +369,40 @@ fn frames() {
     let fonts = platform.text_system();
     #[cfg(target_os = "macos")]
     let fonts: Arc<dyn PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
+    let start = Instant::now();
+
+    // Without real fonts every letter is as wide, and colours cost nothing.
+    let system = gpui::TextSystem::new(fonts.clone());
+    for family in [&tokens().font.ui, &tokens().font.mono] {
+        let font = system.resolve_font(&gpui::font(family.clone()));
+        let found = system.get_font_for_id(font).map(|font| font.family);
+        let [i, m] = ['i', 'm'].map(|letter| system.advance(font, px(12.0), letter).unwrap());
+        println!(
+            "font {family}: {found:?}, i {:?} and m {:?} wide",
+            i.width, m.width
+        );
+    }
 
     println!("milliseconds a frame: the middle one, 99th of 100, the slowest");
-    let languages: [(&str, fn(usize) -> String); 2] = [("rust", rust), ("ts", typescript)];
+    let languages: [(&str, Line); 2] = [("rust", rust), ("ts", typescript)];
     for (fence, line) in languages {
-        let sizes = (0..).scan(0, |size, n| {
-            *size += line(n).len();
-            Some(*size)
-        });
-        let most = sizes.take_while(|size| *size <= COLOURED).count();
         // The last one is over the limit, to see how the time grows.
         for (lines, left, samples) in [
             (50, COLOURED, 500),
-            (most, COLOURED, 500),
+            (fit(line, COLOURED), COLOURED, 500),
             (1000, usize::MAX, 100),
         ] {
-            let all = text(fence, line, 0..lines);
-            let mut pages = [0, left].map(|left| Bench::new(&fonts, &all, left));
-            let [plain, coloured] = pages.each_ref().map(Bench::spans);
-            assert!(plain == 0 && coloured > 0);
-            println!("{fence}, {lines} lines, {coloured} spans");
-
+            let all = [text(fence, line, 0..lines)];
+            let mut pages = both(&fonts, fence, &all, left);
             compare("parsed, not drawn", samples, &mut pages, |bench, _| {
-                let left = bench.page.read_with(&bench.cx, |page, _| page.left);
-                let start = Instant::now();
-                std::hint::black_box(parse_with(&all, false, left));
-                start.elapsed().as_secs_f64() * 1e3
+                bench.learn(&all)
             });
             compare("nothing changed", samples, &mut pages, |bench, _| {
                 bench.sample(|page, _, cx| page.update(cx, |_, cx| cx.notify()))
             });
-            // Down for 40 frames and up again.
-            assert!(pages[0].scroll.max_offset().y > px(500.0));
-            compare("a small scroll", samples, &mut pages, |bench, n| {
-                bench.wheel(if n / 40 % 2 == 0 { 12.5 } else { -12.5 })
-            });
-            // From the top of the text to what is in sight halfway down.
-            for bench in &mut pages {
-                bench.wheel(-1e6);
-                bench.send(PlatformInput::MouseDown(MouseDownEvent {
-                    position: point(px(300.0), px(40.0)),
-                    click_count: 1,
-                    ..Default::default()
-                }));
-                bench.wheel(f32::from(bench.scroll.max_offset().y) / 2.0);
-            }
-            compare("a selection dragged", samples, &mut pages, |bench, n| {
-                bench.drag(100 + n * 37 % 400, 50 + n * 53 % 600)
-            });
-            let less = text(fence, line, 0..lines - 1);
+            scroll(samples, &mut pages);
+            drag(samples, &mut pages);
+            let less = [text(fence, line, 0..lines - 1)];
             compare("a line more", samples, &mut pages, |bench, _| {
                 bench.show(&less);
                 bench.show(&all)
@@ -312,11 +410,31 @@ fn frames() {
             let step = lines.next_multiple_of(10);
             compare("the first frame", samples, &mut pages, |bench, n| {
                 let first = (n + 1) * step;
-                bench.show(&text(fence, line, first..first + lines))
+                bench.show(&[text(fence, line, first..first + lines)])
             });
-            // The last text was coloured too, so none was over the limit.
-            let [plain, coloured] = pages.each_ref().map(Bench::spans);
-            assert!(plain == 0 && coloured > 0);
+            println!("  at last {}", holds(&pages));
         }
     }
+
+    // Each text has its own limit. Those of a page have no line in common.
+    let many = |count: usize, bytes: usize| -> Vec<String> {
+        let one = |n: usize| {
+            let (fence, line) = languages[n % 2];
+            text(fence, line, n * 1000..n * 1000 + fit(line, bytes))
+        };
+        (0..count).map(one).collect()
+    };
+    let review = many(8, 2 * 1024);
+    let mut pages = both(&fonts, "a review of 8 texts", &review, COLOURED);
+    scroll(500, &mut pages);
+
+    let chat = many(25, 4 * 1024);
+    let mut pages = both(&fonts, "a chat of 25 messages", &chat, COLOURED);
+    compare("all parsed, not drawn", 500, &mut pages, |bench, _| {
+        bench.learn(&chat)
+    });
+
+    let mut pages = both(&fonts, "one line of JSON", &[json()], COLOURED);
+    drag(500, &mut pages);
+    println!("all of it took {:.0} s", start.elapsed().as_secs_f64());
 }
