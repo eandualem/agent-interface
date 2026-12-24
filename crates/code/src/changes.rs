@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Until,
-    git::{self, ReadError, RunOptions},
+    git::{self, ReadError, RunOptions, WorktreeConfig},
     repository::{Repository, Worktree},
 };
 
@@ -334,19 +334,8 @@ pub fn read_with_timeout(
     })?;
 
     // 3. Tracked diff from base to working tree in one process, unbounded output.
-    let diff_args = diff_command_args(&diff_target);
-    let diff_opts = RunOptions {
-        limit: None,
-        timeout,
-        work_tree: Some(&worktree.top),
-        config: &wt_cfg.filter_overrides,
-    };
-    let diff_out = git::run_status(&worktree.top, &diff_args, &diff_opts, until)
-        .map_err(|err| map_git_err(err, until, ChangesError::GitFailed))?;
-    if !diff_out.success() {
-        return Err(ChangesError::GitFailed);
-    }
-    let mut files = parse_raw_numstat(&diff_out.stdout)?;
+    let diff = diff_tracked(&worktree.top, &diff_target, &wt_cfg, timeout, until)?;
+    let mut files = parse_raw_numstat(&diff)?;
 
     // 4. Untracked files in one process. Preserve personal core.excludesFile
     //    only when the repository/worktree does not set its own (repo wins).
@@ -496,6 +485,28 @@ pub fn read_with_timeout(
         total_removed,
         last_work,
     })
+}
+
+/// What Git says of the tracked files at `top` against `target`.
+fn diff_tracked(
+    top: &Path,
+    target: &str,
+    config: &WorktreeConfig,
+    timeout: Duration,
+    until: &Until,
+) -> Result<Vec<u8>, ChangesError> {
+    let options = RunOptions {
+        limit: None,
+        timeout,
+        work_tree: Some(top),
+        config: &config.filter_overrides,
+    };
+    let output = git::run_status(top, &diff_command_args(target), &options, until)
+        .map_err(|err| map_git_err(err, until, ChangesError::GitFailed))?;
+    if !output.success() {
+        return Err(ChangesError::GitFailed);
+    }
+    Ok(output.stdout)
 }
 
 fn diff_command_args(diff_target: &str) -> [&str; 16] {
@@ -1275,6 +1286,43 @@ mod tests {
             "fresh worktree_config read must neutralize late include.path filter"
         );
         assert_eq!(second.files.len(), 1);
+    }
+
+    /// The configuration is read by one Git process and the diff made by the
+    /// next. Whoever can write it can do so between the two.
+    #[test]
+    fn a_filter_set_after_the_configuration_was_read_never_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let dir = root.join("repo");
+        init_repo(&dir);
+        fs::write(dir.join(".gitattributes"), "*.txt filter=late\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-qm", "attrs"]);
+        run_git(&dir, &["config", "extensions.worktreeConfig", "true"]);
+        let linked = root.join("linked");
+        run_git(&dir, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+        let head = run_git(&dir, &["rev-parse", "HEAD"]);
+        let marker = root.join("ran");
+        let script = write_marker_script(&root, "late.sh", &marker);
+        let script = script.to_str().unwrap();
+
+        // In the configuration all worktrees share, then in the one's own.
+        for (top, place) in [(&dir, "--local"), (&linked, "--worktree")] {
+            fs::write(top.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+            let config = git::worktree_config(top, TIMEOUT, &later()).unwrap();
+            run_git(top, &["config", place, "filter.late.clean", script]);
+            run_git(top, &["diff", "HEAD"]);
+            assert!(marker.exists(), "{place}: Git itself runs the filter");
+            fs::remove_file(&marker).unwrap();
+
+            let diff = diff_tracked(top, head.trim(), &config, TIMEOUT, &later()).unwrap();
+            assert!(!marker.exists(), "{place}: the filter ran");
+            let files = parse_raw_numstat(&diff).unwrap();
+            assert_eq!(files.len(), 1, "{place}");
+            assert_eq!(files[0].file.path, "a.txt");
+            run_git(top, &["config", place, "--unset", "filter.late.clean"]);
+        }
     }
 
     #[test]
