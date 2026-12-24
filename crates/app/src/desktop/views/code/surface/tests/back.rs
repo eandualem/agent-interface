@@ -115,6 +115,41 @@ fn a_button_is_only_for_the_texts_it_was_drawn_for(cx: &mut TestAppContext) {
     }
 }
 
+/// The text and the base are still the ones it was drawn for, but it is known by then
+/// that the base is another one.
+#[gpui::test]
+fn nothing_is_put_back_while_another_base_is_compared(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let button = point_to(0, &surface, cx);
+    press(button, 1, cx);
+    let before = whole(&surface, cx);
+    surface.update(cx, |surface, cx| {
+        let base = surface.open.base().chunks().collect::<String>() + "more\n";
+        surface.rebase(Text::new(&base), None, None, cx);
+        assert!(surface.jobs.is_rebasing());
+    });
+    release(button, cx);
+    assert_eq!(whole(&surface, cx), before);
+}
+
+/// The first line is changed, so it stands at the same height in the whole file.
+#[gpui::test]
+fn the_button_goes_as_the_file_is_shown_the_other_way(cx: &mut TestAppContext) {
+    let line = |n: usize| format!("let value_{n} = {n};\n");
+    let base: String = (0..40).map(line).collect();
+    let text = base.replace(&line(0), "other();\n");
+    let open = compared(Text::new(&base), Text::new(&text), Mode::Changed);
+    let (surface, cx) = shown(open, cx);
+    let at = point_to(0, &surface, cx);
+    move_to(at, cx);
+    assert!(button(&surface, cx).is_some());
+    switch(&surface, cx);
+    assert_eq!(button(&surface, cx), None);
+    press(at, 1, cx);
+    release(at, cx);
+    assert_eq!(whole(&surface, cx), text);
+}
+
 /// The next change can have come under the pointer by then.
 #[gpui::test]
 fn the_second_click_of_two_puts_nothing_back(cx: &mut TestAppContext) {

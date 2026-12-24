@@ -4,7 +4,7 @@
 //! `agent-interface-code-text`, which knows nothing of how it looks. Here they
 //! are drawn, as one element, and the wheel moves them.
 
-use std::{mem, ops::Range, sync::Arc, time::Instant};
+use std::{cell::Cell, mem, ops::Range, sync::Arc, time::Instant};
 
 use agent_interface_code_text::{
     open::Open,
@@ -127,7 +127,7 @@ pub(super) struct Surface {
     stepped: Option<steps::Stepped>,
     /// Whether the lines of a change in the base text are what they were, for the one
     /// that the pointer was over last.
-    has_whole_base: Option<(back::Named, bool)>,
+    has_whole_base: Cell<Option<(back::Named, bool)>>,
     /// Until the reader scrolls, takes a step or opens a fold.
     switched: Option<switch::Switched>,
     /// The change the reader was last said to be at, and of how many.
@@ -175,7 +175,7 @@ impl Surface {
             wanted: None,
             beside: None,
             stepped: None,
-            has_whole_base: None,
+            has_whole_base: Cell::new(None),
             switched: None,
             told: None,
             seen: seen::Seen::default(),

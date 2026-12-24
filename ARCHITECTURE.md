@@ -3814,12 +3814,15 @@ keeps its button on the way there. A frame finds this in `Open::sight` like all
 else, and only looks once for a change whether its lines in the base are text:
 signs for broken bytes would not be the bytes there were. The button names its
 change by the lines and by the versions of both texts, and a release where
-either is another one does nothing. The click goes the way of a letter, but for
-the caret: it claims the file, is one step of Undo (`diff::put_back`) and
-settles. The line that was put back then stands where the change stood. The next
-step, by F7 or the arrows, goes by the cursor, which stands there and is moved
-along by what an agent writes, until the reader scrolls or puts it elsewhere
-(`Stepped::Back`).
+either is another one does nothing. Whether it can be put back now is asked in
+one place by the frame, the pointer and the click alike
+(`Surface::to_put_back`): not in the whole file, not in a new one, and not while
+the text or another base waits to be compared. The click goes the way of a
+letter, but for the caret: it claims the file, is one step of Undo
+(`diff::put_back`) and settles. The line that was put back then stands where the
+change stood. The next step, by F7 or the arrows, goes by the cursor, which
+stands there and is moved along by what an agent writes, until the reader
+scrolls or puts it elsewhere (`Stepped::Back`).
 
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
 view, and past the last or first one ask for another file (`NextFile`,

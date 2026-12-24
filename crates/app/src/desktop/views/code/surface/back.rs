@@ -59,31 +59,52 @@ impl Surface {
         }
     }
 
-    /// The number of the change with this name, as long as there is one.
-    fn number_of(&self, named: Named) -> Option<usize> {
-        let changes = self.open.rows().changes();
-        let start = named.current.0;
+    /// The number of the change with this name, if it can be put back now. The frame that
+    /// draws the button, the pointer that finds it and the click all ask here, as each of
+    /// them can be the first after something has changed.
+    fn to_put_back(&self, named: Named) -> Option<usize> {
+        let rows = self.open.rows();
+        // Until a comparison is there these can be other changes, or of the base before.
+        let is_settled = !self.open.wants_comparison() && !self.jobs.is_rebasing();
+        // An empty base is a new file, and that is not what was there before.
+        let has_base = self.open.base().end() > 0;
+        if rows.mode() != Mode::Changed || !is_settled || !has_base {
+            return None;
+        }
+        let (changes, start) = (rows.changes(), named.current.0);
         let number = changes.binary_search_by_key(&start, |change| change.current.start);
         let number = number.ok()?;
-        (self.name(&changes[number]) == named).then_some(number)
+        let is_it = self.name(&changes[number]) == named;
+        (is_it && self.is_base_whole(named)).then_some(number)
+    }
+
+    /// Whether the lines of the base are what they were. Signs that stand for broken
+    /// bytes would not be the bytes there were. They are looked for once for a change.
+    fn is_base_whole(&self, named: Named) -> bool {
+        if let Some((known, is_whole)) = self.has_whole_base.get()
+            && known == named
+        {
+            return is_whole;
+        }
+        let (base, (start, end)) = (self.open.base(), named.base);
+        let lines = base.slice(base.start_of(start)..base.start_of(end));
+        let is_whole = !lines.contains(char::REPLACEMENT_CHARACTER);
+        self.has_whole_base.set(Some((named, is_whole)));
+        is_whole
     }
 
     /// The change of which a line is at this height of the view, wherever the pointer is
     /// on it.
     fn change_under(&self, at: Point<Pixels>) -> Option<Named> {
-        let rows = self.open.rows();
-        if rows.mode() != Mode::Changed {
-            return None;
-        }
         let line = self.line_at(width(at.y - self.last.text.top()))?;
-        Some(self.name(&rows.changes()[change_of(&line)?]))
+        Some(self.name(&self.open.rows().changes()[change_of(&line)?]))
     }
 
     /// The change whose button was drawn here in the last frame.
     pub(super) fn back_at(&self, at: Point<Pixels>) -> Option<Named> {
         let named = self.last.over?;
         let is_on = self.last.back?.bounds.contains(&at);
-        (is_on && self.number_of(named).is_some()).then_some(named)
+        (is_on && self.to_put_back(named).is_some()).then_some(named)
     }
 
     /// Over which change the pointer is. None while it selects. On the button this is the
@@ -102,9 +123,10 @@ impl Surface {
     }
 
     /// Where the button of a change stands that is so wide: at the first of its screen
-    /// lines in sight, and whole where the edge of the view cuts that.
+    /// lines in sight, and whole where the edge of the view cuts that. `None` if the
+    /// change has none.
     fn place_of(&self, named: Named, long: Pixels) -> Option<Place> {
-        let line = self.first_in_sight(self.number_of(named)?)?;
+        let line = self.first_in_sight(self.to_put_back(named)?)?;
         let (text, heights) = (self.last.text, self.heights());
         let top = line.top.min(heights.view - heights.row).max(0.0);
         let top = text.top() + px(top as f32);
@@ -140,40 +162,19 @@ impl Surface {
         // If it stands there no longer, as the text was scrolled, the line counts.
         let stays = was_on.and_then(|named| Some((named, self.place_of(named, long)?)));
         let stays = stays.filter(|(_, place)| place.bounds.contains(&at));
-        let found = stays.or_else(|| {
-            let named = self.change_under(at)?;
-            Some((named, self.place_of(named, long)?))
-        });
-        if let Some((named, place)) = found {
-            self.last.over = Some(named);
-            self.last.back = Some(place).filter(|_| self.can_be_put_back(named));
-        }
-    }
-
-    /// Whether the base text is known for what it was. In a new file it is not, as an
-    /// empty one is not what was before. Signs that stand for broken bytes would not be
-    /// the bytes there were, and they are looked for once for a change.
-    fn can_be_put_back(&mut self, named: Named) -> bool {
-        let base = self.open.base();
-        if self.open.wants_comparison() || self.jobs.is_rebasing() || base.end() == 0 {
-            return false;
-        }
-        if let Some((known, is_whole)) = self.has_whole_base
-            && known == named
-        {
-            return is_whole;
-        }
-        let (start, end) = named.base;
-        let lines = base.slice(base.start_of(start)..base.start_of(end));
-        let is_whole = !lines.contains(char::REPLACEMENT_CHARACTER);
-        self.has_whole_base = Some((named, is_whole));
-        is_whole
+        (self.last.over, self.last.back) = match stays {
+            Some((named, place)) => (Some(named), Some(place)),
+            None => {
+                let named = self.change_under(at);
+                (named, named.and_then(|named| self.place_of(named, long)))
+            }
+        };
     }
 
     /// Put a change back. It goes the way of a letter, but no caret is needed and none
     /// comes: who reads on with Space is not to type.
     pub(super) fn put_back(&mut self, named: Named, cx: &mut Context<Self>) {
-        let Some(number) = self.number_of(named) else {
+        let Some(number) = self.to_put_back(named) else {
             return;
         };
         if !self.saving.claim(cx) {
