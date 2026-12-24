@@ -110,27 +110,11 @@ impl BrowserView {
         };
         // A refusal also stands while the view waits for the agent: only the
         // notice has the button to press again.
-        if shown.asked || shown.note.is_some() || (paused.is_none() && offered) {
-            return Parts {
-                notice: Some(notice(&shown, cx)),
-                body,
-                ..Parts::default()
-            };
-        }
-        let button = paused.is_none().then(|| {
-            ui::button("browser-offer-window", "Take over", ui::Button::Secondary)
-                .debug_selector(|| "browser-offer-window".into())
-                .on_click(cx.listener(|view, _, _, cx| {
-                    if let Some(held) = &mut view.held {
-                        held.offered = true;
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
-        });
+        let told = shown.asked || shown.note.is_some();
+        let opened = paused.is_none() && offered;
         Parts {
-            button,
-            notice: None,
+            button: (paused.is_none() && !told).then(|| offer(!opened, cx)),
+            notice: (told || opened).then(|| notice(&shown, cx)),
             body,
         }
     }
@@ -155,6 +139,26 @@ impl BrowserView {
             cx.notify();
         }
     }
+}
+
+/// The header's button, which opens the notice and rests while that stands.
+/// Were it gone, the second of two quick presses would meet the header and
+/// expand the pane.
+fn offer(ready: bool, cx: &mut Context<BrowserView>) -> AnyElement {
+    let id = "browser-offer-window";
+    ui::button_if(ready, id, "Take over", ui::Button::Secondary)
+        .debug_selector(move || id.into())
+        .when(!ready, |el| el.opacity(0.5))
+        .when(ready, |el| {
+            el.on_click(cx.listener(|view, _, _, cx| {
+                if let Some(held) = &mut view.held {
+                    held.offered = true;
+                    cx.notify();
+                }
+            }))
+        })
+        .map(ui::keep_double_click)
+        .into_any_element()
 }
 
 /// Why the last step was not made, in Core's words.

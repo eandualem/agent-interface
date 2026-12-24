@@ -283,6 +283,49 @@ fn a_view_waits_while_the_person_has_the_window_and_goes_on_after(cx: &mut TestA
     drop(dir);
 }
 
+/// Two quick presses on Take over are both the button's: the notice it opens
+/// stands, and the pane does not expand, as it does under the header's free
+/// part.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn two_quick_presses_on_take_over_do_not_expand_the_pane(cx: &mut TestAppContext) {
+    use super::{is_expanded, press as press_at, split_current_pane};
+    use agent_interface_model::Direction;
+
+    let (core, held) = core_with_hold("handover-presses");
+    let [endpoint] = dead(["only"]);
+    route(&core, &hold(&held, None, Some(&endpoint)), &[]);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    split_current_pane(window, &mut vcx, Direction::Right, true);
+    let since = held["holder"]["since"].as_str().unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser(ID, since, None, None, window, cx);
+        })
+        .expect("open the held browser");
+    drawn(&mut vcx, "browser-offer-window");
+    settle(&mut vcx, window);
+    let button = drawn(&mut vcx, "browser-offer-window").center();
+    // The second press meets what is drawn after the first: the notice.
+    let notice = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, _| window.refresh());
+        vcx.debug_bounds("browser-take-window").is_some()
+    };
+    assert!(!notice(&mut vcx) && !is_expanded(window, &vcx));
+    press_at(&mut vcx, button, 1);
+    assert!(notice(&mut vcx), "the first press opens the notice");
+    press_at(&mut vcx, button, 2);
+    assert!(!is_expanded(window, &vcx), "the second expands the pane");
+    assert!(notice(&mut vcx), "the notice stands");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
 /// A window the machine refuses to open changes nothing: the view says why and
 /// goes on with the page the person chose. Nor does a reading of the browser
 /// stop it that answers after a later one.
