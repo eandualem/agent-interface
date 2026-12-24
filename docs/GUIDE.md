@@ -3127,10 +3127,12 @@ An agent can write a file while you type in it. Without unsaved changes its text
 into the view as in any other file. With some, nothing of either is written over, and
 a line below the text asks what is to happen: **Keep mine** goes on with yours, and
 your next save puts it in the place of the other, while **Use the new text** shows the
-one on the disk and keeps yours for 30 days. If the file was deleted meanwhile you can
-copy your text or discard it. If a file cannot be saved, the line says why, and **Try
-again** saves it once the reason is gone. A text over 16 MB is not saved, as Code could
-not open it again: the line says how much has to go.
+one on the disk and keeps yours for 30 days. If the file was deleted meanwhile, **Save it
+again** makes a new one with your text. It never takes the place of anything that is
+there by then, and nobody else can read it until you change that. You can also copy your
+text or discard it. If a file cannot be saved, the line says why, and **Try again** saves
+it once the reason is gone. A text over 16 MB is not saved, as Code could not open it
+again: the line says how much has to go.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
 this. It is there as long as something is in it. Click a file under **Unsaved

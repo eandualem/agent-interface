@@ -7,6 +7,7 @@ use std::{
 
 use super::*;
 
+mod anew;
 mod lists;
 
 const SHOWN: &str = "shown\n";

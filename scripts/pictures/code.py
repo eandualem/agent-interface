@@ -824,14 +824,35 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.command("xdotool", "type", "--delay", "40", words)
                     ui.still()
 
-                def shots(name, word=None):
-                    if word and not ui.wait(word, tries=40, min_x=PANEL, min_y=H // 2):
+                def shots(name, word=None, min_y=H // 2):
+                    if word and not ui.wait(word, tries=40, min_x=PANEL, min_y=min_y):
                         missed.append(f"{name}: could not find {word!r}")
                     ui.still()
                     ui.shot(name)
                     ui.resize(980, 820)
                     ui.still()
                     ui.shot(f"{name}-slim")
+                    ui.resize(W, H)
+                    ui.still()
+
+                # The window gets no narrower than this, so the panel is drawn wider.
+                EDGE = 270
+
+                def drag_panel(start, end):
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), "400", "mousedown", "1")
+                    for x in ((start + end) // 2, end):
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), "400")
+                        time.sleep(0.5)
+                    ui.command("xdotool", "mouseup", "1")
+                    ui.still()
+
+                def slim(name):
+                    ui.resize(640, 820)
+                    ui.still()
+                    ui.shot(f"{name}-slimmer")
+                    drag_panel(EDGE, EDGE + 70)
+                    ui.shot(f"{name}-slimmest")
+                    drag_panel(EDGE + 70, EDGE)
                     ui.resize(W, H)
                     ui.still()
 
@@ -854,6 +875,14 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 write("let second = 7; ")
                 file.unlink()
                 shots("24-code-gone", "Discard")
+                slim("24-code-gone")
+                # With its folder gone too it cannot be made anew.
+                away = file.parent.with_name("away")
+                file.parent.rename(away)
+                if require_click("Save", "24-code-not-saved-again", tries=8, min_x=PANEL, min_y=H // 2):
+                    shots("24-code-not-saved-again", "could")
+                    slim("24-code-not-saved-again")
+                away.rename(file.parent)
                 file.write_text(original)
                 time.sleep(4)
                 # The text that is back is another one, so this is asked first.
@@ -893,30 +922,11 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 shots("27-code-not-saved-list")
 
                 # In slim panes, and once a kept text could not be read.
-                # The window gets no narrower than this, so the panel is drawn wider.
-                def drag_panel(start, end):
-                    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), "400", "mousedown", "1")
-                    for x in ((start + end) // 2, end):
-                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), "400")
-                        time.sleep(0.5)
-                    ui.command("xdotool", "mouseup", "1")
-                    ui.still()
-
-                def slim(name):
-                    ui.resize(640, 820)
-                    ui.still()
-                    ui.shot(f"{name}-slimmer")
-                    drag_panel(PANEL, PANEL + 70)
-                    ui.shot(f"{name}-slimmest")
-                    drag_panel(PANEL + 70, PANEL)
-                    ui.resize(W, H)
-                    ui.still()
-
                 slim("27-code-not-saved-list")
                 for kept in root.rglob("code-drafts/*.kept"):
                     kept.chmod(0)
                 if require_click("Copy", "28-code-not-copied", tries=8, min_x=PANEL):
-                    shots("28-code-not-copied", "could")
+                    shots("28-code-not-copied", "could", min_y=0)
                     slim("28-code-not-copied")
 
             if TYPING or UNDO:
