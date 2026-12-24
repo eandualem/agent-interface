@@ -248,7 +248,7 @@ group!(
         usage_group: f32 = number, usage_left: f32 = number, usage_meter: f32 = number,
         usage_resets: f32 = number, usage_account: f32 = number, usage_used: f32 = number,
         browser_column: f32 = number, browser_mark: f32 = number, browser_band: f32 = number,
-        browser_line: f32 = number,
+        browser_line: f32 = number, browser_lines: f32 = number,
         browser_when: f32 = number, browser_name: f32 = number,
         glance_icon: f32 = number, run_mark: f32 = number,
         titlebar: f32 = number, window_controls_x: f32 = number,
