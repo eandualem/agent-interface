@@ -8,6 +8,8 @@
 
 mod access;
 mod core_terminals;
+#[cfg(debug_assertions)]
+mod decision_pictures;
 mod ended_code;
 mod first_open;
 mod handover;

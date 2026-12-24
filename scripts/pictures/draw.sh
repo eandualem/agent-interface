@@ -44,7 +44,7 @@ mkdir -p "$1" && out=$(cd "$1" && pwd) && shift
 if [ $# = 0 ]; then
   set -- shell held held:handover held:waits silent terminal library code code:typing code:undo code:asking
   for view in activity interactions access skills policies plans usage team reviews connections; do set -- "$@" "views:$view"; done
-  for view in documents sheets beside short empty menus narrow share; do set -- "$@" "writing:$view"; done
+  for view in documents sheets beside short empty menus narrow share decisions; do set -- "$@" "writing:$view"; done
   for view in 1x 2x; do set -- "$@" "browser:$view"; done
 fi
 export THEMES CLOCK=$(date +%s) OMP_NUM_THREADS=1 MAGICK_THREAD_LIMIT=1
