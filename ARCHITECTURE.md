@@ -3405,8 +3405,8 @@ its ending, then those in fewer folders, since the tree lists a folder's files
 after its folders, and then it is the order given. No view uses it yet: it is on
 trial for Jump and for going to a file. `cargo run --release -p
 agent-interface-code --example finder_bench` compares it with what Jump does
-today: by twenty searches, by every sixth file of this repository typed in three
-ways, and among up to 200,000 paths.
+today: by twenty searches, by every file of this repository typed in three ways,
+and among up to 200,000 paths.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One

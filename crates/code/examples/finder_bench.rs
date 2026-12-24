@@ -1,8 +1,8 @@
 //! Compares ways to find a name or a path by a few letters. First the place
 //! each gives the wanted answer in twenty real searches, 14 for a file of this
-//! repository and 6 in Jump. Then the same for files nobody chose: every sixth
-//! of this repository, typed in three ways. Then the time and the memory one
-//! search takes among 1,000, 50,000 and 200,000 paths.
+//! repository and 6 in Jump. Then the same for every file of this repository,
+//! typed in three ways, so that nobody chose them. Then the time and the memory
+//! one search takes among 1,000, 50,000 and 200,000 paths.
 
 use std::{hint::black_box, path::Path, process::Command, time::Instant};
 
@@ -143,8 +143,8 @@ fn main() {
     }
     println!("Jump");
     places(JUMP_SEARCHES, jump);
-    println!("every sixth file in the order of the tree");
-    unchosen(&by_tree);
+    println!("every file in the order of the tree");
+    every(&by_tree);
 
     for (count, runs) in SIZES {
         let tree = FileTree::from_paths(made(count));
@@ -206,11 +206,11 @@ fn places<'a>(searches: &[Search], hits: impl Fn(Find, &str) -> Vec<&'a str>) {
     }
 }
 
-/// Print how well each way finds every sixth of `files`, typed as a person may
+/// Print how well each way finds every one of `files`, typed as a person may
 /// who knows the name, the folder too, or the folder above that one.
-fn unchosen(files: &[&str]) {
+fn every(files: &[&str]) {
     let (mut names, mut folders, mut above) = (Vec::new(), Vec::new(), Vec::new());
-    for &file in files.iter().step_by(6) {
+    for &file in files {
         let mut steps = file.rsplit('/');
         let name = steps.next().expect("a name");
         // Up to the first point, so none for a name that begins with one.
