@@ -76,6 +76,23 @@ impl LiveTerminal {
         (!self.is_own(agents, name)).then_some(name)
     }
 
+    /// Whether a session opened by the name now may be another agent's: one is
+    /// listed under it, or nobody is, as before a new one is. The pane then
+    /// leaves it to a person.
+    pub(super) fn may_be_another(&self) -> bool {
+        self.another_agent().is_some() || (self.registration.is_some() && self.nobody_listed())
+    }
+
+    /// Whether the last roster that could be read lists nobody under the pane's
+    /// name, also one that the pane was not told of yet.
+    fn nobody_listed(&self) -> bool {
+        let read = self
+            .roster
+            .as_ref()
+            .zip(self.target.leaf.attachment.as_ref());
+        self.unlisted || read.is_some_and(|(agents, attachment)| agents.absent(&attachment.session))
+    }
+
     /// Whether the roster lists its agent on another machine now than its
     /// session ran on, as after a move between two others, which both are
     /// reached through the profile. A roster that names none says nothing.
@@ -96,8 +113,11 @@ impl LiveTerminal {
     }
 
     /// The registration listed under the pane's name now, else the one the pane
-    /// knows.
+    /// knows. None while nobody is listed: a person takes what is there.
     fn listed_registration(&self) -> Option<String> {
+        if self.nobody_listed() {
+            return None;
+        }
         let name = &self.target.leaf.attachment.as_ref()?.session;
         let listed = self.roster.as_ref()?.registration_id(name);
         listed.or_else(|| self.registration.clone())

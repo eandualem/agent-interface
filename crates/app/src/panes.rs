@@ -2820,6 +2820,18 @@ mod tests {
                 &(extended.len() / 2).to_string(),
             ])
             .unwrap();
+        // Attach once the program has asked for extended keys. tmux before 3.5
+        // cannot say that it did, but a request seen live would be answered in
+        // xterm's own form, which is of another length.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !server
+            .run(&["capture-pane", "-p", "-t", TmuxServer::SESSION])
+            .unwrap()
+            .starts_with("arrow-ready")
+        {
+            assert!(Instant::now() < deadline, "the program never started");
+            thread::sleep(Duration::from_millis(10));
+        }
         let layout = layout(&server);
         let pane = layout.panes[0].id;
         let (panes, woken) = start_panes(&server, &layout);

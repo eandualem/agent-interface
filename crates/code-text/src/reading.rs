@@ -80,6 +80,9 @@ pub enum Unread {
     /// Not text.
     #[error("this is not text")]
     Binary,
+    /// Larger than [`MOST`].
+    #[error("this file is too large")]
+    TooLarge,
     /// It was no longer wanted.
     #[error("cancelled")]
     Cancelled,
@@ -87,6 +90,10 @@ pub enum Unread {
     #[error(transparent)]
     Failed(#[from] io::Error),
 }
+
+/// The most bytes of a file that are read. Asked of the file once it is open and
+/// while it is read, as it can be another one by then, or grow.
+pub const MOST: u64 = 16 << 20;
 
 /// How much is read between two looks at whether it is still wanted.
 const STEP: u64 = 1 << 20;
@@ -101,6 +108,9 @@ pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working
     let (folder, name) = folder(worktree, path)?;
     let mut file = file(&folder, name)?;
     let stamp = Stamp::of(&file)?;
+    if stamp.size > MOST {
+        return Err(Unread::TooLarge);
+    }
     let mut bytes = Vec::new();
     // One byte more, so the end is found without growing.
     bytes
@@ -117,6 +127,9 @@ pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working
         let first = bytes.is_empty();
         if (&mut file).take(STEP).read_to_end(&mut bytes)? == 0 {
             break;
+        }
+        if bytes.len() as u64 > MOST {
+            return Err(Unread::TooLarge);
         }
         if first && memchr::memchr(0, &bytes[..bytes.len().min(BINARY)]).is_some() {
             return Err(Unread::Binary);
@@ -238,6 +251,21 @@ mod tests {
         assert_eq!(read_at(folder.path(), "a").unwrap().stamp, before);
         fs::write(&file, "three").unwrap();
         assert_ne!(read_at(folder.path(), "a").unwrap().stamp, before);
+    }
+
+    /// Whoever asks can have seen it while it was smaller.
+    #[test]
+    fn a_file_that_is_too_large_is_not_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("log");
+        // Its start is text, and the rest a hole.
+        fs::write(&path, "x".repeat(BINARY)).unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_len(MOST).unwrap();
+        assert!(read_at(folder.path(), "log").is_ok());
+        file.set_len(MOST + 1).unwrap();
+        let read = read_at(folder.path(), "log");
+        assert!(matches!(read, Err(Unread::TooLarge)));
     }
 
     #[test]

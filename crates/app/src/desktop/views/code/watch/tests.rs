@@ -703,6 +703,41 @@ fn a_file_that_was_there_only_for_the_tree_loses_its_row(cx: &mut TestAppContext
     assert_eq!(pane.rows(), ["a.rs Modified +1", "b.rs", "README.md"]);
 }
 
+/// The changes name it before and after, so only what the watch tells, while the
+/// tree is read or after it, shows that the tree lacks it.
+#[gpui::test]
+fn a_new_file_that_was_away_only_for_the_tree_gets_its_row_back(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    pane.write("c.rs", "new\n");
+    pane.tell(&["c.rs"]);
+    pane.settle(cx);
+    let (file, aside) = (pane.top.join("c.rs"), pane.top.with_extension("aside"));
+    for is_told_meanwhile in [true, false] {
+        let tree = pane.trees.hold();
+        pane.tell_git();
+        tree.wait_entered(cx);
+        // The next read of the changes finds the file again.
+        let read = pane.hold();
+        fs::rename(&file, &aside).unwrap();
+        if is_told_meanwhile {
+            pane.tell(&["c.rs"]);
+        }
+        tree.release();
+        wait_code(cx, &pane.window, |code| {
+            let standing = code.open.as_ref().unwrap().tree.as_ref().unwrap();
+            standing.tree.find_file("c.rs").is_none()
+        });
+        fs::rename(&aside, &file).unwrap();
+        if !is_told_meanwhile {
+            pane.tell(&["c.rs"]);
+        }
+        read.release();
+        pane.settle(cx);
+        let row = "c.rs Untracked +1";
+        assert_eq!(pane.rows()[2], row, "told meanwhile: {is_told_meanwhile}");
+    }
+}
+
 /// Nobody knows whether that tree has the file, which is gone by now.
 #[gpui::test]
 fn a_file_told_while_the_tree_is_read_asks_for_one_more(cx: &mut TestAppContext) {
@@ -836,6 +871,24 @@ fn an_open_file_that_is_not_tracked_goes_and_comes_back(cx: &mut TestAppContext)
     pane.tell(&["c.rs"]);
     pane.settle(cx);
     let text = Some("again\n".to_owned());
+    assert_eq!((pane.words(), pane.text()), (None, text));
+}
+
+/// As where nothing is watched, so that nobody tells that it is back.
+#[gpui::test]
+fn a_click_on_the_open_file_that_was_deleted_finds_it_again(cx: &mut TestAppContext) {
+    let mut pane = Pane::new(cx);
+    fs::remove_file(pane.top.join("a.rs")).unwrap();
+    pane.tell(&["a.rs"]);
+    pane.settle(cx);
+    let words = pane.words();
+    assert_eq!(words.as_deref(), Some("Deleted in this worktree"));
+
+    pane.by_hand(|hand| hand.complete = false);
+    pane.write("a.rs", &lines(&[90, 91]));
+    pane.code(|code, cx| code.select_file("a.rs".to_owned(), cx));
+    pane.settle(cx);
+    let text = Some(lines(&[90, 91]));
     assert_eq!((pane.words(), pane.text()), (None, text));
 }
 
