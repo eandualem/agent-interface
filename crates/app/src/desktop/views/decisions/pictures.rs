@@ -273,16 +273,19 @@ pub(in crate::desktop::views) fn settle(
     let wanted = |source: &Source| wants.iter().any(|(want, _)| want == source);
     let mut gone = Vec::new();
     // Its decision left, was folded or changed its picture.
-    if pictures
+    let closes = pictures
         .viewing
         .as_ref()
-        .is_some_and(|viewing| !wanted(&viewing.source))
+        .filter(|viewing| !wanted(&viewing.source))
+        .map(|viewing| viewing.focus.is_focused(window));
+    if let Some(keyed) = closes
         && let Some((image, back)) = pictures.put_away()
     {
         gone.extend(image);
-        // The window is drawn again with its native pages.
+        // The window is drawn again with its native pages. The keys it had
+        // go back over whatever took them as the view went.
         cx.on_next_frame(window, move |pane, window, cx| {
-            if window.focused(cx).is_none() {
+            if keyed {
                 back.give(pane, window, cx);
             }
             cx.notify();
