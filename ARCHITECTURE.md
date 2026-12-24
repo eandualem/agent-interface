@@ -1270,7 +1270,13 @@ drawn from as `expected_revision`. Agent Interface Core refuses a change to limi
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
 which the card shows (unless a newer read is already shown) with a notice,
 naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. Each machine's default
+leaves those limits waiting for a fresh read. **Take it back** ends the hold it
+was pressed on (`DELETE /api/browsers/{id}/hold`), which has to be listed still.
+With `browser_release_expected_holder_v1` in the profile's capabilities it
+carries that hold's start as Core gave it (`expected_holder_since`), so Core
+answers `409 conflict` and ends nothing once another hold stands: the view says
+why, and the read that follows shows that hold with a button of its own. A
+service without the capability ends whatever hold it finds. Each machine's default
 signed-in browser (`is_default`), and a named browser once it has a
 `sites_revision`, is given site by site, never whole: its card lists its
 sites with the agents of each, sent per host with the `sites_revision` the
