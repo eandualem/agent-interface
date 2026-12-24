@@ -120,10 +120,10 @@ const APART_LEAST: f32 = 5.0;
 /// beside words that are lit. Nord's red stays the one of its palette: a disc, a
 /// bar or a dot in it shows by its hue, and words stand beside it.
 ///
-/// Comments in a block of code keep the colour of two light themes. In Catppuccin
-/// Latte one that passes is 0.7 away, as `distance` counts, and nobody would see
-/// the change. In Solarized Light one that passes is 2.9 from ordinary code, less
-/// than [`APART_LEAST`].
+/// Comments and punctuation in a block of code keep the colour of two light
+/// themes. In Catppuccin Latte one that passes is 0.7 away, as `distance` counts,
+/// and nobody would see the change. In Solarized Light one that passes is 2.9 from
+/// ordinary code, less than [`APART_LEAST`].
 const KEPT: &str = "
     catppuccin-latte muted: code block 4.38
     dark attention_text: menu 4.39, quick attention tint 4.22

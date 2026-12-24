@@ -2173,7 +2173,8 @@ the language, as in ```` ```rust ````. Known are Rust, Python, JavaScript,
 TypeScript, JSON, TOML, YAML, shell and Markdown. Other code stays in one
 colour, and so does the code of an answer that an agent sent as separate blocks
 instead of Markdown. At most 16 KB of the code in one text is coloured: a block
-that would go past that stays in one colour from its first line to its last.
+that would go past that stays in one colour from its first line to its last. In
+a text over 2 MB, all code stays in one colour.
 
 ### Responses
 
