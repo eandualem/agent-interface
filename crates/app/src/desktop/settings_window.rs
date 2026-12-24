@@ -1234,8 +1234,10 @@ impl SettingsWindow {
                                 ui::Button::Quiet
                             },
                         )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            // Unsaved changes are only dropped on a second press.
+                        .debug_selector(|| "theme-back".into())
+                        .on_click(ui::fresh_click(cx.listener(|view, _, _, cx| {
+                            // Unsaved changes are only dropped on a second press,
+                            // which a double click is not.
                             let unsaved = view.editing.as_ref().is_some_and(|editing| {
                                 editing.editor.read(cx).value() != editing.saved
                             });
@@ -1246,7 +1248,7 @@ impl SettingsWindow {
                                 _ => view.editing = None,
                             }
                             cx.notify();
-                        })),
+                        }))),
                     )
                     .child(
                         div()
@@ -2714,6 +2716,38 @@ mod tests {
         // Unsaved again, it goes with Revert.
         revert(cx);
         assert_eq!(text(cx), saved);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_double_click_on_back_does_not_drop_an_unsaved_theme(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::scenarios::press;
+        let (view, cx) = open_settings(cx);
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let text = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |settings, cx| {
+                let editing = settings.editing.as_ref()?;
+                Some(editing.editor.read(cx).value().to_owned())
+            })
+        };
+        let edited = text(cx);
+
+        let at = cx.debug_bounds("theme-back").unwrap().center();
+        press(cx, at, 1);
+        let back = cx.debug_bounds("theme-back").unwrap();
+        assert!(back.contains(&at), "it asks in the same place");
+        press(cx, at, 2);
+        assert_eq!(text(cx), edited, "the unsaved theme is still open");
+
+        press(cx, at, 1);
+        assert_eq!(text(cx), None, "a press of its own answers");
     }
 
     #[gpui::test]
