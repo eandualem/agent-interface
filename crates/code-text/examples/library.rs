@@ -257,22 +257,33 @@ fn cold(sample: &Sample) {
     );
 }
 
-/// 50 lines over and over, for one second at the most but 200 times at least.
+/// Do it over and over, for half a second at the most but 200 times at least.
+fn over_and_over(mut work: impl FnMut()) {
+    let began = Instant::now();
+    let mut rounds = 0;
+    while rounds < 200 || (rounds < 1000 && began.elapsed().as_millis() < 500) {
+        work();
+        rounds += 1;
+    }
+}
+
+/// 50 lines as a whole, and then each of them alone.
 fn screen<W: Way>(sample: &Sample) {
     let text = sample.text(50);
     read::<W>(sample.language, &text, |_| {});
     let (mut screens, mut lines) = (Vec::new(), Vec::new());
-    let began = Instant::now();
-    while screens.len() < 200 || (screens.len() < 1000 && began.elapsed().as_secs() < 1) {
-        let start = Instant::now();
-        let mut before = start;
-        read::<W>(sample.language, &text, |_| {
-            let now = Instant::now();
-            lines.push((now - before).as_secs_f64() * 1e6);
-            before = now;
-        });
-        screens.push(start.elapsed().as_secs_f64() * 1e6);
-    }
+    over_and_over(|| screens.push(time(1, || read::<W>(sample.language, &text, |_| {}))));
+    over_and_over(|| {
+        let mut state = W::start(sample.language);
+        let mut end = 0;
+        for line in text.split_inclusive('\n') {
+            end += line.len();
+            let below = &text[end..];
+            lines.push(time(1, || {
+                W::line(sample.language, &mut state, line, below, &mut Unseen);
+            }));
+        }
+    });
     for (what, mut times) in [("50 lines", screens), ("one line", lines)] {
         times.sort_by(f64::total_cmp);
         println!(
@@ -347,11 +358,7 @@ fn edits<W: Way>(sample: &Sample) {
     const MOST: usize = 20_000;
     let text = sample.text(MOST);
     read::<W>(sample.language, &sample.text(100), |_| {});
-    for (what, typed) in [
-        ("a letter", "x"),
-        ("a line", "\n"),
-        ("a comment opened", "/*"),
-    ] {
+    for (what, typed) in [("a letter", "x"), ("a line feed", "\n"), ("/*", "/*")] {
         let again = || {
             let mut took = Duration::ZERO;
             let mut before = W::start(sample.language);
@@ -392,7 +399,7 @@ fn edits<W: Way>(sample: &Sample) {
             format!("{lines} lines")
         });
         println!(
-            "{}, {}, {what} in line 0: {lines} read again, {took:.1} us",
+            "{}, {}, {what} typed in line 0: {lines} read again, {took:.1} us",
             sample.name,
             W::NAME
         );
@@ -662,7 +669,7 @@ fn main() {
                 println!("{name}: {took:.1} s");
             }
             println!(
-                "\nOurs also finds names (functions, types, headings) in its time, the library's side none."
+                "\nOurs also finds names (functions, types, headings) in its time, the library's side none. Between texts of different length compare only MB/s."
             );
         }
         [name] if PARTS.contains(&name) => part(name),
