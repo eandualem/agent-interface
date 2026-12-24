@@ -674,8 +674,17 @@ impl Surface {
             return;
         }
         #[cfg(target_os = "linux")]
+        if let Some(view) = &self.view {
+            use wry::WebViewExtUnix;
+            eprintln!(
+                "check: the keyboard is taken back, the focus is at that page to X: {}, to GTK: {}",
+                has_focus(view),
+                focused_to_gtk(&view.webview())
+            );
+        }
+        #[cfg(target_os = "linux")]
         if let Some(view) = &self.view
-            && !has_focus(view)
+            && false
         {
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             take_keys(view);
@@ -1181,7 +1190,7 @@ impl Surface {
                     // the press itself set `focused`, and a notice counts only
                     // while that stands: one may come once the keyboard went
                     // elsewhere, or without a press.
-                    .with_ipc_handler({ let parked = self.parked.clone(); let focused = self.focused.clone(); move |request| { if request.body() == "focus" && !parked.get() { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } } } })
+                    .with_ipc_handler({ let parked = self.parked.clone(); let focused = self.focused.clone(); move |request| { eprintln!("check: a notice of a page"); if request.body() == "focus" && !parked.get() { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } } } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
@@ -1432,6 +1441,20 @@ pub(in crate::desktop) fn initialize_linux() -> Result<(), String> {
 #[cfg(target_os = "linux")]
 pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
     let executor = cx.background_executor().clone();
+    crate::desktop::settings_window::leave_by_itself(cx);
+    cx.intercept_keystrokes(|event, window, cx| {
+        // A window by its place among all made, without the count of its reuse.
+        let number = |id: gpui::WindowId| id.as_u64() & u64::from(u32::MAX);
+        eprintln!(
+            "check: window {} heard {}; active: {}",
+            number(window.window_handle().window_id()),
+            event.keystroke.unparse(),
+            cx.active_window()
+                .map_or_else(|| "none".into(), |on| number(on.window_id()).to_string())
+        );
+        tell_selected();
+    })
+    .detach();
     cx.spawn(async move |_| {
         loop {
             let delay = LIVE_VIEWS.with(|count| if count.get() == 0 { 250 } else { 16 });
@@ -1450,6 +1473,7 @@ pub(in crate::desktop) fn pump_linux(cx: &mut gpui::App) {
                 }
                 gtk::main_iteration_do(false);
             }
+            tell_focus();
         }
     })
     .detach();
@@ -1500,7 +1524,17 @@ fn configure_linux(
     // Native key events may invoke configured app shortcuts. This is separate
     // from the page IPC, which accepts focus notifications only. Ordinary page
     // typing, text selection and copy/paste stay with WebKit.
-    native.connect_key_press_event(move |_, event| {
+    native.connect_key_press_event(move |heard, event| {
+        eprintln!(
+            "check: page {} heard {}",
+            window_of(heard).map_or_else(|| "none".into(), |on| format!("{:#x}", on.xid())),
+            event
+                .keyval()
+                .name()
+                .map(|name| name.to_string())
+                .unwrap_or_default()
+        );
+        tell_selected();
         let Some(key) = linux_shortcut(event) else {
             return gtk::glib::Propagation::Proceed;
         };
@@ -1580,6 +1614,126 @@ fn give_keys_once_pressed(
         give_keys(native, true);
         gtk::glib::Propagation::Proceed
     });
+    let native = view.webview();
+    MADE.with(|made| made.borrow_mut().push(downgraded(&native)));
+    // After the one above, so what it asked for is told.
+    native.connect_button_press_event(|native, _| {
+        if let Some(on) = window_of(native) {
+            eprintln!("check: pressed page {:#x}", on.xid());
+        }
+        tell_selected();
+        gtk::glib::Propagation::Proceed
+    });
+}
+
+#[cfg(target_os = "linux")]
+type Made = gtk::glib::WeakRef<webkit2gtk::WebView>;
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// For the check alone: every page made.
+    static MADE: std::cell::RefCell<Vec<Made>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// For the check alone: the pages GTK took for focused when that was last told.
+    static FOCUSED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// For the check alone: whether GTK takes the page's toplevel for the one with the focus.
+#[cfg(target_os = "linux")]
+fn focused_to_gtk(view: &webkit2gtk::WebView) -> bool {
+    use gtk::prelude::{Cast, GtkWindowExt, WidgetExt};
+    view.toplevel()
+        .and_then(|top| top.downcast::<gtk::Window>().ok())
+        .is_some_and(|top| top.has_toplevel_focus())
+}
+
+/// For the check alone: that of every page, whenever it changes.
+#[cfg(target_os = "linux")]
+fn tell_focus() {
+    let made = MADE.with(|made| made.borrow().clone());
+    let now: Vec<String> = made
+        .iter()
+        .filter_map(|view| view.upgrade())
+        .filter(focused_to_gtk)
+        .filter_map(|view| window_of(&view))
+        .map(|on| format!("{:#x}", on.xid()))
+        .collect();
+    if FOCUSED.with(|before| *before.borrow() != now) {
+        eprintln!("check: to GTK the focus is at: {}", now.join(" "));
+        FOCUSED.with(|before| before.replace(now));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn downgraded(view: &webkit2gtk::WebView) -> Made {
+    gtk::prelude::ObjectExt::downgrade(view)
+}
+
+/// For the check alone: the X window of a page's toplevel.
+#[cfg(target_os = "linux")]
+fn window_of(view: &webkit2gtk::WebView) -> Option<gdkx11::X11Window> {
+    use gtk::prelude::{Cast, WidgetExt};
+    let window = view.toplevel().and_then(|top| top.window())?;
+    window.downcast::<gdkx11::X11Window>().ok()
+}
+
+/// For the check alone: which keys the server has selected on each page's window for GDK's
+/// connection.
+#[cfg(target_os = "linux")]
+fn tell_selected() {
+    tell_focus();
+    use gtk::glib::translate::ToGlibPtr;
+    use gtk::prelude::Cast;
+    use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
+    #[repr(C)]
+    struct Selected {
+        device: c_int,
+        length: c_int,
+        mask: *const c_uchar,
+    }
+    #[link(name = "Xi")]
+    unsafe extern "C" {
+        fn XIGetSelectedEvents(
+            display: *mut c_void,
+            window: c_ulong,
+            count: *mut c_int,
+        ) -> *const Selected;
+    }
+    let made = MADE.with(|made| made.borrow().clone());
+    for on in made
+        .iter()
+        .filter_map(|view| view.upgrade())
+        .filter_map(|view| window_of(&view))
+    {
+        let window = on.upcast_ref::<gtk::gdk::Window>();
+        let Ok(display) = window.display().downcast::<gdkx11::X11Display>() else {
+            continue;
+        };
+        let mut count = 0;
+        let mut told = Vec::new();
+        unsafe {
+            let display = gdkx11::ffi::gdk_x11_display_get_xdisplay(display.to_glib_none().0);
+            let found = XIGetSelectedEvents(display.cast(), on.xid(), &mut count);
+            for index in 0..usize::try_from(count).unwrap_or(0) {
+                let each = &*found.add(index);
+                let has = |bit: usize| {
+                    bit / 8 < each.length as usize
+                        && *each.mask.add(bit / 8) & (1 << (bit % 8)) != 0
+                };
+                told.push(format!(
+                    "device {} KeyPress={} KeyRelease={} ButtonPress={}",
+                    each.device,
+                    has(2),
+                    has(3),
+                    has(4)
+                ));
+            }
+        }
+        eprintln!(
+            "check: selected on page {:#x}: XInput 2 {}",
+            on.xid(),
+            told.join(", ")
+        );
+    }
 }
 
 /// Whether the page in `view` has X's focus. X is asked, not GTK: that counts the

@@ -4,7 +4,7 @@
 //! The native desktop window manages saved layouts, terminal connections and
 //! optional information views. A separate benchmark window measures the terminal path.
 
-#![forbid(unsafe_code)]
+#![allow(unsafe_code)]
 
 mod adoption;
 mod agent_browser;

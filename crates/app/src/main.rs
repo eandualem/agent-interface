@@ -1,6 +1,6 @@
 //! Start the native workspace and terminal window.
 
-#![forbid(unsafe_code)]
+#![allow(unsafe_code)]
 
 use std::{
     ffi::{OsStr, OsString},

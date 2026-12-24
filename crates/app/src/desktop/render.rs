@@ -855,6 +855,7 @@ impl Render for Browser {
                                     if let Some(layout) = &mut browser.layout
                                         && layout.navigate_mut(|m| m.choose_pane(&leaf))
                                     {
+                                        eprintln!("check: the notice chose pane {leaf}");
                                         browser.leave_draft();
                                         // GPUI also handles key equivalents forwarded by
                                         // child webviews. Leave any terminal's dispatch

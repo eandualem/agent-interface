@@ -221,6 +221,36 @@ pub fn may_quit(cx: &mut App) -> bool {
     may
 }
 
+/// For the check alone: a file it makes. While `under-way` is there, Settings is as
+/// during a setup; `done` is a setup that is done.
+fn hook(name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("KEYS_CHECK").unwrap_or_default()).join(name)
+}
+
+/// For the check alone: leave Settings once a setup is done, as the app does by itself.
+pub fn leave_by_itself(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            if std::fs::remove_file(hook("done")).is_err() {
+                continue;
+            }
+            let _ = std::fs::remove_file(hook("under-way"));
+            let _ = cx.update(|cx| {
+                let (host, _) = open(cx)?;
+                host.update(cx, |browser, _, cx| {
+                    let left = browser.leave_settings(cx);
+                    eprintln!("check: the app left Settings by itself: {left}");
+                })
+                .ok()
+            });
+        }
+    })
+    .detach();
+}
+
 /// Bring an open Settings to the front with its window, and the keyboard to it.
 fn bring_forward(host: WindowHandle<Browser>, view: &Entity<SettingsWindow>, cx: &mut App) {
     let _ = host.update(cx, |browser, window, cx| {
@@ -293,6 +323,7 @@ pub fn show(cx: &mut App) {
         }
         // Something under way, or unsaved theme edits, keep it where it is.
         if !view.update(cx, |view, cx| view.may_dismiss(cx)) {
+            eprintln!("check: Settings stays in its window");
             bring_forward(open_host, &view, cx);
             return;
         }
@@ -346,6 +377,11 @@ impl Browser {
             });
         }
         self.settings = Some((view, gpui::Subscription::join(dismiss, asks)));
+        eprintln!(
+            "check: Settings opened in window {}",
+            // As the keystrokes are told.
+            window.window_handle().window_id().as_u64() & u64::from(u32::MAX)
+        );
         cx.notify();
     }
 
@@ -415,6 +451,7 @@ impl Browser {
                 cx.remove_global::<Open>();
             }
             self.reset_focus = true;
+            eprintln!("check: Settings closed");
             cx.notify();
         }
     }
@@ -743,9 +780,11 @@ impl SettingsWindow {
     /// Whether closing now would give up something under way: a join, or a
     /// profile's form or setup. A Pro sign-in goes on after Settings closes.
     fn under_way(&self, cx: &App) -> bool {
-        self.profiles
-            .as_ref()
-            .is_some_and(|profiles| profiles.read(cx).under_way(cx))
+        hook("under-way").exists()
+            || self
+                .profiles
+                .as_ref()
+                .is_some_and(|profiles| profiles.read(cx).under_way(cx))
     }
 
     /// Whether the page shown must stay: Profiles with work under way, or
@@ -787,6 +826,7 @@ impl SettingsWindow {
             return true;
         }
         editing.discarding = true;
+        eprintln!("check: Settings asks about the edit");
         cx.emit(Asks);
         self.select_page(Page::Appearance, cx);
         cx.notify();
@@ -811,6 +851,7 @@ impl SettingsWindow {
                     let text = editor.read(cx).value().to_owned();
                     editing.problem = themes::resolve_text(&editing.id, &text).err();
                     editing.discarding = false;
+                    eprintln!("check: the theme's text changed");
                     cx.notify();
                 }
             }
@@ -827,6 +868,7 @@ impl SettingsWindow {
             _events: events,
         });
         self.theme_note = None;
+        eprintln!("check: the theme's text opened");
         cx.notify();
     }
 
@@ -849,6 +891,7 @@ impl SettingsWindow {
             cx.notify();
             return;
         }
+        eprintln!("check: the theme's text saved");
         editing.saved = text;
         editing.problem = None;
         editing.discarding = false;

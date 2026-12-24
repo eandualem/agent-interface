@@ -1,0 +1,84 @@
+# For the branch check/keys-over-page alone; it never lands. It opens this commit's app under
+# Xvfb and tells who has the keyboard once a Document's page was pressed.
+# Every Action is pinned by full commit SHA, with its tag and licence beside it.
+name: Keys over a page
+
+on:
+  push:
+    branches: [check/keys-over-page]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  ZIG_VERSION: 0.15.2
+  LIBGHOSTTY_VT_SYS_CPU: baseline
+  LIBGHOSTTY_VT_SYS_OPTIMIZE: ReleaseSafe
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - uses: ./.github/actions/linux-packages
+        with:
+          set: keys-over-page
+          arguments: >-
+            tmux pkg-config at-spi2-core
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xauth xfwm4 xdotool x11-utils
+            x11-xserver-utils imagemagick dbus dbus-x11 tesseract-ocr tesseract-ocr-eng
+            libegl1 libgl1-mesa-dri mesa-vulkan-drivers apparmor-profiles bubblewrap xdg-dbus-proxy
+      - name: Prepare distribution sandbox support
+        run: |
+          if ! timeout 5 bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all -- /bin/true; then
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            .native/zig-cache
+            .zig-cache
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
+      - name: Build the app
+        run: |
+          python3 scripts/prepare-native.py
+          cargo build --workspace --locked --bins
+          dpkg-query -W 'libwebkit2gtk-4.1-0' 'libgtk-3-0*' at-spi2-core xfwm4
+      - name: Where the letters arrive
+        run: |
+          # Five starts that do not depend on each other, each on a screen of its own that two
+          # windows fit on side by side. Three at a time: each reads pictures.
+          mkdir -p check-out
+          starts="away settings second notice chords"
+          failed=0
+          number=100
+          for start in $starts; do
+            number=$((number + 1))
+            echo "$number $start"
+          done | xargs -P 3 -L 1 sh -c '
+            xvfb-run -n "$0" -s "-screen 0 3600x1000x24 -noreset" dbus-run-session -- \
+              python3 -B check/keys_over_page.py check-out/keys "$1" > "check-out/$1.txt" 2>&1' || failed=1
+          for start in $starts; do echo "== $start"; cat "check-out/keys/$start/keys.txt" || tail -n 30 "check-out/$start.txt"; done
+          exit "$failed"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: keys-over-page
+          path: check-out/
+          retention-days: 3
