@@ -532,7 +532,6 @@ def main():
             identifier, watch = renamed(bundle), mac_memory.Watch()
 
         app = subprocess.Popen([str(program), "--data-dir", str(library)], cwd=root, env=env)
-        say(f"The app runs as {app.pid}. Quit it when you are done.")
         ended = threading.Event()
 
         def follow():
@@ -564,6 +563,8 @@ def main():
 
         watching = True
         undo.callback(finish)
+        # Whoever ends the app or this script at that word finds all of it undone.
+        say(f"The app runs as {app.pid}. Quit it when you are done.")
         if watch:
             threading.Thread(target=follow, daemon=True).start()
         app.wait()
