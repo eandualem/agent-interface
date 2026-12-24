@@ -1116,22 +1116,20 @@ impl Pane {
                 let label = format!("Make it {role}");
                 let (name, role) = (placing.agent.clone(), placing.role);
                 confirm = Some(
-                    self.busy(
-                        ui::button_if(
-                            self.sending.is_none(),
-                            "access-role-confirm",
-                            label,
-                            Button::Primary,
-                        )
-                        .h(px(t.size.icon_button))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.send(
-                                "access-role".into(),
-                                Change::Place(name.clone(), role, superior.clone()),
-                                cx,
-                            );
-                        })),
-                    ),
+                    ui::button_if(
+                        self.sending.is_none(),
+                        "access-role-confirm",
+                        label,
+                        Button::Primary,
+                    )
+                    .h(px(t.size.icon_button))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.send(
+                            "access-role".into(),
+                            Change::Place(name.clone(), role, superior.clone()),
+                            cx,
+                        );
+                    })),
                 );
             }
         }
@@ -1314,18 +1312,16 @@ impl Pane {
                 }
                 let (name, mode) = (switching.agent.clone(), switching.mode);
                 confirm = Some(
-                    self.busy(
-                        ui::button_if(
-                            self.sending.is_none(),
-                            "access-mode-confirm",
-                            format!("Switch to {label}"),
-                            Button::Primary,
-                        )
-                        .h(px(t.size.icon_button))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.confirm_switch(name.clone(), mode, cx);
-                        })),
-                    ),
+                    ui::button_if(
+                        self.sending.is_none(),
+                        "access-mode-confirm",
+                        format!("Switch to {label}"),
+                        Button::Primary,
+                    )
+                    .h(px(t.size.icon_button))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.confirm_switch(name.clone(), mode, cx);
+                    })),
                 );
             }
         }
@@ -1539,18 +1535,17 @@ impl Pane {
                     })),
             )
             .child(
-                self.busy(
-                    ui::button_if(
-                        self.sending.is_none(),
-                        "access-revoke-confirm",
-                        "Revoke",
-                        Button::Danger,
-                    )
-                    .h(px(t.size.chip + t.space.s4))
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
-                    })),
-                ),
+                ui::button_if(
+                    self.sending.is_none(),
+                    "access-revoke-confirm",
+                    "Revoke",
+                    Button::Danger,
+                )
+                .debug_selector(|| "access-revoke-confirm".into())
+                .h(px(t.size.chip + t.space.s4))
+                .on_click(ui::fresh_click(cx.listener(move |pane, _, _, cx| {
+                    pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
+                }))),
             ),
         )
     }
@@ -1619,21 +1614,20 @@ impl Pane {
                     )
                 })
                 .child(
-                    self.busy(
-                        ui::button_if(
-                            self.sending.is_none(),
-                            SharedString::from(format!("{id}-submit")),
-                            "Add",
-                            Button::Secondary,
-                        )
-                        .h(px(t.size.icon_button))
-                        .debug_selector(move || format!("{id}-submit"))
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            if pane.submit_add(cx) {
-                                pane.leave_field(window, cx);
-                            }
-                        })),
-                    ),
+                    ui::button_if(
+                        self.sending.is_none()
+                            && !self.add_field.read(cx).value().trim().is_empty(),
+                        SharedString::from(format!("{id}-submit")),
+                        "Add",
+                        Button::Secondary,
+                    )
+                    .h(px(t.size.icon_button))
+                    .debug_selector(move || format!("{id}-submit"))
+                    .on_click(cx.listener(|pane, _, window, cx| {
+                        if pane.submit_add(cx) {
+                            pane.leave_field(window, cx);
+                        }
+                    })),
                 )
             }
         };
@@ -2339,7 +2333,7 @@ fn tick(on: bool) -> Div {
         .justify_center()
         .rounded(px(t.radius.key))
         .border_1()
-        .border_color(if on { c.accent } else { c.line_strong })
+        .border_color(if on { c.accent } else { c.muted })
         .when(on, |el| el.bg(c.accent))
         .children(on.then(|| ui::icon("check", t.size.icon - 4.0, c.on_accent)))
 }

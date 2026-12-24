@@ -120,7 +120,8 @@ fn steps_lead_through_the_changed_files_and_back(cx: &mut TestAppContext) {
 }
 
 /// A step from it leads on from where it was, among the files that Git tracks or
-/// after them, among the new ones.
+/// after them, among the new ones. Under All files so does one from any file that
+/// has not changed.
 #[gpui::test]
 fn a_file_that_is_not_changed_any_more_still_leads_on(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -136,26 +137,57 @@ fn a_file_that_is_not_changed_any_more_still_leads_on(cx: &mut TestAppContext) {
         open.unwrap().unwrap()
     };
     // The order is b, d, f and then a, c, e.
-    for (gone, before, after) in [("d", "b", "f"), ("c", "a", "e")] {
-        for (keys, to) in [("f7", after), ("shift-f7", before)] {
-            fs::write(top.join(gone), lines(&[0])).unwrap();
-            look_again(&window, &mut visual, cx);
-            window
-                .update(&mut visual, |code, _, cx| code.select_file(gone.into(), cx))
-                .unwrap();
-            settle(&window, &mut visual, cx);
-            match gone {
-                "d" => fs::write(top.join(gone), lines(&[])).unwrap(),
-                _ => fs::remove_file(top.join(gone)).unwrap(),
+    for mode in [FilesMode::Changed, FilesMode::AllFiles] {
+        window
+            .update(&mut visual, |code, _, cx| code.set_files_mode(mode, cx))
+            .unwrap();
+        for (gone, before, after) in [("d", "b", "f"), ("c", "a", "e")] {
+            for (keys, to) in [("f7", after), ("shift-f7", before)] {
+                fs::write(top.join(gone), lines(&[0])).unwrap();
+                look_again(&window, &mut visual, cx);
+                window
+                    .update(&mut visual, |code, _, cx| code.select_file(gone.into(), cx))
+                    .unwrap();
+                settle(&window, &mut visual, cx);
+                match gone {
+                    "d" => fs::write(top.join(gone), lines(&[])).unwrap(),
+                    _ => fs::remove_file(top.join(gone)).unwrap(),
+                }
+                look_again(&window, &mut visual, cx);
+                assert_eq!(open(&visual), gone);
+                visual.simulate_keystrokes(keys);
+                settle(&window, &mut visual, cx);
+                assert_eq!(open(&visual), to, "{mode:?}: {keys} from {gone}");
             }
-            look_again(&window, &mut visual, cx);
-            assert_eq!(open(&visual), gone);
-            visual.simulate_keystrokes(keys);
-            settle(&window, &mut visual, cx);
-            assert_eq!(open(&visual), to, "{keys} from {gone}");
         }
     }
     test_core::close_window(&mut visual, window);
+}
+
+/// A worktree that had no changes when it was opened has no file open, and none
+/// opens by itself once something is written in it.
+#[gpui::test]
+fn without_an_open_file_a_step_leads_to_the_first_or_the_last_one(cx: &mut TestAppContext) {
+    for (keys, to) in [("f7", "a"), ("shift-f7", "c")] {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().join("clean-repo");
+        let names = ["a", "b", "c"];
+        repository(&top, &names);
+        let (window, mut visual) = pane(&top, cx);
+        for name in names {
+            fs::write(top.join(name), lines(&[0])).unwrap();
+        }
+        look_again(&window, &mut visual, cx);
+        let open = |visual: &VisualTestContext| {
+            let open = window.read_with(visual, |code, _| code.open.as_ref().unwrap().file.clone());
+            open.unwrap()
+        };
+        assert_eq!(open(&visual), None);
+        visual.simulate_keystrokes(keys);
+        settle(&window, &mut visual, cx);
+        assert_eq!(open(&visual).as_deref(), Some(to), "{keys}");
+        test_core::close_window(&mut visual, window);
+    }
 }
 
 #[gpui::test]

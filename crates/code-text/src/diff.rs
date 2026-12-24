@@ -28,23 +28,92 @@ pub fn compare(base: &Text, current: &Text) -> Vec<Hunk> {
     lines(&whole(base), &whole(current))
 }
 
-/// What leads from one text to another that was read on its own. One with the
-/// same bytes is no other text, and keeps its version. In the background too.
-pub fn between(before: &Text, after: &Text) -> Edited {
+/// What leads from one text to another that was read on its own, twice. The
+/// first has one change for all lines that changed together, and is for Undo:
+/// nobody can say which of them is which. The second has one at each place, for
+/// what a person reads.
+///
+/// A text with the same bytes is no other one, and keeps its version. In the
+/// background too.
+pub fn between(before: &Text, after: &Text) -> (Edited, Edited) {
+    let (together, places) = changes(before, after);
+    let after = if together.is_empty() { before } else { after };
+    let edited = |changes: Vec<Change>| Edited::new(before, after, changes.into_iter());
+    (edited(together), edited(places))
+}
+
+/// Bytes of a text, and those in their place in another one.
+type Change = (Range<usize>, Range<usize>);
+
+/// The bytes that differ, in order and apart. First with all from the first
+/// place to the last as one change, in lines that changed together. Then with
+/// several for a line changed in several places, so what a person reads between
+/// two of them is still there.
+///
+/// Which line is which can only be told where there are as many as before.
+/// Elsewhere, and in more than is looked through for words, both are the same.
+fn changes(before: &Text, after: &Text) -> (Vec<Change>, Vec<Change>) {
     let (old, new) = (whole(before), whole(after));
-    let hunks = lines(&old, &new);
-    let after = if hunks.is_empty() { before } else { after };
-    let changes = hunks.into_iter().map(|hunk| {
-        let old_bytes = before.start_of(hunk.base.start)..before.start_of(hunk.base.end);
-        let new_bytes = after.start_of(hunk.current.start)..after.start_of(hunk.current.end);
-        let (old, new) = (&old[old_bytes.clone()], &new[new_bytes.clone()]);
-        let (start, end) = same_ends(old, new);
-        (
-            old_bytes.start + start..old_bytes.end - end,
-            new_bytes.start + start..new_bytes.end - end,
-        )
-    });
-    Edited::new(before, after, changes)
+    let bytes =
+        |text: &Text, lines: Range<usize>| text.start_of(lines.start)..text.start_of(lines.end);
+    let mut together: Vec<Change> = Vec::new();
+    let mut places: Vec<Change> = Vec::new();
+    for Hunk { base, current } in lines(&old, &new) {
+        let all = (bytes(before, base.clone()), bytes(after, current.clone()));
+        let is_long = all.0.len() + all.1.len() > WORDS;
+        let change = without_same_ends(&old, &new, all);
+        together.push(change.clone());
+        if base.len() != current.len() || is_long {
+            places.push(change);
+            continue;
+        }
+        for (line, now) in base.zip(current) {
+            let (line, now) = (bytes(before, line..line + 1), bytes(after, now..now + 1));
+            for (gone, put_in) in in_line(&old[line.clone()], &new[now.clone()]) {
+                let gone = line.start + gone.start..line.start + gone.end;
+                let put_in = now.start + put_in.start..now.start + put_in.end;
+                match places.last_mut() {
+                    // Another line ending, and the start of the next line.
+                    Some(last) if last.0.end == gone.start => {
+                        (last.0.end, last.1.end) = (gone.end, put_in.end);
+                    }
+                    _ => places.push((gone, put_in)),
+                }
+            }
+        }
+    }
+    (together, places)
+}
+
+/// The bytes that differ in a line. Where it has little in common with the
+/// other one, that is one change: a word they share by chance can stand
+/// anywhere, and a cursor would jump to it.
+fn in_line(old: &str, new: &str) -> Vec<Change> {
+    let (old_parts, new_parts) = (parts(old), parts(new));
+    let (old_starts, new_starts) = (starts(&old_parts), starts(&new_parts));
+    let bytes = |starts: &[usize], parts: Range<u32>| {
+        starts[parts.start as usize]..starts[parts.end as usize]
+    };
+    let mut changes: Vec<Change> = differing(&old_parts, &new_parts)
+        .into_iter()
+        .map(|hunk| {
+            (
+                bytes(&old_starts, hunk.before),
+                bytes(&new_starts, hunk.after),
+            )
+        })
+        .collect();
+    let gone: usize = changes
+        .iter()
+        .map(|(gone, _)| ink(&old[gone.clone()]))
+        .sum();
+    if is_little(ink(old) - gone, ink(old).max(ink(new))) {
+        changes = vec![(0..old.len(), 0..new.len())];
+    }
+    changes
+        .into_iter()
+        .map(|change| without_same_ends(old, new, change))
+        .collect()
 }
 
 /// Bring the changes up to date after an edit of the text that `rows` stand
@@ -168,6 +237,15 @@ fn lines(base: &str, current: &str) -> Vec<Hunk> {
     hunks.collect()
 }
 
+/// A change without what is the same at its start and at its end.
+fn without_same_ends(old: &str, new: &str, (gone, put_in): Change) -> Change {
+    let (start, end) = same_ends(&old[gone.clone()], &new[put_in.clone()]);
+    (
+        gone.start + start..gone.end - end,
+        put_in.start + start..put_in.end - end,
+    )
+}
+
 /// How many bytes two texts share at the start, and then at the end, in whole
 /// characters as a cursor sees them.
 fn same_ends(old: &str, new: &str) -> (usize, usize) {
@@ -206,13 +284,8 @@ pub fn words(base: &Text, current: &Text, change: &Hunk) -> Words {
 
 fn words_of(removed: &str, added: &str) -> Words {
     let (old, new) = (parts(removed), parts(added));
-    let mut input = InternedInput::default();
-    input.update_before(old.iter().copied());
-    input.update_after(new.iter().copied());
-    let mut diff = Diff::compute(Algorithm::Myers, &input);
-    diff.postprocess_no_heuristic(&input);
     let mut stretches: Vec<imara_diff::Hunk> = Vec::new();
-    for hunk in diff.hunks() {
+    for hunk in differing(&old, &new) {
         // A bracket or a blank between two changed words is not worth a hole.
         if let Some(last) = stretches.last_mut()
             && old[last.before.end as usize..hunk.before.start as usize]
@@ -240,6 +313,36 @@ fn words_of(removed: &str, added: &str) -> Words {
         removed: marks(removed, &old, stretches.iter().map(|hunk| &hunk.before)),
         added: marks(added, &new, stretches.iter().map(|hunk| &hunk.after)),
     }
+}
+
+/// The parts that differ, of two texts.
+fn differing(old: &[&str], new: &[&str]) -> Vec<imara_diff::Hunk> {
+    let mut input = InternedInput::default();
+    input.update_before(old.iter().copied());
+    input.update_after(new.iter().copied());
+    let mut diff = Diff::compute(Algorithm::Myers, &input);
+    diff.postprocess_no_heuristic(&input);
+    diff.hunks().collect()
+}
+
+/// Where each part starts, and where the last one ends.
+fn starts(parts: &[&str]) -> Vec<usize> {
+    let mut starts = vec![0];
+    for part in parts {
+        starts.push(starts[starts.len() - 1] + part.len());
+    }
+    starts
+}
+
+/// How many letters a text has.
+fn ink(text: &str) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// Whether so many letters are too few of all for two lines to be one that
+/// was changed.
+fn is_little(same: usize, all: usize) -> bool {
+    same * 3 < all
 }
 
 fn in_word(letter: char) -> bool {
@@ -282,14 +385,10 @@ fn marks<'a>(
     parts: &[&str],
     stretches: impl Iterator<Item = &'a Range<u32>>,
 ) -> Vec<Range<usize>> {
-    let mut starts = vec![0];
-    for part in parts {
-        starts.push(starts[starts.len() - 1] + part.len());
-    }
+    let starts = starts(parts);
     let mut stretches = stretches
         .map(|parts| starts[parts.start as usize]..starts[parts.end as usize])
         .peekable();
-    let ink = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
     let mut marks: Vec<Range<usize>> = Vec::new();
     let mut start = 0;
     for line in text.split_inclusive('\n') {
@@ -309,7 +408,7 @@ fn marks<'a>(
             stretches.next();
         }
         let changed: usize = marks[first..].iter().map(|m| ink(&text[m.clone()])).sum();
-        if (ink(line) - changed) * 3 < ink(line) {
+        if is_little(ink(line) - changed, ink(line)) {
             marks.truncate(first);
         }
         start = next;
@@ -457,19 +556,20 @@ mod tests {
     fn a_text_from_the_disk_differs_only_where_it_does() {
         let before = Text::new("a\nlet quay = 1;\nb\n界\n");
         let after = Text::new("new\na\nlet quays = 1;\nb\n界");
-        let edited = between(&before, &after);
+        let (_, edited) = between(&before, &after);
         assert_eq!(edited.after().version(), after.version());
         // The cursor behind the word that was changed, and in the last line.
         let moved = |at| edited.follow(at, crate::text::Keeps::After);
         assert_eq!(after.slice(0..moved(13)), "new\na\nlet quays = ");
         assert_eq!(moved(before.line(3).end), after.end());
-        assert!(between(&before, &Text::new("a\nlet quay = 1;\nb\n界\n")).is_nothing());
+        let (_, edited) = between(&before, &Text::new("a\nlet quay = 1;\nb\n界\n"));
+        assert!(edited.is_nothing());
     }
 
     #[test]
     fn a_cursor_on_a_line_an_agent_changes_stays_where_it_was() {
         let moved = |before: &str, after: &str, anchor, head| {
-            let edited = between(&Text::new(before), &Text::new(after));
+            let (_, edited) = between(&Text::new(before), &Text::new(after));
             let Selection { anchor, head } = Selection { anchor, head }.follow(&edited);
             (anchor, head)
         };
@@ -484,6 +584,127 @@ mod tests {
         // Other line endings, and a character that got another part.
         assert_eq!(moved("a\nb\n", "a\r\nb\r\n", 1, 3), (1, 4));
         assert_eq!(moved("e!\n", "e\u{301}!\n", 1, 1), (3, 3));
+    }
+
+    /// What is put in the place of what.
+    fn changed<'a>(before: &'a str, after: &'a str) -> Vec<(&'a str, &'a str)> {
+        let (_, places) = changes(&Text::new(before), &Text::new(after));
+        places
+            .into_iter()
+            .map(|(gone, put_in)| (&before[gone], &after[put_in]))
+            .collect()
+    }
+
+    #[test]
+    fn a_line_changed_in_several_places_has_a_change_at_each() {
+        assert_eq!(
+            changed("let quay = a(1, 2);\n", "let quays = b(1, 2, 3);\n"),
+            [("", "s"), ("a", "b"), ("", ", 3")]
+        );
+        // Each line with the one in its place.
+        assert_eq!(
+            changed("go(a, 1);\ngo(b, 2);\n", "go(c, 1);\ngo(b, 3);\n"),
+            [("a", "c"), ("2", "3")]
+        );
+        // Of more lines than before, nobody knows which one is which.
+        assert_eq!(
+            changed("go(a, 1);\n", "go(c, 1);\ngo(d, 2);\n"),
+            [("a, 1", "c, 1);\ngo(d, 2")]
+        );
+        // Line endings that changed as well leave nothing in between.
+        assert_eq!(
+            changed("go(a);\nb;\n", "go(a);\r\nc;\r\n"),
+            [("\nb", "\r\nc"), ("\n", "\r\n")]
+        );
+        // The longer one is more than is looked through for words.
+        for (words, count) in [(1000, 2), (WORDS / 9, 1)] {
+            let long = "quay ".repeat(words) + "\n";
+            let both = format!("a {long}").replace('\n', "b\n");
+            assert_eq!(changed(&long, &both).len(), count);
+        }
+    }
+
+    /// A word that both have by chance is not where the person was.
+    #[test]
+    fn lines_with_little_in_common_are_one_change() {
+        let (one, other) = ("wait for the ferry", "the harbour is closed");
+        assert_eq!(changed(one, other), [(one, other)]);
+        // One is all there in the other, which is far longer.
+        let (short, long) = ("go on", "we go by ferry and then walk on to the quay");
+        assert_eq!(changed(short, long), [(short, long)]);
+        assert_eq!(changed(long, short), [(long, short)]);
+    }
+
+    #[test]
+    fn the_changes_hold_all_that_differs_and_are_apart() {
+        let words = [
+            "quay",
+            "ferry",
+            "the",
+            "the",
+            " ",
+            " ",
+            "  ",
+            "\t",
+            "(",
+            ")",
+            ".",
+            "e",
+            "e\u{301}",
+            "\u{301}",
+            "\u{200d}",
+            "👩",
+            "👩\u{200d}💻",
+            "🇩",
+            "🇩🇪",
+            "界",
+            "\r",
+            "\n",
+            "\r\n",
+        ];
+        let mut dice = Dice(21);
+        let mut several = 0;
+        for _ in 0..3000 {
+            let mut any = |most: usize| -> Vec<&str> {
+                let count = dice.below(most);
+                (0..count).map(|_| words[dice.below(words.len())]).collect()
+            };
+            let (mut now, others) = (any(40), any(4));
+            let before = now.concat();
+            for word in others {
+                let at = dice.below(now.len() + 1);
+                let end = (at + dice.below(3)).min(now.len());
+                drop(now.splice(at..end, [word]));
+            }
+            let after = now.concat();
+            let (old, new) = (Text::new(&before), Text::new(&after));
+            let (together, places) = changes(&old, &new);
+            assert_eq!(together.len(), lines(&before, &after).len());
+            several += usize::from(places.len() > together.len());
+            let end = (before.len()..before.len(), after.len()..after.len());
+            for changes in [together, places] {
+                assert_eq!(changes.is_empty(), before == after);
+                let (mut last, mut last_now) = (0, 0);
+                for (at, (gone, put_in)) in changes.iter().chain([&end]).enumerate() {
+                    let what = format!("{before:?} to {after:?}: {changes:?}");
+                    assert_eq!(
+                        before[last..gone.start],
+                        after[last_now..put_in.start],
+                        "{what}"
+                    );
+                    if at < changes.len() {
+                        assert!(at == 0 || last < gone.start, "{what}");
+                        assert!(gone.start < gone.end || put_in.start < put_in.end, "{what}");
+                        for (text, bytes) in [(&old, gone), (&new, put_in)] {
+                            let whole = text.stop(bytes.start)..text.stop(bytes.end);
+                            assert_eq!(*bytes, whole, "{what}");
+                        }
+                    }
+                    (last, last_now) = (gone.end, put_in.end);
+                }
+            }
+        }
+        assert!(several > 100, "{several}");
     }
 
     fn marked(removed: &str, added: &str) -> (Vec<String>, Vec<String>) {

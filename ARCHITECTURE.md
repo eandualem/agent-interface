@@ -230,9 +230,9 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
+| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
-| `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
+| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
@@ -542,7 +542,9 @@ to repeat the edit; failed saves offer Retry or Discard.
 Workspace and tab selection, pane expansion, and attachment-window selection
 are local to each native window. Header double-click and the pane shortcut toggle
 expansion for the selected tab without changing the saved split tree; Escape
-restores that tab. Each tab retains its own expansion during navigation and shared
+restores that tab. The pane's card notes the second press of a double click on its
+way down and expands on its way back up, unless a control in the header ended it
+(`ui::keep_double_click`). Each tab retains its own expansion during navigation and shared
 library refreshes. The schema-v2 root `focus` flag still seeds only the initially
 selected tab; other tabs start unexpanded in a new window. Ordinary-shell identities belong to the saved
 library. Closing a native window detaches its clients without issuing
@@ -634,12 +636,21 @@ waits for that profile again rather than sending setup another request. An
 older service that answers says to upgrade. A failure stays on the name screen, in
 setup's words, with Try again and Continue with terminals.
 
-An interrupted first run resumes the saved profile by ID, with any Git name
-and email typed for it. If the local profile list is unavailable, first run
-sends `discover_profiles` with `service: user` to start this installation's
-login service. Discovery also listens for LAN announcements for about two
-seconds. First run uses only the local list to find the saved ID. Once that
-list shows the ID is gone, first run asks for a name and sends `initialize`
+An interrupted first run resumes the saved profile by ID, with any Git name and
+email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
+is unavailable, first run sends setup's `start_service`, which starts this
+installation's login service, makes no profile, and says only that the service
+answers (the roster crate's `profiles::setup::service`). An Agent Interface
+Core from before that request refuses it as `validate` with `invalid_request`;
+only then does first run send `discover_profiles` with `service: user`, under a
+new ID. That starts the service too and listens for LAN announcements for about
+two seconds, which first run doesn't use: `discovered` and
+`discovery_unavailable` both mean the service answers. Any other answer is
+shown in setup's own words. Try again sends the same action under the same ID
+while setup says `same_request` may follow, or when its answer was lost, and
+else begins with a new `start_service`. First run uses only the local list to
+find the saved ID. Once that list shows the ID is gone, first run asks for a
+name and sends `initialize`
 with the person's choice. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
 Details shows the reason and the service log location. Without a `agent-interface` command nothing has failed: "Agent
@@ -1247,7 +1258,10 @@ changes Core's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
 and follows `browser.changed`, `browser.request.changed`, `agent.access` and `resync` on the push
-stream on a worker of the pane's own while it lives. Its Browsers view is one
+stream on a worker of the pane's own while it lives. A browser says whether its
+window shows on its machine (`window_state`: `shown`, `hidden` or `none`); a
+missing, `null` or unknown value is read as not known and never costs the
+record. No view shows it yet. The pane's Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
 top card until it is saved or discarded. A browser's limits are sent whole,
@@ -1268,11 +1282,33 @@ by site for the agents' Browsers rows, but only of a browser whose listed
 `sites_revision` differs from the one last read (or that lists none). Waiting on You shows the same requests from
 `app::desktop::site_requests`, one source per verified profile connection
 that reads them again on `browser.request.changed` and `resync`, and on
-every `browser.changed`. The same source keeps this machine's signed-in
-browsers that agents hold (`GET /api/browsers?machine=`, each with its
-holder and since when), read on those events on their own, whether or not
-the requests can be read, and again shortly after a failed read, for the agents panel, the new-pane chooser and the Browser
-views watching them. The pane applies each reply as Agent Interface Core returns
+every `browser.changed`. The same source keeps the signed-in browsers that
+agents hold on every machine of the profile (one `GET /api/browsers`, each
+with its machine, its holder and since when), read on those events on their
+own, whether or not the requests can be read, and again shortly after a failed
+read, for the agents panel, the new-pane chooser and the Browser views
+watching them.
+
+With `browser_handover_v1` in the profile's capabilities a hold can go to the
+person and back, and its `holder.handover` says where that stands (`asked` or
+`with_person`, and since when; a state this version doesn't know is none).
+Without the capability the field is dropped as the list is read
+(`held_browsers::held`), so nothing below happens. `app::desktop::handover_requests`
+keeps what the app does about it in that same source, and draws the cards in
+Waiting on You: the browsers whose agents ask, on any machine, and those the
+person has the window of here. Why an agent asks is only in the browser's own
+record, read once for each asking when a card or a view first shows it. The two
+steps are `POST /api/browsers/{id}/handover` and `.../handover/done`, only for a
+browser on this machine, one at a time for each. They carry the start of the
+hold (`expected_holder_since`) or of the handover (`expected_handover_since`)
+the person saw, as Core's own text, so a press never reaches the next one. Each
+press sends one request and the app never repeats it. Whatever comes back but a
+success, a lost connection included, `GET /api/browsers/{id}` is read and
+decides: a step it shows as made is taken as made, else Core's reason is shown
+until the handover changes, and the person may press again. The waits, 90 and
+135 seconds, outlast Core's own.
+
+The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders
 Core-reported machine names or IDs instead of synthetic local host labels,
@@ -2579,7 +2615,7 @@ notes its inside for its window (`pane_cards` calls `artifact_web::note_card`;
 a window forgets its cards each time it renders, so a closed pane's card is
 never found). A web view whose bottom corners meet a card's handles only those
 corners: on macOS it rounds its own layer to the card's inner radius
-(`gpui_macos::round_bottom_corners`, beside `artifact_configuration`, since
+(`round_bottom_corners` in `webview-host`, beside `artifact_configuration`, since
 the app crate forbids unsafe code), choosing the corner pair from the layer's
 effective flip; on Linux, where the view is a separate X11 child window that
 can only be clipped to aliased steps, it stops one pane radius short of the
@@ -2652,9 +2688,7 @@ build-time advisory exception are described below.
   adapter starts with the window's current key status. A web page that is the
   window's first responder keeps plain Cmd+C and Cmd+A. Dragged images
   (PNG, TIFF or JPEG) are staged to private temporary PNG files via `tempfile`
-  3.27.0, and `src/artifact.rs` exposes `artifact_configuration`,
-  `round_bottom_corners` and `page_picture` (PNG snapshot of a Document's
-  `WKWebView`). Accessibility is primed
+  3.27.0. Accessibility is primed
   on window creation so the first external query sees the rendered text tree.
   This builds accessibility data during rendering even before a client connects;
   it trades some rendering work for reliable first-use dictation detection.
@@ -2750,10 +2784,12 @@ build-time advisory exception are described below.
   takes from it the kernel's reports of changed files (`inotify(7)`) and the
   wait for them, without `unsafe` code of its own. Test fixtures use it to
   check process liveness and probe private Unix sockets.
-- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by the
-  macOS bridge to configure WebKit peer connections and its
-  ephemeral data store before document execution. The app calls a safe bridge
-  function through the existing GPUI macOS package, pinned to 0.3.9.
+- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by
+  `webview-host` on macOS to configure WebKit peer connections and its
+  ephemeral data store before document execution. That crate also rounds a
+  Document's `WKWebView` and takes its picture as a PNG, with the workspace's
+  `objc2` 0.6.5, `block2` 0.6.2 and `objc2-foundation` 0.3.2 (each MIT); the
+  app calls its safe functions.
 - **`sha2` 0.10.9:** existing MIT OR Apache-2.0 workspace dependency, also used directly by
   `app` (document pictures, additions, shell bindings and profile request journals), by
   the document adapter to verify the server-provided HTML digest and by the
@@ -2868,7 +2904,7 @@ build-time advisory exception are described below.
   and for cutting long lines in `code-text`.
 - **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
   GPUI already brings. `code-text` estimates with it where the pieces of a long
-  line stand before they are shaped.
+  line stand before they are shaped, and breaks lines by it.
 - **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
   line ends than a line feed. Holds the text of the file open in `code-text`:
   an edit, a line and a UTF-16 offset are found without walking the file, and
@@ -3448,6 +3484,28 @@ and is cancelled through its `Until`, which is looked at before each file, for
 each MB and after each find. `cargo run --release -p agent-interface-code
 --example search_bench` measures it on 50,000 files.
 
+`finder::rank` says which of many names or paths a person means by a few
+letters, the best first. What is typed is parted at every space and `/`, and
+each part has to be in the text, capital or small, so a folder between two
+others can be left out. A part counts most at the start of the file's name,
+then at the start of a word in it, then elsewhere in it, and after that in the
+same three steps for the whole path. The steps of all parts are added up, and a
+text typed in full comes before all others. Of equally good ones those come
+first whose whole name was typed, with or without its ending, then those in
+fewer folders, since the tree lists a folder's files after its folders, and then
+it is the order given. `desktop::jump` gives it each of its groups alone, in the
+order the group has with nothing typed. An agent is `machine/name` there and
+Access is `Browsers/Access`, so both words find it and the name counts first. No
+view goes to a file with it yet. `cargo run --release -p agent-interface-code
+--example finder_bench` compares it with what Jump did before: by twenty
+searches, by every file of this repository typed in three ways, and among up to
+200,000 paths. The library `frizbee` 0.13.0 (MIT) was tried there too and not
+taken: it forgives `shorcuts` and finds New workspace by `new ws`, but its
+letters may stand apart, so `set` put four others before Settings in Jump, and
+with a folder left out the file came first less often. Among 200,000 paths `rank`
+takes a median of 12 to 31 ms, so a list that long has to be ranked off the
+interface thread.
+
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
@@ -3483,8 +3541,8 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `workers`, `watch`, `files`, `file`, `next_file`, `reading`, and
-`surface`) is state of the pane, with a memory per repository (the worktree last
+`list`, `open`, `workers`, `watch`, `bar`, `files`, `file`, `next_file`, `reading`,
+and `surface`) is state of the pane, with a memory per repository (the worktree last
 open) and per worktree (mode, file, line, open folders). The pane shows what
 `Repositories` holds: only the store decides which answer is newer, by one number
 shared by all reads and by the repository the changes were read against
@@ -3509,6 +3567,13 @@ takes the first one in sight that is still among them and scrolls so that it
 stays where it is. If none that was in sight is left, the next one below comes to
 the top. A column at its very top stays there, so that new rows are seen, and All
 files begins at the top when it shows because nothing is changed any more.
+
+`Code::files_away` says that the person put the column away, for the pane and
+whatever is open in it, until the pane closes. `Code::shows_files` alone says
+whether it is drawn: with no file open there would be nothing to choose one from, so
+then it is there all the same. How far down it is belongs to `Opened`, so it comes
+back where it was, and steps to another file scroll it also while it is away. The
+bar names the open file meanwhile (`reader_bar::Reader::file`).
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
 A thread finds the worktree and has it watched (`watch::Watch`). If another
@@ -3575,7 +3640,8 @@ exactly one more. Only another base gives up the read that runs. When a read
 fails and the file was written meanwhile, its text stays and the next read says
 what is there; a second failure in a row is shown. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line and as far sideways, and all views of a pane
+makes a new view at the same line, or the same screen line of it, and as far
+sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
 of what cannot be shown, and the line is kept until there is a text again. They
 also stand in place of a view without one row (`Surface::is_blank`), as of an
@@ -3586,23 +3652,27 @@ A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
 in place of a text (`desktop::views::code::next_file`). It chooses that file as a
 click does, gives it the keyboard and begins at its first change, or at the last
-one after a step back. Under Changed, an open file whose changes were taken back
-leads on from where its row would be: the files Git tracks come first, then the new
-ones, both by path. The files column scrolls to its row only if that is out of
-sight. `Code::sync_file` names the file after the open one, so the name follows
-the `WorktreeRead`.
+one after a step back. An open file that has not changed, or not any more, leads on
+from where its row would be: the files Git tracks come first, then the new ones,
+both by path. Where no file is open, a step leads to the first row, and one back to
+the last. The files column scrolls to its row only if that is out of sight.
+`Code::sync_file` names the file after the open one, so the name follows the
+`WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
-reader's place `code-text` keeps. A frame is one element:
-it asks for the first row in sight and paints from there to the lower edge, so
-its cost follows the height of the view and not the length of the file. Row
+reader's place `code-text` keeps. A frame is one element: it paints the screen
+lines in the view, so its cost follows the height of the view and not the length
+of the file. What the pointer is on, which change is read and whether the last
+one was seen go by the same screen lines, and `Open::sight` finds them once. Row
 edges are rounded to whole device pixels, and only the text scrolls sideways,
 beside numbers and marks that stay. Where it can, the rows end above a strip for
 the thumb, where a press selects nothing. A step of the wheel moves the place at
 once and asks for a frame only when something moved.
 
-Shaped text is kept between frames, by line and piece of a line (at most a few
-frames' worth), and under it by what it shows: its text and colours. So an edit
+Shaped text is kept between frames, by the bytes of a screen line and the piece
+of it (at most a few frames' worth), so another width of the view never brings
+back what was drawn for the last one. Under that it is kept by what it shows: its
+text and colours. So an edit
 has the lines in sight read again but shapes only those that look different, and
 a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
@@ -3623,6 +3693,14 @@ to 30 ms for the changes and the colours of both texts, and for the longest line
 in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
 
+In Markdown and plain text, which `File` tells by the language and the name,
+lines are broken to fit the view (`surface/wrap.rs`). Each frame first says how
+many columns the pane has, and all that is looked for in it goes by the screen
+lines that gives. How wide the characters are that another font draws is
+measured in the background, in place of the longest line, and the first frame
+waits for that in the same way. After it the screen lines are counted, for the
+thumb alone. Such a view has no way sideways.
+
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and
 only among removed lines is it of the base. It shapes nothing. The pointer is
@@ -3638,6 +3716,9 @@ comes back.
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
 view, and past the last or first one ask for another file (`NextFile`,
 `PreviousFile`). Going back from within a long change leads to its start first.
+The arrows in the bar (`desktop::views::code::bar`) make the same steps
+(`File::step`) and give the file the keyboard. They are there while the changes have
+rows, unless an error or a worktree that is gone stands in place of every file.
 The reader is at the change last gone to until they scroll, and then at the last
 one that starts in the upper four tenths of the view or above it. `Moved` says
 which, after a frame in which that or the number of changes is another. `Seen`
@@ -4211,18 +4292,35 @@ header says only since when it has been open, and the app never closes one.
 The same answer lists the browser's pages (`pages`: id, address and title,
 in Chrome's order, the id being Chrome's target id), owner-only; a missing
 list means unknown and an empty one means no page. The agents panel draws
-one row per page, named by its title, else its host, else its address; with
+one row per page, named by its title, else its host with the port its address
+names, else its address; with
 the list unknown it draws one row as before, and with no page one
 `Browser` row. A signed-in browser an agent holds on this machine is listed
 the same way from `pages` and `target` of `GET /api/browsers/{id}`, each row
 named by its page and then the browser, with one row by the browser's name
-while its pages are unknown or it has none. Its DevTools endpoint is read
+while its pages are unknown or it has none. One held on another machine has a
+single row, with its name and the machine's, that opens nothing, as its
+endpoint is on that machine's loopback: its detail and pages are never read,
+and the new-pane chooser, which lists what it can open, leaves it out. The
+DevTools endpoint of one held here is read
 from that route at each open and never kept across holds: a reply is used
 only when it is that browser, on this machine, in the hold asked for
 (`holder.since`), which a row or chooser entry carries from when it was
 drawn; pages are kept per hold, and a view of a hold that is no
 longer listed stops its stream and says the agent no longer holds the
-browser, in a hidden window too. A list with an entry that cannot be read
+browser, in a hidden window too. While a hold's browser goes to the person and
+until the agent goes on, `held_browsers::following` rests its views: they drop
+stream and picture and say whom they wait for (`handover_view`). Chrome starts
+again each time, so the endpoint is another one after it, which only the
+browser's record says and no event carries: that record is read for a view that
+rests, or can't reach its browser, once for each read of the held list. A
+reading that found the view in reach again doesn't count, nor does one from
+before the browser was opened anew: what an opening reads may arrive last and
+be the oldest, so another reading follows it. An answer counts only while no
+later reading or pause overtook it. The view goes on
+in its pane, without moving the person there. At a new endpoint it follows the
+page the service names, as the earlier pages are gone; at the same one, as
+after a refused step, it keeps the page the person chose. A list with an entry that cannot be read
 ends no hold and is read again. A hold Access watched before the list here
 showed it is read for at once, and only a list read after that can end it.
 Pages are read only for the browsers whose rows the
@@ -4250,16 +4348,28 @@ profile changes or becomes unavailable. Agents with no link on record keep
 session-file discovery, though in a workspace with a profile the chooser
 lists no browser until its roster is read.
 
-A sandboxed agent can open a preview browser through Core, to look at pages it
-serves itself on the ports set aside for it. `profiles::preview_browser` reads it
-from `GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in
-the same types, and those ports (`port_range`, its last port included; missing
-when it has none), which the read gives while the browser is closed too. The
+An agent can open a preview browser through Core, to look at pages it serves
+itself. A sandboxed agent's opens only those, on the ports set aside for it. One
+without a sandbox has a browser of its own, without the person's sign-ins, which
+can open files and any site. The agent's mode says which of the two it is.
+`profiles::preview_browser` reads it from
+`GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in the
+same types, and those ports (`port_range`, its last port included; missing when
+it has none), which the read gives while the browser is closed too. The
 agents list carries it in short as `preview_browser`, beside `browser`: an agent
 can have both, and a change of one leaves the other. All of it needs
 `preview_browsers_v1` in the profile's capabilities; without it the route is not
 asked, the event is not subscribed to and the field in a record is dropped. The
-app never opens or closes one, and shows none yet.
+app never opens or closes one.
+
+All that is said above of a clean browser on record holds for a preview browser
+too, and for each by itself. `own_browsers::OwnKind` says which of the two is
+meant: which link of the record counts, which route is read, and what a row
+without a page says (`Browser`, `Preview browser`). The kind is part of a row's
+ID and of the key its view and its pages are kept under, so one of them opening,
+closing or changing its page leaves the other as it is. The preview browser's
+rows come after the clean one's, and it is never looked for among session files.
+The ports set aside are not shown: a page without a title is named with its own.
 
 The Browser view is a pane that stays in memory: the library saves it as an
 empty pane, so earlier readers can open the library and the view is not
@@ -4380,6 +4490,28 @@ tell the page's scale, so a page of a 2x browser that is hidden when the view
 opens fills a pane both wider and taller than the page (1440x900 points)
 until its first live frame, larger than its own size and, on a 2x screen,
 slightly soft.
+
+Chrome answers every start of the screencast with a frame, also of a page that
+stands still. `stream::owed` holds it to that: when a start has brought no frame
+that can be shown within five seconds, the page is silent. On macOS the page of
+a minimised or hidden Chrome window is. The wait begins when a start is sent and
+goes on through further starts and an immediate new connection, so that quick
+restarts don't put its end off. It ends when a frame that came after the last
+start is put in the view's slot, not when one arrives, since an outdated or
+unreadable one is never shown. While Chrome calls the page hidden, or a frame
+lies in the slot because the view is not painting, the time does not count, and
+a page out of reach owes nothing until the next start. The view then says that
+the browser sends no picture, or, over the last one, **View only** and **Refresh
+failed**, and the client drops the person's input as on a hidden page, until the
+view draws a new frame. While it is silent the client starts the screencast
+again every five seconds, since a page that can be drawn again but stands still
+sends nothing by itself, and the input that would start it is dropped. Before
+that no request is sent for this: the client starts the screencast at a rest, at
+the input that ends it and at a new address anyway. A known limit: a page that
+rests on a good picture and then stops at the same address is found only by the
+next input or resize, so that first click is still sent; typing without a pause
+puts the rest off, so those keys are sent until about six seconds after the last
+one; and a browser that answers with an old picture is not found at all.
 
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
@@ -4932,8 +5064,8 @@ prior account is unchanged and no agents moved (with account labels looked
 up strictly within `(machine, runtime)` and falling back to "another
 account", never raw IDs). Failures show their own plain messages
 (`identity_unrecorded` directs adding as a new account; `verification_failed`
-on a renewal confirms nothing was replaced and the earlier login stays
-saved; `out_of_band_unsupported` names the target machine). An uncertain
+on a renewal shows Core's message as it is, then that the previous login is
+still saved; `out_of_band_unsupported` names the target machine). An uncertain
 result (`error.code == "outcome_unknown"` or `SignedIn` with an error or
 an unknown or incompatible outcome) uses a single unconfirmed result view
 that refreshes accounts once without selecting an account or showing
@@ -5106,6 +5238,15 @@ missing one counts as false, and then Pro that is on has no such button and Pro
 that ended has **Sign in** (`renew_label` in `pro.rs`). An Agent Interface Core without the `pro` commands, or none, shows no banner
 and a Pro page that says so.
 
+The banner's field for a one-time code goes as its sign-in ends, often while
+the rest of a code is still being typed. `desktop/ended_code.rs` then holds the
+keys on a focus of its own, drawn in the window's body wherever the banner is:
+shortcuts work, and what is typed goes to no terminal that connects, no finder
+and no field. A shortcut acts from it as from the panel, and a press moves the
+keys as it does from anywhere else. What happens by itself takes them neither
+from the field nor from there: a terminal that connects, or New profile as its
+agent is up, which closes and goes to the agent.
+
 ### Joining a profile from this machine
 
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
@@ -5156,6 +5297,11 @@ A broken stream asks once and is followed again after a growing wait, up to 30
 seconds; with no service folder to follow, the page asks every five seconds. A
 request that gets no answer is asked again five seconds later, since a step the
 stream already showed is not shown again.
+Where no login service can run, as in WSL without systemd, Core answers a join
+with `service_unavailable` and `new_request`: nothing began, so the join ends
+with Core's own sentence, which says how to start its service, and **Start
+again** sends a new request. That holds also where Cancel or Back was pressed
+before the answer came: there is nothing to cancel.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
@@ -5167,13 +5313,31 @@ back only once no join is in progress, and never closes Settings over one: nor
 does a press outside Settings, Close, or Settings moving to another window.
 A page closed with a join in progress, by Back again, another Settings tab,
 Settings' close button or the window, sends the cancellation from a thread of
-its own a few times. Quitting
-the app, or closing its last window, first waits up to three seconds for those
-cancellations' first attempt. After a broken stream, the page asks again once
+its own a few times, and quitting waits for the first attempt (below). After a
+broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. The page asks for
-nothing on the local network; first run alone sends `discover_profiles`, for its
-service step.
+nothing on the local network; first run alone sends `discover_profiles`, to
+have a Core from before `start_service` start its service.
+
+### What quitting gives up
+
+A join, an account's sign-in and a sign-in to Pro wait for a person, so one
+nobody is left to finish is cancelled at Core: once, also when the app quits,
+which waits for that up to three seconds, for everything together
+(`desktop/giving_up.rs`). What it waits for is counted, from before a request
+is sent: a start in flight, and the first attempt of a cancel. With nothing
+counted, quitting waits for nothing.
+
+The answer to a start goes through one lock (`Reply`) before the interface
+hears of it. The interface takes it over there, or it is given up there, by
+Cancel, by the dialog that goes or by quitting; then it is cancelled, by the
+thread that asked if Core had not answered yet, and nothing comes of it.
+Whether an answer is ours to cancel is decided by the thread that asked, as
+before: not a renewal found again after a lost reply, nor one that no longer
+waits. The page, the dialogs and Pro's session say what they give up
+(`on_quit`): one `on_app_quit` hook asks them all, then waits. A sign-in whose
+code was given, or is being checked, is left to finish.
 
 ### Where profile terminals start
 
@@ -5829,8 +5993,15 @@ handshake. Fresh first-agent setup choices remain separate from saved-request
 recovery.
 
 New profile runs as two screens across its workspace's content area: name, then
-its orchestrator.
-While that workspace is shown, the screen has the keyboard as a pane would:
+its orchestrator. It shows in one workspace only: the one it was opened from,
+and once it has connected to its profile the one made for that, which it knows
+by its ID from before the save that makes it (`Flow::workspace_proposed`), for
+as long as that is on this profile: Change profile keeps the ID. Another
+workspace on the same profile shows its own content. If the workspace it was
+opened from is deleted before that, in this window or another, it goes on in
+the one shown then, with what was typed. Once the profile's own workspace is
+gone, it is not shown over another one.
+While its workspace is shown, the screen has the keyboard as a pane would:
 `Flow::focus_handle` names what takes it, the screen's field or, where a sign-in
 or a wait shows none, the screen itself. It is given when the workspace is shown
 again, however it was chosen, and never taken from another field of the screen.
@@ -5853,9 +6024,13 @@ be, and Start stays. Its Start saves and sends setup's `first_agent` request; Ad
 agent uses the service's own start instead. Setup is
 complete once setup says the CLI runs (`agent_ready`), whatever its terminal
 shows: its pane opens then, so a sign-in happens in its terminal and focus lands
-there. A CLI that exits right away is a failed setup, worded by its code under
-the button; recovery of its saved request stays under Earlier setups and in the
-profile's Settings page.
+there. It opens in the window setup runs in (for Settings, the one under it),
+which does not come to the front for it: the person may be in another window or
+program by now. If only another window shows the library that setup belongs to,
+it opens there, and that window comes forward while the person is still in
+Settings (`show_in_browser`). A CLI that exits right away is a failed setup,
+worded by its code under the button; recovery of its saved request stays under
+Earlier setups and in the profile's Settings page.
 
 Native profile management exposes saved first-agent setup separately from the
 current runtime catalog. It opens a private setup journal from the already

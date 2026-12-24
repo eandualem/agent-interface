@@ -949,12 +949,15 @@ pub(super) fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
             agent,
             swarm,
             page,
-            named,
+            browser,
             ..
         } => {
             // A later hold of the same browser is another row: a selection
             // made on one is not carried to the next.
-            let (id, since) = named.clone().unwrap_or_default();
+            let (id, since) = match browser {
+                agent_groups::BrowserOf::Own(kind) => (kind.id(), ""),
+                agent_groups::BrowserOf::Held(id, since) => (id.as_str(), since.as_str()),
+            };
             format!(
                 "browser:{}/{agent}/{id}/{since}/{}",
                 swarm.as_deref().unwrap_or_default(),

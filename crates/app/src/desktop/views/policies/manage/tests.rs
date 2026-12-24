@@ -261,6 +261,43 @@ fn draft_survives_navigation_and_requires_comparison_before_replacing_a_newer_re
     h.finish();
 }
 
+/// Save is not drawn until the newer text was compared, so Discard comes to
+/// stand where Cancel stood.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_double_click_on_cancel_does_not_discard_a_draft_after_a_conflict(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::desktop::scenarios::press;
+    let mut h = open(cx);
+    edit(&mut h);
+    revision(&h.core, "5", "Another edit");
+    h.core.route(
+        "PUT",
+        &path(),
+        FakeReply::refused(409, "stale_revision", "Already edited."),
+    );
+    click(&mut h, "policy-save");
+    h.wait_until(|pane, _| {
+        matches!(pane.open.as_ref().unwrap().policy_mode.as_ref(),
+            Some(Mode::Edit(editor))
+                if matches!(editor.state, Save::Check { available: true, shown: false, .. }))
+    });
+    h.draw();
+
+    let at = h.visual.debug_bounds("policy-cancel").unwrap().center();
+    press(&mut h.visual, at, 1);
+    let answer = h.visual.debug_bounds("policy-discard").unwrap();
+    assert!(answer.contains(&at), "the answer stands under the press");
+    press(&mut h.visual, at, 2);
+
+    h.update(|pane, _, cx| {
+        let editor = pane.editor().expect("the draft was discarded");
+        assert_eq!(editor.field.read(cx).value(), DRAFT);
+    });
+    h.finish();
+}
+
 #[gpui::test]
 fn a_changed_draft_asks_before_a_row_audience_or_pill_replaces_it(cx: &mut gpui::TestAppContext) {
     let mut h = open(cx);

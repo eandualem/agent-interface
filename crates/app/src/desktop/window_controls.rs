@@ -50,7 +50,7 @@ pub(super) fn frame(
                     }
                 })
                 .child(div().flex_1().child(title))
-                .child(button("window-minimize", "minus", |window, _| {
+                .child(button("window-minimize", "minus", |_, window, _| {
                     window.minimize_window()
                 }))
                 .child(button(
@@ -60,12 +60,9 @@ pub(super) fn frame(
                     } else {
                         "square"
                     },
-                    |window, _| window.zoom_window(),
+                    |_, window, _| window.zoom_window(),
                 ))
-                .child(button("window-close", "x", |window, cx| {
-                    // As Close Window does, so a window may keep unsaved work.
-                    window.dispatch_action(Box::new(super::CloseWindow), cx)
-                })),
+                .child(close_button()),
         );
     }
     frame = frame.child(div().flex_1().min_h_0().w_full().child(content));
@@ -164,15 +161,25 @@ fn tiling_in(var: impl Fn(&str) -> Option<String>) -> bool {
     }
 }
 
+fn close_button() -> impl IntoElement {
+    // As Close Window does, so a window may keep unsaved work: it may ask on
+    // the first request, which the second of a double click does not answer.
+    let close = ui::fresh_click(|_, window, cx| {
+        window.dispatch_action(Box::new(super::CloseWindow), cx);
+    });
+    button("window-close", "x", close)
+}
+
 fn button(
     id: &'static str,
     label: &'static str,
-    action: impl Fn(&mut Window, &mut gpui::App) + 'static,
+    action: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
             .id(id)
+            .debug_selector(|| id.into())
             .h_full()
             .w(px(t.size.titlebar))
             .flex()
@@ -181,8 +188,8 @@ fn button(
             .text_color(c.text_2)
             .hover(|el| el.bg(ui::wash(true)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| {
-                action(window, cx);
+            .on_click(move |event, window, cx| {
+                action(event, window, cx);
                 cx.stop_propagation();
             })
             .child(ui::icon(label, t.size.icon, c.text_2)),
@@ -193,6 +200,38 @@ fn button(
 #[cfg(test)]
 mod tests {
     use super::tiling_in;
+
+    /// A window may answer the first request to close with a question, such as
+    /// about an unsaved theme, and closes on the second.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_double_click_on_a_windows_x_asks_once_to_close_it(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::{CloseWindow, scenarios::press};
+        use gpui::{ParentElement as _, Styled as _};
+        struct Caption;
+        impl gpui::Render for Caption {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div().h(gpui::px(40.0)).child(super::close_button())
+            }
+        }
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        cx.update(|cx| {
+            cx.on_action(move |_: &CloseWindow, _| count.set(count.get() + 1));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Caption);
+        cx.refresh().unwrap();
+        let at = cx.debug_bounds("window-close").unwrap().center();
+        press(cx, at, 1);
+        press(cx, at, 2);
+        assert_eq!(asked.get(), 1, "the second press is no request");
+        press(cx, at, 1);
+        assert_eq!(asked.get(), 2, "a press of its own is");
+    }
 
     fn tiling(pairs: &[(&str, &str)]) -> bool {
         tiling_in(|name| {

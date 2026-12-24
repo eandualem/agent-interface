@@ -124,8 +124,11 @@ pub(super) fn render(
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let copy = copy(pane, &page.text, cx);
-    let step = |id: &'static str, icon: &'static str, by: isize, cx: &mut Context<ViewPane>| {
-        ui::icon_button(id, icon).on_click(cx.listener(move |pane, _, _, cx| pane.step(by, cx)))
+    let [previous, next] = pane.beside().map(|target| target.is_some());
+    let step = |ready, id: &'static str, icon, by, cx: &mut Context<ViewPane>| {
+        ui::icon_button_if(ready, id, icon)
+            .when(!ready, |el| el.opacity(0.35))
+            .on_click(cx.listener(move |pane, _, _, cx| pane.step(by, cx)))
     };
     // In a narrow pane the controls drop under the name rather than cut it.
     let controls = div()
@@ -135,7 +138,7 @@ pub(super) fn render(
         .justify_end()
         .items_center()
         .gap(px(t.space.s8))
-        .child(step("reader-previous", "chevron-up", -1, cx))
+        .child(step(previous, "reader-previous", "chevron-up", -1, cx))
         .child(
             ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(
                 match (page.apart, page.at) {
@@ -145,7 +148,7 @@ pub(super) fn render(
                 },
             ),
         )
-        .child(step("reader-next", "chevron-down", 1, cx))
+        .child(step(next, "reader-next", "chevron-down", 1, cx))
         .children(copy);
     let bar = div()
         .flex()

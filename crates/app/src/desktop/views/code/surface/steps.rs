@@ -1,12 +1,13 @@
 //! From one change to the next or to a line, and where the reader is.
 
 use agent_interface_code_text::{
-    place::top_of,
     rows::{At, Row},
+    walk::sight::Shown,
+    wraps,
 };
 use gpui::Context;
 
-use super::{GoTo, Surface, SurfaceEvent, Wanted, element::in_sight};
+use super::{GoTo, Surface, SurfaceEvent, Wanted};
 
 /// How far down the view a change is put, so that what leads to it is in sight.
 const PUT_AT: f64 = 0.3;
@@ -18,7 +19,7 @@ impl Surface {
     /// Go to the change after the one the reader is at. After the last one it
     /// asks for the next file. Before the first comparison nobody knows which
     /// of the two it is to be, and nothing happens, nor before the first frame.
-    pub(super) fn next_change(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn next_change(&mut self, cx: &mut Context<Self>) {
         if !self.can_step() {
             return;
         }
@@ -42,16 +43,20 @@ impl Surface {
     /// Go back to the start of the change the reader is at, if that is above
     /// the view, else to the change before it. Before the first one it asks
     /// for the file before.
-    pub(super) fn previous_change(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn previous_change(&mut self, cx: &mut Context<Self>) {
         if !self.can_step() {
             return;
         }
         self.go_to_wanted();
-        let (rows, heights) = (self.open.rows(), self.heights());
-        let (top, _) = self.open.place().scrolled(rows, heights);
+        let (rows, sight) = (self.open.rows(), self.sight());
+        let starts_above = |row| {
+            sight.lines.first().is_some_and(|first| {
+                let is_cut = !first.starts_line() || first.top < 0.0;
+                row < first.part.row || row == first.part.row && is_cut
+            })
+        };
         let to = self.change_at().and_then(|at| {
-            let row = rows.row_of_change(at);
-            if row.is_some_and(|row| top_of(rows, heights, row) < top) {
+            if rows.row_of_change(at).is_some_and(starts_above) {
                 Some(at)
             } else {
                 rows.previous_change(At::Change(at))
@@ -70,6 +75,7 @@ impl Surface {
     /// waits for the first comparison, unless the reader scrolls or clicks
     /// before it. A file without changes stays where it is.
     pub(in super::super) fn go_to_change(&mut self, change: GoTo, cx: &mut Context<Self>) {
+        self.beside = None;
         self.go_to(Wanted::Change(change), cx);
     }
 
@@ -78,18 +84,20 @@ impl Surface {
     /// stays closed. In a file that was just opened this waits as
     /// [`Surface::go_to_change`] does, and the last call of both counts.
     pub(in super::super) fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
-        self.go_to(Wanted::Line(line), cx);
+        let beside = self.beside.take();
+        let byte = beside.map_or(0, |(there, byte)| if there == line { byte } else { 0 });
+        self.go_to(Wanted::Line(line, byte), cx);
     }
 
     /// The first line of the current text in the view, or the one that is
     /// still to be gone to. Of a fold it is the first one hidden, and where
     /// lines taken out come first, the one after them.
     pub(in super::super) fn first_line(&self) -> usize {
-        if let Some(Wanted::Line(line)) = self.wanted {
+        if let Some(Wanted::Line(line, _)) = self.wanted {
             return line;
         }
         let rows = self.open.rows();
-        let (row, _) = self.open.place().at(rows, self.heights());
+        let (row, _) = self.open.place().at(&self.walk());
         let line = match rows.row(row) {
             Some(Row::Same { current, .. } | Row::Added { current, .. }) => current,
             Some(Row::Fold(hidden)) => hidden.start,
@@ -97,6 +105,20 @@ impl Surface {
             None => 0,
         };
         line.min(self.last_line())
+    }
+
+    /// The same line, and the byte of it that the view starts at. That is 0 but
+    /// where the line is broken.
+    pub(super) fn first_place(&self) -> (usize, usize) {
+        if let Some(Wanted::Line(line, byte)) = self.wanted {
+            return (line, byte);
+        }
+        let sight = self.sight();
+        let byte = sight.lines.first().map_or(0, |shown| match shown.on {
+            Row::Same { .. } | Row::Added { .. } => shown.part.bytes.start - shown.line.start,
+            Row::Removed { .. } | Row::Fold(_) => 0,
+        });
+        (self.first_line(), byte)
     }
 
     fn last_line(&self) -> usize {
@@ -121,25 +143,31 @@ impl Surface {
         }
         let last = self.open.rows().changes().len().checked_sub(1);
         match (self.wanted.take(), last) {
-            (Some(Wanted::Line(line)), _) => self.put_line(line),
+            (Some(Wanted::Line(line, byte)), _) => self.put_line(line, byte),
             (Some(Wanted::Change(GoTo::First)), Some(_)) => self.put(0),
             (Some(Wanted::Change(GoTo::Last)), Some(last)) => self.put(last),
             (_, None) | (None, _) => {}
         }
     }
 
-    fn put_line(&mut self, line: usize) {
-        let (rows, heights) = (self.open.rows(), self.heights());
-        // The first line comes with the space and the lines taken out above it.
-        let row = match line.min(self.last_line()) {
-            0 => 0,
-            line => rows.row_of(line),
-        };
-        let top = match row {
-            0 => 0.0,
-            row => top_of(rows, heights, row),
-        };
-        self.open.scroll_to(heights, top);
+    fn put_line(&mut self, line: usize, byte: usize) {
+        let (heights, last) = (self.heights(), self.last_line());
+        // In place of a line that is gone, the last one is read from its start.
+        let (line, byte) = if line > last { (last, 0) } else { (line, byte) };
+        let (row, start) = (
+            self.open.rows().row_of(line),
+            self.open.text().start_of(line),
+        );
+        let part = self.walk().part(row, start + byte, wraps::Side::After);
+        if part.bytes.start > start {
+            self.open.scroll_to(heights, row, part.bytes.start, 0.0);
+        } else {
+            // The first line comes with the space and the lines taken out above
+            // it.
+            let row = if line == 0 { 0 } else { row };
+            let below = if row == 0 { heights.head } else { 0.0 };
+            self.open.scroll_to(heights, row, 0, below);
+        }
         (self.stepped, self.switched) = (None, None);
     }
 
@@ -148,8 +176,7 @@ impl Surface {
         let (rows, heights) = (self.open.rows(), self.heights());
         let change = rows.changes()[number].clone();
         if let Some(row) = rows.row_of_change(number) {
-            let top = top_of(rows, heights, row) - PUT_AT * heights.view;
-            self.open.scroll_to(heights, top);
+            self.open.scroll_to(heights, row, 0, PUT_AT * heights.view);
         }
         self.stepped = Some(change);
         // Also where nothing had to be scrolled.
@@ -190,13 +217,17 @@ impl Surface {
         (changes[number] == *change).then_some(number)
     }
 
-    /// The row the reader is taken to read, or the last one above it.
-    pub(super) fn row_read(&self) -> usize {
-        let (rows, place, heights) = (self.open.rows(), *self.open.place(), self.heights());
-        let line = READ_AT * heights.view;
-        let above = in_sight(rows, place, heights)
-            .take_while(|placed| placed.top <= line)
-            .count();
-        place.at(rows, heights).0 + above.saturating_sub(1)
+    /// The row the reader is taken to read.
+    fn row_read(&self) -> usize {
+        match self.line_read() {
+            Some(line) => line.part.row,
+            None => self.open.place().at(&self.walk()).0,
+        }
+    }
+
+    /// The screen line the reader is taken to read, or the last one above it.
+    /// `None` where none is in sight, as in a pane that is hardly there.
+    pub(super) fn line_read(&self) -> Option<Shown> {
+        self.sight().at(READ_AT * self.heights().view).cloned()
     }
 }

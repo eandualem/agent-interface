@@ -565,7 +565,6 @@ impl Section {
                                     "Leave profile",
                                     ui::Button::Secondary,
                                 )
-                                .when(self.leave.busy, |el| el.opacity(0.5))
                                 .when(!self.leave.busy, |el| {
                                     el.on_click(
                                         cx.listener(|section, _, _, cx| section.confirm_leave(cx)),
@@ -629,9 +628,6 @@ impl Section {
                     "Check status",
                     ui::Button::Secondary,
                 )
-                .when(self.leave.checking_status || self.leave.busy, |el| {
-                    el.opacity(0.5)
-                })
                 .when(!self.leave.checking_status && !self.leave.busy, |el| {
                     el.on_click(cx.listener(|section, _, _, cx| section.check_leave_status(cx)))
                 }),

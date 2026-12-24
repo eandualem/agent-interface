@@ -12,7 +12,7 @@ fn all(text: &Text) -> String {
 fn undone(before: &str, bytes: Range<usize>, with: &str, disk: &str) -> Option<String> {
     let mut text = Text::new(before);
     let step = text.edit(&[(bytes, with)]);
-    let disk = diff::between(&text, &Text::new(disk));
+    let (disk, _) = diff::between(&text, &Text::new(disk));
     let (back, _) = step.inverse().across(&disk)?;
     Some(all(back.after()))
 }
@@ -99,7 +99,7 @@ fn what_is_in_other_lines_goes_past() {
 fn changes_that_come_to_touch_are_one() {
     let mut text = Text::new("\nb\n");
     let step = text.edit(&[(0..0, "x\n"), (1..1, "y\n")]);
-    let disk = diff::between(&text, &Text::new("x\ny\nb\n"));
+    let (disk, _) = diff::between(&text, &Text::new("x\ny\nb\n"));
     let (back, rest) = step.inverse().across(&disk).unwrap();
     for edited in [back, rest] {
         assert_eq!(replayed(&edited), "b\n");
@@ -114,6 +114,8 @@ fn what_is_in_the_same_line_or_place_does_not() {
         ("a\nb\n", 1..1, "\n", "a\nnew\n\nb\n"),
         ("a\nb\n", 2..4, "", "a\nnew\n"),
         ("a\nb\nc\n", 2..4, "", "A\nC\n"),
+        // Both lines beside the one taken out are others, one of them that line.
+        ("p();\nrun(1);\nq();\n", 5..13, "", "run(2);\nq2();\n"),
         ("abc", 0..3, "", "new\n"),
         // The last line has no line feed, before or after.
         ("a", 1..1, "\nb", "a\nb\nc"),
@@ -295,7 +297,7 @@ fn both_ways_lead_to_the_same_text_and_no_two_lines_are_joined() {
         let before = Text::new(&("a\nb\n\nquay\r\nb\nb\nferry\n界\na\nb".to_owned() + end));
         let step = edited(&before);
         let written = edited(step.after());
-        let disk = diff::between(step.after(), written.after());
+        let (disk, _) = diff::between(step.after(), written.after());
         let Some((back, rest)) = step.inverse().across(&disk) else {
             refused += 1;
             continue;

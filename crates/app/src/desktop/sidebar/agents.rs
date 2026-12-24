@@ -12,6 +12,7 @@ use super::super::{
     creation_origin::Target as CreationTarget,
     design::{colors, tokens},
     notes::NoteDrag,
+    own_browsers::{BrowserRoute, OwnKind},
 };
 use super::section_toggle;
 use agent_interface_roster::swarm_integration::Stage;
@@ -202,7 +203,7 @@ impl Browser {
                                 .is_some_and(|target| target.remote_profile.is_none())
                         }),
                 );
-                // Read once for every agent's Browser row.
+                // Read once for every agent's browser rows.
                 let records = self.browser_records();
                 let held = self.held_browsers(cx).to_vec();
                 let tree = agent_groups::tree(
@@ -214,21 +215,28 @@ impl Browser {
                             .and_then(|agents| agents.activity(name))
                             .map(|activity| activity.reviews.clone())
                             .unwrap_or_default(),
-                        browsers: match records.route(name) {
-                            // A browser on record is shown as the service
-                            // records it, and only from its own machine.
-                            Some(super::super::browser_view::BrowserRoute::Clean) => records
-                                .link(name)
-                                .filter(|link| link.open && self.clean_browser_here(name))
-                                .map(|link| self.clean_browser_rows(name, link, cx))
-                                .unwrap_or_default(),
-                            Some(super::super::browser_view::BrowserRoute::Session) => browsers
-                                .get(name)
-                                .map(|session| (self.agent_browser_host(session, cx), None))
-                                .into_iter()
-                                .collect(),
-                            None => Vec::new(),
-                        },
+                        browsers: OwnKind::ALL
+                            .into_iter()
+                            .flat_map(|kind| match records.route(kind, name) {
+                                // A browser on record is shown as the service
+                                // records it, and only from its own machine.
+                                Some(BrowserRoute::Recorded) => records
+                                    .link(kind, name)
+                                    .filter(|link| link.open && self.own_browser_here(name))
+                                    .map(|link| self.own_browser_rows(kind, name, link, cx))
+                                    .unwrap_or_default(),
+                                Some(BrowserRoute::Session) => browsers
+                                    .get(name)
+                                    .map(|session| agent_groups::OwnRow {
+                                        kind,
+                                        label: self.agent_browser_host(session, cx),
+                                        page: None,
+                                    })
+                                    .into_iter()
+                                    .collect(),
+                                None => Vec::new(),
+                            })
+                            .collect(),
                         held: held
                             .iter()
                             .filter(|held| held.agent == name)
@@ -290,15 +298,19 @@ impl Browser {
                         let drag_tree = Rc::clone(&tree);
                         let drag_list = list_state.clone();
                         let thumb_list = list_state.clone();
-                        let list = gpui::list(list_state, move |ix, _window, cx| {
+                        let list = gpui::list(list_state, move |ix, window, cx| {
                             let tree = Rc::clone(&tree);
                             let creation = creation.clone();
                             browser_entity.update(cx, |browser, cx| {
                                 let Some(row) = tree.get(ix) else {
                                     return div().into_any_element();
                                 };
-                                let rendered =
-                                    browser.render_agent_tree_row(row, creation.as_ref(), cx);
+                                let rendered = browser.render_agent_tree_row(
+                                    row,
+                                    creation.as_ref(),
+                                    window,
+                                    cx,
+                                );
                                 if ix + 1 < row_count {
                                     div()
                                         .pb(px(tokens().size.hairline))
@@ -346,8 +358,12 @@ impl Browser {
                     } else {
                         let creation = self.creation_target();
                         for row in &tree {
-                            rows =
-                                rows.child(self.render_agent_tree_row(row, creation.as_ref(), cx));
+                            rows = rows.child(self.render_agent_tree_row(
+                                row,
+                                creation.as_ref(),
+                                window,
+                                cx,
+                            ));
                         }
                     }
                 }
@@ -384,6 +400,7 @@ impl Browser {
         &self,
         row: &agent_groups::Row,
         creation: Option<&CreationTarget>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
@@ -393,6 +410,7 @@ impl Browser {
         // An agent row; `swarm` marks a member under its swarm, shown by `label`.
         #[allow(clippy::too_many_arguments)]
         let agent = |browser: &Self,
+                     window: &mut Window,
                      cx: &mut Context<Self>,
                      name: &str,
                      label: &str,
@@ -415,7 +433,12 @@ impl Browser {
                 Some(swarm) => format!("agent-{swarm}/{name}"),
                 None => format!("agent-{name}"),
             };
-            let group: SharedString = format!("agent-group-{id}").into();
+            // Whether the pointer is on the row, kept while the row is drawn.
+            let over = window.use_keyed_state(
+                SharedString::from(format!("agent-over-{id}")),
+                cx,
+                |_, _| false,
+            );
             let menu_name = name.to_owned();
             let options_name = name.to_owned();
             let click_name = name.to_owned();
@@ -474,38 +497,42 @@ impl Browser {
                     format!("waiting on {count} runs")
                 })
             });
-            // On hover the row's options cover the end of what is left of the
-            // chevron, so they reserve no width.
-            let options_right = if chevron.is_some() {
-                t.space.s6 + fold_target + t.space.s4
-            } else {
-                t.space.s10
-            };
-            let options = div()
+            // The row's options take their room from the line, only while the
+            // pointer is on the row, so they lie over nothing. They stand
+            // nearer their neighbours than the row's gap. Otherwise they are
+            // out of sight, not gone, which would end a press on them that
+            // leaves the row and comes back.
+            let nearer = px(t.space.s4 - t.space.s10);
+            let pointed = *over.read(cx);
+            let options = ui::nav_icon_button(
+                SharedString::from(format!("agent-options-{id}")),
+                "ellipsis",
+                false,
+            )
+            .debug_selector(|| format!("agent-options-{id}"))
+            .ml(nearer)
+            .when(chevron.is_some(), |button| button.mr(nearer))
+            .when(!pointed, |button| button.absolute().invisible())
+            .on_click(cx.listener(
+                move |browser, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    browser.open_agent_menu(&options_name, event.position(), window, cx);
+                },
+            ));
+            // An element of its own under the row's content: the row takes
+            // clicks, and would say the pointer left when it moves in a press.
+            // It goes with what it tells, which starts anew when the list
+            // changes between its short and its long way of drawing.
+            let pointer = div()
+                .id(("agent-hover", over.entity_id()))
                 .absolute()
-                .top_0()
-                .bottom_0()
-                .right(px(options_right))
-                .flex()
-                .items_center()
-                // Opaque, to hide the row's end: the washed row on the window
-                // midway down.
-                .bg(ui::over(ui::wash(false), ui::window_at(0.5)))
-                .invisible()
-                .group_hover(group.clone(), |style| style.visible())
-                .child(
-                    ui::nav_icon_button(
-                        SharedString::from(format!("agent-options-{id}")),
-                        "ellipsis",
-                        false,
-                    )
-                    .on_click(cx.listener(
-                        move |browser, event: &gpui::ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            browser.open_agent_menu(&options_name, event.position(), window, cx);
-                        },
-                    )),
-                );
+                .inset_0()
+                .on_hover(move |now, _, cx| {
+                    over.update(cx, |over, cx| {
+                        *over = *now;
+                        cx.notify();
+                    });
+                });
             let shown = ui::shown_state(state, stale);
             let symbol = if waiting.is_some() {
                 ui::waiting_symbol()
@@ -514,6 +541,7 @@ impl Browser {
             };
             let symbol = symbol
                 .id(SharedString::from(format!("agent-state-{id}")))
+                .debug_selector(|| format!("agent-state-{id}"))
                 .when_some(runs, |symbol, counts| {
                     symbol.tooltip(move |_, cx| {
                         let label = format!("{} running, {} queued", counts.running, counts.queued);
@@ -521,8 +549,8 @@ impl Browser {
                     })
                 });
             ui::nav_row(SharedString::from(id.clone()), false)
+                .debug_selector(|| id.clone())
                 .relative()
-                .group(group)
                 // Its plan, and why its deliveries are held, beside the list.
                 .on_hover(cx.listener(move |browser, over: &bool, window, cx| {
                     let at = browser.peek_beside_list(window);
@@ -538,12 +566,14 @@ impl Browser {
                         browser.open_agent_menu(&menu_name, event.position, window, cx);
                     }),
                 )
+                .child(pointer)
                 .child(symbol)
                 // One line that wraps what does not fit onto a second, hidden
                 // line: the counts go first, whole, the last before the others,
                 // while the name and its machine still have all their room.
                 .child(
                     div()
+                        .debug_selector(|| format!("agent-line-{id}"))
                         .flex_1()
                         .min_w_0()
                         .h(px(t.size.row))
@@ -558,8 +588,8 @@ impl Browser {
                             runs.filter(|_| waiting.is_none()),
                         )),
                 )
-                .children(chevron)
                 .child(options)
+                .children(chevron)
                 // Only this window's pad's notes land here.
                 .drag_over::<NoteDrag>(move |style, drag, _, _| {
                     if drag.browser == here {
@@ -639,6 +669,7 @@ impl Browser {
                 });
                 agent(
                     self,
+                    window,
                     cx,
                     name,
                     name,
@@ -702,73 +733,33 @@ impl Browser {
                 }
             }
             agent_groups::Row::Browser {
+                swarm,
+                label: name,
+                browser: agent_groups::BrowserOf::Held(id, _),
+                elsewhere: Some(machine),
+                handover,
+                ..
+            } => super::browser_rows::elsewhere_row(
+                (id, swarm.as_deref()),
+                symbol,
+                name,
+                machine,
+                *handover,
+            ),
+            agent_groups::Row::Browser {
                 agent,
                 swarm,
                 page,
-                named,
+                browser,
+                handover,
                 ..
-            } => {
-                let row_el = ui::nav_row(
-                    SharedString::from(format!(
-                        "browser-{}/{agent}/{}{}",
-                        swarm.as_deref().unwrap_or_default(),
-                        page.as_deref().unwrap_or_default(),
-                        named
-                            .as_ref()
-                            .map(|(id, _)| format!("/held/{id}"))
-                            .unwrap_or_default()
-                    )),
-                    false,
-                )
-                .children(symbol)
-                .children(label);
-                // A signed-in browser is opened in the hold listed here.
-                let named = named.clone();
-                let (agent_name, page) = (agent.clone(), page.clone());
-                match self.selected_navigation_origin() {
-                    Some(origin) => row_el
-                        .on_click(cx.listener(move |browser, _, window, cx| {
-                            // The workspace may have changed since.
-                            if !browser.selected_origin_is_current(Some(&origin)) {
-                                return;
-                            }
-                            if let Some((id, since)) = &named {
-                                browser.open_held_browser(
-                                    id,
-                                    since,
-                                    None,
-                                    page.as_deref(),
-                                    window,
-                                    cx,
-                                );
-                                return;
-                            }
-                            match browser.browser_route(&agent_name) {
-                                Some(super::super::browser_view::BrowserRoute::Clean) => browser
-                                    .open_clean_browser(
-                                        &agent_name,
-                                        None,
-                                        page.as_deref(),
-                                        window,
-                                        cx,
-                                    ),
-                                // A page's row opens only that page.
-                                Some(super::super::browser_view::BrowserRoute::Session)
-                                    if page.is_none() =>
-                                {
-                                    // The latest click: a browser still
-                                    // asked for from here opens no more.
-                                    let asker = super::super::browser_view::asker(None);
-                                    *browser.clean_asks.entry(asker).or_default() += 1;
-                                    browser.open_agent_browser(&agent_name, window, cx)
-                                }
-                                _ => {}
-                            }
-                        }))
-                        .into_any_element(),
-                    None => row_el.into_any_element(),
-                }
-            }
+            } => self.browser_row(
+                (agent, swarm.as_deref()),
+                page.as_deref(),
+                (browser, *handover),
+                (symbol, label),
+                cx,
+            ),
             agent_groups::Row::Swarm {
                 initiator,
                 name,
@@ -855,6 +846,7 @@ impl Browser {
                 machine,
             } => agent(
                 self,
+                window,
                 cx,
                 name,
                 short,

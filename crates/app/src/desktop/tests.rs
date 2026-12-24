@@ -1302,6 +1302,23 @@ pub(crate) fn allow_external_wakes(cx: &mut gpui::TestAppContext) {
     cx.executor().forbid_parking();
 }
 
+/// Whether the button `selector` was last drawn with a fill of its own, as one
+/// that is ready has. One that is off has none, only what it lies on.
+pub(crate) fn is_filled(selector: &'static str, cx: &mut gpui::VisualTestContext) -> bool {
+    let button = cx.debug_bounds(selector).expect(selector);
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let middle = button.center().scale(scale);
+        // What it lies on reaches past its corner.
+        let outside = (button.origin - gpui::point(gpui::px(2.0), gpui::px(2.0))).scale(scale);
+        window.painted_quads().iter().any(|quad| {
+            quad.bounds.contains(&middle)
+                && !quad.bounds.contains(&outside)
+                && quad.background.as_solid().is_some_and(|fill| fill.a > 0.0)
+        })
+    })
+}
+
 /// Shared GPUI test harness mounting a real [`Browser`] backed by an isolated
 /// [`Store`] tempdir and optional [`FakeCore`] + [`LiveAgents`].
 pub(super) struct BrowserHarness {

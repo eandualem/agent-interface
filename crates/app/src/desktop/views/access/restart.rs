@@ -780,7 +780,7 @@ impl Pane {
                                 },
                             )),
                         );
-                    card = card.child(buttons.when(busy, |el| el.opacity(c.pane_dim)));
+                    card = card.child(buttons);
                 }
                 Some(card)
             }
@@ -864,19 +864,15 @@ impl Pane {
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(
-                    ui::button_if(
-                        !sending,
-                        "access-restart-confirm",
-                        if sending {
+                    ui::button_frame(!sending, "access-restart-confirm", Button::Primary)
+                        .child(if sending {
                             "Restarting…"
                         } else {
                             "Confirm restart"
-                        },
-                        Button::Primary,
-                    )
-                    .on_click(cx.listener(|pane, _, _, cx| {
-                        pane.confirm_restart_now(cx);
-                    })),
+                        })
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            pane.confirm_restart_now(cx);
+                        })),
                 )
                 .child(
                     ui::button_if(
@@ -888,8 +884,7 @@ impl Pane {
                     .on_click(cx.listener(|pane, _, window, cx| {
                         pane.cancel_restart_now(window, cx);
                     })),
-                )
-                .when(sending, |el| el.opacity(c.pane_dim)),
+                ),
         )
     }
 

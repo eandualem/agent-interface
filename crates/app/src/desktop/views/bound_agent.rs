@@ -882,7 +882,8 @@ impl Card {
                                                 super::TeamAgentAction::Start { resume: true },
                                                 cx,
                                             );
-                                        })),
+                                        }))
+                                        .map(ui::keep_double_click),
                                 )
                                 .child(
                                     ui::segment_if(ready, "bound-agent-start", "Start", false)
@@ -892,7 +893,8 @@ impl Card {
                                                 super::TeamAgentAction::Start { resume: false },
                                                 cx,
                                             );
-                                        })),
+                                        }))
+                                        .map(ui::keep_double_click),
                                 )
                         } else {
                             let header = header.child(
@@ -906,7 +908,8 @@ impl Card {
                                             super::TeamAgentAction::Restart { resume: false },
                                             cx,
                                         );
-                                    })),
+                                    }))
+                                    .map(ui::keep_double_click),
                             );
                             // Stop asks for a confirm in its place.
                             if self.confirming_stop {
@@ -914,26 +917,31 @@ impl Card {
                                     .child(
                                         ui::segment("bound-agent-stop-confirm", "", false)
                                             .debug_selector(|| "bound-agent-stop-confirm".into())
-                                            .on_click(cx.listener(|card, _, _, cx| {
-                                                card.run_lifecycle(
-                                                    super::TeamAgentAction::Stop,
-                                                    cx,
-                                                );
-                                            }))
+                                            // It stands where Stop was.
+                                            .on_click(ui::fresh_click(cx.listener(
+                                                |card, _, _, cx| {
+                                                    card.run_lifecycle(
+                                                        super::TeamAgentAction::Stop,
+                                                        cx,
+                                                    );
+                                                },
+                                            )))
                                             // On the label: a segment's hover
                                             // sets its own colour.
                                             .child(
                                                 div()
                                                     .text_color(c.attention_text)
                                                     .child("Stop agent"),
-                                            ),
+                                            )
+                                            .map(ui::keep_double_click),
                                     )
                                     .child(
                                         ui::segment("bound-agent-stop-keep", "Keep", false)
                                             .on_click(cx.listener(|card, _, _, cx| {
                                                 card.keep_running();
                                                 cx.notify();
-                                            })),
+                                            }))
+                                            .map(ui::keep_double_click),
                                     )
                             } else {
                                 header.child(
@@ -943,30 +951,33 @@ impl Card {
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.confirming_stop = !card.action_in_flight;
                                             cx.notify();
-                                        })),
+                                        }))
+                                        .map(ui::keep_double_click),
                                 )
                             }
                         }
                     },
                 )
                 .child(
-                    ui::segment("bound-agent-refresh", "Refresh", false).on_click(cx.listener(
-                        |card, _, _, cx| {
+                    ui::segment("bound-agent-refresh", "Refresh", false)
+                        .on_click(cx.listener(|card, _, _, cx| {
                             card.action_notice = None;
                             card.refresh(cx);
                             cx.notify();
-                        },
-                    )),
+                        }))
+                        .map(ui::keep_double_click),
                 )
                 .when(self.removal == Removal::None, |header| {
-                    header.child(ui::segment("bound-agent-remove", "Remove", false).on_click(
-                        cx.listener(|card, _, _, cx| {
-                            card.removal = Removal::Confirming;
-                            card.confirming_stop = false;
-                            card.removal_error = None;
-                            cx.notify();
-                        }),
-                    ))
+                    header.child(
+                        ui::segment("bound-agent-remove", "Remove", false)
+                            .on_click(cx.listener(|card, _, _, cx| {
+                                card.removal = Removal::Confirming;
+                                card.confirming_stop = false;
+                                card.removal_error = None;
+                                cx.notify();
+                            }))
+                            .map(ui::keep_double_click),
+                    )
                 }),
             )
             .child(nav)

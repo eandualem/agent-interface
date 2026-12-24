@@ -375,6 +375,7 @@ impl Browser {
                 let id = id.clone();
                 let origin = cards.origin.clone();
                 move |browser, event: &gpui::MouseDownEvent, window, cx| {
+                    browser.pane_double_click = false;
                     if !browser.selected_origin_is_current(origin.as_ref()) {
                         return;
                     }
@@ -407,7 +408,8 @@ impl Browser {
                         select(browser, cx);
                         // Every pane header occupies the same top strip, including
                         // headers owned by information views. Capture only arms the
-                        // gesture: ordinary clicks on header controls still work.
+                        // drag and the double click: a control under the press
+                        // still has its turn.
                         // A draft's header carries no gesture: it is not
                         // a pane yet; nor does the click that leaves it, on
                         // panes laid out around it.
@@ -424,16 +426,7 @@ impl Browser {
                                 });
                         if in_header && event.click_count == 2 {
                             browser.pane_drag = None;
-                            if let Some(layout) = &mut browser.layout {
-                                let model = layout.model_mut();
-                                model.set_focus_mode(!model.focus_mode());
-                            }
-                            if let Some(terminal) = browser.terminals.get(&leaf) {
-                                terminal
-                                    .update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
-                            }
-                            cx.stop_propagation();
-                            cx.notify();
+                            browser.pane_double_click = true;
                         } else if in_header {
                             browser.begin_pane_drag(origin.as_ref(), &leaf, event.position);
                         }
@@ -459,6 +452,16 @@ impl Browser {
                     }
                 }
             }))
+            // Controls in the strip hear a press before this does.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener({
+                    let id = id.clone();
+                    move |browser, _, window, cx| {
+                        browser.take_pane_double_click(&id, window, cx);
+                    }
+                }),
+            )
             // A note let go on an input in the pane: the pane is chosen
             // once the input takes it.
             .capture_any_mouse_up(cx.listener({
@@ -485,6 +488,7 @@ impl Browser {
             // Presses and scrolling there stay with the header; releases and
             // moves pass on, so a gesture begun in the terminal still ends.
             .children(overlay.map(|header| {
+                let pane = id.clone();
                 div()
                     .id(SharedString::from(format!("pane-hover-header-{id}")))
                     .absolute()
@@ -494,7 +498,11 @@ impl Browser {
                     .opacity(0.0)
                     .group_hover(group, |style| style.opacity(1.0))
                     .on_any_mouse_down(cx.listener(
-                        |browser, event: &gpui::MouseDownEvent, window, cx| {
+                        move |browser, event: &gpui::MouseDownEvent, window, cx| {
+                            // The card under it never hears this press.
+                            if browser.take_pane_double_click(&pane, window, cx) {
+                                return;
+                            }
                             if event.button == gpui::MouseButton::Left
                                 && let Some(focus) = &browser.navigation
                             {
@@ -569,6 +577,33 @@ impl Browser {
                 .size_full(),
             )
             .into_any_element()
+    }
+
+    /// Expand `pane`, or bring the others back, if the press now heard is
+    /// the second of a double click in its strip. Whether it was.
+    fn take_pane_double_click(
+        &mut self,
+        pane: &str,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !std::mem::take(&mut self.pane_double_click) {
+            return false;
+        }
+        if let Some(layout) = &mut self.layout {
+            let model = layout.model_mut();
+            model.set_focus_mode(!model.focus_mode());
+        }
+        // Escape brings the others back from here, not from a view that took
+        // the keys at this press.
+        if let Some(terminal) = self.terminals.get(pane) {
+            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
+        } else if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+        true
     }
 
     /// The 28 px header: what runs there and where, and for an agent its
@@ -651,7 +686,8 @@ impl Browser {
                                     terminal.select_window(window.clone(), cx)
                                 });
                             }
-                        })),
+                        }))
+                        .map(ui::keep_double_click),
                 );
             }
             row = row.child(choices);
@@ -920,7 +956,8 @@ impl Browser {
                     browser.open_account_menu(&leaf, cx);
                 }
             })
-        });
+        })
+        .map(ui::keep_double_click);
         // A CLI without a mark is named beside it, where nothing narrows it.
         row.child(button)
             .children(runs_on.map(named))

@@ -450,7 +450,13 @@ pub(super) fn layer(
         .occlude()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|browser, _, _, cx| browser.dismiss_settings(cx)),
+            cx.listener(|browser, event: &gpui::MouseDownEvent, _, cx| {
+                // The first press may ask about an unsaved theme, which the
+                // second of a double click does not answer.
+                if event.click_count <= 1 {
+                    browser.dismiss_settings(cx);
+                }
+            }),
         )
         .child(
             div()
@@ -1234,8 +1240,10 @@ impl SettingsWindow {
                                 ui::Button::Quiet
                             },
                         )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            // Unsaved changes are only dropped on a second press.
+                        .debug_selector(|| "theme-back".into())
+                        .on_click(ui::fresh_click(cx.listener(|view, _, _, cx| {
+                            // Unsaved changes are only dropped on a second press,
+                            // which a double click is not.
                             let unsaved = view.editing.as_ref().is_some_and(|editing| {
                                 editing.editor.read(cx).value() != editing.saved
                             });
@@ -1246,7 +1254,7 @@ impl SettingsWindow {
                                 _ => view.editing = None,
                             }
                             cx.notify();
-                        })),
+                        }))),
                     )
                     .child(
                         div()
@@ -1273,7 +1281,6 @@ impl SettingsWindow {
                     .child(
                         ui::button_if(unsaved, "theme-revert", "Revert", ui::Button::Quiet)
                             .debug_selector(|| "theme-revert".into())
-                            .when(!unsaved, |el| el.opacity(0.5))
                             .when(unsaved, |el| {
                                 el.on_click(cx.listener(|view, _, _, cx| {
                                     if let Some(editing) = &view.editing {
@@ -2119,8 +2126,9 @@ impl Render for SettingsWindow {
             )
             .child(
                 ui::icon_button("settings-close", "x")
+                    .debug_selector(|| "settings-close".into())
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                    .on_click(ui::fresh_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss)))),
             );
         let body = div()
             .id("settings-page")
@@ -2715,6 +2723,108 @@ mod tests {
         // Unsaved again, it goes with Revert.
         revert(cx);
         assert_eq!(text(cx), saved);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_double_click_on_back_does_not_drop_an_unsaved_theme(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::scenarios::press;
+        let (view, cx) = open_settings(cx);
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let text = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |settings, cx| {
+                let editing = settings.editing.as_ref()?;
+                Some(editing.editor.read(cx).value().to_owned())
+            })
+        };
+        let edited = text(cx);
+
+        let at = cx.debug_bounds("theme-back").unwrap().center();
+        press(cx, at, 1);
+        let back = cx.debug_bounds("theme-back").unwrap();
+        assert!(back.contains(&at), "it asks in the same place");
+        press(cx, at, 2);
+        assert_eq!(text(cx), edited, "the unsaved theme is still open");
+
+        press(cx, at, 1);
+        assert_eq!(text(cx), None, "a press of its own answers");
+    }
+
+    /// The first press on its x, or beside it, asks about an unsaved theme, and
+    /// the second of a double click is no answer.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_double_click_on_close_or_beside_settings_does_not_drop_an_unsaved_theme(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::scenarios::press;
+        Settings::default().apply();
+        let snapshot = agent_interface_roster::Snapshot::default();
+        let (harness, mut vcx) = crate::desktop::tests::BrowserHarness::start(
+            Some("settings-twice"),
+            true,
+            snapshot,
+            cx,
+        );
+        let text = |vcx: &gpui::VisualTestContext| {
+            harness
+                .window
+                .read_with(vcx, |browser, cx| {
+                    let settings = browser.settings.as_ref()?.0.read(cx);
+                    let editing = settings.editing.as_ref()?;
+                    Some(editing.editor.read(cx).value().to_owned())
+                })
+                .unwrap()
+        };
+        let mut dropped = Vec::new();
+        for place in ["its x", "beside it"] {
+            let view = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let origin = super::super::settings_profiles::Origin::capture(cx);
+                    browser.open_settings(origin, window, cx);
+                    browser.settings.as_ref().unwrap().0.clone()
+                })
+                .unwrap();
+            view.update_in(&mut vcx, |settings, window, cx| {
+                settings.select_page(Page::Appearance, cx);
+                settings.customize_theme(window, cx);
+                let editing = settings.editing.as_ref().unwrap();
+                let edited = format!("// unsaved\n{}", editing.saved);
+                editing
+                    .editor
+                    .update(cx, |editor, cx| editor.set_value(&edited, cx));
+            });
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            let edited = text(&vcx);
+            assert!(edited.is_some());
+            let close = vcx.debug_bounds("settings-close").unwrap();
+            // The left edge of the window, clear of the card.
+            let at = match place {
+                "its x" => close.center(),
+                _ => point(px(4.0), close.center().y),
+            };
+
+            press(&mut vcx, at, 1);
+            assert_eq!(text(&vcx), edited, "{place}: the first press only asks");
+            press(&mut vcx, at, 2);
+            if text(&vcx) != edited {
+                dropped.push(place);
+                continue;
+            }
+            press(&mut vcx, at, 1);
+            assert_eq!(text(&vcx), None, "{place}: a press of its own closes it");
+        }
+        assert!(dropped.is_empty(), "a double click dropped it: {dropped:?}");
+        harness.close(&mut vcx);
     }
 
     #[gpui::test]

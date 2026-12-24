@@ -1,7 +1,10 @@
 //! Core view chrome: headers, grouped lists, toolbars, footers, chips, meters, and chooser primitives.
 
 use crate::desktop::components::Scrolling as _;
-use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
+use gpui::{
+    AnyElement, App, ClickEvent, Div, Rgba, SharedString, Stateful, Window, div, prelude::*, px,
+    relative,
+};
 
 use super::super::design::{colors, tokens};
 use super::{icon, keycap, mix, text, wash};
@@ -41,6 +44,37 @@ pub fn quick_header(title: impl Into<SharedString>) -> Div {
     .child(text(div().flex_shrink_0().text_color(c.text), &t.text.view_title).child(title.into()))
 }
 
+/// A control in the strip at the top of a pane, or a group of them, that
+/// keeps the second of two quick presses to itself.
+///
+/// A double click in that strip expands the pane, and GPUI's `on_click` ends
+/// no press: without this the pane hears the second press too and expands
+/// under the control. The card in `pane_cards` cannot tell what lies under
+/// the pointer, so each bar says it of its controls; what does not say it is
+/// the free part, such as a title.
+pub fn keep_double_click<E: InteractiveElement>(control: E) -> E {
+    control.on_mouse_down(gpui::MouseButton::Left, |event, _, cx| {
+        if event.click_count == 2 {
+            cx.stop_propagation();
+        }
+    })
+}
+
+/// What a button does on a click, but not on the second or third of quick ones.
+///
+/// For a button that comes to stand where the one that asked was: the second
+/// press of a double click on the question lands on it, and nobody has answered.
+/// A click by keyboard always counts.
+pub fn fresh_click(
+    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event: &ClickEvent, window, cx| {
+        if event.click_count() <= 1 {
+            listener(event, window, cx);
+        }
+    }
+}
+
 /// [`view_header`] with `lead`, such as the button that leaves the view,
 /// before the icon.
 pub fn view_header_led(
@@ -65,7 +99,7 @@ pub fn view_header_led(
             .whitespace_nowrap(),
         &t.text.status,
     )
-    .children(lead)
+    .children(lead.map(|lead| keep_double_click(div().flex_shrink_0().child(lead))))
     .child(icon(name, t.size.icon - 1.0, c.accent))
     .child(
         div()
