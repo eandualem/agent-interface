@@ -189,8 +189,9 @@ fn without(
 }
 
 /// A Video block: its still with its length, and a play mark where the app
-/// can open it, then its title and what it shows. The still's room has the Video's own shape from the
-/// first draw. One no longer found is its title and words alone.
+/// can open it, then its title and what it shows. The still's room has the
+/// Video's own shape from the first draw. One no longer found is its title
+/// and words alone.
 pub(in crate::desktop::views::decisions) fn video(
     pane: &ViewPane,
     key: &str,
