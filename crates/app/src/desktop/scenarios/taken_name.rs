@@ -368,9 +368,10 @@ fn a_pane_offers_no_start_of_an_agent_that_lost_its_name(cx: &mut TestAppContext
     close_browser(window, &mut vcx);
 }
 
-/// A person's Open again goes by the name. When it fails, the pane says why, with no
-/// card of an agent that only an older roster lists. Once one read since lists it
-/// just the same, the card is right.
+/// A person's Open again goes by the name. When it finds no session, the pane waits for
+/// the next roster, as every pane does, and then says why. It shows no card of an agent
+/// that only an older roster lists. Once one read since lists it just the same, the card
+/// is right.
 #[gpui::test]
 #[cfg_attr(
     not(debug_assertions),
@@ -385,15 +386,18 @@ fn a_pane_says_why_open_again_failed_until_a_newer_roster_lists_its_agent(cx: &m
         terminal.error() == Some("The agent has no running session.") && !terminal.is_connecting()
     });
     assert!(!drawn("stopped-card", window, &mut vcx, &pane).0);
-    assert!(drawn("reopen-remote", window, &mut vcx, &pane).0);
 
-    // The read that was under way when Core refused the open says nothing new.
+    // The read that was under way when Core refused the open says nothing new of who
+    // has the name.
     let listed = worker_listed(&core, "other-machine", "offline", None);
     let next = core.enqueue_held("GET", "/api/agents", listed);
     read.release();
     next.wait_arrived();
     vcx.run_until_parked();
     assert!(!drawn("stopped-card", window, &mut vcx, &pane).0);
+    assert!(drawn("reopen-remote", window, &mut vcx, &pane).0);
+    let said = pane_error(window, &vcx, &pane);
+    assert_eq!(said.as_deref(), Some("The agent has no running session."));
     wait_for_a_draw(window, &mut vcx, &pane, || next.release());
     assert!(drawn("stopped-card", window, &mut vcx, &pane).0);
     close_browser(window, &mut vcx);
