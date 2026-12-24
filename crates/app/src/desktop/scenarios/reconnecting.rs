@@ -840,6 +840,35 @@ fn no_line_of_a_session_that_is_over_stands_above_the_next_one(cx: &mut TestAppC
     }
 }
 
+/// The columns and rows that `core` was last asked to open a terminal at.
+fn asked_size(core: &FakeCore) -> (Option<u64>, Option<u64>) {
+    let mut requests = core.requests().into_iter();
+    let open = requests.rfind(|request| request.path == OPEN);
+    let open = open.expect("an open").json();
+    (open["cols"].as_u64(), open["rows"].as_u64())
+}
+
+/// The first open asks for the size of its pane, which the browser has drawn by
+/// then. At any other one the program is drawn, and at once drawn anew.
+#[gpui::test]
+fn the_first_open_asks_for_the_size_of_its_pane(cx: &mut TestAppContext) {
+    let core = FakeCore::start("first-size");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    // It opens at a size of its own all the same, so the pane declares its own.
+    let received = core.enable_remote_terminal("worker", "type", 40, 10, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    open_worker(window, &mut vcx);
+    let declared = || {
+        let frames = received.lock().unwrap();
+        let resize = frames.iter().find(|frame| frame["type"] == "resize")?;
+        Some((resize["cols"].as_u64(), resize["rows"].as_u64()))
+    };
+    wait_until(&mut vcx, window, |_, _| declared().is_some());
+    assert_eq!(Some(asked_size(&core)), declared());
+    close_browser(window, &mut vcx);
+}
+
 /// Core opens a terminal at the size it is asked for, has the program draw at
 /// it and sends that screen. A pane that opens again asks for the size its last
 /// session had: at another one the program is drawn anew twice, and the lines
@@ -853,13 +882,6 @@ fn a_pane_that_opens_again_asks_for_the_size_its_last_session_had(cx: &mut TestA
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     let pane = open_worker(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
-    let asked = || {
-        let mut requests = core.requests().into_iter();
-        let open = requests.rfind(|request| request.path == OPEN);
-        let open = open.expect("an open").json();
-        (open["cols"].as_u64(), open["rows"].as_u64())
-    };
-    assert_eq!(asked(), (Some(80), Some(24)), "the first time");
 
     // The next program is drawn in the same pane.
     for (reason, next) in [
@@ -871,7 +893,7 @@ fn a_pane_that_opens_again_asks_for_the_size_its_last_session_had(cx: &mut TestA
             core.end_remote_terminal(reason);
         });
         wait_for_terminal_text(window, &mut vcx, &pane, next);
-        assert_eq!(asked(), (Some(100), Some(30)), "after {reason}");
+        assert_eq!(asked_size(&core), (Some(100), Some(30)), "after {reason}");
     }
     close_browser(window, &mut vcx);
 }
