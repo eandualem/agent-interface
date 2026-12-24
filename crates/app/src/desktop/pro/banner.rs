@@ -3,14 +3,18 @@
 //! browser sign-in; once, when Pro has just ended; and for a few seconds when
 //! Pro goes on or is back. Closing it lasts until the day count or the phase
 //! moves.
-use super::{Flash, Phase, Session, Step, card::with_session, copy, phase, renew_label, session};
+use super::{
+    Flash, Phase, Session, Step,
+    card::{verify, with_session},
+    copy, phase, renew_label,
+};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
     name::NameField,
 };
 use agent_interface_roster::pro::Status;
-use gpui::{Context, Div, Entity, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Entity, SharedString, Window, div, prelude::*, px};
 
 /// Below this width the sentence keeps its two essentials, and the quiet
 /// link goes where a button stands: the whole sentence is on Settings › Pro.
@@ -125,6 +129,14 @@ fn flashed(flash: &Flash) -> String {
     }
 }
 
+/// Whether the strip shows the field for a one-time code.
+pub fn asks_for_code(cx: &gpui::App) -> bool {
+    super::read(cx).is_some_and(|session| {
+        shown(session, false, chrono::Utc::now()).is_some_and(|shown| shown.kind != Kind::Flash)
+            && matches!(&session.step, Step::Waiting(login) if login.pasting)
+    })
+}
+
 /// The strip, as the session stands, for a window; `code` keeps the field a
 /// one-time code is pasted in, made once the sign-in waits.
 pub fn band<V: 'static>(
@@ -164,7 +176,7 @@ pub fn band<V: 'static>(
                 let code = code.clone()?;
                 if login.pasting {
                     let focused = code.read(cx).focus.is_focused(window);
-                    text = paste(&code, focused, login.verifying, login.refused.clone());
+                    text = paste(&code, focused, login.verifying, login.refused.clone(), cx);
                     buttons = buttons.children((!login.verifying).then(|| {
                         ui::text_action("pro-banner-back", "Back to waiting")
                             .on_click(with_session(|s, cx| s.paste(false, cx)))
@@ -267,17 +279,9 @@ fn paste(
     focused: bool,
     verifying: bool,
     refused: Option<SharedString>,
+    cx: &App,
 ) -> Div {
     let (t, c) = (tokens(), colors());
-    let field = code.clone();
-    let verify = if verifying {
-        ui::busy_button("pro-banner-verify", "Verifying…")
-    } else {
-        ui::button("pro-banner-verify", "Verify", ui::Button::Primary).on_click(move |_, _, cx| {
-            let field = field.clone();
-            session(cx).update(cx, |s, cx| s.complete(&field, cx));
-        })
-    };
     div()
         .flex()
         .flex_wrap()
@@ -292,6 +296,6 @@ fn paste(
                 .max_w_full()
                 .child(code.clone()),
         )
-        .child(verify)
+        .child(verify("pro-banner-verify", code, verifying, cx))
         .children(refused.map(|why| div().text_color(c.attention_text).child(why)))
 }

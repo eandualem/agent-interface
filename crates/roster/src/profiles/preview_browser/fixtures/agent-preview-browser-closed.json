@@ -1,0 +1,7 @@
+{
+  "agent": "web.builder",
+  "session": "_preview_web_builder",
+  "open": false,
+  "window": false,
+  "port_range": {"start": 42010, "end": 42019}
+}

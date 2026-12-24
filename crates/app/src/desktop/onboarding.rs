@@ -7,6 +7,7 @@
 
 pub(super) mod install;
 pub(super) mod probe;
+mod resume;
 pub(super) mod scene;
 
 use std::{
@@ -20,7 +21,10 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*, px,
 };
 
-use self::probe::{Core, Probe};
+use self::{
+    probe::{Core, Probe},
+    resume::{Resume, resume_profile},
+};
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -29,6 +33,7 @@ use super::{
         flow::{self, Flow},
     },
     settings::{self, Settings},
+    window_controls,
 };
 use crate::profiles::Client;
 
@@ -312,9 +317,8 @@ pub(in crate::desktop) struct Onboarding {
     /// The service was started once for a first run carried on with; only
     /// Try again repeats it.
     repaired: bool,
-    /// That start's setup request, while setup says the same request may
-    /// follow: Try again sends it again. It is kept in memory only.
-    setup_request: Option<String>,
+    /// That start's setup request, for Try again. It is kept in memory only.
+    setup_request: resume::Kept,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,
     directory: Option<PathBuf>,
@@ -1206,7 +1210,8 @@ impl Onboarding {
         }
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
         let height = f32::from(window.viewport_size().height);
-        let setup_top = ui::setup_top(height);
+        let caption = window_controls::caption_height(window, cx);
+        let setup_top = ui::setup_top(height, caption);
         let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
         let flow = self.flow.as_ref().map(|(flow, _)| flow.clone());
         let content: AnyElement = match (&scene, next, flow) {
@@ -1225,7 +1230,7 @@ impl Onboarding {
                     }),
                     _ => None,
                 };
-                opening_content("first-run", height, *scene, parts, waiting)
+                opening_content("first-run", height, caption, *scene, parts, waiting)
             }
         };
         let skip = scene.map(|s| {
@@ -1263,16 +1268,19 @@ impl Onboarding {
 }
 
 /// The opening can settle on Terms or on a setup screen for a returning user.
+/// It stands in a window `height` tall, under a title bar of the app's own that
+/// is `caption` tall.
 pub(super) fn opening_content(
     id: &'static str,
     height: f32,
+    caption: f32,
     scene: Option<scene::Scene>,
     parts: Option<(SharedString, SharedString, AnyElement)>,
     waiting: bool,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let setup_top = ui::setup_top(height);
-    let scene_top = (height * (150. / 720.)).max(setup_top);
+    let setup_top = ui::setup_top(height, caption);
+    let scene_top = (height * (150. / 720.) - caption).max(setup_top);
     let settled = || scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0);
     let getting_ready = waiting || (scene.is_none() && parts.is_none());
     let shown = scene.map_or(1.0, |scene| scene.into);
@@ -1467,47 +1475,6 @@ fn forget_profile(settings: &mut Settings, id: &str) {
     if settings.setup_profile.as_deref() == Some(id) {
         settings.setup_profile = None;
         settings.setup_identity = None;
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Resume {
-    Ready,
-    Gone,
-}
-
-/// Resume this ID, even when another profile answers first. Discovery starts
-/// the login service without creating a profile. Its LAN list is never used.
-fn resume_profile(probe: &Probe, request: &mut Option<String>, id: &str) -> Result<Resume, String> {
-    let client = probe
-        .client()
-        .ok_or("Agent Interface Core couldn't be reached.")?;
-    let mut state = probe::answers(Some(client.clone()), Some(id));
-    if state == Core::ListUnavailable {
-        let key = request.get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string());
-        let result = client
-            .discover_result(key, &|| true)
-            .map_err(|error| super::profile_picker::message(&error).to_string())?;
-        // A loopback-only service can be running without LAN discovery.
-        if !matches!(
-            result.code.as_deref(),
-            Some("discovered" | "discovery_unavailable")
-        ) {
-            if result.retry.as_deref() != Some("same_request") {
-                *request = None;
-            }
-            let reason = result.message.or(result.code).unwrap_or_default();
-            return Err(probe::saved_failure(Some(client), Some(id))
-                .unwrap_or_else(|| format!("Agent Interface Core's setup stopped: {reason}")));
-        }
-        *request = None;
-        state = probe::answers(Some(client), Some(id));
-    }
-    match wait_for_profile(probe, id, state, true) {
-        Core::Running => Ok(Resume::Ready),
-        Core::Gone => Ok(Resume::Gone),
-        Core::Failed(reason) | Core::Outdated(reason) => Err(reason),
-        _ => Err(wait_failure(probe, id, None)),
     }
 }
 

@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use std::time::Duration;
 
+pub mod handover;
+
 // Core's own budgets for these routes are 80 s to start a sign-in (Chrome
 // starts first), 125 s to finish one or keep a new browser, and 50 s to
 // cancel one, take a browser back or change who may use a site (one order
@@ -54,6 +56,20 @@ pub enum State {
     Unknown,
 }
 
+/// Whether the window of a browser's Chrome shows on its machine. A word this
+/// version does not know is read as not known, not as one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowState {
+    /// It stands on that machine's screen.
+    Shown,
+    /// Chrome has a window, kept out of the person's sight.
+    Hidden,
+    /// There is no window.
+    #[serde(rename = "none")]
+    Absent,
+}
+
 /// Who holds a browser now.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Holder {
@@ -76,6 +92,13 @@ pub struct Holder {
     /// browser's detail gives it.
     #[serde(default)]
     pub idle_release_at: Option<String>,
+    /// The browser's handover to the person, while there is one.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub handover: Option<handover::Handover>,
+    /// Why the agent asks for the person, in its words; only a browser's
+    /// detail gives it, for the owner only.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub handover_reason: Option<String>,
 }
 
 /// A browser as the list shows it.
@@ -114,6 +137,10 @@ pub struct Browser {
     /// How many agents may use it.
     #[serde(default)]
     pub agents: u32,
+    /// Whether its window shows; none while that is not known, as from a
+    /// service before it.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub window_state: Option<WindowState>,
     /// Who holds it; none when nobody does.
     #[serde(default)]
     pub holder: Option<Holder>,

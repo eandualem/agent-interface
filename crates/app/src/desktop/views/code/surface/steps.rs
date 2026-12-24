@@ -19,7 +19,7 @@ impl Surface {
     /// Go to the change after the one the reader is at. After the last one it
     /// asks for the next file. Before the first comparison nobody knows which
     /// of the two it is to be, and nothing happens, nor before the first frame.
-    pub(super) fn next_change(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn next_change(&mut self, cx: &mut Context<Self>) {
         if !self.can_step() {
             return;
         }
@@ -43,7 +43,7 @@ impl Surface {
     /// Go back to the start of the change the reader is at, if that is above
     /// the view, else to the change before it. Before the first one it asks
     /// for the file before.
-    pub(super) fn previous_change(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn previous_change(&mut self, cx: &mut Context<Self>) {
         if !self.can_step() {
             return;
         }

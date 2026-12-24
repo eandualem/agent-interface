@@ -821,7 +821,6 @@ impl Pane {
                     Button::Quiet,
                 )
                 .debug_selector(|| "accounts-add".into())
-                .when(!writable, |el| el.opacity(c.pane_dim))
                 .when(writable, |el| {
                     el.on_click(
                         cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
@@ -1538,25 +1537,29 @@ impl Pane {
                     )
                     .when(renewable, |el| {
                         el.child(
-                            ui::button("account-callout-sign-in", "Sign in again", Button::Primary)
-                                .debug_selector(|| "account-callout-sign-in".into())
-                                .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                                .when(writable, |el| {
-                                    el.on_click(cx.listener(move |pane, _, window, cx| {
-                                        pane.sign_in_again(&renew, window, cx)
-                                    }))
-                                }),
+                            ui::button_if(
+                                writable,
+                                "account-callout-sign-in",
+                                "Sign in again",
+                                Button::Primary,
+                            )
+                            .debug_selector(|| "account-callout-sign-in".into())
+                            .when(writable, |el| {
+                                el.on_click(cx.listener(move |pane, _, window, cx| {
+                                    pane.sign_in_again(&renew, window, cx)
+                                }))
+                            }),
                         )
                     })
                     .when(!renewable && can_add, |el| {
                         el.child(
-                            ui::button(
+                            ui::button_if(
+                                writable,
                                 "account-callout-add-account",
                                 "+ Add account",
                                 Button::Primary,
                             )
                             .debug_selector(|| "account-callout-add-account".into())
-                            .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
                             .when(writable, |el| {
                                 el.on_click(cx.listener(move |pane, _, window, cx| {
                                     pane.add_account(Some(runtime.clone()), window, cx)

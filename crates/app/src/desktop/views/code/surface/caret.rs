@@ -165,5 +165,6 @@ impl Surface {
     }
 }
 
-#[cfg(test)]
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(all(test, debug_assertions))]
 mod tests;

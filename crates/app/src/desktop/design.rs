@@ -318,7 +318,7 @@ group!(
         list_cover: f32 = number, list_video_words: f32 = number, list_slim_card: f32 = number, list_slim_pair: f32 = number, list_slim_bare: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
         list_group: f32 = number, list_row: f32 = number, list_who: f32 = number, list_when: f32 = number, list_empty: f32 = number,
         list_head: f32 = number, list_search: f32 = number,
-        list_note: f32 = number, list_dialog: f32 = number, list_tip: f32 = number, share_note: f32 = number,
+        list_note: f32 = number, list_dialog: f32 = number, sign_in_plans: f32 = number, list_tip: f32 = number, share_note: f32 = number,
         conversation_avatar: f32 = number,
         conversation_chip: f32 = number, thread_day: f32 = number, thread_new: f32 = number, thread_new_rule: f32 = number, thread_new_at: f32 = number, thread_least: f32 = number,
         latest_away: f32 = number, latest_button: f32 = number,

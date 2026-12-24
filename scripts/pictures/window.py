@@ -89,7 +89,9 @@ class Window:
     @staticmethod
     def matches(found, word):
         text = found["text"].strip().lstrip("|")  # The caret, at the start of an empty field.
-        return text.rstrip(".,:;?!·…|") == word or (len(word) > 8 and word in text)
+        # Every reading can lose a dot, and router.rs becomes routerrs.
+        text, bare = text.replace(".", ""), word.replace(".", "")
+        return text.rstrip(",:;?!·…|") == bare or (len(word) > 8 and bare in text)
 
     def find(self, word, *, last=False, **part):
         """The first of `word` in that part of the window, or the `last`. A

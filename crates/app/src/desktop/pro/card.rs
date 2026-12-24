@@ -261,6 +261,28 @@ fn quiet(id: &str, label: &'static str) -> Stateful<Div> {
     ui::text_action(SharedString::from(id.to_owned()), label)
 }
 
+/// Verify, beside the field `code` is typed in: off while that is empty.
+pub(super) fn verify(
+    id: &'static str,
+    code: &Entity<NameField>,
+    verifying: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    if verifying {
+        return ui::busy_button(id, "Verifying…");
+    }
+    let filled = !code.read(cx).value().trim().is_empty();
+    let code = code.clone();
+    ui::button_if(filled, id, "Verify", ui::Button::Primary)
+        // It lies on a card, a popover or the strip's tint, and an edge made
+        // of the text shows on all three.
+        .when(!filled, |el| el.border_color(ui::rule_strong()))
+        .debug_selector(move || id.into())
+        .on_click(move |_, _, cx| {
+            session(cx).update(cx, |s, cx| s.complete(&code, cx));
+        })
+}
+
 /// Holds `gate`, then starts the browser sign-in.
 fn start(gate: &Gate) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
     let gate = gate.clone();
@@ -360,15 +382,7 @@ pub(in crate::desktop) fn sign_in(
     };
     if login.pasting {
         let focused = code.read(cx).focus.is_focused(window);
-        let field = code.clone();
-        let verify = if login.verifying {
-            ui::busy_button("pro-card-verify", "Verifying…")
-        } else {
-            primary("pro-card-verify", "Verify").on_click(move |_, _, cx| {
-                let field = field.clone();
-                super::session(cx).update(cx, |s, cx| s.complete(&field, cx));
-            })
-        };
+        let verify = verify("pro-card-verify", code, login.verifying, cx);
         // While the code is checked, neither goes back nor cancels.
         let mut buttons = row();
         if !login.verifying {

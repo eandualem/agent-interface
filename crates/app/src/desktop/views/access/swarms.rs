@@ -1,4 +1,5 @@
-//! What the swarms an agent starts from now on begin with. The setting is on
+//! What the swarms an agent starts from now on begin with, and what the running
+//! ones have where Core has it count for them (`swarm_lines`). The setting is on
 //! the agent that starts them, never on a swarm or its members, which are gone
 //! with their work. Core replaces all of it at once, so each control sends the
 //! whole setting it is drawn from, with its one part changed.
@@ -39,7 +40,7 @@ fn known(grant: &Grant) -> bool {
     )
 }
 
-/// What the closed row says they begin with.
+/// What the closed row says is set.
 pub(super) fn summary(access: &AgentAccess) -> Said {
     let Some(setting) = &access.swarm_access else {
         return Said::new("Not known", Summary::Quiet);
@@ -75,7 +76,7 @@ pub(super) fn summary(access: &AgentAccess) -> Said {
     }
 }
 
-/// Why Core refused to have an agent's swarms begin with `sent`, in its own
+/// Why Core refused `sent` as an agent's Swarm access, in its own
 /// words: only they name the grant it refuses the whole setting for. One of
 /// them names a field of the request, so a folder outside the Dedicated
 /// Workspace Root is said in the pane's words. `typed` is the folder just
@@ -109,14 +110,29 @@ pub(super) fn refusal(refused: &Refusal, sent: &SwarmAccess, typed: Option<&str>
     words
 }
 
+/// What stands at a line's end: at its right, and below, still at the right,
+/// where there is too little room beside the rest.
+pub(super) fn at_end() -> Div {
+    let t = tokens();
+    div()
+        .ml_auto()
+        .max_w_full()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap_x(px(t.space.s10))
+        .gap_y(px(t.space.s6))
+}
+
 impl Pane {
-    /// Whether `agent` shows what its swarms begin with: from a Core that
+    /// Whether `agent` shows its Swarm access: from a Core that
     /// keeps the setting, and not for a member of a swarm.
     pub(super) fn swarm_access_shown(&self, agent: &Agent) -> bool {
         self.connection.swarm_access_listed() && !agent.is_swarm_agent()
     }
 
-    /// Say why Core did not make a change to what `agent`'s swarms begin with:
+    /// Say why Core did not make a change to `agent`'s Swarm access:
     /// in its row, or as a notice when that is no longer drawn.
     pub(super) fn swarm_refused(&mut self, agent: &str, message: String) {
         let drawn = self.shown == Shown::Agents
@@ -159,38 +175,43 @@ impl Pane {
                 } else {
                     "What its swarms start with is unknown. Reopen this row to check again."
                 }))
-                .children(refused);
+                .children(refused)
+                .children(self.running_swarms(agent, cx));
         };
         let name = &agent.name;
         let writable = agent.access.writable();
         let on = setting.development_access;
         let switch = ui::switch(SWITCH, on).debug_selector(|| SWITCH.to_owned());
+        let whom = if self.follows_swarms(agent) {
+            format!(
+                "For each member of {name}'s swarms, running and new, even if {name} runs \
+                 unsandboxed. The agent itself gets nothing by it. A change reaches a running \
+                 member by its next pause, unless its swarm's line below says otherwise."
+            )
+        } else {
+            format!(
+                "For each member of the swarms {name} starts from now on, even if {name} runs \
+                 unsandboxed. The agent itself gets nothing by it, and swarms already running \
+                 keep what they have."
+            )
+        };
         let mut card = fold_card()
             .child(
                 ui::text(div().text_color(c.muted), &t.text.meta)
                     .px(px(t.space.s12))
                     .pb(px(t.space.s8))
-                    .child(selection::text(
-                        self,
-                        &format!(
-                            "For each member of the swarms {name} starts from now on, even if \
-                             {name} runs unsandboxed. The agent itself gets nothing by it, and \
-                             swarms already running keep what they have."
-                        ),
-                        cx,
-                    )),
+                    .child(selection::text(self, &whom, cx)),
             )
             .child(
                 line(false)
                     .pr(px(t.space.s12))
                     .child(div().text_color(c.text).child("Development Access"))
-                    .child(div().flex_1())
-                    .child(if writable {
+                    .child(at_end().child(if writable {
                         let to = setting.clone().with_development_access(!on);
                         self.busy(switch.on_click(set(SWITCH.to_owned(), name, to, cx)))
                     } else {
                         switch.opacity(c.pane_dim).cursor_default()
-                    }),
+                    })),
             );
         for (index, grant) in setting.grants.iter().enumerate() {
             card = card.child(self.swarm_grant(agent, setting, index, grant, cx));
@@ -207,7 +228,8 @@ impl Pane {
                 card = card.child(self.add_line(false, slot, cx));
             }
         }
-        card
+        card.children(self.running_swarms(agent, cx))
+            .children(self.swarm_check(agent, cx))
     }
 
     /// The line that takes every grant away at once. Core checks them all on
@@ -233,28 +255,25 @@ impl Pane {
             )),
         };
         let to = setting.clone().without_grants();
-        Some(
-            line(false)
-                .child(div().flex_1())
-                .children(too.map(|too| {
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .whitespace_normal()
-                        .child(selection::text(self, &too, cx))
-                }))
-                .child(
-                    self.busy(
-                        ui::button_if(
-                            self.sending.is_none(),
-                            CLEAR,
-                            "Remove all",
-                            Button::Secondary,
-                        )
-                        .h(px(t.size.icon_button))
-                        .debug_selector(|| CLEAR.to_owned())
-                        .on_click(set(CLEAR.to_owned(), agent, to, cx)),
-                    ),
-                ),
-        )
+        let end = at_end()
+            .children(too.map(|too| {
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(selection::text(self, &too, cx))
+            }))
+            .child(
+                ui::button_if(
+                    self.sending.is_none(),
+                    CLEAR,
+                    "Remove all",
+                    Button::Secondary,
+                )
+                .h(px(t.size.icon_button))
+                .debug_selector(|| CLEAR.to_owned())
+                .on_click(set(CLEAR.to_owned(), agent, to, cx)),
+            );
+        Some(line(false).child(end))
     }
 
     /// The grant at `index` of `setting`. One this version can't read has no
@@ -335,31 +354,40 @@ impl Pane {
                 let words = selection::text(self, "A grant this version can't read", cx);
                 return line(false)
                     .child(ui::icon("circle-help", t.size.icon, c.muted))
-                    .child(div().text_color(c.text).child(words));
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .whitespace_normal()
+                            .text_color(c.text)
+                            .child(words),
+                    );
             }
         };
-        let row = row.child(div().flex_1());
         let Some(level) = level else {
-            return row.child(unknown_access()).child(no_remove());
+            let unknown = unknown_access().max_w_full().flex_wrap();
+            return row.child(at_end().child(unknown).child(no_remove()));
         };
-        let row = row.child(level);
+        let end = at_end().child(level);
         if !writable {
-            return row.child(no_remove());
+            return row.child(end.child(no_remove()));
         }
         let id = format!("{key}-remove");
         let to = setting.clone().without_grant(index);
         row.child(
-            self.busy(
-                ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
-                    .debug_selector(move || id)
-                    .on_click(set(key, &agent.name, to, cx)),
+            end.child(
+                self.busy(
+                    ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
+                        .debug_selector(move || id)
+                        .on_click(set(key, &agent.name, to, cx)),
+                ),
             ),
         )
     }
 }
 
-/// A click on the control `key` makes `to` what `agent`'s swarms begin with.
-fn set(
+/// A click on the control `key` makes `to` the Swarm access of `agent`.
+pub(super) fn set(
     key: String,
     agent: &str,
     to: SwarmAccess,

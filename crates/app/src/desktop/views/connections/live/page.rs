@@ -355,8 +355,7 @@ impl Pane {
                                     }
                                 },
                             )
-                            .track_focus(&self.withdraw_focus)
-                            .when(!actions, |el| el.opacity(0.35)),
+                            .track_focus(&self.withdraw_focus),
                         ),
                 )
             }
@@ -1076,18 +1075,15 @@ impl Pane {
                     .items_center()
                     .gap(px(t.space.s8))
                     .pt(px(t.space.s4))
-                    .child(
-                        self.live_control(
-                            ui::button_if(actions, "live-confirm", confirm, ui::Button::Danger),
-                            cx,
-                            move |pane, window, cx| {
-                                if actions {
-                                    pane.decide(change.clone(), window, cx)
-                                }
-                            },
-                        )
-                        .when(!actions, |el| el.opacity(0.35)),
-                    )
+                    .child(self.live_control(
+                        ui::button_if(actions, "live-confirm", confirm, ui::Button::Danger),
+                        cx,
+                        move |pane, window, cx| {
+                            if actions {
+                                pane.decide(change.clone(), window, cx)
+                            }
+                        },
+                    ))
                     .child(stay)
                     .child(div().flex_1())
                     .child(ui::keycap("esc")),
@@ -1126,8 +1122,7 @@ impl Pane {
                     }
                 },
             )
-            .track_focus(&self.remove_focus)
-            .when(!actions, |el| el.opacity(0.35)),
+            .track_focus(&self.remove_focus),
         )
     }
 

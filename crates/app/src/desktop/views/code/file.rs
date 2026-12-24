@@ -106,6 +106,7 @@ struct View {
     base: Option<(Base, Text)>,
     /// It has not one row to draw, and words stand in its place meanwhile.
     is_blank: bool,
+    is_prose: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -126,6 +127,10 @@ pub(super) struct File {
     git_asked: Option<Instant>,
     /// How a file that has changed is shown.
     mode: Mode,
+    /// Whether the lines of prose are broken to fit the view, and those of all
+    /// other files. Only [`File::wraps`] says which of the two counts.
+    wraps_prose: bool,
+    wraps_code: bool,
     /// The changed file after this one.
     next: Option<Next>,
     /// Where to begin once the file is on screen, and where the reader was
@@ -168,6 +173,8 @@ impl File {
             base: Base::Pending,
             git_asked: None,
             mode: Mode::Whole,
+            wraps_prose: true,
+            wraps_code: false,
             next: None,
             begin: Begin::Line(0),
             text: None,
@@ -298,6 +305,36 @@ impl File {
         }
     }
 
+    /// Whether the lines of such a file are broken to fit the view. To be asked
+    /// for every new view of a text.
+    fn wraps(&self, is_prose: bool) -> bool {
+        if is_prose {
+            self.wraps_prose
+        } else {
+            self.wraps_code
+        }
+    }
+
+    /// Break the lines of the text on screen to fit the view, or no longer, and
+    /// those of all files of its kind: prose, or anything else.
+    pub(super) fn toggle_wrapping(&mut self, cx: &mut Context<Self>) {
+        let Some(is_prose) = self.shown.as_ref().map(|view| view.is_prose) else {
+            return;
+        };
+        let wraps = !self.wraps(is_prose);
+        if is_prose {
+            self.wraps_prose = wraps;
+        } else {
+            self.wraps_code = wraps;
+        }
+        for view in [&self.shown, &self.coming].into_iter().flatten() {
+            if view.is_prose == is_prose {
+                view.surface
+                    .update(cx, |surface, cx| surface.set_wrapped(wraps, cx));
+            }
+        }
+    }
+
     /// Name the changed file after this one, or say that there is none.
     pub(super) fn set_next(&mut self, next: Option<Next>, cx: &mut Context<Self>) {
         self.next = next;
@@ -387,6 +424,25 @@ impl File {
         if key.key != "f7" || mods.control || mods.alt || mods.platform {
             return false;
         }
+        let step = if mods.shift {
+            Step::Previous
+        } else {
+            Step::Next
+        };
+        self.step(step, cx);
+        true
+    }
+
+    /// Go to the change after the one the reader is at, or to the one before.
+    /// Past the last or the first one, and from words in place of a text, this
+    /// asks for another file.
+    pub(super) fn step(&mut self, step: Step, cx: &mut Context<Self>) {
+        if let Some(surface) = self.surface() {
+            return surface.update(cx, |surface, cx| match step {
+                Step::Next => surface.next_change(cx),
+                Step::Previous => surface.previous_change(cx),
+            });
+        }
         // Until the file is there to be drawn, the words can be of the one
         // before, and a second step would skip this one.
         let leads_on = match &self.shown {
@@ -394,13 +450,8 @@ impl File {
             None => self.words.is_some() && self.is_idle(),
         };
         if leads_on {
-            cx.emit(if mods.shift {
-                Step::Previous
-            } else {
-                Step::Next
-            });
+            cx.emit(step);
         }
-        true
     }
 
     fn is_open(&self, view: &View) -> bool {
@@ -640,7 +691,7 @@ impl File {
             if let Some(disk) = disk {
                 surface = surface.resumed(disk, cx);
             }
-            if is_prose {
+            if self.wraps(is_prose) {
                 surface = surface.wrapped(cx);
             }
             surface.set_next(self.next.clone(), cx);
@@ -667,6 +718,7 @@ impl File {
             text,
             base,
             is_blank: false,
+            is_prose,
             _subscriptions: subscriptions,
         });
         // One that is ready at once tells nobody.

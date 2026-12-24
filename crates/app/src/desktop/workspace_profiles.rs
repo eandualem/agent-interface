@@ -781,9 +781,10 @@ impl Browser {
             self.site_requests.entry(id.clone()).or_insert_with(|| {
                 let requests = super::site_requests::SiteRequests::shared(&connection, cx);
                 // A hidden window draws them when shown, but stops watching
-                // a hold that ended now.
+                // a hold that ended, or whose browser went to the person, now.
                 let watch = cx.observe(&requests, |browser, _, cx| {
                     browser.end_let_go_browsers(cx);
+                    browser.follow_handovers(cx);
                     if !browser.window_hidden {
                         cx.notify();
                     }
@@ -1167,6 +1168,11 @@ impl Browser {
             .find(|space| space.id == selected_id)
             .expect("created workspace");
         space.profile_id = Some(item.profile_id.clone());
+        if let Some((flow, _)) = &self.profile_flow {
+            flow.update(cx, |flow, _| {
+                flow.workspace_proposed(&item.profile_id, &space.id, layout.model())
+            });
+        }
         self.pending_profile = Some((space.id.clone(), connection, item.clone(), name.to_owned()));
         self.creation_from = Some(super::layout_edit::Selection::capture(layout.model()));
         self.pending_save = Some((base, proposed));
@@ -1473,22 +1479,33 @@ impl Browser {
         self.first_run_opened(opened, cx);
     }
 
-    /// New profile opened before this window's library loaded has no
-    /// workspace to show in yet: it takes the first one shown.
+    /// Give New profile a workspace to show in until it has connected: it has
+    /// none when it was opened before this window's library loaded, and the one
+    /// it was opened from may be deleted. It takes the one shown, and in the
+    /// second case the keys with it. Runs before anything drawn asks where it
+    /// shows.
     pub(super) fn home_profile_flow(&mut self, cx: &mut Context<Self>) {
         let Some((flow, _)) = &self.profile_flow else {
             return;
         };
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
+        let Some(model) = self.layout.as_ref().map(|layout| layout.model()) else {
             return;
         };
-        if flow.read(cx).home.is_none() {
-            let home = space.id.clone();
+        let Some(shown) = model.workspace() else {
+            return;
+        };
+        let current = flow.read(cx);
+        if current.connected_profile().is_some() {
+            return;
+        }
+        let deleted = current
+            .home
+            .as_ref()
+            .is_some_and(|home| model.workspaces.iter().all(|space| space.id != *home));
+        if deleted || current.home.is_none() {
+            let home = shown.id.clone();
             flow.update(cx, |flow, _| flow.home = Some(home));
+            self.reset_focus |= deleted;
         }
     }
 
@@ -1584,7 +1601,11 @@ impl Browser {
                 Event::Adopted(..) | Event::Gone(_) => {}
                 Event::Close => {
                     browser.profile_flow = None;
-                    if let Some(focus) = &browser.navigation {
+                    // It also closes by itself, once its agent is up: a code
+                    // being typed in the banner keeps the keys then.
+                    if !browser.code_has_keys(window, cx)
+                        && let Some(focus) = &browser.navigation
+                    {
                         window.focus(focus, cx);
                     }
                 }

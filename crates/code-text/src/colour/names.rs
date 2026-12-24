@@ -3,7 +3,7 @@
 
 use super::{
     Before, Class, Kind,
-    scanner::{Lexer, blank, in_word, matching},
+    scanner::{Lexer, begins, blank, in_word, matching},
 };
 
 impl Lexer<'_> {
@@ -106,7 +106,7 @@ impl Lexer<'_> {
             return Some(0);
         }
         let opener = self.rules.generic_call?;
-        if !rest.starts_with(opener) {
+        if !begins(rest, opener) {
             return None;
         }
         let types = opener.len() - 1;

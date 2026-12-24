@@ -4,7 +4,6 @@
 //! Fixtures & contracts:
 //! - `crates/roster/src/profiles/setup/fixtures/join-requests.json`
 //! - `crates/roster/src/profiles/setup/fixtures/join-request-closed.json`
-//! - `crates/roster/src/profiles/setup/fixtures/setup-event-discovered.json`
 //! - `crates/roster/src/profiles/setup/fixtures/setup-event-joined.json`
 //! - `crates/roster/src/views/fixtures/decisions.json`
 //! - `crates/roster/src/views/fixtures/decision-actions.json`

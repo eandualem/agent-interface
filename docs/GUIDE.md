@@ -106,7 +106,7 @@ check the profile and machine, then drop or paste again.
 
 Keys follow the destination pane's application cursor and extended-key modes. Large text pastes and dropped notes stream in chunks, with one paste over 4 MiB queued or in flight per terminal view at a time; ordinary keys typed afterward wait in order behind an in-flight paste, and excess input when the queue is full is reported visibly; a scroll is only dropped.
 Double-click a pane header to expand it, then double-click again or press Escape
-to restore the layout. Open
+to restore the layout. Its buttons and tabs take quick clicks as their own. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;
 Shift-Home/End goes to the oldest output or the live screen. Typing or pasting
 returns to live output. Drag to select text; double-click selects a word
@@ -151,7 +151,9 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Each tab shows a small picture of its panes, coloured where an
+every workspace. Parts of words are enough, in any order: `ri spl` finds
+**Split right**. Each group shows its best answer first, and an agent is found
+by its machine too. Each tab shows a small picture of its panes, coloured where an
 agent needs you or is working. Pinned tabs stay at the top in a shaded block,
 which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
 below. When a tab that needs you is scrolled out of sight, an arrow at the end
@@ -318,7 +320,8 @@ runs in, the shield is plain and says **Running mode not known** with the mode
 of the next start. The agent's card says the same under **Mode**, as do its
 **Sandbox** row in Access and its row in Usage's Agents tab.
 Double-click a pane header to expand it, then double-click again or press Escape
-to restore the split layout. Expansion belongs to that tab: switching tabs leaves
+to restore the split layout. Two quick clicks on a button or tab in the header are
+two clicks on it, and leave the pane as it is. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
 
 Settings (Command-comma) opens lifted over the window, as tall as the page it
@@ -731,8 +734,8 @@ can't isolate the sign-in), follow the instructions on the account card.
 Renewing the same provider login confirms the renewal. If you sign in with a
 different provider account from Usage, that login is kept, the original
 account is unchanged, and no agents move. If a renewal can't be verified,
-nothing is replaced and the earlier login stays saved; if an account's
-identity isn't recorded, add the login as a new account instead.
+the app says why, nothing is replaced and the earlier login stays saved; if an
+account's identity isn't recorded, add the login as a new account instead.
 
 For additional accounts added with **Add account**, **Who uses it?** keeps
 the default as it is, makes the new account the default, or gives it only to
@@ -743,10 +746,12 @@ When the page gives you a code
 to bring back, type it, or copy it on the page and come back: the dialog
 offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
-offering the page again. Closing the dialog asks Core to cancel a sign-in
+offering the page again. An Antigravity account with more than one plan asks
+for one after the code: choose it under **Choose a plan**, then **Continue**.
+Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
-Closing the window also cancels one this dialog started that is still waiting
-for you. A renewal that was already under way when you opened the dialog, or
+Closing the window, or quitting the app, also cancels one this dialog started
+that is still waiting for you. A renewal that was already under way when you opened the dialog, or
 that the app found again after losing the reply that started it, keeps waiting:
 choose **Close** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
@@ -1386,8 +1391,29 @@ one the agent is using doesn't show live, so its view shows a picture that
 refreshes every second, the header marks it **View only**, and it takes no
 input until it shows live again. If the header says **Refresh failed**,
 the picture may be out of date. The app keeps trying and clears the warning
-when a new picture arrives. When the browser closes the view says
+when a new picture arrives. The same warning shows over the last picture when
+the browser stops sending any for another reason, and the page takes no input
+until a new one comes; if none has come yet, the view says **The browser sends no
+picture. Waiting for one…** When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
+
+### An agent's preview browser
+
+An agent can open a preview browser through Agent Interface Core, to look at
+pages it serves itself. A sandboxed agent's has none of your sign-ins, reads
+none of your files and opens no other website. An agent without a sandbox has a
+browser of its own, without your sign-ins, which can open files and any website.
+The agent's **Sandbox** row in Access says which mode it runs in.
+
+While a preview browser is open and the agent runs on this computer, the agent
+lists its pages as it does a clean browser's, and you watch and use them the
+same way. A page without a title is named by its site and port, such as
+`127.0.0.1:42010`; until the pages are known, or while there is none, the row
+says **Preview browser**. An empty pane's chooser lists it too.
+
+An agent can have a clean and a preview browser at once. The clean one's rows
+come first, each opens in a view of its own, and closing one leaves the other
+open.
 
 ### A signed-in browser an agent holds
 
@@ -1407,13 +1433,44 @@ Chrome**. A page you chose stays the page you watch, as with a clean browser.
 The browser's row in the chooser, and **Watch** below, show the page the
 agent is using, or the page you chose from a row while it is open.
 
+An agent that holds a signed-in browser on another machine has one row for
+it: the browser's name, then **on** and the machine's name. The row
+opens nothing here; watch the browser in Agent Interface on that machine. It
+goes when the hold ends, like the others.
+
+With an Agent Interface Core that offers it, you can take over a browser an
+agent holds on this computer, as for a check only a person can pass. Chrome
+then starts again with a window for you, and once more without one when the
+agent goes on. Each time open pages close, anything typed in them is lost, and
+some sites may sign you out; the app says so before the button that does it.
+
+- **When the agent asks**, its row and the workspace are marked as needing you,
+  the open view says so under its header with the agent's reason, and
+  [Waiting on You](#waiting-on-you) lists it. Press **Open window** in either
+  place.
+- **Without being asked**, press **Take over** in the view's header, then
+  **Open window**, or **Not now** to leave it.
+- **While you have the window**, the agent's row says **with you** and the view
+  rests. When you are finished, press **Done** in the view or in Waiting on
+  You, or close that Chrome. The app may take half a minute to notice that you
+  closed it.
+- **After that** the view says **Waiting for the agent to go on…** and goes
+  live by itself, on the agent's page, once the agent uses the browser again.
+  If the agent lets the browser go instead, the view says so as above.
+
+If the window can't be opened or closed, the app shows Agent Interface Core's
+reason and you can press again. A browser on another machine is taken over in
+Agent Interface there; here you see that its agent asks.
+
 **Access**, **Browsers** offers the same view: a browser an agent is using on
 this computer has **Watch** on its card, whether or not the card is open. The
 app asks Agent Interface Core where to watch at the moment you press it. If
 the browser has nothing to show yet, the card says **Nothing to watch yet**
-beside **Watch**; press it again a little later. A browser an agent holds on
-another machine says **Watch it on its own machine** instead: it can be
-watched only in the app running there.
+beside **Watch**; press it again a little later. While you have the browser's
+window, it says **You have its window**: give it back with **Done** in its view
+or in Waiting on You, as **Take it back** here ends the agent's hold instead. A
+browser an agent holds on another machine says **Watch it on its own machine**
+instead: it can be watched only in the app running there.
 
 ## Connections
 
@@ -1568,7 +1625,8 @@ on cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 **Docker and SSH**, **Approved commands**, **Development Access** and **CLI
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
 when it holds grants this version can't change). **ITS NEW SWARMS** holds
-**Swarm access**, when Agent Interface Core offers it. Each row says what it
+**Swarm access**, when Agent Interface Core offers it, and is called **ITS
+SWARMS** when the setting counts for running swarms too. Each row says what it
 holds, with a note beside it: **Folders** names the first folder with its level
 and how many more there are, a folder whose grant doesn't hold yet first,
 **Browsers** the first browser with its sites. A note is
@@ -1730,14 +1788,16 @@ its signed-in sessions. Make one under **Browsers** with **New browser**.
 **Browsers** is one column of cards under **BROWSERS**, one per browser,
 with **New browser** after them, each naming its sites
 and who is using it now (**Take it back** ends an agent's hold and closes its
-tabs at once; **Watch** opens it in a Browser view, as described under
+tabs at once; while you are using it yourself, **Done** closes its Chrome so that
+agents can have it again; **Watch** opens it in a Browser view, as described under
 [A signed-in browser an agent holds](#a-signed-in-browser-an-agent-holds)) or
-how many agents may use it, with **Open it yourself**.
+how many agents may use it, with **Open it yourself**, which opens its window for
+you to browse and sign in.
 Only one agent drives a browser at a time. Click a card to open it in place,
 closing the one open before; click it again to close it. An open card shows
-**Signed in** (its sites, when its session was checked, and **Sign in to
-another site**; the check knows only some sites, so the browser can be signed
-in to one that isn't listed), **Agents** (who may use it, acting as you on its
+**Signed in** (its sites, when its session was checked, and, while nobody is
+using it or signing in, **Open it to sign in to another site**; the check knows only some
+sites, so the browser can be signed in to one that isn't listed), **Agents** (who may use it, acting as you on its
 sites, with **Let an agent use it**),
 **Given out by** (the agents with the profile-wide **Named browsers**
 capability, with **Let an agent give named browsers out**), **Limits**
@@ -1778,12 +1838,59 @@ A swarm still starts when Core can't give its members all of it, such as a
 folder that is gone or tools that its machine doesn't have. The answer to
 whoever starts the swarm then warns of each part that was left out.
 
-A change reaches only the swarms the agent starts after it. The agent itself
-gets nothing by it, and swarms already running keep what they have. Only the
-profile owner can change it. When Agent Interface Core refuses a change, the row
-says why, shows what is still saved and keeps what you typed. If the agent's
-access changed elsewhere first, nothing is overwritten: the row shows the
-setting as it is now, and you can make your change again.
+To know before a swarm starts, choose **Check** beside **What a new member gets**
+at the end of the row, when Agent Interface Core offers it. Core tries each tool
+as a member would, which takes some seconds and creates nothing. The list says
+first what a member would lack and why, then what Core couldn't find out, then
+what it gets. A tool marked **Runs with Development Access** needs only the
+switch above. Hold the pointer over a tool to see its version. The answer isn't
+kept up to date by itself: after you change the setting, or when the agent has
+moved to another machine, it is dimmed and says **Before the last change**.
+Choose **Check again** then. The tools are tried for the CLI a member gets when
+the swarm names none, which stands beside the machine.
+
+Which swarms a change reaches depends on Agent Interface Core, and the sentence
+above the settings says it. The agent itself gets nothing by it.
+
+- Under **ITS NEW SWARMS**, it reaches only the swarms the agent starts after it.
+  Swarms already running keep what they have, and only the profile owner can
+  change it.
+- Under **ITS SWARMS**, it counts for all of the agent's swarms, running ones
+  too. A change reaches a running member by its next pause, unless its swarm's
+  line says otherwise, and nothing is stopped in the middle of a turn. The
+  profile owner can change it for every agent. A top-level orchestrator can for
+  the agents below it, never for itself, and only with folders and repositories
+  it could grant them directly.
+
+Under **ITS SWARMS**, each running swarm has a line below the settings. With
+nothing set, only swarms that still have something, or may, are listed.
+
+- **Revocation pending**: members still have something you took away. The line
+  says what, and how many of them, as far as Agent Interface Core says. It stays
+  also when Core doesn't answer. When it turns into **Not known**, something may
+  still be there, and the line says what.
+- **Not known**: Core can't say that nothing more is there, for example because
+  a machine is away. The line says what may still be there, if Core can tell.
+- **Doesn't have it** and **Has a part**: the rest doesn't come by itself. The
+  line says why, as far as Core says.
+- **Waiting**: at least one member gets the rest by its next pause or start.
+- **Has it**: every member has all of it.
+
+The closed row says the most pressing of these before what is set.
+
+A swarm that ran before Core counted the setting for running swarms gets it once
+you change it, or choose **Apply again** beside **Running swarms**. That button
+is there while Core says that it would give a swarm more. It sends the setting
+as it is, for all of the agent's swarms at once. Repositories then count at
+once. A member that needs a folder or Development Access gets it at its next
+pause, restarted with its conversation kept. What the members of such a swarm
+were given at their start or one by one stays, whatever is set here, and its
+line says so. It ends with the swarm.
+
+When Agent Interface Core refuses a change, the row says why, shows what is
+still saved and keeps what you typed. If the agent's access changed elsewhere
+first, nothing is overwritten: the row shows the setting as it is now, and you
+can make your change again.
 
 Core checks every grant again on each change. One it no longer accepts, such as
 a folder on a machine that left the profile or outside a Dedicated Workspace
@@ -2208,7 +2315,10 @@ opens there. **Sign in** opens the site in that browser's Chrome window and
 **Decline** refuses it; once you have signed in, **Done** lets the agent that
 asked use the site, and **Cancel** lets nobody new use it (agents that
 could already still can). A refused answer stays on its
-card with the reason. To let more agents use the site, see
+card with the reason. An agent that asks you to
+[take over the browser it holds](#a-signed-in-browser-an-agent-holds) waits here
+too, with its reason and **Open window**, and then **Done** while you have the
+window; for one on another machine the card says where to answer. To let more agents use the site, see
 [The machine's signed-in browser](#the-machines-signed-in-browser).
 
 Agents can also [ask to run commands outside their sandbox](#answer-a-command-request).
@@ -2916,7 +3026,9 @@ swarm's worktree opens this way only if it was the last one open or the
 repository has no other. Click a worktree tag to open that worktree directly.
 Repositories with no readable worktrees stay plain. Inside an open repository,
 the top bar shows **Code** to return to the list (along with **Escape**), the
-repository name, and the active worktree. The files column switches between
+repository name, and the active worktree. In a pane narrower than 900 points it
+shows only one of the two: the active worktree, or the repository name if there is
+no other worktree or no file is open. The files column switches between
 **Changed** (flat list of modified, added, deleted and renamed files with `+`
 and `−` counts; dimmed when a worktree has no changes) and **All files** (folder
 tree with change dots and `M`/`A`/`D`/`R` badges). When a repository has more
@@ -2924,19 +3036,41 @@ than one worktree, **Worktrees** appears at the foot of the column (up to five
 rows visible before scrolling) so you can switch between worktrees while each
 remembers its mode, file, line, and open folders.
 
+**Hide the files**, a button at the end of the top bar, puts the files column away, so
+that the code has the whole pane, and **Show the files** brings it back where it was.
+While it is away the bar names the open file; rest the pointer on the name for its
+whole path. Click it to go to another of the changed files. If the repository has other
+worktrees, the name of the open one is such a menu too. The column stays away for every
+repository you open in that pane, but is there as long as no file is open, so that you
+can choose one.
+
+In a pane narrower than 900 points the files column is away from the start. **Show the
+files** lays it over the code, which stays where it is, and it goes again when you
+choose a file, press **Escape**, click on the code beside it or use **Hide the
+files**. What you chose for a wide pane counts again once the pane is wide.
+
 Beside the files column, Code shows the chosen file, read-only and in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
 lines to open it. **All files** shows the whole file. The lines of Markdown and
 plain text wrap to the width of the pane; long lines of code go on past its
-edge. **F7** and **Shift+F7**
-go to the next change and the one before, and past the last or the first one to
-the next changed file or the one before. Under **Changed** they also lead on from
-a file whose changes were taken back while you read it, and a row below the last
-change names the next file; click it to go there. After a click on a file the
-keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
-scroll, the left and right arrows along a long line of code, and Cmd+A and Cmd+C (Ctrl
-on Linux) select all of it and copy. Code
+edge. **Wrap lines** in the **…** menu at the end of the top bar changes that for
+the open file and all others of its kind, either Markdown and plain text or
+everything else, until you close the pane. What you read stays at the top. Escape
+closes the menu.
+
+The two arrows in the top bar go to the change before and the next one, as
+**Shift+F7** and **F7** do, and past the first or the last one to the changed file
+before or the next. They also lead on from a file that has not
+changed, or whose changes were taken back while you read it, and with no file open
+to the last or the first changed file. The arrows are there while the worktree has
+changes. Under **Changed** a row below the last change names the next file; click
+it to go there.
+
+After a click on a file or on an arrow in the bar the keyboard is in the text: the
+arrow keys, **Page Up**, **Page Down** and **Space** scroll, the left and right
+ones along a long line of code, and Cmd+A and Cmd+C (Ctrl on Linux) select all of
+it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. On Linux it follows the
 open worktree by itself: while an agent writes, the open file, its marks, the

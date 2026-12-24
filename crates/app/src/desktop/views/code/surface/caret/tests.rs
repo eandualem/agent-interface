@@ -94,5 +94,17 @@ fn a_letter_goes_in_where_the_caret_was_after_a_click_beside_the_text(cx: &mut T
     visual.simulate_keystrokes("y");
     assert_eq!(text(&file, &visual), "xyfn a() {}\n");
 
+    // The bar belongs to the pane. Nothing comes after the only change.
+    for (button, letter, typed) in [
+        ("code-next-change", "z", "xyzfn a() {}\n"),
+        ("code-files-button", "w", "xyzwfn a() {}\n"),
+    ] {
+        let at = visual.debug_bounds(button).expect(button).center();
+        visual.simulate_click(at, Modifiers::none());
+        settle(&mut visual);
+        visual.simulate_keystrokes(letter);
+        assert_eq!(text(&file, &visual), typed, "{button}");
+    }
+
     close_browser(window, &mut visual);
 }

@@ -24,6 +24,9 @@ The app is launched four times, each on its own layout:
   D  a vertical split with a document pane at about a third of the window's
      height and a long draft entered: 11b field cap case
 
+Some launches run only when they are named, as `share` is: the reader's Share
+menu while a document goes to one of two connected profiles.
+
 A click target OCR cannot find prints "missing X" and the run moves on.
 """
 import hashlib
@@ -126,6 +129,7 @@ DOC1_TITLE = "How sandboxed agents use the tools their owner has signed into"
 DOC2_TITLE = "January homepage: two directions"
 DOC3_TITLE = "Menu overlay verification"
 MENUS_MODE = len(sys.argv) > 3 and sys.argv[3] == "menus"
+SHARE_MODE = len(sys.argv) > 3 and sys.argv[3] == "share"
 STYLE = """<style>
 body { font: 16px/1.6 sans-serif; max-width: 760px; margin: 40px auto; padding: 0 24px; }
 h1 { font-size: 34px; line-height: 1.2; } h2 { margin-top: 40px; }
@@ -483,6 +487,11 @@ RESPONSES = [
              "No. It corrects itself when the page is opened, and nothing is lost in the meantime.",
              "Nothing to do; it stays open with a note."),
 ]
+# Two profiles to share with (crates/roster/src/profiles/peers.rs).
+PEERS = dict(local_id="v1:" + uid("profile") * 2, invitations=[], pending_reviews=0, connections=[
+    dict(connection=dict(peer_id="v1:" + uid(f"profile {name}") * 2, generation=uid(f"connection {name}")),
+         display_name=name, state="connected", gates=dict(incoming="auto", outgoing="auto"))
+    for name in ("Canyon", "Meadow")])
 NOTES = dict(next=4, notes=[
     dict(id=3, title="Questions for the January build", body="Which install line leads?\n\nDoes the sheet export keep "
          "every column now?\n\nAsk docs-agent for one sentence that says what a grant is.", edited=int(time.time()) - 300),
@@ -592,6 +601,17 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
             elif len(parts) == 3 and parts[:2] == ["api", "responses"]:
                 found = [r for r in RESPONSES if str(r["id"]) == parts[2]]
                 status, body = (200, found[0]) if found else (404, dict(detail=dict(code="not_found")))
+            elif path == "/api/peer-connections" and SHARE_MODE:
+                body = PEERS
+            elif path == "/api/stream" and SHARE_MODE and "peer.connections.changed" in query.get("kinds", [""])[0]:
+                # The app reads the connections only while this stream is open.
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b'event: hello\ndata: {"cursor": "1"}\n\n')
+                for _ in self.rfile:  # Until the app closes it.
+                    pass
+                return
             elif path == "/api/stream":
                 status, body = 404, {}
             send_json(self, status, body)
@@ -619,6 +639,10 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                                       sent.get("text", ""), anchor=sent.get("anchor"), recipient=c["agent"])
                 c["entries"].append(entry)
                 send_json(self, 201, dict(result="accepted", entry=entry))
+            elif parts[:2] == ["api", "peer-connections"] and parts[3:] == ["shares"]:
+                # Longer than the app waits: it is drawn while it is sent.
+                time.sleep(20)
+                send_json(self, 503, {})
             else:
                 send_json(self, 404, {})
 
@@ -1052,6 +1076,20 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         time.sleep(1.5)
         ui.shot("42-narrow-chat-closed")
 
+    # --- Run H: the Share menu while a share is sent; the other profile's Share waits. ---
+
+    def share_run(ui):
+        ui.feed("/api/documents?", "Documents")
+        if not ui.open_record("homepage", "/api/documents/4", exact=True):
+            return
+        share = ui.click("Share", min_x=W // 2, max_y=110)
+        if share:
+            menu = dict(min_x=W // 2, min_y=share["top"] + 24, max_y=H // 2)
+            # The last one is the second profile's.
+            if ui.wait("Meadow", **menu) and ui.click("Share", last=True, settle=0, **menu):
+                ui.wait("Sharing", **menu)
+                ui.shot("43-share-sending")
+
     try:
         with window_manager(env, OUT):
             session("documents", layout(leaf("000000000003", "documents"), "000000000003"), documents_run)
@@ -1069,6 +1107,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                     else layout(leaf("000000000003", "documents"), "000000000003")
                 )
                 session("narrow", narrow_model, narrow_run)
+            if SHARE_MODE:
+                session("share", layout(leaf("000000000003", "documents"), "000000000003"), share_run)
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
         server.shutdown()

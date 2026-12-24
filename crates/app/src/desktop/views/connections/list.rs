@@ -611,11 +611,14 @@ impl Pane {
                     }
                 },
             )
-            .when(!can_send, |el| el.opacity(0.35))
+            // While its form is open, a press still closes it.
+            .when(!can_send && self.connecting(), |el| el.opacity(0.35))
             // A request held for Pro: the sign-in goes on with the popover
             // closed, and shows here until it resolves.
             .when(!self.connecting() && self.held_busy(cx), |el| {
-                el.child(ui::spinner("connect-held", colors().on_accent))
+                let c = colors();
+                let arc = if can_send { c.on_accent } else { c.faint };
+                el.child(ui::spinner("connect-held", arc))
             })
             .track_focus(&self.entry);
         div()

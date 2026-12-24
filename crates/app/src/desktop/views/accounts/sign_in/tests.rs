@@ -6,6 +6,9 @@ use gpui::{ClipboardItem, Entity};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod plans;
+mod quitting;
+
 const MACHINE: &str = "machine-usage-sign-in";
 
 fn path(rest: &str) -> String {

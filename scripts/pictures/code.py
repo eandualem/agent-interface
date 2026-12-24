@@ -252,10 +252,11 @@ VOYAGE_NEW = (
     "stop at both islands, so that nobody has to walk from one end of the long pier to the "
     "other with a trunk, a dog or a bicycle, as is the custom now on most of the busy days.\n\n"
 )
-VOYAGE_REST = """- 🧭 ask for the way, 👩\u200d✈️ the pilot knows it, 👨\u200d👩\u200d👧\u200d👦 families board first, 🏳️\u200d🌈 flags are up all week, 🇯🇵 🇳🇴 🇨🇱 guests are welcome, ⚠️ mind the step, ✅ done
+VOYAGE_LIST = """- 🧭 ask for the way, 👩\u200d✈️ the pilot knows it, 👨\u200d👩\u200d👧\u200d👦 families board first, 🏳️\u200d🌈 flags are up all week, 🇯🇵 🇳🇴 🇨🇱 guests are welcome, ⚠️ mind the step, ✅ done
 - → from here to there, ★ for the harbour master, … and so on, “quoted” words, naïve café, and a dash — like this one
 
-清晨的渡船从北码头出发，想要同行的人必须在第二次钟声响起之前到达。如果风从西边吹来，航行需要大半个上午；冬天的时候，船长可能会决定等待潮水，那时开船的时间会写在售票窗旁边的木板上，旁边还写着下一班船预计到达的时间。
+"""
+VOYAGE_REST = """清晨的渡船从北码头出发，想要同行的人必须在第二次钟声响起之前到达。如果风从西边吹来，航行需要大半个上午；冬天的时候，船长可能会决定等待潮水，那时开船的时间会写在售票窗旁边的木板上，旁边还写着下一班船预计到达的时间。
 
 ```rust
 pub fn crossing(from: &Quay, to: &Quay, tide: Tide, wind: Wind) -> Result<Hours, Closed> { harbour().timetable().between(from, to).with(tide, wind).hours() }
@@ -265,11 +266,16 @@ pub fn crossing(from: &Quay, to: &Quay, tide: Tide, wind: Wind) -> Result<Hours,
 VOYAGE_LAST = (
     "Whoever has read this far may ring the bell once, softly, and then sit down on the bench "
     "by the water until somebody comes, which on a quiet day can take as long as it takes the "
-    "gulls to notice that there is bread in one of the bags."
+    "gulls to notice that there is bread in one of the bags.\n\n"
+    "The bell is old and has a crack in it, so please do not ring it again when nobody "
+    "answers; the gulls will tell the others soon enough."
 )
+# One paragraph is changed, one only taken out and one only put in, with unchanged
+# ones in between, and one is taken out at the very end.
 VOYAGE_MD_BASE = (
     "# Voyage notes\n\n"
     + VOYAGE_FIRST.format(word="Nobody is let on board later.")
+    + VOYAGE_LIST
     + VOYAGE_GONE
     + VOYAGE_REST
     + VOYAGE_LAST
@@ -280,6 +286,7 @@ VOYAGE_MD_BASE = (
 VOYAGE_MD_CHANGED = (
     "# Voyage notes\n\n"
     + VOYAGE_FIRST.format(word="Nobody but the baker is let on board later.")
+    + VOYAGE_LIST
     + VOYAGE_REST
     + VOYAGE_NEW
     + VOYAGE_LAST
@@ -367,9 +374,9 @@ def build_fixtures(repos_root):
             ("crates/router/src/queue/frame.rs", "pub struct QueuedFrame { pub seq: u64 }\n"),
             ("crates/router/src/queue/tests.rs", "// Queue unit tests.\n"),
             ("crates/router/src/codec/mod.rs", "pub mod frame;\n"),
-            # The last one of the changed files, so that none of the others has
-            # another file after it.
-            ("src/voyage.md", VOYAGE_MD_BASE),
+            # Not the last one of the changed files, so that the row to the next
+            # one stands below its text.
+            ("src/passage.md", VOYAGE_MD_BASE),
             ("crates/router/src/codec/frame.rs", "pub struct WireFrame { pub tag: u8 }\n"),
             (
                 "crates/router/src/session.rs",
@@ -402,7 +409,7 @@ def build_fixtures(repos_root):
     write_lines(wt_stream / "src/router.rs", 0, "", ts_stream)
     write_lines(wt_stream / "src/backpressure.rs", 19420, "// frame", ts_stream)
     write_text(wt_stream / "crates/router/src/queue/window.rs", WINDOW_RS_CHANGED, ts_stream)
-    write_text(wt_stream / "src/voyage.md", VOYAGE_MD_CHANGED, ts_stream)
+    write_text(wt_stream / "src/passage.md", VOYAGE_MD_CHANGED, ts_stream)
     write_text(
         wt_stream / "crates/router/src/queue/frame.rs",
         "pub struct QueuedFrame {\n    pub seq: u64,\n    pub bytes: usize,\n}\n",
@@ -718,6 +725,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             ROOT, env, library, OUT, (W, H)
         ) as ui:
             PANEL = 260
+            # The middle of the bar over an opened repository, in any window.
+            BAR_Y = 75
             missed = []
 
             def require_click(word, shot_name, **kwargs):
@@ -812,6 +821,41 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ui.shot("06-code-slim-choices")
                 ui.key("Escape")
 
+            def turn_files(shot_name):
+                """Picture the open file with the files column put away or, in a
+                narrow pane, laid over it, by the button before the last one of
+                the bar. No word is on it."""
+                button = (ui.size[0] - 64, BAR_Y)
+                ui.click_at(*button)
+                ui.still()
+                ui.shot(shot_name)
+                ui.click_at(*button)
+                ui.still()
+
+            def name_menu(shot_name, x):
+                """Picture the menu of the name in the bar that is at `x` while
+                the files column is away: the worktree's or the open file's."""
+                ui.click_at(x, BAR_Y)
+                ui.still()
+                ui.shot(shot_name)
+                ui.key("Escape")
+                ui.still()
+
+            def wrap_lines(menu_shot, shot_name):
+                """Picture the menu at the end of the bar, and the open file with
+                its lines wrapped by it, or no longer."""
+                button = (ui.size[0] - 33, BAR_Y)
+                for shot in (shot_name, None):
+                    ui.click_at(*button)
+                    ui.still()
+                    if shot:
+                        ui.shot(menu_shot)
+                    if not require_click("Wrap", menu_shot, tries=8, min_x=PANEL):
+                        return
+                    ui.still()
+                    if shot:
+                        ui.shot(shot)
+
             # Back to wide for opened-repository shots (S4) before mutating agents.
             ui.resize(W, H)
             ui.still()
@@ -840,6 +884,16 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ):
                     ui.still()
                     ui.shot("09-code-open-changed")
+                    turn_files("09f-code-files-away")
+                    # 09i, 09j: The worktrees and the changed files from the
+                    #     bar, with the column away.
+                    ui.click_at(ui.size[0] - 64, BAR_Y)
+                    ui.still()
+                    name_menu("09i-code-worktrees-menu", PANEL + 260)
+                    name_menu("09j-code-changed-files-menu", PANEL + 510)
+                    ui.click_at(ui.size[0] - 64, BAR_Y)
+                    ui.still()
+                    wrap_lines("09g-code-menu", "09h-code-lines-wrapped")
 
                     # 09b: Same file scrolled sideways to the right stop so the
                     #      final word of the longest line is visible whole.
@@ -924,10 +978,13 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.resize(1196, 900)
                     ui.still()
                     ui.shot("12-code-open-900")
+                    turn_files("12b-code-files-away-900")
 
-                # 14: Prose, whose lines wrap: its changes from the first to the
-                #     last, then all of it with a selection over the end of a
-                #     line, and in two narrow panes.
+                # 14: Prose, whose lines wrap: its changes, also in a pane of
+                #     900 px and in a narrow one, where the files column is away
+                #     (14d) or over the text (14g), then all of it with a
+                #     selection over the end of a line. In a wide pane all of it
+                #     fits, so the ends (14b and 14f) are taken in the narrowest.
                 ui.resize(W, H)
                 ui.still()
                 prose = dict(
@@ -937,19 +994,27 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     min_y=80,
                     max_y=H - 180,
                 )
-                if require_click("voyage.md", "14-code-prose-changed", **prose):
+                if require_click("passage.md", "14-code-prose-changed", **prose):
                     ui.still()
                     ui.shot("14-code-prose-changed")
-                    ui.key("End")
+                    # 14h: The menu, ticked, as these lines wrap by themselves.
+                    ui.click_at(ui.size[0] - 33, BAR_Y)
                     ui.still()
-                    ui.shot("14b-code-prose-changed-end")
+                    ui.shot("14h-code-prose-menu")
+                    ui.key("Escape")
                     ui.resize(1196, 900)
-                    ui.key("Home")
                     ui.still()
                     ui.shot("14c-code-prose-900")
                     ui.resize(980, 820)
                     ui.still()
                     ui.shot("14d-code-prose-slim")
+                    turn_files("14g-code-prose-files-over-slim")
+                    name_menu("14i-code-worktrees-menu-slim", PANEL + 72)
+                    name_menu("14j-code-changed-files-menu-slim", PANEL + 330)
+                    ui.key("End")
+                    ui.still()
+                    ui.shot("14b-code-prose-changed-end")
+                    ui.key("Home")
                     ui.resize(W, H)
                     ui.still()
                     if require_click(
@@ -974,10 +1039,14 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                             time.sleep(0.2)
                         ui.still()
                         ui.shot("14e-code-prose-all-files")
+                        ui.resize(980, 820)
                         ui.key("End")
                         ui.still()
                         ui.shot("14f-code-prose-all-files-end")
-                        # The next pictures begin among the changes.
+                        # The next pictures begin among the changes. A narrow
+                        # pane has no column to say so in.
+                        ui.resize(W, H)
+                        ui.still()
                         require_click(
                             "Changed",
                             "14f-code-prose-all-files-end",

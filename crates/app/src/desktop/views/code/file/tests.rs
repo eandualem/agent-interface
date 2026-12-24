@@ -456,6 +456,28 @@ fn a_new_base_leaves_the_reader_in_the_middle_of_a_paragraph(cx: &mut TestAppCon
     assert_eq!(drawn(&second, cx), there);
 }
 
+/// Its base is another one, and the view for that waits to be drawn.
+#[gpui::test]
+fn lines_are_broken_also_in_the_view_that_is_still_coming(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let text = lines("a", many);
+    let reader = open(&file, "a.rs", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &Text::new("")), cx);
+    let first = surface(&file, cx);
+    refresh(&file, commit("two"), cx);
+    file.update(cx, |file, cx| {
+        for answer in both(&text, &lines("a", |_| false)) {
+            file.take(answer, cx);
+        }
+        assert!(file.coming.is_some());
+        file.toggle_wrapping(cx);
+    });
+    cx.run_until_parked();
+    let second = surface(&file, cx);
+    assert_ne!(second, first);
+    assert!(second.read_with(cx, |surface, _| surface.is_wrapped()));
+}
+
 /// The only long line is one that was taken out, and that is committed.
 #[gpui::test]
 fn a_new_view_of_short_lines_never_stands_beside_them(cx: &mut TestAppContext) {

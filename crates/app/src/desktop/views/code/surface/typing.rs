@@ -189,8 +189,10 @@ impl Surface {
         let key = &event.keystroke;
         self.saving.forget_unmade(cx);
         let is_used = if self.has_caret() {
+            // Held on, it has closed what lay over the text, and does no more.
+            let is_done = event.is_held && key.key == "escape";
             // The input method uses the keys itself as long as it composes.
-            self.marked().is_none() && self.key_at_caret(key, cx)
+            self.marked().is_none() && (is_done || self.key_at_caret(key, cx))
         } else if key.key == "enter" && !key.modifiers.modified() {
             // One that is still held from opening the file asks for nothing.
             !event.is_held && self.bring_caret_by_key(window, cx)

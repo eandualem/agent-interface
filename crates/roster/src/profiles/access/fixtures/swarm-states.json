@@ -1,0 +1,43 @@
+[
+  {
+    "swarm": "web", "state": "has_it", "members": 2, "members_with_access": 2,
+    "reason": null, "older_copies": false
+  },
+  {
+    "swarm": "app", "state": "waiting", "members": 5, "members_with_access": 3,
+    "reason": "app-coder has no session.", "older_copies": false
+  },
+  {
+    "swarm": "docs", "state": "ending", "members": 5, "members_with_access": 5,
+    "reason": "docs-coder is working.",
+    "still_has": {
+      "development_access": true,
+      "members": 2,
+      "grants": [
+        {"kind": "folder", "machine": "M1", "path": "/work/docs", "access": "read"}
+      ]
+    },
+    "older_copies": false
+  },
+  {
+    "swarm": "site", "state": "refused", "members": 4, "members_with_access": 0,
+    "reason": "The machine desk can't give it.", "older_copies": false
+  },
+  {
+    "swarm": "lab", "state": "unknown", "members": 3, "members_with_access": 1,
+    "reason": "Made before the update.",
+    "still_has": {
+      "development_access": false,
+      "members": 3,
+      "grants": [
+        {"kind": "folder", "machine": "M1", "path": "/work/archive", "access": "read"}
+      ]
+    },
+    "older_copies": true,
+    "save_again": true
+  },
+  {
+    "swarm": "tools", "state": "partly", "members": 5, "members_with_access": 3,
+    "reason": "The machine desk has no such folder.", "older_copies": false
+  }
+]

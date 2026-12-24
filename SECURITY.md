@@ -143,10 +143,19 @@ capabilities. It opens no network listener and runs no daemon of its own.
     Development Access, folders to read and repositories (**Read** or **Read +
     issues**) that each member of its later swarms begins with. Whoever can make
     that agent start a swarm can put these to use, so give what any of its
-    swarms may have. Core refuses anything wider, and a later change takes
-    nothing from a swarm already running. Interface replaces the setting only at
-    the revision it read it at, so a change made elsewhere is refused and shown
-    rather than overwritten, and sends a grant it can't read back unchanged.
+    swarms may have. Core refuses anything wider. A later change takes nothing
+    from a swarm already running, unless Core has the setting count for running
+    swarms too. Then a running member has what was taken away until its next
+    pause, and a top-level orchestrator can set it as well, for the agents below
+    it but never for itself, and only with folders and repositories it could
+    grant them directly. What members of a swarm from before that were given at
+    their start or one by one stays until the swarm ends or it is revoked on the
+    member. Interface shows what is still there, with what it is, as a pending
+    revocation until Core says something certain of that swarm, and what may
+    still be there as not known. An answer that fails or can't be read never
+    counts as certain. Interface replaces the setting only at the revision it
+    read it at, so a change made elsewhere is refused and shown rather than
+    overwritten, and sends a grant it can't read back unchanged.
   - **Commands outside the sandbox.** Only the root owner can authorize Core to run
     commands for an agent using the target machine's sign-ins. The agent
     receives the output. A tool can also execute code from an agent-writable

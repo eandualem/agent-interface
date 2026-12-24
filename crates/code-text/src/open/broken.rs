@@ -342,6 +342,30 @@ fn the_screen_lines_of_another_base_are_counted_anew() {
     assert_eq!(count(&mut open), 24);
 }
 
+/// The short word has a screen line for itself, as high as any but of few
+/// bytes, since the long one after it fits on none.
+#[test]
+fn the_thumb_never_goes_back_while_the_text_goes_on() {
+    let text = format!("a {}\n", "x".repeat(380));
+    let mut open = open("", &text, Mode::Whole);
+    let counted = open.wants_counting().unwrap().count();
+    assert!(open.counted(counted));
+    let mut last = 0.0;
+    for step in [1.0, -1.0] {
+        loop {
+            let before = *open.place();
+            open.scroll(HEIGHTS, step);
+            if before == *open.place() {
+                break;
+            }
+            let (top, _) = open.place().scrolled(&open.walk(HEIGHTS));
+            assert!((top - last) * step > 0.0, "{top} after {last}");
+            last = top;
+        }
+    }
+    assert_eq!(last, 0.0);
+}
+
 /// The cursor is in the view, on the ninth screen line of the first line. Then
 /// three lines taken out come above it.
 #[test]
