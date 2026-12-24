@@ -171,12 +171,15 @@ def handover(ui):
     """A handover in the open view and in Waiting on You, step by step. Each
     step needs the one before it: a press that is not made ends the run."""
     # Each word is looked for in the part that shows it: over the whole view,
-    # with the page in it, words are missed and one reading takes long.
+    # with the page in it, words are missed and one reading takes long. No part
+    # takes in an edge of the page: it is white in the dark theme too, and one
+    # row of it can hide every word. The notice is searched as far down as it
+    # goes at its shortest.
     middle = (USUAL + W) // 2
-    header, notice = dict(min_x=USUAL, min_y=50, max_y=82), dict(min_x=USUAL, min_y=84, max_y=224)
+    header, notice = dict(min_x=USUAL, min_y=50, max_y=80), dict(min_x=USUAL, min_y=84, max_y=198)
     resting = dict(min_x=middle - 400, max_x=middle + 400, min_y=H // 2 - 140, max_y=H // 2 + 160)
-    cards = dict(min_x=middle - 500, max_x=middle + 500, min_y=H - 750, max_y=H - 420)
-    status = dict(min_y=H - 48, last=True)
+    cards = dict(min_x=middle - 490, max_x=middle + 490, min_y=H - 740, max_y=H - 420)
+    status = dict(min_y=H - 40, last=True)
 
     def shot(name):
         ui.still()
