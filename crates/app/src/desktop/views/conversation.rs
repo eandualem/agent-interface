@@ -870,6 +870,10 @@ const OWN_LINES: usize = 4;
 /// How many characters fit one of those lines in the narrowest card.
 const OWN_LINE_CHARS: usize = 43;
 
+/// Why a message that was not sent stays where it is.
+const NEWER_DRAFT: &str =
+    "A newer draft already exists; clear or send it before editing this message.";
+
 /// How often the shown conversation is read: often while open, for its
 /// replies, and slowly while closed, for its button's count, or while Core
 /// announces its changes.
@@ -1655,8 +1659,9 @@ impl Conversation {
         let settled = outgoing.was_uncertain || outgoing.refused_reason.is_some();
         if !settled
             || self.messages.iter().any(|m| {
-                m.request_id == outgoing.request_id
-                    || m.persisted_refused_id.as_deref() == Some(outgoing.request_id.as_str())
+                m.delivery != Delivery::Moved
+                    && (m.request_id == outgoing.request_id
+                        || m.persisted_refused_id.as_deref() == Some(outgoing.request_id.as_str()))
             })
         {
             return false;
@@ -1784,12 +1789,19 @@ impl Conversation {
         }
         let record = drafts::get(&binding.profile_id, &binding.key);
         let outgoing = record.and_then(|record| record.outgoing);
-        let held = outgoing.as_ref().map(|outgoing| &*outgoing.request_id);
+        // Under one ID it can be refused, sent again and then unconfirmed.
+        let held = outgoing
+            .as_ref()
+            .map(|outgoing| (&*outgoing.request_id, outgoing.refused_reason.is_some()));
         let mut gone = Vec::new();
         for (index, message) in self.messages.iter().enumerate() {
             let of = match message.delivery {
-                Delivery::NotSent(_) => message.persisted_refused_id.as_deref(),
-                Delivery::Unconfirmed(_) if message.follows_record => Some(&*message.request_id),
+                Delivery::NotSent(_) => {
+                    message.persisted_refused_id.as_deref().map(|id| (id, true))
+                }
+                Delivery::Unconfirmed(_) if message.follows_record => {
+                    Some((&*message.request_id, false))
+                }
                 _ => None,
             };
             if of.is_some() && of != held {
@@ -3897,12 +3909,15 @@ impl Conversation {
         }
     }
 
+    /// Whether nothing is in the composer, nor on its way there.
+    fn composer_is_free(&self, cx: &gpui::App) -> bool {
+        self.draft(cx).is_empty() && self.draft_images.is_empty() && self.loading_images == 0
+    }
+
     /// Move a message that was not sent back into an empty composer.
     pub(super) fn edit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked
-            || !self.draft(cx).is_empty()
-            || !self.draft_images.is_empty()
-            || self.loading_images > 0
+            || !self.composer_is_free(cx)
             || !matches!(self.messages[index].delivery, Delivery::NotSent(_))
         {
             return;
@@ -3987,12 +4002,59 @@ impl Conversation {
             cx.notify();
             return;
         }
-        // Another copy of the app may have sent it again.
-        if self.messages[index].persisted_refused_id.is_some()
+        if let Some(refused_id) = self.messages[index].persisted_refused_id.clone()
             && let Some(binding) = &self.draft_binding
         {
-            drafts::take_other_copies(&binding.profile_id);
+            let profile_id = binding.profile_id.clone();
+            self.edit_refused(index, refused_id, profile_id, window, cx);
+            return;
         }
+        self.take_back(index, window, cx);
+    }
+
+    /// [`Self::edit`] of a message whose refusal is kept on disk. Another copy
+    /// of the app may have sent it again, or have begun a newer draft, so what
+    /// it wrote is taken over first.
+    fn edit_refused(
+        &mut self,
+        index: usize,
+        refused_id: String,
+        profile_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = cx
+            .background_executor()
+            .spawn(async move { drafts::take_other_copies(&profile_id) });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            let _ = this.update_in(cx, |conversation, window, cx| {
+                drafts::notify_changed(cx);
+                conversation.sync_draft(cx);
+                let refused = conversation.messages.get(index).is_some_and(|message| {
+                    matches!(message.delivery, Delivery::NotSent(_))
+                        && message.persisted_refused_id.as_ref() == Some(&refused_id)
+                });
+                if conversation.blocked || !refused {
+                    return;
+                }
+                let why = if read.is_err() {
+                    "Your saved drafts could not be read, so it may have been sent from another copy of the app. Try Edit again."
+                } else if !conversation.composer_is_free(cx) {
+                    NEWER_DRAFT
+                } else {
+                    conversation.take_back(index, window, cx);
+                    return;
+                };
+                conversation.messages[index].delivery = Delivery::NotSent(why.into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Put message `index`, which was not sent, into the empty composer.
+    fn take_back(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let existing_record = self
             .draft_binding
             .as_ref()
@@ -4000,16 +4062,13 @@ impl Conversation {
         if let Some(record) = &existing_record
             && record.draft.is_some()
         {
-            self.messages[index].delivery = Delivery::NotSent(
-                "A newer draft already exists; clear or send it before editing this message."
-                    .into(),
-            );
+            self.messages[index].delivery = Delivery::NotSent(NEWER_DRAFT.into());
             cx.notify();
             return;
         }
         if let Some(binding) = &self.draft_binding {
             if let Some(refused_id) = self.messages[index].persisted_refused_id.take()
-                && !drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&refused_id), cx)
+                && !drafts::clear_refused(&binding.profile_id, &binding.key, &refused_id, cx)
             {
                 // Sent again or discarded elsewhere since: its text is no draft.
                 self.take_row(index);
@@ -4085,7 +4144,7 @@ impl Conversation {
                 let request_id = self.messages[index].request_id.clone();
                 drafts::discard_waiting(&binding.profile_id, &binding.key, &request_id, cx);
             } else if let Some(refused_id) = self.messages[index].persisted_refused_id.take() {
-                drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&refused_id), cx);
+                drafts::clear_refused(&binding.profile_id, &binding.key, &refused_id, cx);
             }
         }
         self.presented_draft = self.draft_state(cx);

@@ -225,26 +225,27 @@ impl TerminalView {
         cx.spawn(async move |this, cx| {
             let mut paths = ExternalPaths(Default::default());
             let mut errors = Vec::new();
-            for (index, file) in files.into_iter().enumerate() {
-                // Each goes by the agent's name, which can have changed hands
-                // since the one before.
-                let same = index == 0
-                    || this
-                        .update(cx, |view, cx| route.same_upload(&view.destination(cx)))
-                        .unwrap_or(false);
-                if !same || !live(&backend) {
-                    break;
-                }
+            for file in files {
                 let name = file.name();
                 let mime = match &file {
                     Source::Image(image) => image.format.mime_type(),
                     Source::Path(_) => media_type(&name),
                 };
+                let read = cx.background_executor().spawn(async move { file.read() });
+                let read = read.await;
+                // Asked once it is read, which can take long: it goes by the
+                // agent's name, which can have changed hands since.
+                let same = this
+                    .update(cx, |view, cx| route.same_upload(&view.destination(cx)))
+                    .unwrap_or(false);
+                if !same || !live(&backend) {
+                    break;
+                }
                 let (connection, agent, backend) =
                     (connection.clone(), agent.clone(), backend.clone());
                 let sent = name.clone();
                 let answer = cx.background_executor().spawn(async move {
-                    file.read().and_then(|bytes| {
+                    read.and_then(|bytes| {
                         connection
                             .drop_file(
                                 &agent,

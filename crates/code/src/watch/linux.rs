@@ -632,6 +632,11 @@ impl State {
         if flags.contains(ReadFlags::ISDIR) {
             // It, or what is in it, may be readable only now.
             let allowed = flags.contains(ReadFlags::ATTRIB);
+            // Watched while it was shut, so its files could not be read.
+            let watched = member
+                .folders
+                .get(&Folder::of_files(&path))
+                .is_some_and(|held| !held.shut);
             let gone = flags.intersects(GONE);
             let held = gone && self.let_go(instance, id, &Folder::of_files(&path));
             let mut desk = shared.desk();
@@ -641,6 +646,9 @@ impl State {
                 // Ignored, or gone before it was watched. Git has to say.
                 desk.folder_gone(path);
             } else if allowed || flags.intersects(MADE) {
+                if allowed && watched {
+                    desk.out.add(path.clone());
+                }
                 desk.folder(path);
             }
             return;

@@ -11,7 +11,7 @@
 # PATH.
 set -euo pipefail
 [ $# -ge 3 ] || { sed -n '2,/^set/s/^# \{0,1\}//p' "$0" | sed '$d'; exit 2; }
-host=$1 folder=$2; shift 2
+host=$1 folder=${2%/}; shift 2
 cd "$(dirname "$0")/.."
 ssh "$host" "mkdir -p $(printf %q "$folder")"
 # The copy is made under the lock, so it changes no file under a run that goes,

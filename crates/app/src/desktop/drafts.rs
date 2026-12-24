@@ -1752,6 +1752,23 @@ fn flush_profile_under_write_lock(
     force: bool,
     verify_outgoing: Option<(&DraftKey, &str, &OutgoingPayload)>,
 ) -> std::io::Result<()> {
+    if merge_profile_under_write_lock(store, profile_id, clear_timer, force, verify_outgoing)? {
+        return Ok(());
+    }
+    Err(std::io::Error::other(
+        "another copy of the app has an unfinished message for the same item",
+    ))
+}
+
+/// Join `profile_id`'s file and what is held here, in both. Whether all of it
+/// could be written: a submission is not where another copy has its own.
+fn merge_profile_under_write_lock(
+    store: &Mutex<Store>,
+    profile_id: &str,
+    clear_timer: bool,
+    force: bool,
+    verify_outgoing: Option<(&DraftKey, &str, &OutgoingPayload)>,
+) -> std::io::Result<bool> {
     let snapshot = store
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -1763,7 +1780,7 @@ fn flush_profile_under_write_lock(
         next_gen,
     }) = snapshot
     else {
-        return Ok(());
+        return Ok(true);
     };
     let result = (|| -> std::io::Result<Merged> {
         let directory = path
@@ -1803,14 +1820,9 @@ fn flush_profile_under_write_lock(
     let mut guard = store.lock().unwrap_or_else(|poison| poison.into_inner());
     match result {
         Ok(merged) => {
-            let held = !merged.held.is_empty();
+            let whole = merged.held.is_empty();
             guard.finish_write(profile_id, &ours, merged);
-            if held {
-                return Err(std::io::Error::other(
-                    "another copy of the app has an unfinished message for the same item",
-                ));
-            }
-            Ok(())
+            Ok(whole)
         }
         Err(error) => {
             tracing::warn!(event = "drafts_save_failed", %error, "Could not save local drafts");
@@ -1834,12 +1846,19 @@ fn flush_profile_with(
 }
 
 /// Take over what another copy of the app has written of `profile_id` since,
-/// before something it may have settled is changed here. What can't be read or
-/// written stays as this copy knows it.
-pub(in crate::desktop) fn take_other_copies(profile_id: &str) {
-    if let Err(error) = flush_profile_with(&STORE, profile_id, false, true, None) {
-        tracing::warn!(event = "drafts_reread_failed", %error, "Could not read local drafts again");
+/// before something it may have settled is changed here. After an error that is
+/// not known. Waits for the disk and for the other copy: never call it on the UI
+/// thread, which then announces the change.
+pub(in crate::desktop) fn take_other_copies(profile_id: &str) -> std::io::Result<()> {
+    let _write = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    // Kept in no file, it is known to this copy alone.
+    let kept = lock_store().file_path(profile_id).is_some();
+    if kept {
+        merge_profile_under_write_lock(&STORE, profile_id, false, true, None)?;
     }
+    Ok(())
 }
 
 /// Atomically promote a waiting discussion entry (`waiting_id`) into `key`'s
@@ -2390,6 +2409,25 @@ pub(in crate::desktop) fn clear_outgoing(
     cx: &mut gpui::App,
 ) -> bool {
     clear_outgoing_keeping_warning(profile_id, key, request_id, &[], cx)
+}
+
+/// Clear a submission that was refused, and still is: the same request can have
+/// been sent again since. Whether it was there to clear.
+pub(in crate::desktop) fn clear_refused(
+    profile_id: &str,
+    key: &DraftKey,
+    request_id: &str,
+    cx: &mut gpui::App,
+) -> bool {
+    let cleared = {
+        let mut store = lock_store();
+        let outgoing = store.get(profile_id, key).and_then(|r| r.outgoing);
+        outgoing.is_some_and(|o| o.refused_reason.is_some())
+            && store.clear_outgoing(profile_id, key, Some(request_id), &[])
+    };
+    notify_changed(cx);
+    flush_profile_in_background(profile_id, cx);
+    cleared
 }
 
 /// Schedule a background flush of all dirty profiles (for pane/tab/window close).
