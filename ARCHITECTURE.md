@@ -3862,7 +3862,8 @@ whether it did is found out from the file that gave way:
 
 1. The folder is opened below the worktree and the file in it, as for reading.
    Other bytes than those shown: nothing is written, and the new text comes back.
-2. A file with more than one name, or one that is read-only for us, is refused.
+2. Refused are a text larger than what `reading` gives back, as the file could not be
+   opened again, and a file with more than one name or one that is read-only for us.
 3. A new file is made in the same folder, for nobody but us. A folder can hand
    an access list on to the files in it. On Linux that one is taken off and lets
    in nobody before. On macOS it counts at once, so if the old file has another

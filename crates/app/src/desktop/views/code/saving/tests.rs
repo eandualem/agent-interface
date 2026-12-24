@@ -6,8 +6,8 @@ use std::{
 
 use agent_interface_code_text::{rows::Mode, write::Unwritten};
 use gpui::{
-    Entity, EntityInputHandler as _, Focusable as _, Modifiers, Render, TestAppContext,
-    VisualTestContext, Window, div, point, prelude::*, px, size,
+    ClipboardItem, Entity, EntityInputHandler as _, Focusable as _, Modifiers, Render,
+    TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, size,
 };
 
 use super::{
@@ -404,6 +404,24 @@ fn a_save_that_failed_is_said_until_one_succeeds(cx: &mut TestAppContext) {
     desk.set_writable(true);
     desk.click(0, "Try again");
     assert_eq!((desk.says(0), desk.disk()), (None, "xone\n".into()));
+}
+
+/// Saved it could not be opened again.
+#[gpui::test]
+fn a_text_that_grew_too_large_is_not_saved_and_there_after_a_restart(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.store_in(desk.folder.path().join(DRAFTS));
+    // 16 MB, to which the line that is there comes.
+    let pasted = ("x".repeat(1023) + "\n").repeat(16 << 10);
+    desk.cx
+        .write_to_clipboard(ClipboardItem::new_string(pasted.clone()));
+    desk.keys(0, "enter secondary-v secondary-s");
+    let words = "Not saved: this text is 1 KB over the 16 MB that Code can open.";
+    assert_eq!(desk.says(0), says(words, &["Try again"]));
+    assert_eq!(desk.disk(), "one\n");
+    desk.restart();
+    desk.open(0);
+    assert!(desk.text(0) == pasted + "one\n" && desk.is_unsaved());
 }
 
 /// It can be the only place that says where another program's text is.
