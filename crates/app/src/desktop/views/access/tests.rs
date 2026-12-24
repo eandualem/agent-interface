@@ -6805,13 +6805,16 @@ fn a_hold_whose_take_back_was_refused_can_be_watched_again(cx: &mut gpui::TestAp
 fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
     use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
     assert_eq!(
-        why_unwatched(true, true, Some(WATCH_NOT_READ)),
+        why_unwatched(true, Some(NOTHING_TO_WATCH), Some(WATCH_NOT_READ)),
         Some(WATCH_NOT_READ)
     );
-    assert_eq!(why_unwatched(true, true, None), Some(NOTHING_TO_WATCH));
-    assert_eq!(why_unwatched(true, false, None), None);
     assert_eq!(
-        why_unwatched(false, true, Some(WATCH_NOT_READ)),
+        why_unwatched(true, Some(NOTHING_TO_WATCH), None),
+        Some(NOTHING_TO_WATCH)
+    );
+    assert_eq!(why_unwatched(true, None, None), None);
+    assert_eq!(
+        why_unwatched(false, Some(NOTHING_TO_WATCH), Some(WATCH_NOT_READ)),
         Some(WATCHED_ELSEWHERE)
     );
 }

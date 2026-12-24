@@ -11,8 +11,12 @@ use std::{
 use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+use agent_interface_roster::profiles::browsers::Detail;
+
 use super::{close_browser, open_bound_browser, route_default_core, wait_for_request, wait_until};
 use crate::desktop::{
+    Browser,
+    held_browsers::following::Pause,
     quick::Quick,
     tests::{FakeCore, FakeReply},
 };
@@ -25,6 +29,9 @@ const ID: &str = "signed-in-browser";
 const DETAIL: &str = "/api/browsers/signed-in-browser";
 const TAKE: &str = "/api/browsers/signed-in-browser/handover";
 const DONE: &str = "/api/browsers/signed-in-browser/handover/done";
+/// Since when the agent asks, and since when the person has the window.
+const ASKED: &str = "2026-11-27T10:14:00Z";
+const TAKEN: &str = "2026-11-27T10:15:00.5Z";
 
 /// Where `selector` is drawn, once it is.
 #[track_caller]
@@ -76,7 +83,11 @@ fn core_with_hold(label: &str) -> (FakeCore, Value) {
 /// `held` with its handover in `state`, and its browser at `devtools`.
 fn hold(held: &Value, state: Option<&str>, devtools: Option<&str>) -> Value {
     let mut held = held.clone();
-    let handover = state.map(|state| json!({ "state": state, "since": "2026-11-27T10:14:00Z" }));
+    // The person's turn has a start of its own.
+    let handover = state.map(|state| {
+        let since = if state == "asked" { ASKED } else { TAKEN };
+        json!({ "state": state, "since": since })
+    });
     if let Some(handover) = handover {
         held["browser"]["holder"]["handover"] = handover.clone();
         held["holder"]["handover"] = handover;
@@ -176,7 +187,8 @@ fn a_view_waits_while_the_person_has_the_window_and_goes_on_after(cx: &mut TestA
     route(&core, &taken, &[]);
     let cursor = core.request_cursor();
     press(&mut vcx, "browser-take-window");
-    wait_for_request(&core, &mut vcx, cursor, "POST", TAKE);
+    let sent = wait_for_request(&core, &mut vcx, cursor, "POST", TAKE);
+    assert_eq!(sent.json(), json!({ "expected_holder_since": since }));
     drawn(&mut vcx, "browser-give-back");
     needs_you(&mut vcx, true);
 
@@ -186,7 +198,8 @@ fn a_view_waits_while_the_person_has_the_window_and_goes_on_after(cx: &mut TestA
     route(&core, &given, &[]);
     let cursor = core.request_cursor();
     press(&mut vcx, "browser-give-back");
-    wait_for_request(&core, &mut vcx, cursor, "POST", DONE);
+    let sent = wait_for_request(&core, &mut vcx, cursor, "POST", DONE);
+    assert_eq!(sent.json(), json!({ "expected_handover_since": TAKEN }));
     drawn(&mut vcx, "browser-waits-for-agent");
     assert!(vcx.debug_bounds("browser-give-back").is_none());
     needs_you(&mut vcx, false);
@@ -225,6 +238,106 @@ fn a_view_waits_while_the_person_has_the_window_and_goes_on_after(cx: &mut TestA
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("browser-give-back").is_none());
     needs_you(&mut vcx, false);
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// A window the machine refuses to open changes nothing: the view says why and
+/// goes on with the page the person chose. Nor does a reading of the browser
+/// stop it that answers after a later one.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_refused_window_leaves_the_view_on_its_page(cx: &mut TestAppContext) {
+    let (core, mut held) = core_with_hold("handover-refused");
+    held["pages"] = json!([
+        { "id": "P1", "url": "https://example.com/", "title": "Example" },
+        { "id": "P2", "url": "https://mail.example.com/inbox", "title": "" },
+    ]);
+    // Nothing listens there: a view made for it finds its browser gone.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free loopback port")
+        .port();
+    let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/only");
+    let runs = hold(&held, None, Some(&endpoint));
+    route(&core, &runs, &[]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    let key = format!("named-browser:{}/{ID}", core.profile_id());
+    let since = held["holder"]["since"].as_str().unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser(ID, since, None, Some("P2"), window, cx);
+        })
+        .expect("open a page of the held browser");
+    let on_its_page = |browser: &Browser| {
+        browser.watched_browsers.get(&key).is_some_and(|watched| {
+            (watched.target.as_deref(), watched.strict) == (Some("P2"), true)
+                && watched.endpoint == endpoint
+                && !watched.ended
+        })
+    };
+    wait_until(&mut vcx, window, |browser, _| on_its_page(browser));
+
+    core.enqueue(
+        "POST",
+        TAKE,
+        FakeReply::refused(409, "no_screen", "This machine has no screen."),
+    );
+    let cursor = core.request_cursor();
+    press(&mut vcx, "browser-offer-window");
+    press(&mut vcx, "browser-take-window");
+    wait_for_request(&core, &mut vcx, cursor, "POST", TAKE);
+    let goes_on = |browser: &Browser, _: &gpui::App| browser.paused(&key).is_none();
+    wait_until(&mut vcx, window, goes_on);
+    drawn(&mut vcx, "browser-window-refused");
+    drawn(&mut vcx, "browser-take-window");
+    window
+        .read_with(&vcx, |browser, _| assert!(on_its_page(browser)))
+        .expect("read the watched browser");
+    let taken = core.requests()[cursor..]
+        .iter()
+        .filter(|request| request.method == "POST")
+        .count();
+    assert_eq!(taken, 1, "sent once for a press");
+
+    // It rests, is read once more and goes on; what an earlier reading says
+    // comes last.
+    let early = window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.pause(&key, Pause::Waiting, cx);
+            browser.last_ask()
+        })
+        .expect("rest the view");
+    tell(&core, &runs);
+    wait_until(&mut vcx, window, goes_on);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let mut views = browser.browser_views.values();
+        views.any(|view| view.read(cx).unreachable())
+    });
+    let mut answered = |ask: Option<u64>| {
+        window
+            .update(&mut vcx, |browser, _, cx| {
+                let stopped: Detail = serde_json::from_value(hold(&held, None, None)).unwrap();
+                let (_, requests) = browser.held_requests().expect("its source");
+                let ask = ask.unwrap_or(browser.last_ask());
+                let of = (ID.to_owned(), since.to_owned());
+                browser.followed(&key, &of, ask, Ok(stopped), &requests, cx);
+                browser.paused(&key)
+            })
+            .expect("answer a reading")
+    };
+    assert_eq!(answered(Some(early)), None);
+    // The latest reading does count.
+    assert_eq!(answered(None), Some(Pause::Waiting));
 
     close_browser(window, &mut vcx);
     drop(core);

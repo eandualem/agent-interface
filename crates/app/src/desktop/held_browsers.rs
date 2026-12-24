@@ -7,13 +7,24 @@ use super::{
     Browser,
     agent_groups::{HeldRow, machine_display_name},
     browser_view::{Watched, asker, named_key, page_label},
+    handover_requests::Hold,
     site_requests::SiteRequests,
     workspace_profiles::Route,
 };
 use crate::agent_browser;
-use agent_interface_roster::profiles::{Connection, Error, browsers};
+use agent_interface_roster::profiles::{
+    Connection, Error,
+    browsers::{
+        self,
+        handover::{Handover, HandoverState},
+    },
+};
 use gpui::{Context, Entity, Window};
 
+pub(super) mod following;
+pub(super) mod handover_view;
+
+use following::Pause;
 #[cfg(test)]
 mod tests;
 
@@ -31,9 +42,39 @@ pub(super) struct Held {
     pub since: String,
     /// The machine it is on, by name, when that is not this one.
     pub elsewhere: Option<String>,
+    /// Its handover to the person, while there is one; never one from a
+    /// service that doesn't list them.
+    pub handover: Option<Handover>,
 }
 
 impl Held {
+    /// The hold: what the browser is watched and handed over under.
+    pub(super) fn hold(&self) -> Hold {
+        (self.id.clone(), self.since.clone())
+    }
+
+    /// Whether this is `hold`.
+    pub(super) fn is(&self, (id, since): &Hold) -> bool {
+        &self.id == id && &self.since == since
+    }
+
+    /// Whether the browser is on this machine.
+    pub(super) fn here(&self) -> bool {
+        self.elsewhere.is_none()
+    }
+
+    /// Whether the person has the browser's window.
+    pub(super) fn with_person(&self) -> bool {
+        let state = self.handover.as_ref().map(|handover| handover.state);
+        state == Some(HandoverState::WithPerson)
+    }
+
+    /// The hold and since when its agent asks for the person, while it does.
+    pub(super) fn asking(&self) -> Option<(Hold, String)> {
+        let handover = self.handover.as_ref()?;
+        (handover.state == HandoverState::Asked).then(|| (self.hold(), handover.since.clone()))
+    }
+
     /// The hold `browser` is in, as the machine `local` sees it; none while
     /// no agent holds it.
     fn of(browser: browsers::Browser, local: &str) -> Option<Self> {
@@ -50,6 +91,7 @@ impl Held {
             id: browser.id,
             name: browser.name,
             elsewhere,
+            handover: holder.handover,
         })
     }
 }
@@ -74,6 +116,10 @@ pub(super) fn held(c: &Connection) -> Option<Vec<Held>> {
         .items
         .into_iter()
         .filter_map(|browser| Held::of(browser, local))
+        .map(|held| Held {
+            handover: held.handover.filter(|_| c.browser_handovers_listed()),
+            ..held
+        })
         .collect();
     held.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
     Some(held)
@@ -88,7 +134,8 @@ pub(super) fn held_pages_key(profile: &str, id: &str, since: &str) -> String {
 impl Browser {
     /// The rows of the signed-in browser `held`: one for each page as last
     /// read, named with the browser, else one for the browser. The pages of
-    /// one on another machine are never read, so it has the one.
+    /// one on another machine are never read, so it has the one, as has one
+    /// whose window the person has. The first says where its handover stands.
     pub(super) fn held_browser_rows(&self, held: &Held) -> Vec<HeldRow> {
         let pages = self
             .active_agents()
@@ -101,20 +148,24 @@ impl Browser {
             .unwrap_or_default();
         let row = |label: String, page: Option<String>| HeldRow {
             label,
-            hold: (held.id.clone(), held.since.clone()),
+            hold: held.hold(),
             page,
             elsewhere: held.elsewhere.clone(),
+            handover: None,
         };
-        if pages.is_empty() {
-            return vec![row(held.name.clone(), None)];
-        }
-        pages
-            .iter()
-            .map(|page| {
-                let label = format!("{} · {}", page_label(page), held.name);
-                row(label, Some(page.id.clone()))
-            })
-            .collect()
+        let mut rows: Vec<HeldRow> = if pages.is_empty() || held.with_person() {
+            vec![row(held.name.clone(), None)]
+        } else {
+            pages
+                .iter()
+                .map(|page| {
+                    let label = format!("{} · {}", page_label(page), held.name);
+                    row(label, Some(page.id.clone()))
+                })
+                .collect()
+        };
+        rows[0].handover = held.handover.as_ref().map(|handover| handover.state);
+        rows
     }
 
     /// The signed-in browsers that agents of the active workspace's profile
@@ -135,7 +186,9 @@ impl Browser {
     /// service says its holder is on. Nothing is shown once the workspace or
     /// the library changed, or the agent let it go, while the service was
     /// asked, nor of another hold than the one chosen, held since `since`,
-    /// nor of a browser on another machine.
+    /// nor of a browser on another machine. One that does not run, as its
+    /// window is the person's or its agent has yet to go on after that, is
+    /// shown resting where the service lists handovers.
     pub(super) fn open_held_browser(
         &mut self,
         id: &str,
@@ -230,29 +283,46 @@ impl Browser {
                     tracing::warn!(event = "held_browser_is_another");
                     return;
                 };
-                let Some(endpoint) = detail
+                let hold = (id, since);
+                let rests = browser.rests(&hold, holder.handover.as_ref(), cx);
+                let endpoint = detail
                     .devtools
                     .filter(|devtools| agent_browser::watchable(devtools))
-                else {
+                    .filter(|_| rests != Some(Pause::WithPerson));
+                if endpoint.is_none() && rests.is_none() {
                     tracing::warn!(event = "held_browser_without_endpoint");
                     return;
-                };
+                }
                 // A chooser's answer read before a later ask changes no
                 // choice: it shows the browser as it is now watched.
                 let later = page.is_none() && browser.clean_asks.get(&key) != Some(&latest);
-                if later
-                    && let Some(watched) = browser.watched_browsers.get(&key).filter(|watched| {
-                        !watched.ended
-                            && watched
-                                .hold
-                                .as_ref()
-                                .is_some_and(|(_, held)| held == &since)
-                    })
-                {
-                    let watched = watched.clone();
+                let known = browser
+                    .watched_browsers
+                    .get(&key)
+                    .filter(|watched| !watched.ended && watched.hold.as_ref() == Some(&hold))
+                    .cloned();
+                if later && let Some(watched) = known {
                     browser.watch(key, watched, pane.as_deref(), window, cx);
                     return;
                 }
+                let Some(endpoint) = endpoint else {
+                    // Kept as it was watched, so a page chosen before stays
+                    // chosen should the browser run on where it did.
+                    let watched = known.unwrap_or_else(|| Watched {
+                        name: detail.browser.name,
+                        endpoint: String::new(),
+                        session: holder.agent_browser_session,
+                        strict: false,
+                        target: None,
+                        own: None,
+                        ended: false,
+                        hold: Some(hold),
+                        listed_after: 0,
+                    });
+                    browser.watch(key.clone(), watched, pane.as_deref(), window, cx);
+                    browser.pause(&key, rests.unwrap_or(Pause::Waiting), cx);
+                    return;
+                };
                 // Shown without a page, as a chooser shows it, it keeps the
                 // page another pane chose while that page is still open.
                 let chosen = page
@@ -265,13 +335,37 @@ impl Browser {
                     target: chosen.or(detail.target),
                     own: None,
                     ended: false,
-                    hold: Some((id, since)),
+                    hold: Some(hold),
                     listed_after: 0,
                 };
                 browser.watch(key, watched, pane.as_deref(), window, cx);
             });
         })
         .detach();
+    }
+
+    /// Why a view of the browser held in `hold` rests while it does not run,
+    /// its record just read with `handover`; none where the service lists no
+    /// handovers.
+    fn rests(
+        &self,
+        hold: &Hold,
+        handover: Option<&Handover>,
+        cx: &mut Context<Self>,
+    ) -> Option<Pause> {
+        let (_, requests) = self.held_requests()?;
+        if !requests.read(cx).handovers_listed() {
+            return None;
+        }
+        requests.update(cx, |requests, cx| {
+            requests.keep_handover(hold, handover.cloned(), cx);
+        });
+        let with_person = handover.is_some_and(|now| now.state == HandoverState::WithPerson);
+        Some(if with_person {
+            Pause::WithPerson
+        } else {
+            Pause::Waiting
+        })
     }
 
     /// Watch `watch`, one of `profile`'s named browsers: their IDs are only

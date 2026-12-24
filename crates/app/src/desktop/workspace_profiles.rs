@@ -781,9 +781,10 @@ impl Browser {
             self.site_requests.entry(id.clone()).or_insert_with(|| {
                 let requests = super::site_requests::SiteRequests::shared(&connection, cx);
                 // A hidden window draws them when shown, but stops watching
-                // a hold that ended now.
+                // a hold that ended, or whose browser went to the person, now.
                 let watch = cx.observe(&requests, |browser, _, cx| {
                     browser.end_let_go_browsers(cx);
+                    browser.follow_handovers(cx);
                     if !browser.window_hidden {
                         cx.notify();
                     }

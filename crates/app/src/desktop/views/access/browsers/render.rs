@@ -301,11 +301,12 @@ impl Pane {
                     .is_some_and(watchable);
                 // The detail shown says so by itself while it is of this
                 // hold as last read; Watch stays to ask again.
-                let read = self.browsing.detail_fresh
-                    && detail
-                        .and_then(|d| d.holder.as_ref())
-                        .is_some_and(|read| read.since == holder.since);
-                let known = read && !endpoint;
+                let read = detail
+                    .and_then(|d| d.holder.as_ref())
+                    .filter(|read| self.browsing.detail_fresh && read.since == holder.since);
+                let known = read
+                    .filter(|_| !endpoint)
+                    .map(|holder| self.nothing_to_watch(holder));
                 let asked = self
                     .browsing
                     .unwatched
@@ -1833,16 +1834,17 @@ fn warning_note(note: String) -> Div {
 }
 
 /// Why an agent's hold is not watched: on another machine, else what the
-/// last Watch asked of it found, else that the detail shown has no endpoint.
+/// last Watch asked of it found, else what the detail shown has instead of an
+/// endpoint, as `known`.
 /// What Watch found comes first: a read that failed is not hidden behind an
 /// older detail without an endpoint.
 pub(in crate::desktop::views::access) fn why_unwatched(
     here: bool,
-    known: bool,
+    known: Option<&'static str>,
     asked: Option<&'static str>,
 ) -> Option<&'static str> {
     if !here {
         return Some(WATCHED_ELSEWHERE);
     }
-    asked.or(known.then_some(NOTHING_TO_WATCH))
+    asked.or(known)
 }

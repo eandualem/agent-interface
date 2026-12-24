@@ -1,5 +1,6 @@
 //! The rows of an agent's browsers in the agents panel, of every kind.
 
+use agent_interface_roster::profiles::browsers::handover::HandoverState;
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
 use super::super::{
@@ -14,16 +15,24 @@ use super::super::{
 /// The row of the signed-in browser `id`, called `name`, that an agent, a
 /// member of `swarm` when given, holds on `machine`, another one: it says
 /// where to watch it and opens nothing. The browser's name gives way before
-/// the machine's, down to two fifths of the row, as an agent's does.
+/// the machine's, down to two fifths of the row, as an agent's does. While
+/// its agent asks for the person, the needs-you mark ends the row.
 pub(super) fn elsewhere_row(
     (id, swarm): (&str, Option<&str>),
     symbol: Option<Div>,
     name: &str,
     machine: &str,
+    handover: Option<HandoverState>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
     // Both names whole, however little of them the row has room for.
-    let tip = SharedString::from(format!("Watch {name} in Agent Interface on {machine}"));
+    let tip = SharedString::from(match handover {
+        None => format!("Watch {name} in Agent Interface on {machine}"),
+        Some(HandoverState::Asked) => {
+            format!("Its agent asks you to take over {name}, in Agent Interface on {machine}")
+        }
+        Some(HandoverState::WithPerson) => format!("You have the window of {name} on {machine}"),
+    });
     ui::text(
         div()
             .id(SharedString::from(format!(
@@ -61,6 +70,7 @@ pub(super) fn elsewhere_row(
         )
         .child(format!("on {machine}")),
     )
+    .children((handover == Some(HandoverState::Asked)).then(super::needs_you_mark))
     .tooltip(move |_, cx| {
         let tip = tip.clone();
         cx.new(|_| ui::Tip::new(tip)).into()
@@ -71,12 +81,13 @@ pub(super) fn elsewhere_row(
 impl Browser {
     /// The row of the browser `of` `agent`, a member of `swarm` when given,
     /// or of its open page `page`, drawn with `symbol` and `label`. A click
-    /// opens it.
+    /// opens it. It ends with where the browser's `handover` to the person
+    /// stands, if there is one.
     pub(super) fn browser_row(
         &self,
         (agent, swarm): (&str, Option<&str>),
         page: Option<&str>,
-        of: &BrowserOf,
+        (of, handover): (&BrowserOf, Option<HandoverState>),
         (symbol, label): (Option<Div>, Option<Div>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -92,7 +103,26 @@ impl Browser {
         let row_el = ui::nav_row(id.clone(), false)
             .debug_selector(|| id)
             .children(symbol)
-            .children(label);
+            .children(label)
+            .children(handover.map(|state| {
+                match state {
+                    HandoverState::Asked => super::needs_you_mark(),
+                    HandoverState::WithPerson => ui::text(
+                        div().flex_shrink_0().text_color(colors().muted),
+                        &tokens().text.meta,
+                    )
+                    .child("with you"),
+                }
+            }))
+            .when_some(handover, |el, state| {
+                let tip = match state {
+                    HandoverState::Asked => "Its agent asks you to take over this browser",
+                    HandoverState::WithPerson => {
+                        "You have this browser's window. Its agent waits to get it back."
+                    }
+                };
+                el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip)).into())
+            });
         let of = of.clone();
         let (agent_name, page) = (agent.to_owned(), page.map(str::to_owned));
         match self.selected_navigation_origin() {

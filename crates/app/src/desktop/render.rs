@@ -1062,7 +1062,14 @@ impl Render for Browser {
         } else {
             // It lists only what it can open: none held on another machine.
             let held = self.held_browsers(cx).iter();
-            let here = held.filter(|held| held.elsewhere.is_none()).cloned();
+            // Where a handover stands is the agents panel's to say.
+            let here =
+                held.filter(|held| held.here())
+                    .cloned()
+                    .map(|held| super::held_browsers::Held {
+                        handover: None,
+                        ..held
+                    });
             (self.chooser_browsers(cx), here.collect::<Vec<_>>())
         };
         for (id, (chooser, _)) in &self.new_panes {

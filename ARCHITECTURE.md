@@ -1224,7 +1224,28 @@ agents hold on every machine of the profile (one `GET /api/browsers`, each
 with its machine, its holder and since when), read on those events on their
 own, whether or not the requests can be read, and again shortly after a failed
 read, for the agents panel, the new-pane chooser and the Browser views
-watching them. The pane applies each reply as Agent Interface Core returns
+watching them.
+
+With `browser_handover_v1` in the profile's capabilities a hold can go to the
+person and back, and its `holder.handover` says where that stands (`asked` or
+`with_person`, and since when; a state this version doesn't know is none).
+Without the capability the field is dropped as the list is read
+(`held_browsers::held`), so nothing below happens. `app::desktop::handover_requests`
+keeps what the app does about it in that same source, and draws the cards in
+Waiting on You: the browsers whose agents ask, on any machine, and those the
+person has the window of here. Why an agent asks is only in the browser's own
+record, read once for each asking when a card or a view first shows it. The two
+steps are `POST /api/browsers/{id}/handover` and `.../handover/done`, only for a
+browser on this machine, one at a time for each. They carry the start of the
+hold (`expected_holder_since`) or of the handover (`expected_handover_since`)
+the person saw, as Core's own text, so a press never reaches the next one. Each
+press sends one request and the app never repeats it. Whatever comes back but a
+success, a lost connection included, `GET /api/browsers/{id}` is read and
+decides: a step it shows as made is taken as made, else Core's reason is shown
+until the handover changes, and the person may press again. The waits, 90 and
+135 seconds, outlast Core's own.
+
+The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders
 Core-reported machine names or IDs instead of synthetic local host labels,
@@ -4179,7 +4200,16 @@ only when it is that browser, on this machine, in the hold asked for
 (`holder.since`), which a row or chooser entry carries from when it was
 drawn; pages are kept per hold, and a view of a hold that is no
 longer listed stops its stream and says the agent no longer holds the
-browser, in a hidden window too. A list with an entry that cannot be read
+browser, in a hidden window too. While a hold's browser goes to the person and
+until the agent goes on, `held_browsers::following` rests its views: they drop
+stream and picture and say whom they wait for (`handover_view`). Chrome starts
+again each time, so the endpoint is another one after it, which only the
+browser's record says and no event carries: that record is read for a view that
+rests, or can't reach its browser, once for each read of the held list. Its
+answer counts only while no later reading or pause overtook it. The view goes on
+in its pane, without moving the person there. At a new endpoint it follows the
+page the service names, as the earlier pages are gone; at the same one, as
+after a refused step, it keeps the page the person chose. A list with an entry that cannot be read
 ends no hold and is read again. A hold Access watched before the list here
 showed it is read for at once, and only a list read after that can end it.
 Pages are read only for the browsers whose rows the

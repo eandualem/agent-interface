@@ -13,8 +13,8 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     access::{Agent, Capability, Grant, GrantEntry},
     browsers::{
-        Browser, Complete, Create, CurrentPolicies, Detail, Policies, Request, RequestState, Save,
-        Session, SignIn, SignInTo, Site, State,
+        Browser, Complete, Create, CurrentPolicies, Detail, Holder, Policies, Request,
+        RequestState, Save, Session, SignIn, SignInTo, Site, State, handover::HandoverState,
     },
 };
 use chrono::{DateTime, FixedOffset};
@@ -1073,6 +1073,8 @@ pub(super) use crate::agent_browser::watchable;
 pub(super) const WATCHED_ELSEWHERE: &str = "Watch it on its own machine";
 /// Said in place of Watch while the service gives no endpoint for a hold.
 pub(super) const NOTHING_TO_WATCH: &str = "Nothing to watch yet";
+/// Said in place of Watch while the person has the browser's window.
+pub(super) const WITH_THE_PERSON: &str = "You have its window";
 /// Said in place of Watch when the service could not be asked for one.
 pub(super) const WATCH_NOT_READ: &str = "Could not be read to watch";
 
@@ -1124,6 +1126,16 @@ impl Pane {
             self.watch_browser(id, since, cx);
         }
         held.is_some()
+    }
+
+    /// Why there is nothing to watch in the hold of `holder`, its detail read.
+    pub(super) fn nothing_to_watch(&self, holder: &Holder) -> &'static str {
+        let state = holder.handover.as_ref().map(|handover| handover.state);
+        if state == Some(HandoverState::WithPerson) && self.connection.browser_handovers_listed() {
+            WITH_THE_PERSON
+        } else {
+            NOTHING_TO_WATCH
+        }
     }
 
     /// Watch the browser `id`, held since `since`. Its endpoint is read at
@@ -1190,7 +1202,7 @@ impl Pane {
                                 cx.notify();
                                 return;
                             }
-                            None => NOTHING_TO_WATCH,
+                            None => pane.nothing_to_watch(&holder),
                         }
                     }
                     Err(_) => WATCH_NOT_READ,

@@ -1405,6 +1405,7 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
                 hold: (id.clone(), since.clone()),
                 page: Some(page.into()),
                 elsewhere: None,
+                handover: None,
             };
             assert_eq!(
                 rows(browser, cx).unwrap(),

@@ -19,6 +19,7 @@ use crate::desktop::{
     command_requests::{self, CommandRequests},
     components as ui,
     design::{colors, tokens},
+    handover_requests,
     join_requests::{self, Requests},
     name::NameField,
     site_requests::{self, SiteRequests},
@@ -53,6 +54,12 @@ pub(super) fn queue(
     let joining = joins.as_ref().map_or(0, |(waiting, _)| *waiting);
     let sites = sites(pane, cx);
     let asking = sites.as_ref().map_or(0, |(open, _)| *open);
+    // Held browsers come with the requests for sites, from the same source.
+    let source = pane.reports.waiting.sites.as_ref();
+    let handovers = source
+        .map(|(requests, _)| handover_requests::cards(requests, cx))
+        .unwrap_or_default();
+    let has_handovers = !handovers.is_empty();
     if pane.reports.waiting.commands.is_none()
         && let Some(connection) = pane.connection.as_ref()
     {
@@ -74,6 +81,7 @@ pub(super) fn queue(
         .gap(px(t.space.s12))
         .children(joins.map(|(_, group)| group))
         .children(sites.map(|(_, group)| group))
+        .children(handovers)
         .children(commands);
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(pane, &to, cx));
@@ -111,7 +119,7 @@ pub(super) fn queue(
         }
     }
     // Each is read on its own: what one shows never waits for another, and
-    // nothing is said to wait only once all four were read.
+    // nothing is said to wait only once all were read.
     let waiting = &pane.reports.waiting;
     let read = [
         match pane.error {
@@ -138,6 +146,22 @@ pub(super) fn queue(
             None,
         ));
     }
+    let held_read = pane
+        .reports
+        .waiting
+        .sites
+        .as_ref()
+        .map_or(Some(true), |(requests, _)| {
+            requests.read(cx).handovers_current()
+        });
+    if held_read == Some(false) {
+        let said = "Couldn't read whether an agent asks for you in a browser. Trying again.";
+        list = list.child(ui::notice_with(
+            "triangle-alert",
+            selectable(pane, said, cx),
+            None,
+        ));
+    }
     // Over a page, the pane itself says that a later read failed.
     if let Some(error) = pane.error.filter(|_| page.is_none()) {
         list = list.child(ui::notice_with(
@@ -158,7 +182,7 @@ pub(super) fn queue(
             None,
         )));
     }
-    if read.contains(&None) || command_read.is_none() {
+    if read.contains(&None) || command_read.is_none() || held_read.is_none() {
         list = list.child(
             ui::text(div().text_color(c.muted), &t.text.row).child("Reading Agent Interface Core…"),
         );
@@ -166,7 +190,9 @@ pub(super) fn queue(
         && joining == 0
         && asking == 0
         && !has_commands
+        && !has_handovers
         && command_read == Some(true)
+        && held_read == Some(true)
         && !read.contains(&Some(false))
     {
         list = list.child(
