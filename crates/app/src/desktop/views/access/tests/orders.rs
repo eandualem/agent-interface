@@ -32,7 +32,8 @@ fn open_in_use(cx: &mut gpui::TestAppContext, label: &str) -> AccessHarness {
         "/api/browser-requests?state=open",
         FakeReply::raw(200, REQUESTS_FIXTURE),
     );
-    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    // High enough that every card is in sight, below the requests.
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(2400.0)));
     h.window
         .update(&mut h.visual, |pane, window, cx| {
             pane.show(Shown::Browsers, window, cx);
@@ -42,10 +43,16 @@ fn open_in_use(cx: &mut gpui::TestAppContext, label: &str) -> AccessHarness {
     h
 }
 
-/// Press `selector` and draw what that shows without running what it sends,
-/// so that Core has not answered yet.
+/// Press `selector`, which has to be in sight, and draw what that shows without
+/// running what it sends, so that Core has not answered yet.
+#[track_caller]
 fn press(h: &mut AccessHarness, selector: &'static str) {
     let position = h.visual.debug_bounds(selector).expect(selector).center();
+    let shown = h.visual.update(|window, _| window.viewport_size());
+    assert!(
+        position.x < shown.width && position.y < shown.height,
+        "{selector} is out of sight: {position:?} in a window of {shown:?}"
+    );
     h.visual.update(|window, cx| {
         let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
         let down = gpui::MouseDownEvent {
