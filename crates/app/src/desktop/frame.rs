@@ -222,8 +222,8 @@ impl Browser {
     }
 
     /// Whether New profile's screens cover the selected workspace's content.
-    /// They belong to one workspace: the one bound to its profile, or before
-    /// that exists, the one it was opened from. Others show as they are.
+    /// They belong to one workspace; others show as they are, also one of the
+    /// same profile.
     pub(super) fn profile_flow_here(&self, cx: &App) -> bool {
         let Some((flow, _)) = &self.profile_flow else {
             return false;
@@ -235,11 +235,7 @@ impl Browser {
         else {
             return false;
         };
-        let flow = flow.read(cx);
-        match flow.profile_id() {
-            Some(profile) => space.profile_id.as_deref() == Some(profile),
-            None => flow.home.as_deref() == Some(space.id.as_str()),
-        }
+        flow.read(cx).shows_in(space)
     }
 
     /// New profile's two screens, across the content area of the workspace

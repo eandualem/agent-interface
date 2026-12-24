@@ -402,6 +402,50 @@ fn a_new_base_leaves_the_reader_far_along_a_long_line(cx: &mut TestAppContext) {
     );
 }
 
+#[test]
+fn prose_is_told_from_code_by_its_name() {
+    for (path, wanted) in [
+        ("docs/guide.md", true),
+        ("notes.TXT", true),
+        ("docs/index.rst", true),
+        ("README", true),
+        ("sub/license", true),
+        ("src/main.rs", false),
+        ("readme.py", false),
+        ("Makefile", false),
+        ("txt", false),
+    ] {
+        let path = Path::new(path);
+        let language = Language::of(path, b"");
+        assert_eq!(is_prose(path, language), wanted, "{path:?}");
+    }
+}
+
+/// All of the text is one paragraph, far longer than the view is high.
+#[gpui::test]
+fn a_new_base_leaves_the_reader_in_the_middle_of_a_paragraph(cx: &mut TestAppContext) {
+    let (_, file, cx) = pane(cx);
+    let words: String = (0..1000).map(|n| format!("w{n:03} ")).collect();
+    let text = Text::new(&words);
+    let reader = open(&file, "a.txt", commit("one"), Begin::Line(0), cx);
+    tell(&reader, both(&text, &Text::new("")), cx);
+    let first = surface(&file, cx);
+    for _ in 0..3 {
+        key("down", &file, cx);
+    }
+    let drawn = |surface: &Entity<Surface>, cx: &mut VisualTestContext| {
+        surface.read_with(cx, |surface, _| surface.drawn_first().unwrap())
+    };
+    let there = drawn(&first, cx);
+    assert!(there.start > 0 && there.end < words.len(), "{there:?}");
+
+    let reader = refresh(&file, commit("two"), cx);
+    tell(&reader, both(&text, &Text::new("another\n")), cx);
+    let second = surface(&file, cx);
+    assert_ne!(second, first);
+    assert_eq!(drawn(&second, cx), there);
+}
+
 /// The only long line is one that was taken out, and that is committed.
 #[gpui::test]
 fn a_new_view_of_short_lines_never_stands_beside_them(cx: &mut TestAppContext) {

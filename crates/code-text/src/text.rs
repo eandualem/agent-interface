@@ -43,7 +43,8 @@ const NEAR: usize = 256;
 /// Counted for all texts together, so no two of different files are equal.
 static VERSIONS: AtomicU64 = AtomicU64::new(0);
 
-fn next_version() -> u64 {
+/// One that nothing else has.
+pub(crate) fn next_version() -> u64 {
     VERSIONS.fetch_add(1, Ordering::Relaxed)
 }
 
