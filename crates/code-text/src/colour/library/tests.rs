@@ -55,7 +55,7 @@ fn rust_attributes_lifetimes_and_strings() {
 pub fn open<'a>(path: &'a Path) -> Option<u8> {
 kkk kk ffff.tt..    . .tt     . .. tttttt.kk. .
     let c = r"b"; // LIMIT
-    kkk   . ssss. ccccccccc
+    kkk   . ssss. cccccccc
     LIMIT + 1.5
     nnnnn . nnn
 "##,
@@ -94,7 +94,7 @@ fn an_f_string_holds_code() {
 @app.route("/")
 f   .fffff.sss.
 async def load(self, a=None):  # b
-kkkkk kkk ffff.    .  .kkkk..  cccc
+kkkkk kkk ffff.    .  .kkkk..  ccc
     return f"{a} b" + LIMIT
     kkkkkk ss. .sss . nnnnn
 "##,
@@ -109,9 +109,9 @@ fn a_string_holds_a_command_and_here_documents_end() {
 dir="$(cd "$1" && pwd)"
    .s..ff stts .. fff.s
 cat <<END
-fff ssssss
+fff sssss
   to $dir
-ssssstttts
+ssssstttt
 END
 sss
 if true; then
@@ -126,7 +126,7 @@ fn keys_of_json_stand_apart() {
         Language::Json,
         r##"
 { "a\n": "b\n", "c": [-1.5, true] } // d
-. kkkkk. sssss. kkk. .nnnn. kkkk. . ccccc
+. kkkkk. sssss. kkk. .nnnn. kkkk. . cccc
 "##,
     );
 }
@@ -152,7 +152,7 @@ fn markdown_marks_and_a_fence() {
         Language::Markdown,
         r##"
 # A `b`
-.hhhlllh
+.hhhlll
 A *b **c*** [d](https://e.f)
   .ii..e... .a..sssssssssss.
 - g
@@ -173,11 +173,11 @@ fn keys_and_values_of_yaml() {
         Language::Yaml,
         r##"
 a: &b It's # c
-k. tt ssss cccc
+k. tt ssss ccc
 d: |
 k. .
   e
-ssss
+sss
 f: [1.5, true, "g"]
 k. .nnn. kkkk. sss.
 "##,

@@ -12,8 +12,9 @@ use std::{
     hint::black_box,
     io::{BufRead, BufReader},
     ops::Range,
+    path::{Path, PathBuf},
     process::{Command, Stdio, exit},
-    sync::mpsc,
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -82,6 +83,51 @@ impl Sample {
         let units = lines.div_ceil(self.unit.lines().count());
         let text = format!("{}{}", self.head, self.unit.repeat(units));
         text.split_inclusive('\n').take(lines).collect()
+    }
+}
+
+/// The texts that people wrote, which say how many states there really are.
+const REAL: [(&str, Language); 2] = [
+    ("the sources of this crate", Language::Rust),
+    ("ARCHITECTURE.md", Language::Markdown),
+];
+
+/// How many texts are read as a whole.
+const TEXTS: usize = SAMPLES.len() + REAL.len();
+
+/// One of them by its number: a sample, as long as is affordable, or a real
+/// one as it is.
+fn text<W: Way>(number: usize) -> (&'static str, Language, String) {
+    if let Some(sample) = SAMPLES.get(number) {
+        return (
+            sample.name,
+            sample.language,
+            sample.text(affordable::<W>(sample)),
+        );
+    }
+    let (name, language) = REAL[number - SAMPLES.len()];
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![folder.join("../..").join(name)];
+    if language == Language::Rust {
+        files.clear();
+        sources(&folder.join("src"), &mut files);
+        files.sort();
+    }
+    let texts = files
+        .iter()
+        .map(|file| fs::read_to_string(file).expect("a file of the checkout"));
+    (name, language, texts.collect())
+}
+
+/// Every file of Rust in a folder and those in it.
+fn sources(folder: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).expect("a folder of the checkout") {
+        let path = entry.expect("what is in it").path();
+        if path.is_dir() {
+            sources(&path, files);
+        } else if path.extension().is_some_and(|ending| ending == "rs") {
+            files.push(path);
+        }
     }
 }
 
@@ -280,17 +326,16 @@ fn affordable<W: Way>(sample: &Sample) -> usize {
     if took * 100.0 > 3e6 { 20_000 } else { 200_000 }
 }
 
-fn whole<W: Way>(sample: &Sample) {
-    let lines = affordable::<W>(sample);
-    let text = sample.text(lines);
-    let mut took = time(1, || read::<W>(sample.language, &text, |_| {}));
+fn whole<W: Way>(number: usize) {
+    let (name, language, text) = text::<W>(number);
+    let mut took = time(1, || read::<W>(language, &text, |_| {}));
     if took < 2e6 {
-        took = time(3, || read::<W>(sample.language, &text, |_| {}));
+        took = time(3, || read::<W>(language, &text, |_| {}));
     }
     println!(
-        "{}, {}, {lines} lines: {:.1} ms, {:.2} MB/s",
-        sample.name,
+        "{name}, {}, {} lines: {:.1} ms, {:.2} MB/s",
         W::NAME,
+        text.lines().count(),
         took / 1e3,
         text.len() as f64 / took
     );
@@ -363,15 +408,15 @@ fn held() -> Option<usize> {
     held.split_whitespace().next()?.parse().ok()
 }
 
-/// What the states of a text take, kept only where they change.
-fn memory<W: Way>(sample: &Sample) {
+/// The states of a text, kept only where they change.
+fn memory<W: Way>(number: usize) {
     // More than this is not compared.
     const DISTINCT: usize = 1_000;
-    let text = sample.text(affordable::<W>(sample));
+    let (name, language, text) = text::<W>(number);
     let before = held();
-    let mut states = vec![(0, W::start(sample.language))];
+    let mut states = vec![(0, W::start(language))];
     let mut line = 0;
-    read::<W>(sample.language, &text, |state| {
+    read::<W>(language, &text, |state| {
         line += 1;
         if states.last().is_none_or(|(_, last)| last != state) {
             states.push((line, state.clone()));
@@ -384,16 +429,12 @@ fn memory<W: Way>(sample: &Sample) {
             distinct.push(state);
         }
     }
-    let grown = match (before, after) {
-        (Some(before), Some(after)) => format!(
-            "VmRSS {before} kB before, {after} kB after, {} bytes a state",
-            after.saturating_sub(before) * 1024 / states.len()
-        ),
+    let held = match (before, after) {
+        (Some(before), Some(after)) => format!("VmRSS {before} kB before, {after} kB after"),
         _ => "VmRSS only on Linux".into(),
     };
     println!(
-        "{}, {}, {line} lines: {} states kept, {}{} distinct, {grown}",
-        sample.name,
+        "{name}, {}, {line} lines: {} states kept, {}{} distinct, {held}",
         W::NAME,
         states.len(),
         if distinct.len() < DISTINCT {
@@ -498,9 +539,10 @@ fn long<W: Way>(case: &Long, kibibytes: usize) {
     println!("{took:.2} {same}");
 }
 
-/// What [`long`] says in a process of its own, `None` if that takes over five
-/// seconds.
-fn within_limit(arguments: &[&str]) -> Option<(f64, bool)> {
+/// What [`long`] says in a process of its own, or why it says nothing. The
+/// line has five seconds. What comes before it has a limit of its own.
+fn within_limit(arguments: &[&str]) -> Result<(f64, bool), String> {
+    const READY: Duration = Duration::from_secs(20);
     const LIMIT: Duration = Duration::from_secs(5);
     let mut child = alone(arguments)
         .stdout(Stdio::piped())
@@ -515,15 +557,23 @@ fn within_limit(arguments: &[&str]) -> Option<(f64, bool)> {
             }
         }
     });
-    let ready = lines.recv_timeout(LIMIT).is_ok();
-    let said = lines.recv_timeout(LIMIT).ok().filter(|_| ready);
-    // It has ended by itself or is stopped here.
-    let _ = child.kill();
-    child.wait().expect("the end of the process");
+    let within = |limit, late| lines.recv_timeout(limit).map_err(|error| (error, late));
+    let said = within(READY, "not ready after 20 s, so never begun")
+        .and_then(|_| within(LIMIT, "not done after 5 s, stopped"));
+    if let Err((RecvTimeoutError::Timeout, _)) = said {
+        let _ = child.kill();
+    }
+    let ended = child.wait().expect("the end of the process");
     reader.join().expect("all of its output");
-    let said = said?;
-    let (took, same) = said.split_once(' ')?;
-    Some((took.parse().ok()?, same == "true"))
+    match said {
+        Err((RecvTimeoutError::Timeout, late)) => Err(late.into()),
+        _ if !ended.success() => Err(format!("FAILED, {ended}")),
+        Err(_) => Err("FAILED, it ended without a result".into()),
+        Ok(said) => said
+            .split_once(' ')
+            .and_then(|(took, same)| Some((took.parse().ok()?, same.parse().ok()?)))
+            .ok_or_else(|| format!("FAILED, it said {said:?}")),
+    }
 }
 
 fn long_lines(way: &str) {
@@ -539,9 +589,12 @@ fn long_lines(way: &str) {
                 break;
             }
             let arguments = ["long", way, &number.to_string(), &kibibytes.to_string()];
-            let Some((took, same)) = within_limit(&arguments) else {
-                println!("{what}: not done after 5 s");
-                break;
+            let (took, same) = match within_limit(&arguments) {
+                Ok(read) => read,
+                Err(why) => {
+                    println!("{what}: {why}");
+                    break;
+                }
             };
             let after = if same { "as alone" } else { "NOT as alone" };
             println!("{what}: {took:.2} ms, the line after it {after}");
@@ -564,9 +617,9 @@ fn part(name: &str) {
             fences::<Library>();
         }
         "whole" => {
-            for sample in &SAMPLES {
-                whole::<Ours>(sample);
-                whole::<Library>(sample);
+            for number in 0..TEXTS {
+                whole::<Ours>(number);
+                whole::<Library>(number);
             }
         }
         "edits" => {
@@ -579,15 +632,15 @@ fn part(name: &str) {
             long_lines(Ours::NAME);
             long_lines(Library::NAME);
         }
+        "memory" => {
+            for number in 0..TEXTS {
+                printed(&[name, Ours::NAME, &number.to_string()]);
+                printed(&[name, Library::NAME, &number.to_string()]);
+            }
+        }
         _ => {
             for number in 0..SAMPLES.len() {
-                let number = number.to_string();
-                if name == "memory" {
-                    printed(&[name, Ours::NAME, &number]);
-                    printed(&[name, Library::NAME, &number]);
-                } else {
-                    printed(&[name, &number]);
-                }
+                printed(&[name, &number.to_string()]);
             }
         }
     }
@@ -608,15 +661,17 @@ fn main() {
             for (name, took) in PARTS.iter().zip(took) {
                 println!("{name}: {took:.1} s");
             }
+            println!(
+                "\nOurs also finds names (functions, types, headings) in its time, the library's side none."
+            );
         }
         [name] if PARTS.contains(&name) => part(name),
         ["alone", "cold", sample] => cold(&SAMPLES[number(sample)]),
-        ["alone", "memory", way, sample] => {
-            let sample = &SAMPLES[number(sample)];
+        ["alone", "memory", way, text] => {
             if way == Ours::NAME {
-                memory::<Ours>(sample);
+                memory::<Ours>(number(text));
             } else {
-                memory::<Library>(sample);
+                memory::<Library>(number(text));
             }
         }
         ["alone", "long", way, case, kibibytes] => {
