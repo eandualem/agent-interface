@@ -78,7 +78,24 @@ impl Appearance {
         };
         (red, words)
     }
+
+    /// The same of a message that is no error: the terminal's own text and
+    /// ground, with enough of the one laid over the other to stand apart.
+    fn notice(&self) -> (Rgba, Rgba) {
+        let (text, ground) = (self.foreground, self.background);
+        let washed = |ground: f32, text: f32| ground + (text - ground) * NOTICE_WASH;
+        let ground = Rgba {
+            r: washed(ground.r, text.r),
+            g: washed(ground.g, text.g),
+            b: washed(ground.b, text.b),
+            a: 1.0,
+        };
+        (ground, text)
+    }
 }
+
+/// How much of the terminal's text colour the ground of a notice over it has.
+const NOTICE_WASH: f32 = 0.12;
 
 /// The size of one terminal cell, in pixels.
 pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixels> {
@@ -684,18 +701,18 @@ impl TerminalView {
         }
     }
 
-    /// The message painted over the terminal, if any.
+    /// The message painted over the terminal, if any. That files are on their
+    /// way is said only while nothing went wrong.
     pub(crate) fn message(&self) -> Option<String> {
         painted(
-            self.input_rejection
-                .as_deref()
-                .or(self.transferring.then_some("Sending files to the agent…")),
+            self.input_rejection.as_deref(),
             self.input_error.as_deref(),
             self.quiet_end,
             || self.panes().is_finished(),
             || self.panes().closed(),
             || self.panes().failure(),
         )
+        .or_else(|| self.transferring.then(|| SENDING_FILES.into()))
     }
 
     /// Take the place of the `lost` view of the same pane: the keys stay in it,
@@ -1677,10 +1694,17 @@ impl Render for TerminalView {
         let input = self.input.filter(|_| !self.panes().is_finished());
         let selection_move = Rc::new(cx.listener(Self::selection_move));
         let background = self.grid.borrow().appearance.background;
-        let (alert, alert_text) = self.grid.borrow().appearance.alert();
         let embedded = self.embedded;
         let panes = self.panes.clone();
-        let message = self.message();
+        let message = self.message().map(|message| {
+            let appearance = &self.grid.borrow().appearance;
+            let colours = if message == SENDING_FILES {
+                appearance.notice()
+            } else {
+                appearance.alert()
+            };
+            (message, colours)
+        });
         // Above a card over the last output, as the screen is.
         let foot = self.grid.borrow().clear_foot;
         div()
@@ -1929,7 +1953,7 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
-            .when_some(message, |el, message| {
+            .when_some(message, |el, (message, (ground, words))| {
                 el.child(
                     div()
                         .absolute()
@@ -1937,8 +1961,8 @@ impl Render for TerminalView {
                         .left_0()
                         // Where the grid begins.
                         .when(embedded, |el| el.px(px(SIDE_INSET)))
-                        .bg(alert)
-                        .text_color(alert_text)
+                        .bg(ground)
+                        .text_color(words)
                         .text_sm()
                         .child(
                             div()
@@ -1958,6 +1982,9 @@ fn unsent_in(message: Option<&str>) -> Option<&'static str> {
     let message = message?;
     UNSENT.into_iter().find(|said| message.starts_with(said))
 }
+
+/// What is said while files are on their way to the agent (`files.rs`).
+const SENDING_FILES: &str = "Sending files to the agent…";
 
 /// What a transfer that outlived its session says of its files (`files.rs`).
 const NOT_PASTED: &str = "The agent or pane changed. No paths were pasted.";
@@ -4225,6 +4252,43 @@ mod tests {
             dark.background = gpui::rgb(0x18191d);
             dark.foreground = gpui::rgb(0xffffff);
             assert_eq!(dark.alert(), (dark.palette[1], dark.background));
+        }
+
+        /// Files on their way are work, no error. What went wrong meanwhile is one
+        /// and is said first.
+        #[gpui::test]
+        fn only_what_went_wrong_is_said_on_the_terminals_red(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            let red = gpui::rgb(0xcc6666);
+            view.update(vcx, |view, _| {
+                view.grid.borrow_mut().appearance.palette[1] = red;
+            });
+            for (transferring, error, alarms) in [
+                (true, None, false),
+                (true, Some(remote::NOT_SENT), true),
+                (true, Some("The note was not dropped."), true),
+                (false, Some(remote::NOT_SENT), true),
+            ] {
+                view.update(vcx, |view, cx| {
+                    view.transferring = transferring;
+                    view.input_error = error.map(Into::into);
+                    cx.notify();
+                });
+                vcx.refresh().unwrap();
+                let words = vcx.debug_bounds("terminal-message-words").unwrap();
+                let on_red = vcx.update(|window, _| {
+                    let at = words.center().scale(window.scale_factor());
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds.contains(&at) && quad.background.as_solid() == Some(red.into())
+                    })
+                });
+                assert_eq!(on_red, alarms, "{transferring} {error:?}");
+                let message = view.read_with(vcx, |view, _| view.message()).unwrap();
+                assert!(
+                    message.starts_with(error.unwrap_or(SENDING_FILES)),
+                    "{message}"
+                );
+            }
         }
 
         #[gpui::test]

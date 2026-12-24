@@ -1091,6 +1091,8 @@ impl Pane {
                                 });
                             }
                             live.selected = snapshot.selection.clone();
+                            let last = live.snapshot.as_ref();
+                            rules::log_refusals(last.map(|last| &last.summary.overview), overview);
                             live.snapshot = Some(snapshot);
                             live.read_at = Some(chrono::Local::now().to_rfc3339());
                             live.status = None;

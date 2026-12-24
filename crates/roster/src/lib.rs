@@ -522,6 +522,8 @@ impl Snapshot {
             } => {
                 details.reason.clone_from(reason);
                 details.state_since = *since;
+                // The frame does not say. It comes of a report.
+                details.online = Some(state != "offline");
                 if let Some(issue) = issue {
                     details.current_issue = *issue;
                 }
@@ -849,6 +851,30 @@ fn truthy(value: &RawValue) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stream does not say whether the agent is online. Its machine has just
+    /// reported it, so it is, unless it stopped.
+    #[test]
+    fn a_pushed_state_says_whether_the_agent_is_online() {
+        const REGISTRATION: &str = "019a7b201f007a528b136c4d2e9f0a17";
+        for (state, online) in [("unknown", true), ("busy", true), ("offline", false)] {
+            let mut snapshot = Snapshot::default();
+            let agents = format!(
+                r#"{{"items":[{{"name":"worker","registration_id":"{REGISTRATION}","state":"unknown","online":{}}}]}}"#,
+                !online
+            );
+            snapshot.update(agents.as_bytes());
+            assert!(snapshot.apply(&profiles::Change::State {
+                agent: "worker".into(),
+                registration_id: REGISTRATION.into(),
+                state: state.into(),
+                reason: None,
+                since: None,
+                issue: None,
+            }));
+            assert_eq!(snapshot.details["worker"].online, Some(online), "{state}");
+        }
+    }
 
     #[test]
     fn swarms_keep_running_groups_with_the_coordinator_first() {

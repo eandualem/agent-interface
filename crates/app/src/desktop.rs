@@ -470,6 +470,8 @@ struct AgentMenu {
     state: agent_status::AgentState,
     stale: bool,
     stale_reason: Option<String>,
+    /// Why nothing is known of the agent, when that is so.
+    silence: Option<String>,
     machine: Option<String>,
     in_flight: bool,
     /// Stop was chosen and waits to be confirmed.

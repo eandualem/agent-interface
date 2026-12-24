@@ -171,7 +171,22 @@ and reports them all once a minute. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on
-opening the terminal.
+opening the terminal. A home may also list such an agent as `unknown` with `online`
+false until its machine has reported it: that is read the same way. With `online`
+true the machine reported a session and cannot tell its state, so it is only unknown.
+`agent.state` in the stream has no `online`; it comes of a report, so the roster then
+has the agent online unless the state is `offline`.
+Plans, the card of what an agent is on, Team and an agent's menu ask
+`LiveAgents::known`, which gives such an agent the state unknown and the pane's
+words for why (`Silence::words`), so none of them calls it stopped or offers to
+start it. A state that Core marks as stale stays as it is, with those words beside it
+only while the home lists the agent's machine as offline: an old report can also be
+the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
+gives its state the same reading, but only while the roster has that registration under
+the name, and a change of the roster alone draws the card anew. Core starts and
+restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
+while the roster has another registration under it. The agents panel lists each agent
+as the home does.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
