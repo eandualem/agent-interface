@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs, io, mem,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -333,6 +334,76 @@ fn what_is_ignored_costs_nothing_until_it_is_not() {
     told.until(|told| told.git);
     // Its folder may be new, and is then watched too.
     wait_for("target/ is let go of", || instances()[0] <= before[0] + 1);
+}
+
+#[test]
+fn a_folder_that_takes_the_place_of_another_has_rules_of_its_own() {
+    let repo = Repo::new();
+    repo.write("d/.gitignore", "x\n");
+    let told = Told::of(&repo.place());
+    repo.write("d/x", "text\n");
+    told.assert_silent(&repo);
+
+    let other = repo.outside("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("x"), "text\n").unwrap();
+    fs::rename(repo.top.join("d"), repo.outside("left")).unwrap();
+    fs::rename(&other, repo.top.join("d")).unwrap();
+    told.until_named(&["d"]);
+    told.quiet();
+    repo.write("d/x", "other\n");
+    assert_eq!(told.until_named(&["d/x"]), named(&["d/x"]));
+}
+
+#[test]
+fn what_git_said_of_a_name_goes_with_the_folder_it_stood_in() {
+    let shared = desk::Shared::new(Repo::new().place(), Box::new(|_| {}));
+    let mut desk = shared.desk();
+    let (below, beside) = (PathBuf::from("d/x"), PathBuf::from("da/x"));
+    let asked_again = BTreeSet::from([below.clone()]);
+    desk.file(below.clone());
+    desk.file(beside.clone());
+    let asked = mem::take(&mut desk.work);
+    desk.answered(&asked, |_| true);
+
+    desk.folder("d".into());
+    desk.file(below.clone());
+    desk.file(beside);
+    assert_eq!(desk.work.names, asked_again, "it was known");
+    // Another folder comes while Git is asked about what stood in the last one.
+    let asked = mem::take(&mut desk.work);
+    desk.folder("d".into());
+    desk.answered(&asked, |_| true);
+    desk.file(below);
+    assert_eq!(desk.work.names, asked_again, "it was being asked");
+}
+
+#[test]
+fn a_folder_that_could_not_be_read_is_watched_once_it_can_be() {
+    // Not at all, or listed but not entered, so that what is in it is not.
+    for shut_by in [0o000, 0o400] {
+        let repo = Repo::new();
+        repo.write("shut/in/file", "text\n");
+        git(&repo.top, &["add", "-A"]);
+        git(&repo.top, &["commit", "-qm", "second"]);
+        let shut = repo.top.join("shut");
+        let allow = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        allow(shut_by);
+        if fs::read_dir(shut.join("in")).is_ok() {
+            // To the superuser nothing is shut.
+            return;
+        }
+        let told = Told::of(&repo.place());
+
+        allow(0o755);
+        told.until_named(&["shut"]);
+        told.quiet();
+        repo.write("shut/in/file", "other\n");
+        assert_eq!(
+            told.until_named(&["shut/in/file"]),
+            named(&["shut/in/file"])
+        );
+    }
 }
 
 #[test]

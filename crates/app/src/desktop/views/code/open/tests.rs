@@ -2784,6 +2784,21 @@ fn closed_folders_stay_closed_across_rereads_and_in_flight_jobs_and_all_files_sc
 fn different_repo_at_removed_worktree_path_reports_gone_once_without_looping(
     cx: &mut gpui::TestAppContext,
 ) {
+    open_replaced_worktree(false, cx);
+}
+
+/// Its changes were read a moment ago, so nothing but the watch looks there.
+#[gpui::test]
+fn different_repo_at_worktree_path_is_found_though_its_changes_are_fresh(
+    cx: &mut gpui::TestAppContext,
+) {
+    open_replaced_worktree(true, cx);
+}
+
+/// Open a worktree in whose folder an unrelated repository stands by now, with
+/// fresh changes and a watch, or with old ones and no watch. After one read it is
+/// said to be gone.
+fn open_replaced_worktree(is_fresh: bool, cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let (common, main_top, wt_a, _) = init_repo_with_worktrees(dir.path());
@@ -2800,18 +2815,20 @@ fn different_repo_at_removed_worktree_path_reports_gone_once_without_looping(
     fs::remove_dir_all(&wt_a).unwrap();
     init_repo(&wt_a, "unrelated repo");
     repos.update(cx, |r, _| {
-        if let Some(state) = r.repos.get_mut(&common) {
+        if let Some(state) = r.repos.get_mut(&common).filter(|_| !is_fresh) {
             state.worktree_read_at.clear();
         }
     });
 
-    // Each job takes a token, and the one read begins with the opening.
+    // Each job takes a token, and the one read begins with the opening, or once
+    // the watch has looked there.
     let mut token = 0;
     let (window, mut visual) = super::super::test_core::open_window(cx, |window, cx| {
         let mut code = Code::new(repos.clone(), Rc::new(Cell::new(true)), window, cx);
         code.set_shown(true, cx);
+        code.watches = is_fresh;
         code.open_worktree(common.clone(), wt_a.clone(), cx);
-        token = code.next_job_token;
+        token = code.next_job_token + u64::from(is_fresh);
         code
     });
     wait_code(cx, &window, |c| {
@@ -4102,6 +4119,7 @@ fn perf_apply_tree_answer_reveal_10k_folder(cx: &mut gpui::TestAppContext) {
                         of: Arc::clone(&read_10k),
                         dirs_rev: 0,
                         snapshot_dirs: BTreeSet::new(),
+                        touched: Touched::default(),
                         _cancel: CancelOnDrop(Arc::new(AtomicBool::new(false))),
                     }),
                     files_scroll: ScrollHandle::new(),
@@ -4238,6 +4256,7 @@ fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
                     of: Arc::clone(&read_50k),
                     dirs_rev: open.dirs_rev,
                     snapshot_dirs: open.open_dirs.clone(),
+                    touched: Touched::default(),
                     _cancel: CancelOnDrop(Arc::new(AtomicBool::new(false))),
                 });
                 let start = Instant::now();

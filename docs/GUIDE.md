@@ -2420,7 +2420,9 @@ sent. If the app quits before that, or you close the pane while the message
 still waits for Agent Interface Core to answer, it comes back marked
 **Not sent** and never goes out on its own: use **Retry**, **Edit** or
 **Discard**. If it had pictures there is no Retry: use Edit and attach them
-again.
+again. A message already on its way, with its pictures, is still sent after you
+close the pane. If it is refused then, every open pane on the item says so, and
+one that was sent again from another pane goes from all of them.
 
 If a send's outcome was not confirmed, it survives closing the pane or
 restarting the app under its original request ID marked **May have been sent**,
@@ -2902,7 +2904,8 @@ with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
 lines to open it. **All files** shows the whole file. **F7** and **Shift+F7**
 go to the next change and the one before, and past the last or the first one to
-the next changed file or the one before. Under **Changed**, a row below the last
+the next changed file or the one before. Under **Changed** they also lead on from
+a file whose changes were taken back while you read it, and a row below the last
 change names the next file; click it to go there. After a click on a file the
 keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
 scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl

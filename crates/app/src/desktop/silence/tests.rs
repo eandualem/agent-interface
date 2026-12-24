@@ -115,6 +115,35 @@ fn an_agent_waits_a_whole_minute_for_its_machines_next_report() {
     assert_eq!(home.read(DEFAULT, (ONLINE, 8)), None, "it was left out");
 }
 
+/// The request for the machines can fail beside the one for the agents. Then
+/// nothing says yet that the machine was heard, nor that it is the home.
+#[test]
+fn an_agent_listed_by_default_has_not_stopped_while_no_machines_were_read() {
+    let mut home = Home::new();
+    for _ in 0..2 {
+        let unread = home.roster(DEFAULT, None);
+        assert_eq!(home.take(&unread), UNREPORTED);
+    }
+    assert_eq!(home.read(DEFAULT, (ONLINE, 1)), UNREPORTED);
+
+    // What a machine reported itself needs no list of them.
+    let mut home = Home::new();
+    for listed in [("offline", "push"), DEFAULT] {
+        let unread = home.roster(listed, None);
+        assert_eq!(home.take(&unread), None, "{listed:?}");
+    }
+    // Out of reach meanwhile, it may have started the agent again.
+    let unread = home.roster(("offline", "stale"), None);
+    assert_eq!(home.take(&unread), None);
+    let unread = home.roster(DEFAULT, None);
+    assert_eq!(home.take(&unread), UNREPORTED);
+    // Nor does an agent of this machine.
+    let mut home = Home::new();
+    home.machine = "this-machine";
+    let unread = home.roster(DEFAULT, None);
+    assert_eq!(home.take(&unread), None);
+}
+
 #[test]
 fn an_agent_whose_machine_said_that_it_stopped_stays_stopped() {
     let mut home = Home::with_a_stopped_worker();
@@ -171,9 +200,6 @@ fn a_roster_reported_unavailable_begins_all_anew() {
 #[test]
 fn a_read_without_the_machines_changes_nothing() {
     let mut home = Home::new();
-    let snapshot = home.roster(DEFAULT, None);
-    assert_eq!(home.take(&snapshot), None, "never read");
-
     assert_eq!(home.read(("busy", "push"), ("offline", 5)), away("5m ago"));
     let snapshot = home.roster(("busy", "push"), None);
     assert_eq!(home.take(&snapshot), away("5m ago"));

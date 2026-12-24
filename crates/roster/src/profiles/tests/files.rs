@@ -1,12 +1,15 @@
 use super::*;
-use crate::transport::tests::served_connection;
+use crate::{
+    profiles::files::{Bytes, NotDropped},
+    transport::tests::served_connection,
+};
 
 fn request_key(n: usize) -> String {
     format!("0123456789ab7def8000{n:012x}")
 }
 
 #[test]
-fn file_drop_retries_the_same_bytes_and_key_only_on_transient_failures() {
+fn a_file_may_go_once_more_with_the_same_bytes_and_key_after_a_transient_failure() {
     let (_dir, connection, listener) = served_connection();
     let server = thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
@@ -38,46 +41,32 @@ fn file_drop_retries_the_same_bytes_and_key_only_on_transient_failures() {
         }
     });
     for status in [0, 503, 504] {
-        let result = connection.drop_file(
-            "worker",
-            "a+b #é.png",
-            b"raw\0".to_vec(),
-            "image/png",
-            &request_key(status),
-            || true,
-        );
-        assert_eq!(result.unwrap(), "/launch/file.png");
+        let send = || {
+            let (bytes, key) = (Bytes::from_static(b"raw\0"), request_key(status));
+            connection.drop_file("worker", "a+b #é.png", bytes, "image/png", &key)
+        };
+        assert!(send().unwrap_err().again, "{status}");
+        assert_eq!(send().unwrap(), "/launch/file.png");
     }
     server.join().unwrap();
 }
 
 #[test]
-fn file_drop_stops_after_one_retry_or_when_the_terminal_closes() {
+fn a_busy_service_gives_its_reason_and_an_invalid_request_is_never_sent() {
     let (_dir, connection, listener) = served_connection();
-    let busy = (
-        503,
-        json!({"detail":{"code":"unavailable","message":"Busy"}}),
-    );
-    let server = serve(listener, vec![busy.clone(), busy.clone(), busy]);
-    let send = |id: &str, live: &dyn Fn() -> bool| {
-        connection.drop_file("worker", "a.txt", vec![], "text/plain", id, live)
+    let busy = json!({"detail":{"code":"unavailable","message":"Busy"}});
+    let server = serve(listener, vec![(503, busy)]);
+    let send = |id: &str| {
+        let refused = connection.drop_file("worker", "a.txt", Bytes::new(), "text/plain", id);
+        refused.unwrap_err()
     };
-    assert_eq!(
-        send("invalid", &|| true),
-        Err(AddError::Connection(Error::Invalid))
-    );
-    assert_eq!(
-        send(&request_key(1), &|| true),
-        Err(AddError::Refused("Busy".into()))
-    );
-    let open = std::cell::Cell::new(true);
-    assert_eq!(
-        send(&request_key(2), &|| open.replace(false)),
-        Err(AddError::Connection(Error::Unavailable))
-    );
-    let sent = server.join().unwrap();
-    assert_eq!(sent[0], sent[1]);
-    assert!(sent[2].contains(&format!("x-agent-interface-request-id: {}", request_key(2))));
+    assert_eq!(send("invalid"), NotDropped::from(Error::Invalid));
+    let busy = NotDropped {
+        reason: AddError::Refused("Busy".into()),
+        again: true,
+    };
+    assert_eq!(send(&request_key(1)), busy);
+    assert_eq!(server.join().unwrap().len(), 1);
 }
 
 #[test]
@@ -115,23 +104,19 @@ fn file_drop_keeps_each_refusal_and_rejects_unusable_successes() {
     let count = replies.len();
     let server = serve(listener, replies);
     let upload = |key: usize| {
-        connection.drop_file(
-            "worker",
-            "empty.txt",
-            Vec::new(),
-            "text/plain",
-            &request_key(key),
-            || true,
-        )
+        let key = request_key(key);
+        connection.drop_file("worker", "empty.txt", Bytes::new(), "text/plain", &key)
     };
     for (key, (_, code)) in failures.iter().enumerate() {
         assert_eq!(
             upload(key),
-            Err(AddError::Refused(format!("Reason for {code}")))
+            Err(NotDropped::from(AddError::Refused(format!(
+                "Reason for {code}"
+            ))))
         );
     }
     for key in failures.len()..count {
-        assert_eq!(upload(key), Err(AddError::Connection(Error::Invalid)));
+        assert_eq!(upload(key), Err(NotDropped::from(Error::Invalid)));
     }
     server.join().unwrap();
 }

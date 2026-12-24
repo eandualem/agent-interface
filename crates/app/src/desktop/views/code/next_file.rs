@@ -1,6 +1,7 @@
 //! From one changed file to the next: past its last change or back past its
 //! first one, in the order the files column has them.
 
+use agent_interface_code::changes::ChangeStatus;
 use gpui::{Context, Focusable, Window, point, px};
 
 use super::{
@@ -12,15 +13,36 @@ use super::{
 };
 
 impl Opened {
-    /// The row after that of the open file, or the one before. A file that has
-    /// not changed is in no row.
+    /// The row after that of the open file, or the one before. Under Changed a
+    /// file that is in no row, as its changes were taken back, stands where it
+    /// would be. Among all files it leads nowhere.
     fn beside(&self, step: Step) -> Option<&ChangedRow> {
         let (rows, open) = (&self.read.as_ref()?.rows, self.file.as_deref()?);
-        let at = rows.iter().position(|row| row.path == open)?;
+        let row = rows.iter().position(|row| row.path == open);
+        let (before, after) = match row {
+            Some(at) => (at, at + 1),
+            None if self.mode == FilesMode::Changed => {
+                let at = self.place_among(rows, open);
+                (at, at)
+            }
+            None => return None,
+        };
         match step {
-            Step::Next => rows.get(at + 1),
-            Step::Previous => rows.get(at.checked_sub(1)?),
+            Step::Next => rows.get(after),
+            Step::Previous => rows.get(before.checked_sub(1)?),
         }
+    }
+
+    /// Before which row a file would stand. Git names the files it tracks first
+    /// and then the new ones, both by their paths. One that is not on disk any
+    /// more was a new one.
+    fn place_among(&self, rows: &[ChangedRow], path: &str) -> usize {
+        let standing = self.tree.as_ref();
+        let is_new = standing.is_some_and(|standing| !standing.tree.has_live_file(path));
+        rows.partition_point(|row| {
+            let is_new_row = row.status == ChangeStatus::Untracked;
+            (is_new_row, row.path.as_str()) < (is_new, path)
+        })
     }
 
     /// The file a step past the last change leads to.

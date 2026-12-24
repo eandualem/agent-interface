@@ -373,13 +373,19 @@ pub(super) struct LiveTerminal {
     /// The registration of the agent it was last attached to, once the roster
     /// has given one.
     registration: Option<String>,
-    /// The machine that agent's session ran on, noted at the same time.
+    /// The machine that the session on the screen runs on, or ran.
     machine: Option<String>,
+    /// When a session opened over the last one's screen, until a roster read since
+    /// then has said on which machine it runs.
+    opened: Option<Instant>,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
     /// What the roster last left open about its agent, which the pane draws.
     doubt: calm::Doubt,
+    /// Whether the last roster that could be read listed nobody under its
+    /// agent's name.
+    unlisted: bool,
     access: Option<agent_interface_roster::profiles::terminal::Access>,
     view: Option<Entity<TerminalView>>,
     error: Option<String>,
@@ -461,7 +467,7 @@ fn maintenance_tasks(
 ) -> MaintenanceTasks {
     let windows = shown && !remote;
     let reconnect = error.is_some()
-        && error != Some(RUN_VIEW_ENDED)
+        && !matches!(error, Some(RUN_VIEW_ENDED | SIGN_IN_ENDED))
         && has_attachment
         && (!remote || reopens_remote(remote_retry, remote_restarting, restarts));
     MaintenanceTasks { windows, reconnect }
@@ -603,6 +609,13 @@ impl LiveTerminal {
         let status = agents.get(&name);
         self.set_stopped_detail(status.since, status.runtime.clone(), cx);
         self.roster = Some(agents.clone());
+        self.follow_machine(&name, cx);
+        // One that failed or is old says nothing new.
+        if agents.absent(&name) {
+            self.unlisted = true;
+        } else if agents.registered(&name) == Some(true) {
+            self.unlisted = false;
+        }
         self.note_session(&agents, &name, cx);
         // No roster lists a run view. Its end, or its next open, says it is over.
         let lost = !self.attached(cx) && !self.target.is_run_view();
@@ -916,8 +929,10 @@ impl LiveTerminal {
             gone: None,
             registration: None,
             machine: None,
+            opened: None,
             renamed: false,
             doubt: calm::Doubt::default(),
+            unlisted: false,
             view: None,
             access: None,
             error: None,
@@ -1184,8 +1199,13 @@ impl LiveTerminal {
         }
         // Another window of a session still shown is no new session.
         if !self.attached(cx) {
-            self.registration = None;
-            self.machine = None;
+            // With the last screen it takes over the machine, which may be
+            // another by now. Else the roster names it, once.
+            let takes_over = view.read(cx).shows_last_screen();
+            self.opened = takes_over.then(Instant::now);
+            if !takes_over {
+                self.machine = None;
+            }
         }
         self.view = Some(view);
         self.sync_reconnect_task(cx);
@@ -1226,6 +1246,11 @@ impl LiveTerminal {
                 let Some(roster) = &terminal.roster else {
                     return Route::Unavailable;
                 };
+                // A copy goes by the name, which is another agent's now, or
+                // to the machine that this one runs on since.
+                if terminal.another_agent().is_some() || terminal.runs_elsewhere() {
+                    return Route::Unavailable;
+                }
                 if !remote && roster.absent(&name) {
                     return Route::Local;
                 }
@@ -1305,7 +1330,7 @@ impl LiveTerminal {
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
-                    Ok(_) if terminal.another_agent().is_some() => terminal.refuse_another(cx),
+                    Ok(_) if terminal.may_be_another() => terminal.refuse_another(cx),
                     Ok((remote, carry, size, access, at_home, updates)) => {
                         // The roster may have listed a move while the session
                         // before was still there.
@@ -1492,7 +1517,7 @@ impl LiveTerminal {
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
-                    Ok(_) if !switching && terminal.another_agent().is_some() => {
+                    Ok(_) if !switching && terminal.may_be_another() => {
                         terminal.refuse_another(cx);
                     }
                     Ok(mut ready) => {
@@ -1648,8 +1673,10 @@ impl LiveTerminal {
             gone: None,
             registration: None,
             machine: None,
+            opened: None,
             renamed: false,
             doubt: calm::Doubt::default(),
+            unlisted: false,
             access: None,
             view: Some(view),
             error: None,
@@ -1890,7 +1917,7 @@ impl Render for LiveTerminal {
                         .pb(gpui::px(t.space.s8))
                         // The roster may lag; the remote open says what is wrong.
                         .when(
-                            (self.target.remote_bound() || renamed) && !view_ended,
+                            (self.target.remote_bound() || self.may_be_another()) && !view_ended,
                             |el| {
                                 el.child(
                                     ui::button(

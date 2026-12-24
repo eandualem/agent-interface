@@ -146,7 +146,9 @@ session's own: nothing selected in it is kept, and the first screen is reported
 only once the session has sent one. Once the last session is known to be over
 (its process exited, an open found none, or the agent stopped, restarted, moved
 or gave its name to another), the next one is another program: its view gets no
-older lines, and stays blank and refuses keys until its own screen is there.
+older lines, and stays blank and refuses keys until its own screen is there. The
+pane knows its agent's registration over every session, and the machine of the last
+screen for as long as it shows that, also if a session ends before a roster was read.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal, or an end that waits for a person, leaves the reason and an explicit
@@ -159,8 +161,9 @@ the source, until its machine has reported it, and of a machine out of reach it
 lists what it last heard. `silence.rs` decides for `LiveAgents` what such a read is
 worth. Said by any other source, the agent has stopped. By `default`, it has only
 once its machine's `last_seen` differs from the one in the first read that listed
-it so, and 65 seconds have passed: the machine is also heard from when it connects
-or has news of one agent, and reports them all once a minute. A failed read begins
+it so (while the machines could never be read, it has not), and 65 seconds have
+passed: the machine is also heard from when it connects or has news of one agent,
+and reports them all once a minute. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on
@@ -198,7 +201,9 @@ session, lists the same registration running, the pane opens again by itself, an
 goes on trying while the agent has no session yet. A pane takes its agent's
 registration once per attached session. While the roster lists another one under
 the name, no pane, local or remote, opens by itself: it says so, and only a
-person's **Open again** goes to the agent that has the name now.
+person's **Open again** goes to the agent that has the name now. While it lists
+nobody under the name, a session found under it may be that of an agent not listed
+yet, so a pane that knows its registration leaves that one to a person too.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
@@ -223,7 +228,7 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
+| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
 | `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
@@ -312,8 +317,8 @@ change in its agent or restart state, resets the backoff. A remote pane whose
 stream was lost makes its first attempt without waiting for a tick, as soon as
 its view has said what became of the input still on its way (`Settled`): the
 next view takes that over, and nothing said later would be seen. Retries never create
-a session, and ended run views or remote opens refused for good do not arm the
-reconnect task. A local run view or sign-in has ended only when tmux says that
+a session, and ended run views, ended sign-ins or remote opens refused for good do
+not arm the reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing
 listens at its socket. It is asked as soon as the client is lost, and any other
 loss, such as a detached client or a query that timed out, is retried. On reader
@@ -915,7 +920,10 @@ outgoing UUIDv7 `request_id`, lifecycle origin, and wire payload and aborts the
 HTTP POST if persistence fails. Send outcomes settle directly against the
 shared store on the worker independent of weak UI entity updates so closed
 panes still clear confirmed sends while preserving newer `edit_gen` drafts and
-uncertain sends. Live `RetainedConversations` caches remain revision-specific so
+uncertain sends. Every open pane follows the shared outgoing slot
+(`sync_outgoing`): a refused or unconfirmed send without a row there gets one, and
+a row restored from a record that is gone goes with it, so no pane offers again
+what another one has settled. Live `RetainedConversations` caches remain revision-specific so
 recovery displays the original revision without silent retargeting, while
 `desktop::drafts` remains the single owner of the shared draft: UI-thread
 mutations and post-settlement updates raise a `drafts::Changed` GPUI global so
@@ -1427,7 +1435,7 @@ through the verified profile socket. A worker reads one regular file at a
 time, limits each to 32 MiB, and sends raw bytes with their media type and
 a percent-encoded basename. Clipboard image data uses the same path without
 a temporary file. A lost reply, 503 or 504 gets one retry with identical bytes
-and the same per-file UUIDv7. Other refusals stay in the terminal notice.
+and the same per-file UUIDv7, if the destination is still the same by then. Other refusals stay in the terminal notice.
 
 The service owns placement and launch lifetime. It exposes no launch ID on
 this request. The client checks the original terminal view, pane, profile
@@ -2664,7 +2672,8 @@ build-time advisory exception are described below.
   OR Apache-2.0 WITH LLVM-exception. The app also uses this pinned workspace
   dependency for safe nonblocking pipes and owned discovery-process cleanup.
   Its `event` feature gives `poll(2)` to the screencast client's reads and to
-  `agent-interface-tmux`'s bounded command captures. On Linux `crates/code`
+  `agent-interface-tmux`'s bounded command captures. `crates/code` opens the
+  files of a worktree with it, each folder in the one above it, and on Linux
   takes from it the kernel's reports of changed files (`inotify(7)`) and the
   wait for them, without `unsafe` code of its own. Test fixtures use it to
   check process liveness and probe private Unix sockets.
@@ -3284,7 +3293,9 @@ own), no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
 `worktree_config` reads the repository's `filter.*` driver names and blanks
 each driver's `clean`, `smudge`, `process`, and `required` settings for that
 read—and refuses to run the diff if those names cannot be read—so reading a
-checkout never executes repository code or holds lock files.
+checkout runs none of its filters and holds no lock files. One gap is left: two Git
+processes read the configuration, so a filter that somebody who can write it adds in
+the milliseconds between them is not blanked, and the diff could run it.
 
 `watch::Watch` says what changed on disk in one worktree while it is open, and
 nothing else: it reads no file and no difference. Each call names files and
@@ -3308,12 +3319,14 @@ never more than 32,768, are watched. Each `Watch` has a thread of its own that
 asks Git (`watch/linux/cover.rs`), so a slow answer holds up no other: folders
 that hold a file Git lists are watched, `check-ignore` is asked about the
 others and about each changed file not seen before, and its answers are kept
-until the rules or the index change. What is tracked counts whatever the rules
+until the rules or the index change, or another folder takes the place of one
+above the file. What is tracked counts whatever the rules
 say, so the names of all tracked files are kept as long; they take as many
 bytes as their paths have together. So an ignored folder has no watch and an
 ignored file wakes nobody. A folder is watched before it is listed, and the
 call that ends a pass names each new folder, because a file may have been
-written there before. Of a repository inside the worktree only its folder is
+written there before. One that may not be read is passed over, and watched when
+its permissions change. Of a repository inside the worktree only its folder is
 watched, for whether it stays one. Of Git's own folders those are watched that
 hold what `repository::stamp` looks at, the index, `info/exclude`, and the
 `HEAD`, its log and the index of each submodule (`watch/records.rs`). Not
@@ -3345,7 +3358,8 @@ Git process and looks in no ignored file; what is marked deleted is not among
 them, as it can still be on disk and ignored. At most four threads, there only
 while it runs, read the files side by side; a file's lines are handed out in
 the order the files were named, so what is on screen only grows at its end. A
-file is opened by `changes::open_inside_worktree`, never through a link, and is
+file is opened by `changes::open_inside_worktree`, folder by folder and never
+through a link, also when another program puts one there meanwhile, and is
 text by the same measure as in the open file (`code-text`'s `reading`); larger
 than `git::BIG` it is left out. A search gives at most 10,000 lines and says
 when there are more, shortens a long line to the part around its first mark,
@@ -3416,7 +3430,9 @@ the top. A column at its very top stays there, so that new rows are seen, and Al
 files begins at the top when it shows because nothing is changed any more.
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
-A thread finds the worktree and has it watched (`watch::Watch`). Each call comes
+A thread finds the worktree and has it watched (`watch::Watch`). If another
+repository is in its folder by now, or nothing, that counts as a change of
+everything, and the read that follows says that the worktree is gone. Each call comes
 through the channel of the pane with the time of the call and a token of this
 opening, and is dropped once another worktree is open. Whatever it names, the
 changes are to be read again. The open file is read at once if it is named and
@@ -3439,7 +3455,9 @@ those it was read for (the base commit, or the path, old path or status of one o
 them), when Git's own records changed or track was lost, and when a call names a
 path that is not among the changes but in the tree, or any such path while a tree
 is read: a file can come and go between two reads of the changes, and its row would
-stay. If only the counts differ, `sync_from_repos` puts them on the tree that is
+stay. A new file can also have been away for the tree alone. So it is read once more
+if it lacks one that the changes name and a call named, during that read or after
+it. If only the counts differ, `sync_from_repos` puts them on the tree that is
 there. A tree waits for a read of the changes that runs, but not for them to be up
 to date. Only the first one does not wait if the store has fresh changes from
 elsewhere. One that fails while something is asked for is treated as a failed read
@@ -3448,8 +3466,10 @@ the pane is shown.
 
 `desktop::views::code::reading` reads the open file and its base on a thread of
 its own, and writes nothing. The file comes from the disk alone, after a check
-that no component of its path is a link, up to `git::BIG` bytes: Git, asked
-about a working file, could run the filters of the repository. Where the base
+that no component of its path is a link, up to 16 MiB: Git, asked
+about a working file, could run the filters of the repository. The size is looked at
+before (`git::BIG`), and by `code-text`'s `reading` (`MOST`) of the file it opened
+and while it reads, as another program can replace the file or write on. Where the base
 comes from is told by the `WorktreeRead` the pane has (`Base::of`): the file as
 it was in the base commit (`agent_interface_code::blob::text_at`), under the
 name it had there, nothing for a new file, and the text itself for one that has
@@ -3461,7 +3481,8 @@ versions tell what changed.
 screen. It knows no repository: `Code::sync_file` tells it the file, the base
 and whether only the changes are wanted, and has it read again when
 `Repositories` advances to a newer `WorktreeRead` (`!Arc::ptr_eq`) or the
-person clicks the open file. The file before stays on screen until the view of
+person clicks the open file. One that the changes name as deleted is not read, so
+that click has the changes read again. The file before stays on screen until the view of
 the next one can draw its first frame, so nothing flashes. After 150 ms the
 text is shown without marks if its base is still awaited, and "Reading…" if
 there is no text either. A read belongs to one `Job`. Opening another file
@@ -3484,7 +3505,9 @@ A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
 in place of a text (`desktop::views::code::next_file`). It chooses that file as a
 click does, gives it the keyboard and begins at its first change, or at the last
-one after a step back. The files column scrolls to its row only if that is out of
+one after a step back. Under Changed, an open file whose changes were taken back
+leads on from where its row would be: the files Git tracks come first, then the new
+ones, both by path. The files column scrolls to its row only if that is out of
 sight. `Code::sync_file` names the file after the open one, so the name follows
 the `WorktreeRead`.
 
@@ -3605,6 +3628,108 @@ taken to be ours; after a crash such a file can lie beside the live one, and Git
 lists it. A folder moved after the last look at it is not noticed. A saved file
 has a new creation date and none of the file system's own flags, such as hidden,
 and attributes that others change between 3 and 5 are lost.
+
+`code-text`'s `unsaved` says what becomes of the person's text when another
+program writes the file. No view calls it yet, and but for a save nothing in it
+reads the disk: the view hands over what came of each read, and a read that began
+before the one taken last does not count. `Disk` keeps the text that was shown, from which the
+person's was made, and the newest news that nobody has dealt with. From these two
+and the person's text `Disk::weigh` gives the one answer there is:
+
+- The file reads like the person's text: nothing is unsaved.
+- It reads like the text that was shown: whatever was asked before has an end.
+- It has another text and nothing is unsaved: that one is to be shown.
+- It has another text and something is unsaved: the person is asked. They type on
+  meanwhile, and answer with `Disk::keep_mine` or `Disk::use_new`.
+- It is gone or cannot be read: with nothing unsaved there is no text to show,
+  else the person is told, and has no choice but to wait for another text or to
+  copy theirs. A file that is not UTF-8 is shown, but asks like one that cannot
+  be read: the signs in the place of its broken bytes are never compared with
+  what the person typed.
+
+A text is prepared in the background, and `Disk::put_in` shows it if nothing is
+unsaved by then and neither this news nor a newer one was dealt with. It counts
+as shown only once `Open` has taken it, which it does not after a scroll or a
+click: else the old text would seem to be typed by the person and be saved over
+the new one.
+
+If they keep theirs, it counts from then on as made from the text of the disk.
+That answers only the question that was drawn: if another text has come since, a
+save would write over that though they have never heard of it, so they are asked
+again.
+
+If they take the new text, theirs is gone from the view, and nothing brings it
+back. So the app first writes it into a file of its own. The new text goes in
+only if it is still the newest one, the person is still asked about it, and what
+they have is still what was put away. All steps end then. The new text was made
+from the one that was shown and never from theirs, so of a line that stands in
+both nobody can tell whose it is, and Undo could take out one that the other
+program has written.
+
+`Disk::save` begins to save the text of that moment, and `Save::run` writes it in
+the background. All that follows is settled there and not on the interface
+thread, which may stand still while the app closes. So `Disk` shares what it
+knows with the save behind one lock, held only to move values and never while a
+text is read, written or compared.
+
+- The text is in the file: from now on the person's is compared with that one. If
+  another was to be saved meanwhile, it is written right after.
+- The file has another text, is gone or cannot be read: that is news like any
+  other, and what was to be saved meanwhile is not written.
+- Saving was refused, failed, was cut short or ended in a panic: the app is told
+  why, and nobody knows whether the old or the new text is in the file. So what
+  the person has counts as unsaved until the file was read, also where it reads
+  like the text that was shown: they can have typed that back while the other was
+  being written. If the file then has the person's text or the one shown, that is
+  settled, and any other text asks.
+
+While a save runs no news counts, and after each one, however it ended, the file
+is to be read once more (`Disk::wants_read`). Nor does a read count that began
+before that end. A save that is taken back has our file at the path for a moment:
+a read of just then would find the person's own text, nothing would seem unsaved,
+and the other program's text would be shown in its place. What only the log is to
+have, `Save::run` hands back: names that could not be removed, and whether the
+folder was synced after each text that was saved. Without that a power failure can
+bring back the text of before.
+
+A program that had the file open before a save writes into the one that gave way.
+What it wrote stands nowhere else, and it is never taken for what is at the path.
+`Disk::look` finds it, and is to be asked for with the read after each save, with
+all news and when the file is left or closed. A look finds what is there when it
+runs, and nothing while another look, or what that one found, has the files. So
+the last one is asked for before `Unsaved::new` and run if that gives nothing,
+once the look before it is through and what it found is stored: a save can end
+between the two calls, and nobody else has the file that gave way to it. A look
+hands out bytes, which need not be text. Once they are stored in a file of their
+own, the old file is read once more and goes only if it still holds just those:
+the program may have been in the middle of writing. The last one is kept as long
+as the file is open. One before it goes once two looks have found nothing in it.
+Which one is the last is told by the number that the end of its save took, as
+looks can come back in any order.
+
+A file that is left with something unsaved, or while a save runs, stays as an
+`Unsaved`: the text, its steps, the selection and the `Disk`. The save goes on to
+its end, and the file can be opened again before that. News that waited is
+dropped, as the file is read anew when it is opened, but it counts as dealt with:
+else a read from before the save ended would be the newest one. As soon as nothing
+is unsaved the value goes, after a last look at the old files and at what failed:
+if a save was cut short, only that failure tells the name under which the text of
+another program now lies. After a save that failed the app reads the file once
+more, or nobody would know.
+
+`Disk::draft` is what the app stores against a crash: the text, the one of the
+disk that it was made from, and the selection, without the steps. It has something
+as long as anything is unsaved or a save runs, and nothing after a save, also if
+the folder was not synced then. A text that comes from a draft counts as unsaved
+until the file was read, as after a save that failed: the app can have died in a
+save, with either text in the file. The stored form starts with a name and a
+number. One with a higher number, and one that is cut short or broken, are two
+errors, and the app keeps the file in both cases.
+
+Two texts of one version are the same, and two of different length are not. Only
+two others of the same length are read, up to where they differ, and after a save
+that is the whole file: so `OnDisk::new` compares in the background, and `weigh`
+takes its answers for the versions they were made with.
 
 ### Agent Plans
 
@@ -4472,7 +4597,9 @@ can reach, such as whether a dropped file is uploaded or read in place, goes
 by `Confinement::for_files()`, not by the mode it starts in next: the running
 mode, and sandboxed whenever that is not known for sure (a `live_mode` this
 version does not know, or a pending change with no running mode named), so
-only a session known to be unsandboxed is handed a local path. Assignment follows `capabilities.pin`
+only a session known to be unsandboxed is handed a local path. An upload goes by
+the agent's name, so nothing is taken while the roster lists another agent under it,
+or the agent on another machine than the session the file was dropped on. Assignment follows `capabilities.pin`
 independently of launch support. A running account comes from the verified
 binding, never from its next selection.
 The local machine (`installation_id`) is always listed. Failed reads of

@@ -6,9 +6,12 @@ use gpui::Context;
 use std::time::Instant;
 
 use super::{LiveTerminal, Observation, Retry, Target};
-use crate::desktop::{
-    agent_status::LiveAgents,
-    follow_agent::{moved, placed},
+use crate::{
+    desktop::{
+        agent_status::LiveAgents,
+        follow_agent::{moved, placed},
+    },
+    view::TerminalView,
 };
 
 impl Target {
@@ -42,8 +45,11 @@ impl LiveTerminal {
     }
 
     /// Note whose session it shows, and on which machine, whatever state the
-    /// roster gives the agent. Once a session: a name that changes hands
-    /// meanwhile is not its agent's.
+    /// roster gives the agent. The agent only once: a name that changes hands is
+    /// not its agent's, and a person says when the pane goes on with the other.
+    /// The machine once a session. One that opened over the last one's screen has
+    /// that one's, until the first read since. While that screen is still there,
+    /// only a read that names the same machine counts.
     pub(super) fn note_session(&mut self, agents: &LiveAgents, name: &str, cx: &gpui::App) {
         if !self.attached(cx) || self.placed_here(agents, name) != Some(true) {
             return;
@@ -51,8 +57,16 @@ impl LiveTerminal {
         if self.registration.is_none() {
             self.registration = agents.registration_id(name);
         }
-        if self.machine.is_none() {
-            self.machine = agents.machine(name).map(|machine| machine.id);
+        let listed = agents.machine(name).map(|machine| machine.id);
+        let read = self.opened.zip(agents.observed_at());
+        let read_since = read.is_some_and(|(opened, read)| read > opened);
+        let own = |view: &gpui::Entity<TerminalView>| !view.read(cx).shows_last_screen();
+        let placed = read_since && (listed == self.machine || self.view.as_ref().is_some_and(own));
+        if placed {
+            self.opened = None;
+        }
+        if placed || self.machine.is_none() {
+            self.machine = listed;
         }
     }
 
@@ -76,6 +90,23 @@ impl LiveTerminal {
         (!self.is_own(agents, name)).then_some(name)
     }
 
+    /// Whether a session opened by the name now may be another agent's: one is
+    /// listed under it, or nobody is, as before a new one is. The pane then
+    /// leaves it to a person.
+    pub(super) fn may_be_another(&self) -> bool {
+        self.another_agent().is_some() || (self.registration.is_some() && self.nobody_listed())
+    }
+
+    /// Whether the last roster that could be read lists nobody under the pane's
+    /// name, also one that the pane was not told of yet.
+    fn nobody_listed(&self) -> bool {
+        let read = self
+            .roster
+            .as_ref()
+            .zip(self.target.leaf.attachment.as_ref());
+        self.unlisted || read.is_some_and(|(agents, attachment)| agents.absent(&attachment.session))
+    }
+
     /// Whether the roster lists its agent on another machine now than its
     /// session ran on, as after a move between two others, which both are
     /// reached through the profile. A roster that names none says nothing.
@@ -96,8 +127,11 @@ impl LiveTerminal {
     }
 
     /// The registration listed under the pane's name now, else the one the pane
-    /// knows.
+    /// knows. None while nobody is listed: a person takes what is there.
     fn listed_registration(&self) -> Option<String> {
+        if self.nobody_listed() {
+            return None;
+        }
         let name = &self.target.leaf.attachment.as_ref()?.session;
         let listed = self.roster.as_ref()?.registration_id(name);
         listed.or_else(|| self.registration.clone())

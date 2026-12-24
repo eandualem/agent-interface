@@ -81,10 +81,33 @@ impl Silences {
                 let elsewhere = machine.home == Some(false) && local != Some(on.id.as_str());
                 elsewhere.then_some((on, machine))
             });
+            let source = details.state_source.as_deref();
+            let offline = snapshot
+                .states
+                .get(name)
+                .is_some_and(|state| state == "offline");
             let Some((on, machine)) = elsewhere else {
+                // The machines were never read, so nothing says that its own was
+                // heard, or that it is the home. What it reported itself counts.
+                let unread = self.machines.is_empty() && !snapshot.machines_read;
+                let on = details
+                    .machine
+                    .as_ref()
+                    .filter(|on| unread && offline && local != Some(on.id.as_str()));
+                if let Some(on) = on {
+                    match source {
+                        // Out of reach, it can have started the agent since.
+                        Some("stale") => {}
+                        Some("default") if self.stopped.get(name) != Some(&on.id) => {
+                            of.insert(name.clone(), Silence::Unreported);
+                        }
+                        _ => {
+                            stopped.insert(name.clone(), on.id.clone());
+                        }
+                    }
+                }
                 continue;
             };
-            let source = details.state_source.as_deref();
             if machine.state == MachineState::Offline || source == Some("stale") {
                 let named = Some(&machine.name).filter(|name| !name.trim().is_empty());
                 let seen = machine.last_seen.as_deref().and_then(epoch_seconds);
@@ -95,10 +118,6 @@ impl Silences {
                 of.insert(name.clone(), away);
                 continue;
             }
-            let offline = snapshot
-                .states
-                .get(name)
-                .is_some_and(|state| state == "offline");
             // A machine that is never said to be seen could not prove anything.
             if !offline || (source == Some("default") && machine.last_seen.is_none()) {
                 continue;

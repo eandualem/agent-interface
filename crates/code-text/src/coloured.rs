@@ -126,8 +126,7 @@ impl Coloured {
                 if done == bytes.len() {
                     break;
                 }
-                // An escape in a shell's code can end inside a character,
-                // where no text can be cut.
+                // No text can be cut inside a character.
                 if bytes[done] & 0xc0 != 0x80 {
                     pieces.push((at + done, place));
                 }
@@ -662,6 +661,20 @@ mod tests {
             arounds(Language::Toml, text),
             ["", "", "b", "b", "b", "", "d"]
         );
+    }
+
+    #[test]
+    fn a_name_is_not_cut_inside_a_character() {
+        // Longer than the lexer looks ahead, so only its start is known.
+        let long = "é".repeat(600);
+        let names = arounds(Language::Rust, &format!("impl {long} {{\n    a\n}}\n"));
+        assert!(!names[1].is_empty() && long.starts_with(&names[1]));
+    }
+
+    #[test]
+    fn a_character_behind_a_backslash_is_no_name() {
+        let names = arounds(Language::Shell, "\\é() {\n    a\n}\n");
+        assert_eq!(names, ["", "", ""]);
     }
 
     #[test]
