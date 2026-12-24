@@ -321,6 +321,52 @@ fn a_window_says_that_it_opens_and_that_core_does_not_know(cx: &mut gpui::TestAp
     h.finish();
 }
 
+/// "Add a site" can begin its sign-in without an answer in time. Its line isn't
+/// drawn then, so the browser's card says that this is not known.
+#[gpui::test]
+fn a_site_that_may_be_added_is_said_on_the_card(cx: &mut gpui::TestAppContext) {
+    const START: &str = "/api/browser-sign-ins";
+    let mut h =
+        AccessHarness::open_default_browser(cx, "orders-site-unknown", DEFAULT_HELD_FIXTURE);
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(2400.0)));
+    h.core.enqueue(
+        "POST",
+        START,
+        FakeReply::refused(
+            504,
+            "outcome_unknown",
+            "The machine did not answer in time.",
+        ),
+    );
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_add_site(DEFAULT_ID, window, cx);
+            pane.site_field
+                .update(cx, |field, cx| field.set_value("https://example.com/", cx));
+        })
+        .unwrap();
+    // The edit is heard before the press on Sign in.
+    h.visual.run_until_parked();
+    h.core
+        .route("GET", DEFAULT_PATH, FakeReply::raw(200, SIGNING_IN_FIXTURE));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.add_site(cx))
+        .unwrap();
+    h.settle();
+    assert_eq!(sent(&h, cursor), [START]);
+    let signing_in = h
+        .window
+        .read_with(&h.visual, |pane, _| {
+            let detail = pane.browsing.detail.as_ref().unwrap();
+            detail.sign_in.is_some()
+        })
+        .unwrap();
+    let said = words_in(&mut h, "access-refused-signed-in-browser");
+    assert_eq!((signing_in, said), (true, vec![NOT_KNOWN.to_owned()]));
+    h.finish();
+}
+
 /// A machine's first browser can be listed long after its first "Add a site"
 /// got no answer. Its card opens over none that the person opened since, and
 /// says so folded.

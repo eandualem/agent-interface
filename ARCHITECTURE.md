@@ -1285,7 +1285,9 @@ while that is drawn, else on the browser's card or the request's line, until the
 next order there. That a machine is busy with another client's order is a refusal
 like any other: Core's words are shown and nothing is sent again. Without an answer
 in time, or with `outcome_unknown`, the order may still have been carried out: the
-same place then says that this is not known. **Take it back** ends the hold it
+same place then says that this is not known, but for a site added always the
+browser's card, as its line is not drawn while a sign-in is under way.
+**Take it back** ends the hold it
 was pressed on (`DELETE /api/browsers/{id}/hold`), which has to be listed still.
 With `browser_release_expected_holder_v1` in the profile's capabilities it
 carries that hold's start as Core gave it (`expected_holder_since`), so Core
