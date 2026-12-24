@@ -157,7 +157,9 @@ extending an existing component to drawing a similar one in a view.
   empty well takes it, and while all are, an empty place under the well;
   neither shows for any other drag.
 - **Agents** (`sidebar/agents.rs`): at most seven rows in sight, then the
-  list scrolls. Each level of the tree is in by a symbol and its gap, with no
+  list scrolls. The heading says how many agents need the person, by their own
+  state or with a held browser they ask to be taken over, each once; "all
+  quiet" only when none does. Each level of the tree is in by a symbol and its gap, with no
   lines joining the levels. A swarm's row is one line, its name, a merge
   glyph while it merges, its count and its fold; what stage it is at is its
   tooltip. A signed-in browser held on another machine is its name and, muted,
@@ -165,8 +167,12 @@ extending an existing component to drawing a similar one in a view.
   and no wash. A signed-in browser whose agent asks for the person ends its
   first row with the needs-you mark, to which the names give way and then the
   globe; while the person has its window it is one
-  row that ends in a muted `with you`, with the whole sentence as its tooltip. A fold's target is a little smaller than an icon button and
-  nearer the row's end. In a panel too short for all of it, the unpinned
+  row that ends in a muted `with you`, with the whole sentence as its tooltip.
+  An agent that asks so sorts with those that need the person, as does the one
+  its swarm is under, and keeps a row while it is offline; the row that
+  counts its browsers, open or folded, ends with the mark too, before its
+  fold. A fold's target is a little smaller than an icon button and nearer
+  the row's end. In a panel too short for all of it, the unpinned
   tabs give way first, down to two rows, then the agents list, down to one,
   then the connections, down to their heading and a row, then the pinned
   well, each to its least before the next gives any; the panel shares out
@@ -179,7 +185,9 @@ extending an existing component to drawing a similar one in a view.
 - **Rail** (`sidebar/rail.rs`): the panel collapsed to `rail` (where the window
   controls end), kept as `sidebar_collapsed` in the settings file: the
   workspace tile, the expand button, tab numbers with a pin where the pinned
-  ones end and **+**, the agents that need you or work and `+N` others,
+  ones end and **+**, the agents that need you or work and `+N` others (one
+  that asks for you with its browser wears the needs-you mark whatever its own
+  state, and its tooltip names the browser),
   Connections, and the switcher as a column. Naming a workspace or tab shows
   the whole panel until the name is done.
 - **Content** (`frame.rs`, `pane_cards.rs`): panes as rounded cards on the
@@ -392,7 +400,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `icon`, `tick`, `icon_button`, `icon_button_if` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover; one that is not `ready` has no hover and no hand, and one that steps through a list is at 0.35 at the list's end |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text). One that is not `ready` is off: a `line_strong` hairline around `faint` words and icon, no fill (`Danger`: the words alone), as large as before, with no hover and no hand; on a popover its hairline is `menu_line`, and `rule_strong` where one button lies on several grounds, as Verify beside a one-time code. A button with nothing yet to act on is off as well: Add or Verify beside an empty field, Attach session with no session chosen. One whose words say that work goes on ("Sending…") keeps its look, and a first-run screen's main button is `muted` on `field` when off |
+| `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings; `chip` high in a pane's header, as **Take over** and **Open in Chrome**, since the header cuts a taller one), `Danger` (attention text). One that is not `ready` is off: a `line_strong` hairline around `faint` words and icon, no fill (`Danger`: the words alone), as large as before, with no hover and no hand; on a popover its hairline is `menu_line`, and `rule_strong` where one button lies on several grounds, as Verify beside a one-time code. A button with nothing yet to act on is off as well: Add or Verify beside an empty field, Attach session with no session chosen. One whose words say that work goes on ("Sending…") keeps its look, and a first-run screen's main button is `muted` on `field` when off |
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
@@ -411,7 +419,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `stacked_meter`, `legend` | A bar split by shares and a swatch with label and value. Usage draws a single share with its own `meter` in `views/accounts/render.rs` |
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone. In the panel it gives way last: an agent's name shortens first, down to two fifths of the room the two share, and only then the tag. The row's options button is there only while the pointer is on the row and takes its room from the same line, so nothing lies over the tag. Its tooltip there has the machine's whole name and whether it is online, or when it was last seen |
-| `glance_items`, `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows, whole and from the end, before the name or its `machine_tag` shortens. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn. Each is a `glance_icon` icon, 4px from its number in `status` text |
+| `glance_items`, `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows, whole and from the end, before the name or its `machine_tag` shortens. `accent_text` while it runs, `attention_text` when it needs the person, as when an agent asks with one of the browsers, which the needs-you mark at the row's end says while the counts are out of sight, `muted` otherwise; zero items are not drawn. Each is a `glance_icon` icon, 4px from its number in `status` text |
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in; for a first agent also **Not signed in**, which the main button puts right, and **Can't be used yet**, whose reason stands under the cards), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
 | `filter_frame`, `choice_frame`, `choice_peek_slot` | A list's filter; a selectable chooser row (the new pane's agent tree under an agent); and the room at a row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent |
