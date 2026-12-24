@@ -1169,13 +1169,13 @@ impl Flow {
             // The first profile shares this computer's existing Git identity.
             .when(!locked && !self.first, |el| {
                 el.child(
-                    ui::text_action("git-change", "Change").on_click(cx.listener(
-                        |flow, _, window, cx| {
+                    ui::text_action("git-change", "Change")
+                        .debug_selector(|| "git-change".into())
+                        .on_click(cx.listener(|flow, _, window, cx| {
                             flow.git.open = true;
                             window.focus(&flow.git.name.read(cx).focus.clone(), cx);
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
             })
             .into_any_element()
@@ -2804,8 +2804,8 @@ exit 2
         harness.close(&mut vcx);
     }
 
-    /// A one-time code goes into the field pressed for it, never into the
-    /// profile's name, also where that press closes a menu.
+    /// What is typed goes into the field pressed, never into the profile's
+    /// name, also where that press closes a menu or the profile picker.
     #[gpui::test]
     fn a_press_that_closes_a_menu_leaves_the_keys_in_the_field_pressed(
         cx: &mut gpui::TestAppContext,
@@ -2813,43 +2813,99 @@ exit 2
         use crate::desktop::pro;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let (_server, client) = free_plan("flow-keys-ended", &root, true);
-        // Pro that ended has the banner, with a sign-in of its own.
-        let ended = r#"{"plan":"pro_trial","state":"expired","expires_at":"2026-03-10T10:00:00Z","days_left":0,"limits":{},"lapsed":null}"#;
-        std::fs::write(root.join("pro-free.json"), ended).unwrap();
+        let (_server, client) = free_plan("flow-keys-ending", &root, true);
+        // Pro's last days have the banner, with a sign-in of its own.
+        let ending = r#"{"plan":"pro_trial","state":"expiring","expires_at":"2099-03-10T10:00:00Z","days_left":3,"limits":{},"lapsed":null}"#;
+        std::fs::write(root.join("pro-free.json"), ending).unwrap();
+        let picked = client.clone();
         let (harness, mut vcx, flow) = beside_a_workspace(
             "flow-keys-banner",
             false,
             |window, cx| {
                 pro::use_session(client.clone(), cx);
-                let git = (String::new(), String::new());
+                let git = ("Example".into(), "git@example.com".into());
                 Flow::for_test(client, Some(root), String::new(), None, git, window, cx)
             },
             cx,
         );
         let cx = &mut vcx;
+        let (right, plain) = (gpui::MouseButton::Right, gpui::Modifiers::none());
+        let slot = cx.debug_bounds("workspace-slot-1").unwrap().center();
+        let menu = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(slot, right, plain);
+            cx.simulate_mouse_up(slot, right, plain);
+            settle(cx);
+            harness
+                .window
+                .read_with(cx, |browser, _| assert!(browser.workspace_menu))
+                .unwrap();
+        };
         cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.start(cx)));
         settle(cx);
         cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.paste(true, cx)));
         settle(cx);
         let code = cx.debug_bounds("pro-banner-code").unwrap().center();
-
-        let slot = cx.debug_bounds("workspace-slot-1").unwrap().center();
-        let (right, plain) = (gpui::MouseButton::Right, gpui::Modifiers::none());
-        cx.simulate_mouse_down(slot, right, plain);
-        cx.simulate_mouse_up(slot, right, plain);
-        settle(cx);
+        menu(cx);
         cx.simulate_click(code, plain);
         settle(cx);
         cx.simulate_input("12");
         harness
             .window
-            .read_with(cx, |browser, cx| {
+            .update(cx, |browser, _, cx| {
                 assert!(!browser.workspace_menu);
-                assert_eq!(browser.pro_code.as_ref().unwrap().read(cx).value(), "12");
+                browser.profile_client = Some(Ok(picked));
+                browser.request_profile_workspace(cx);
+            })
+            .unwrap();
+        settle(cx);
+        harness
+            .window
+            .read_with(cx, |browser, _| assert!(browser.profile_picker.is_some()))
+            .unwrap();
+        cx.simulate_click(code, plain);
+        settle(cx);
+        cx.simulate_input("34");
+        harness
+            .window
+            .read_with(cx, |browser, cx| {
+                assert!(browser.profile_picker.is_none());
+                assert_eq!(browser.pro_code.as_ref().unwrap().read(cx).value(), "1234");
                 assert_eq!(flow.read(cx).name.read(cx).value(), "");
             })
             .unwrap();
+
+        // Pressed and let go before the window is drawn again: Change opens
+        // the Git name and gives it the keys.
+        let change = cx.debug_bounds("git-change").unwrap().center();
+        menu(cx);
+        cx.update(|window, cx| {
+            let button = gpui::MouseButton::Left;
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position: change,
+                    modifiers: plain,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position: change,
+                    modifiers: plain,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+        settle(cx);
+        cx.simulate_input("5");
+        flow.read_with(cx, |flow, cx| {
+            assert!(flow.git.name.read(cx).value().contains('5'));
+            assert_eq!(flow.name.read(cx).value(), "");
+        });
         harness.close(&mut vcx);
     }
 

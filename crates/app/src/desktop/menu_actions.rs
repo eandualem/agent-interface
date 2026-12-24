@@ -385,22 +385,11 @@ impl Browser {
             || self.icon_picker
     }
 
-    /// Close the menus with nothing chosen in them. New profile's screen under
-    /// them then has the keys the panel held for them. A press that closes
-    /// them may give the keys to a field, and does so only after this: they
-    /// are looked at once it is done, and stay where it put them.
-    pub(super) fn dismiss_menus(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Close the menus with nothing chosen in them: New profile's screen under
+    /// them has the keys that the panel held for them, once it is drawn.
+    pub(super) fn dismiss_menus(&mut self) {
         self.close_menus();
-        cx.defer_in(window, |browser, window, cx| {
-            let panel = browser
-                .navigation
-                .as_ref()
-                .is_some_and(|focus| focus.is_focused(window));
-            if panel && browser.profile_flow_here(cx) {
-                browser.reset_focus = true;
-                cx.notify();
-            }
-        });
+        self.menu_dismissed = true;
     }
 
     pub(super) fn close_menus(&mut self) {

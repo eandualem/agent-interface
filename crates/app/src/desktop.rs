@@ -622,6 +622,8 @@ struct Browser {
     /// name: done once the save ends.
     profile_usage: Option<(String, String, views::UsageTab)>,
     reset_focus: bool,
+    /// A menu closed with nothing chosen in it since the window was drawn.
+    menu_dismissed: bool,
     painted_pane_focus: Option<String>,
     navigation: Option<gpui::FocusHandle>,
     updates: Option<Task<()>>,

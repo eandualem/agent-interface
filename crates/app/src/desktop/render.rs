@@ -119,12 +119,20 @@ impl Render for Browser {
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);
-        // New profile's workspace is shown again, however it was chosen.
-        self.reset_focus |= self.profile_flow_here(cx)
+        // New profile's screen takes the keys as its workspace is shown again,
+        // however it was chosen, and as a menu over it is dismissed. Then only
+        // from the panel: what a press focused meanwhile keeps them.
+        let dismissed = std::mem::take(&mut self.menu_dismissed)
             && self
-                .profile_flow
+                .navigation
                 .as_ref()
-                .is_some_and(|(flow, _)| !flow.read(cx).shown.get());
+                .is_some_and(|focus| focus.is_focused(window));
+        self.reset_focus |= self.profile_flow_here(cx)
+            && (dismissed
+                || self
+                    .profile_flow
+                    .as_ref()
+                    .is_some_and(|(flow, _)| !flow.read(cx).shown.get()));
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
@@ -1310,7 +1318,7 @@ impl Render for Browser {
                         }
                     }
                     if browser.menu_open() && key.key == "escape" {
-                        browser.dismiss_menus(window, cx);
+                        browser.dismiss_menus();
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -1862,6 +1870,14 @@ impl Browser {
             .is_some_and(|edit| edit.field.read(cx).focus.is_focused(window))
         {
             // A name being typed keeps the keys: losing them cancels it.
+        } else if super::pro::pasting(cx)
+            && self
+                .pro_code
+                .as_ref()
+                .is_some_and(|code| code.read(cx).focus.is_focused(window))
+        {
+            // So does the one-time code in Pro's banner, as when a press in it
+            // closed the profile picker: no other field may be given the code.
         } else if let Some(terminal) = waiting {
             // The panel holds the keyboard until the terminal can.
             if let Some(focus) = &self.navigation {
