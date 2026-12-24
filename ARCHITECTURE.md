@@ -3390,9 +3390,12 @@ ranges out of them. A range over more than four blocks gets the bytes in its
 first four. A block that could not be read whole is an error and is not kept.
 
 `desktop::views::videos` lists them, as a section of the workspace pane beside
-Documents, Sheets and Code (`Feed::Videos`). The list is read again when it is
-shown again, not at once when a video is published: the app does not read Core's
-`videos.changed` yet. It is built for a very large number:
+Documents, Sheets and Code (`Feed::Videos`). The list is read again each time it
+is shown, and as soon as Core announces a new or corrected video on its push
+stream (`videos.changed`). `videos::news` follows that stream, once for each
+connection and only while a list of its videos is on screen in any window. With
+a Core that refuses the stream, the list is read only when it is shown. It is
+built for a very large number:
 
 - Core orders by newest, oldest or title and filters by author and search, over
   all videos. The list holds the pages read so far and reads the next one, one

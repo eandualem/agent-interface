@@ -1000,11 +1000,7 @@ impl ViewPane {
                 }
                 self.code_shown(true, cx);
             }
-            Shown::Videos => {
-                if let Some(videos) = &self.videos {
-                    videos.update(cx, |videos, cx| videos.changed(cx));
-                }
-            }
+            Shown::Videos => self.list_videos(cx),
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
@@ -2093,18 +2089,27 @@ impl ViewPane {
     }
 
     fn show_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(videos) = self.videos(window, cx) else {
+        if self.videos(window, cx).is_none() {
             return;
-        };
+        }
         self.interactions_shown(false, cx);
         self.reviews_shown(false, cx);
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
         self.code_shown(false, cx);
         self.switch_section(Shown::Videos, cx);
-        // Nothing told it meanwhile what was published.
-        videos.update(cx, |videos, cx| videos.changed(cx));
+        self.list_videos(cx);
         cx.notify();
+    }
+
+    /// Tell the Videos list that it is on screen, unless the pane cannot be
+    /// seen: then [`Self::wake`] does once it can.
+    fn list_videos(&self, cx: &mut Context<Self>) {
+        if self.visible.get()
+            && let (Some(videos), Some(connection)) = (&self.videos, &self.connection)
+        {
+            videos.update(cx, |videos, cx| videos.shown(connection, cx));
+        }
     }
 
     /// Something else takes the pane from Videos or from the Document that

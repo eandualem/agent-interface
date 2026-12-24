@@ -1,8 +1,13 @@
 use std::sync::atomic::Ordering;
 
+use agent_interface_roster::views::ReportQuery;
 use chrono::NaiveDate;
 
 use super::*;
+use crate::desktop::views::{
+    Section, ViewEvent,
+    test_core::{BoundViewHarness, FakeCore, FakeReply},
+};
 
 fn record(id: u64, video: &str, created_at: &str) -> Record {
     Record {
@@ -449,12 +454,6 @@ fn the_order_menu_takes_a_click_on_each_order_and_on_the_one_in_use(cx: &mut gpu
 
 #[gpui::test]
 fn a_pane_opens_a_video_over_its_list_and_goes_back_to_it(cx: &mut gpui::TestAppContext) {
-    use crate::desktop::views::{
-        Section, ViewEvent,
-        test_core::{BoundViewHarness, FakeReply},
-    };
-    use agent_interface_roster::views::ReportQuery;
-
     let boats = Record {
         video_id: "019b4a10c2f07d138e5a6b7c8d9e2b01".into(),
         sha256: "a".repeat(64),
@@ -528,6 +527,89 @@ fn a_pane_opens_a_video_over_its_list_and_goes_back_to_it(cx: &mut gpui::TestApp
     });
     assert_eq!(opened(&pane), None);
     drop(videos);
+    pane.finish();
+}
+
+const NEWS: &str = "/api/stream?kinds=videos.changed,resync";
+
+/// Core's page of its first `count` videos, the newest first.
+fn page_of(count: u64) -> FakeReply {
+    let videos = (1..=count).rev().map(|id| Record {
+        sha256: "a".repeat(64),
+        ..record(id, &format!("{id:032x}"), "2026-01-03T08:00:00Z")
+    });
+    let page = Page {
+        items: videos.collect(),
+        ..Page::default()
+    };
+    FakeReply::ok(serde_json::to_value(page).unwrap())
+}
+
+fn listening(label: &str, cx: &mut gpui::TestAppContext) -> BoundViewHarness {
+    let setup = |core: &FakeCore| {
+        core.enable_peer_stream();
+        core.route_prefix("GET", "/api/videos?", page_of(1));
+    };
+    let mut pane = BoundViewHarness::open_section(label, Section::Videos, setup, cx);
+    listed(&mut pane, 1);
+    pane
+}
+
+/// Wait until the list holds `count` videos.
+fn listed(pane: &mut BoundViewHarness, count: usize) {
+    pane.wait_until(|pane, cx| {
+        let videos = pane.videos.as_ref().unwrap().read(cx);
+        videos.held.records.len() == count
+    });
+}
+
+#[gpui::test]
+fn a_video_published_while_its_list_is_on_screen_is_there_at_once(cx: &mut gpui::TestAppContext) {
+    let mut pane = listening("videos-news", cx);
+    // The first may still come with the read the open stream asks for.
+    for count in [2, 3] {
+        pane.core
+            .route_prefix("GET", "/api/videos?", page_of(count));
+        let news = serde_json::json!({ "video_id": format!("{count:032x}"), "id": count });
+        pane.core.push_event_on(NEWS, "videos.changed", &news);
+        listed(&mut pane, count as usize);
+    }
+    pane.finish();
+}
+
+#[gpui::test]
+fn a_list_hears_of_videos_only_while_it_is_on_screen(cx: &mut gpui::TestAppContext) {
+    let mut pane = listening("videos-news-on-screen", cx);
+    let heard = |pane: &BoundViewHarness| {
+        pane.read(|pane, cx| {
+            let videos = pane.videos.as_ref().unwrap().read(cx);
+            let news = videos.news.borrow();
+            news.as_ref().map(|(news, _)| news.read(cx).live.clone())
+        })
+    };
+    let first = heard(&pane).unwrap();
+    pane.core.wait_for_request(0, "GET", NEWS);
+
+    // Another section has the pane.
+    pane.update(|pane, _, cx| pane.show_records(ReportQuery::Documents(None, None), cx));
+    pane.visual.run_until_parked();
+    assert!(heard(&pane).is_none() && !first.is_live());
+    let since = pane.core.request_cursor();
+    pane.update(|pane, window, cx| pane.open_section(Section::Videos, window, cx));
+    let second = heard(&pane).unwrap();
+    pane.core.wait_for_request(since, "GET", NEWS);
+
+    // Another tab has the window, or nobody sees the window.
+    pane.update(|pane, _, cx| pane.set_visible(false, false, cx));
+    pane.visual.run_until_parked();
+    assert!(heard(&pane).is_none() && !second.is_live());
+    let since = pane.core.request_cursor();
+    pane.update(|pane, _, cx| {
+        pane.set_visible(true, false, cx);
+        pane.wake(cx);
+    });
+    assert!(heard(&pane).unwrap().is_live());
+    pane.core.wait_for_request(since, "GET", NEWS);
     pane.finish();
 }
 

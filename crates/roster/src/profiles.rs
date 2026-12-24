@@ -39,6 +39,7 @@ pub mod ssh;
 pub(crate) mod stream;
 pub mod swarm_preflight;
 pub mod terminal;
+mod videos;
 pub mod workspace;
 
 pub use stream::Change;

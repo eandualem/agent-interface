@@ -314,8 +314,10 @@ impl Videos {
     /// another tab, or its window cannot. What the person put away pauses,
     /// and does not start by itself: a pane that is gone, or one in a
     /// minimised window. One in a window that another covers plays on, to be
-    /// listened to, and so does one that fills the screen.
+    /// listened to, and so does one that fills the screen. The list hears of
+    /// no change until it is on screen again.
     pub(in crate::desktop::views) fn hidden(&self, gone: bool) {
+        self.news.take();
         let Some(player) = self.player() else {
             return;
         };

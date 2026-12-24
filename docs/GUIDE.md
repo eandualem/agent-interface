@@ -3110,8 +3110,9 @@ version of each, grouped by day. A card shows the video's still with its length,
 title, who made it and when. In the left column (or the bar's search and choices
 menu in a narrow pane) search by title, or choose one agent under **Made by**. The
 button in the bar orders the list by newest, oldest or title. Press `/` to focus the
-search and the arrow keys to move over the cards. The list is read again each time
-you return to it.
+search and the arrow keys to move over the cards. A video published while you look at
+the list appears in it by itself. If you have scrolled down, nothing moves until you
+are back at the top.
 
 Click a card, or press Enter on the chosen one, to play its video in the pane. The
 controls are the system's own: play and pause, the place in the video, sound and full

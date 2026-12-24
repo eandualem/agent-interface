@@ -17,6 +17,7 @@ use std::{
 
 use agent_interface_roster::{
     StreamCancel,
+    profiles::Connection,
     videos::{self as api, Author, Order, Page, Query, Record, Source},
 };
 use futures::channel::oneshot;
@@ -37,6 +38,7 @@ use crate::desktop::{
 
 mod card;
 pub(super) use card::length;
+mod news;
 mod player;
 mod stills;
 pub(super) use player::Pressed;
@@ -166,6 +168,8 @@ pub(in crate::desktop) struct Videos {
     reading: Option<(StreamCancel, Task<()>)>,
     /// Whether videos changed since the first page was read.
     stale: bool,
+    /// Core's word that they did, heard while the list is on screen.
+    news: RefCell<Option<(Entity<news::News>, Subscription)>>,
     /// The read of the authors, stopped by a later one.
     reading_authors: Option<(StreamCancel, Task<()>)>,
     _stay: Task<()>,
@@ -237,6 +241,7 @@ impl Videos {
             next: Next::First,
             reading: None,
             stale: false,
+            news: Default::default(),
             reading_authors: None,
             _stay: Task::ready(()),
             new: Default::default(),
@@ -327,11 +332,22 @@ impl Videos {
         self.reveal.to_top();
     }
 
+    /// The list is on screen, until it is hidden or left: it takes in what
+    /// it missed and hears of each change over `connection`.
+    pub(super) fn shown(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        if self.news.get_mut().is_none() {
+            let news = news::News::shared(connection, cx);
+            let heard = cx.observe(&news, |view, _, cx| view.changed(cx));
+            *self.news.get_mut() = Some((news, heard));
+        }
+        self.changed(cx);
+    }
+
     /// Videos were published or corrected, or the connection came back. The
     /// list takes that in once it is at its top: nothing moves under a person
     /// who is further down. A first page that failed, or that Core did not
     /// have, is read again too.
-    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+    fn changed(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
         self.read_authors(cx);
         cx.notify();
@@ -568,6 +584,7 @@ impl Videos {
     /// Another section takes the pane: the open video ends, whose page would
     /// lie over it, and the list starts without its search and author.
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.news.take();
         self.end(None, cx);
         self.list.reset();
         self.search.update(cx, |field, cx| field.clear(cx));
