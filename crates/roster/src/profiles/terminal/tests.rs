@@ -280,6 +280,7 @@ fn a_removal_told_by_a_third_machine_is_that_machine_out_of_reach() {
             agents: (200, agents),
             machines,
             refusal: Some("machine_removed"),
+            ..Answers::default()
         };
         asked_to_open(agent, answers).1
     };
