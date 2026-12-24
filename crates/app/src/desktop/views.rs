@@ -902,10 +902,15 @@ impl ViewPane {
         (appeared, left)
     }
 
+    /// Let go of its decisions' pictures, as a quick view is hidden.
+    pub fn release_pictures(&mut self, cx: &mut Context<Self>) {
+        self.reports.waiting.pictures.release(cx);
+    }
+
     /// Let go of its conversations' images and its decisions' pictures, as
     /// the pane leaves the layout; they are read again when it shows.
     pub fn release_images(&mut self, cx: &mut Context<Self>) {
-        self.reports.waiting.pictures.release(cx);
+        self.release_pictures(cx);
         for conversation in self.conversations.values() {
             conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
         }
