@@ -2292,6 +2292,41 @@ fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
     h.finish();
 }
 
+/// A change's reply has no endpoint. The one read before it is that hold's
+/// alone, so the reply of the next hold does not take it over.
+#[gpui::test]
+fn a_changes_reply_keeps_no_endpoint_of_an_earlier_hold(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-next-hold");
+    let endpoint = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let detail = pane.browsing.detail.as_ref().expect("its detail");
+                detail.devtools.clone()
+            })
+            .unwrap()
+    };
+    let read = endpoint(&h);
+    assert!(read.is_some());
+    let mut reply: Value = serde_json::from_str(BROWSER_DETAIL_FIXTURE).unwrap();
+    reply["devtools"] = Value::Null;
+    let replied = |h: &mut AccessHarness, reply: &Value| {
+        let detail = serde_json::from_value(reply.clone()).unwrap();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.browsed("access-browser-check", detail, None, cx);
+            })
+            .unwrap();
+    };
+    replied(&mut h, &reply);
+    assert_eq!(endpoint(&h), read, "in the same hold");
+    for holder in ["/browser/holder/since", "/holder/since"] {
+        *reply.pointer_mut(holder).unwrap() = json!("2026-11-27T10:20:00Z");
+    }
+    replied(&mut h, &reply);
+    assert_eq!(endpoint(&h), None, "in the next hold");
+    h.finish();
+}
+
 #[gpui::test]
 fn refused_browser_delete_keeps_inline_confirmation_error(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-del-refused");
@@ -4262,6 +4297,76 @@ fn the_signed_in_part_opens_the_browser_unless_an_agent_uses_it(cx: &mut gpui::T
     h.visual
         .simulate_click(at.center(), gpui::Modifiers::none());
     drive_until_request(&h.core, &mut h.visual, cursor, "POST", &opens, TEST_TIMEOUT);
+    h.finish();
+}
+
+/// Two browsers taken back one after the other, while the list still shows
+/// both holds: neither is offered or sent again, as Core would end whatever
+/// hold is there by then. The next hold of one can be taken back.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_browser_taken_back_stays_so_while_another_is(cx: &mut gpui::TestAppContext) {
+    const FIRST: &str = "access-browser-take-back-instagram";
+    const SECOND: &str = "access-browser-take-back-youtube";
+    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    list["items"][1]["holder"] = list["items"][0]["holder"].clone();
+    list["items"][1]["state"] = json!("in_use");
+    let since = "2026-11-27T10:12:00Z";
+    assert_eq!(list["items"][0]["holder"]["since"], since);
+    let mut h = AccessHarness::open(cx, "browsers-taken-back", &list.to_string());
+    let hold = |id: &str| format!("/api/browsers/{id}/hold");
+    for (id, name) in [("instagram", "Instagram"), ("youtube", "YouTube")] {
+        let detail = browser_detail_for(id, name, "in_use", "https://example.com/");
+        h.core.route(
+            "GET",
+            &format!("/api/browsers/{id}"),
+            FakeReply::ok(&detail),
+        );
+        h.core.route(
+            "DELETE",
+            &hold(id),
+            FakeReply::ok(json!({"revocation": "confirmed"})),
+        );
+    }
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.settle();
+    let offered = |h: &mut AccessHarness| {
+        [FIRST, SECOND].map(|button| h.visual.debug_bounds(button).is_some())
+    };
+    assert_eq!(offered(&mut h), [true, true]);
+    let take_back = |h: &mut AccessHarness, id: &str, since: &str| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.take_back(id, since, cx))
+            .unwrap();
+        h.settle();
+    };
+    let sent = |h: &AccessHarness| {
+        let asked = h.core.requests().into_iter();
+        let ended = asked.filter(|asked| asked.method == "DELETE");
+        ended.map(|asked| asked.path).collect::<Vec<_>>()
+    };
+
+    take_back(&mut h, "instagram", since);
+    take_back(&mut h, "youtube", since);
+    assert_eq!(offered(&mut h), [false, false], "offered once more");
+    take_back(&mut h, "instagram", since);
+    assert_eq!(sent(&h), [hold("instagram"), hold("youtube")]);
+
+    let next = "2026-11-27T10:20:00Z";
+    list["items"][0]["holder"]["since"] = json!(next);
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    assert_eq!(offered(&mut h), [true, false], "its next hold");
+    take_back(&mut h, "instagram", next);
+    assert_eq!(sent(&h).len(), 3);
     h.finish();
 }
 
@@ -6658,8 +6763,8 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     });
     h.window
         .read_with(&h.visual, |pane, _| {
-            let (_, _, why) = pane.browsing.unwatched.as_ref().unwrap();
-            assert_eq!(*why, browsers::NOTHING_TO_WATCH);
+            let (_, _, found) = pane.browsing.unwatched.as_ref().unwrap();
+            assert_eq!(*found, browsers::Unwatched::NoEndpoint);
         })
         .unwrap();
     assert_eq!(watched.borrow().len(), 1);
@@ -6752,7 +6857,7 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
             holder.as_mut().unwrap().agent = None;
             // The take-back above is over: a hold being taken back is not
             // watched.
-            pane.browsing.taking_back = None;
+            pane.browsing.taking_back.clear();
             pane.watch_browser("instagram", &since, cx);
             pane.keep_browser();
         })
@@ -7003,15 +7108,29 @@ fn a_hold_whose_take_back_was_refused_can_be_watched_again(cx: &mut gpui::TestAp
 
 #[test]
 fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
-    use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    use browsers::{NOTHING_TO_WATCH, Unwatched, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    let not_read = Some(Unwatched::NotRead);
     assert_eq!(
-        why_unwatched(true, true, Some(WATCH_NOT_READ)),
+        why_unwatched(true, false, true, not_read),
         Some(WATCH_NOT_READ)
     );
-    assert_eq!(why_unwatched(true, true, None), Some(NOTHING_TO_WATCH));
-    assert_eq!(why_unwatched(true, false, None), None);
     assert_eq!(
-        why_unwatched(false, true, Some(WATCH_NOT_READ)),
+        why_unwatched(true, false, true, None),
+        Some(NOTHING_TO_WATCH)
+    );
+    assert_eq!(why_unwatched(true, false, false, None), None);
+    assert_eq!(
+        why_unwatched(false, false, true, not_read),
         Some(WATCHED_ELSEWHERE)
     );
+}
+
+/// What Watch found stays, so its words follow the hold: the person takes the
+/// browser's window after the press, or gives it back.
+#[test]
+fn a_hold_without_an_endpoint_says_whether_the_person_has_its_window_now() {
+    use browsers::{NOTHING_TO_WATCH, Unwatched, WITH_THE_PERSON, why_unwatched};
+    let said = |with_person| why_unwatched(true, with_person, false, Some(Unwatched::NoEndpoint));
+    assert_eq!(said(true), Some(WITH_THE_PERSON));
+    assert_eq!(said(false), Some(NOTHING_TO_WATCH));
 }

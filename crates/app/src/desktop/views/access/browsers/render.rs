@@ -312,11 +312,12 @@ impl Pane {
                     .unwatched
                     .as_ref()
                     .filter(|(id, since, _)| *id == browser.id && *since == holder.since)
-                    .map(|(_, _, why)| *why);
+                    .map(|(_, _, found)| *found);
+                let with_person = self.with_person(holder);
                 let unwatched = holder
                     .agent
                     .as_ref()
-                    .and_then(|_| why_unwatched(here, known, asked));
+                    .and_then(|_| why_unwatched(here, with_person, known, asked));
                 head = head.children(unwatched.map(|why| {
                     let selector = format!("access-browser-unwatched-{id}");
                     div().debug_selector(move || selector).child(why)
@@ -340,12 +341,7 @@ impl Pane {
                     Some(_) => ("Take it back", "Taking it back…"),
                     None => ("Done", "Closing it…"),
                 };
-                if self
-                    .browsing
-                    .taking_back
-                    .as_ref()
-                    .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
-                {
+                if self.browsing.is_taking_back(&browser.id, &holder.since) {
                     head = head.child(ending);
                 } else if holder.agent.is_some() || !signing_in(browser, detail) {
                     let (id, since) = (id.clone(), holder.since.clone());
@@ -1839,16 +1835,23 @@ fn warning_note(note: String) -> Div {
 }
 
 /// Why an agent's hold is not watched: on another machine, else what the
-/// last Watch asked of it found, else that the detail shown has no endpoint.
-/// What Watch found comes first: a read that failed is not hidden behind an
-/// older detail without an endpoint.
+/// last Watch asked of it found, else that the detail shown has no endpoint,
+/// as `known`. What Watch found comes first: a read that failed is not hidden
+/// behind an older detail without an endpoint. One without an endpoint is said
+/// by whether the browser is `with_person` as it is listed now.
 pub(in crate::desktop::views::access) fn why_unwatched(
     here: bool,
+    with_person: bool,
     known: bool,
-    asked: Option<&'static str>,
+    asked: Option<Unwatched>,
 ) -> Option<&'static str> {
     if !here {
         return Some(WATCHED_ELSEWHERE);
     }
-    asked.or(known.then_some(NOTHING_TO_WATCH))
+    let found = asked.or(known.then_some(Unwatched::NoEndpoint))?;
+    Some(match found {
+        Unwatched::NotRead => WATCH_NOT_READ,
+        Unwatched::NoEndpoint if with_person => WITH_THE_PERSON,
+        Unwatched::NoEndpoint => NOTHING_TO_WATCH,
+    })
 }

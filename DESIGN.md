@@ -162,7 +162,10 @@ extending an existing component to drawing a similar one in a view.
   glyph while it merges, its count and its fold; what stage it is at is its
   tooltip. A signed-in browser held on another machine is its name and, muted,
   `on` with the machine's: it opens nothing here, so it has no pointer
-  and no wash. A fold's target is a little smaller than an icon button and
+  and no wash. A signed-in browser whose agent asks for the person ends its
+  first row with the needs-you mark, to which the names give way and then the
+  globe; while the person has its window it is one
+  row that ends in a muted `with you`, with the whole sentence as its tooltip. A fold's target is a little smaller than an icon button and
   nearer the row's end. In a panel too short for all of it, the unpinned
   tabs give way first, down to two rows, then the agents list, down to one,
   then the connections, down to their heading and a row, then the pinned
@@ -525,6 +528,9 @@ Views follow five rules:
   Reviews can stop a queued or running review. In Plans, **Resume** appears
   only for offline agents in **STOPPED**. **Decide** opens an outstanding
   decision linked to the agent's work.
+  A Browser view of a held browser takes its window for the person and gives
+  it back; what that loses stands above the button, never beside it or in a
+  tooltip, so a low pane cuts the button before the words.
   Documents and Sheets share a revision with a connected profile; Connections
   and Access apply the person's own decisions to Agent Interface Core. Each shows what
   Agent Interface Core returns, a refusal and its reason included. Pinning and archiving

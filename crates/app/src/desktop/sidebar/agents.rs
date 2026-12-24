@@ -737,18 +737,26 @@ impl Browser {
                 label: name,
                 browser: agent_groups::BrowserOf::Held(id, _),
                 elsewhere: Some(machine),
+                handover,
                 ..
-            } => super::browser_rows::elsewhere_row((id, swarm.as_deref()), symbol, name, machine),
+            } => super::browser_rows::elsewhere_row(
+                (id, swarm.as_deref()),
+                symbol,
+                name,
+                machine,
+                *handover,
+            ),
             agent_groups::Row::Browser {
                 agent,
                 swarm,
                 page,
                 browser,
+                handover,
                 ..
             } => self.browser_row(
                 (agent, swarm.as_deref()),
                 page.as_deref(),
-                browser,
+                (browser, *handover),
                 (symbol, label),
                 cx,
             ),
