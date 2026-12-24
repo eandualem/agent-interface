@@ -3394,6 +3394,16 @@ and is cancelled through its `Until`, which is looked at before each file, for
 each MB and after each find. `cargo run --release -p agent-interface-code
 --example search_bench` measures it on 50,000 files.
 
+`finder::rank` says which of many names or paths a person means by a few
+letters, the best first. What is typed is parted at its spaces, and each part
+has to be in the text, capital or small. A part counts most at the start of
+the file's name, then at the start of a word in it, then elsewhere in it, and
+after that in the same three steps for the whole path. The steps of all parts
+are added up, and equally good ones stay in the order given. No view uses it
+yet: it is on trial for Jump and for going to a file. `cargo run --release -p
+agent-interface-code --example finder_bench` compares it with what Jump does
+today, by twenty searches and among up to 200,000 paths.
+
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by

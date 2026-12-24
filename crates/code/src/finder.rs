@@ -1,0 +1,81 @@
+//! Which of many names or paths a person means by the few letters they typed,
+//! the likeliest first.
+//!
+//! What is typed is parted at its spaces. A text is found when it holds every
+//! part, wherever and in whatever order, capital or small. The name of a file
+//! counts before the folders it is in, and a text without a `/` is all name.
+
+#[cfg(test)]
+mod tests;
+
+/// Find what is `typed` among `texts`, which are names or whole paths with `/`
+/// between their folders, as [`FileTree::files`](crate::tree::FileTree::files)
+/// gives them.
+///
+/// Gives the places in `texts` of those found, counted from 0, the best first
+/// and equally good ones in the order given. Nothing typed finds them all. It
+/// looks at every text before it gives an answer.
+pub fn rank<'a>(typed: &str, texts: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
+    let (mut wanted, mut text) = (String::new(), String::new());
+    lower(typed, &mut wanted);
+    let parts: Vec<&str> = wanted.split_whitespace().collect();
+    let mut found: Vec<(usize, usize)> = texts
+        .into_iter()
+        .enumerate()
+        .filter_map(|(at, given)| {
+            lower(given, &mut text);
+            Some((distance(&text, &parts)?, at))
+        })
+        .collect();
+    found.sort_by_key(|&(distance, _)| distance);
+    found.into_iter().map(|(_, at)| at).collect()
+}
+
+/// Write `text` in small letters over what `into` held. A long list needs no
+/// memory of its own for each text this way.
+fn lower(text: &str, into: &mut String) {
+    into.clear();
+    if text.is_ascii() {
+        into.push_str(text);
+        into.make_ascii_lowercase();
+    } else {
+        into.extend(text.chars().flat_map(char::to_lowercase));
+    }
+}
+
+/// How far `path` is from what is meant by all `parts` together, 0 the
+/// nearest. None if it does not hold one of them.
+fn distance(path: &str, parts: &[&str]) -> Option<usize> {
+    let name = path.rfind('/').map_or(0, |slash| slash + 1);
+    parts
+        .iter()
+        .map(|&part| {
+            // The quickest question, and for most of a long list the last.
+            if !path.contains(part) {
+                return None;
+            }
+            rung(&path[name..], part).or_else(|| Some(3 + rung(path, part)?))
+        })
+        .sum()
+}
+
+/// How well `text` answers one part: 0 if it starts with it, 1 if one of its
+/// words does, 2 if it holds it elsewhere.
+fn rung(text: &str, part: &str) -> Option<usize> {
+    let mut best = None;
+    for (at, _) in text.match_indices(part) {
+        if at == 0 {
+            return Some(0);
+        }
+        if text[..at].ends_with(parts_words) {
+            return Some(1);
+        }
+        best = Some(2);
+    }
+    best
+}
+
+/// Whether `c` parts the words of a name.
+fn parts_words(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ':' | '&' | '-' | '/' | '_' | '.')
+}

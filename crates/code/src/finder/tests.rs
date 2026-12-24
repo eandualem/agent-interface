@@ -1,0 +1,57 @@
+use super::*;
+
+fn found<'a>(typed: &str, texts: &[&'a str]) -> Vec<&'a str> {
+    let places = rank(typed, texts.iter().copied());
+    places.into_iter().map(|at| texts[at]).collect()
+}
+
+#[test]
+fn a_name_comes_before_folders_and_a_start_before_the_middle() {
+    let best_first = [
+        "app/login.rs",
+        "app/open_log.rs",
+        "app/catalog.rs",
+        "logs/app.rs",
+        "app/logs/old.rs",
+        "app/blogs/old.rs",
+    ];
+    let mut texts = best_first;
+    texts.reverse();
+    assert_eq!(found("log", &texts), best_first);
+}
+
+#[test]
+fn equally_good_ones_stay_in_the_order_given() {
+    let texts = ["b/tree.rs", "a/tree.rs", "c/tree.rs"];
+    for typed in ["tree", "", "  "] {
+        assert_eq!(found(typed, &texts), texts, "{typed:?}");
+    }
+}
+
+#[test]
+fn every_part_has_to_be_there_and_each_counts() {
+    let texts = [
+        "src/code.rs",
+        "code/find/search.rs",
+        "src/search.rs",
+        "src/code_search.rs",
+    ];
+    for typed in ["code search", " search  code "] {
+        let both = ["src/code_search.rs", "code/find/search.rs"];
+        assert_eq!(found(typed, &texts), both, "{typed:?}");
+    }
+}
+
+#[test]
+fn a_part_can_reach_over_words_and_folders() {
+    let texts = ["src/renew_pane.rs", "src/a_new_pane.rs", "new/pane.rs"];
+    assert_eq!(found("new_p", &texts), [texts[1], texts[0]]);
+    assert_eq!(found("new/p", &texts), [texts[2]]);
+}
+
+#[test]
+fn capital_letters_make_no_difference() {
+    let texts = ["README.md", "docs/Über.md"];
+    assert_eq!(found("ReadMe", &texts), ["README.md"]);
+    assert_eq!(found("üBER", &texts), ["docs/Über.md"]);
+}
