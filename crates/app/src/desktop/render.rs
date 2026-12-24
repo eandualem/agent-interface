@@ -26,6 +26,7 @@ impl Render for Browser {
         self.retire_profile_panes();
         self.settle_peek(cx);
         let band = pro::band(&mut self.pro_code, window, cx);
+        self.hold_code_keys(window, cx);
         if self.resize_activation.is_none() {
             self.resize_activation =
                 Some(cx.observe_window_activation(window, |browser, window, cx| {
@@ -447,11 +448,11 @@ impl Render for Browser {
                                 browser.jump.as_ref().map(|jump| &jump.field),
                                 browser.editing.as_ref().map(|edit| &edit.field),
                                 browser.peer_edit.as_ref().map(|edit| &edit.field),
-                                browser.pro_code.as_ref(),
                             ]
                             .into_iter()
                             .flatten()
-                            .any(|field| field.read(cx).focus.is_focused(window));
+                            .any(|field| field.read(cx).focus.is_focused(window))
+                                || browser.code_has_keys(window, cx);
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -1398,6 +1399,9 @@ impl Render for Browser {
                         return;
                     }
                     let command = shortcuts::command_for(key);
+                    if command.is_some() || shortcuts::numbered(key).is_some() {
+                        browser.leave_ended_code(window, cx);
+                    }
                     let handled = match command {
                         Some(shortcuts::Command::ClosePane) => {
                             browser.close_pane(window, cx);
@@ -1546,6 +1550,7 @@ impl Render for Browser {
                 }),
             )
             .children(band)
+            .children(self.ended_code_keys())
             .child(
                 div()
                     .flex()
@@ -1816,13 +1821,6 @@ impl Browser {
             })
     }
 
-    /// Whether the field for a one-time code in Pro's banner has the keys.
-    fn code_has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.pro_code
-            .as_ref()
-            .is_some_and(|code| code.read(cx).focus.is_focused(window))
-    }
-
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
@@ -1878,7 +1876,7 @@ impl Browser {
         {
             // A name being typed keeps the keys: losing them cancels it.
         } else if self.code_has_keys(window, cx) {
-            // So does the one-time code in Pro's banner, also just after its
+            // So does the one-time code in Pro's banner, also after its
             // sign-in ended and the field went: nothing else may be given it.
         } else if let Some(terminal) = waiting {
             // The panel holds the keyboard until the terminal can.

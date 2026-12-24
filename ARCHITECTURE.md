@@ -5050,6 +5050,13 @@ missing one counts as false, and then Pro that is on has no such button and Pro
 that ended has **Sign in** (`renew_label` in `pro.rs`). An Agent Interface Core without the `pro` commands, or none, shows no banner
 and a Pro page that says so.
 
+The banner's field for a one-time code goes as its sign-in ends, often while
+the rest of a code is still being typed. `desktop/ended_code.rs` then holds the
+keys on a focus of its own, drawn in the window's body wherever the banner is:
+shortcuts work, and what is typed goes to no terminal that connects, no finder
+and no field. It is not given up unasked. A shortcut acts from it as from the
+panel, and a press gives the keys to what it lands on.
+
 ### Joining a profile from this machine
 
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
