@@ -498,6 +498,21 @@
     return out;
   };
 
+  // The elements that each hold the middle half of the document's text, the
+  // innermost first. A sheet laid over the page, as `main { background: #fff }` on
+  // a grey body, is one of them; a card among others is not.
+  const holders = () => {
+    const parts = document.body?.querySelectorAll('h1, h2, h3, p, li, td') ?? [];
+    if (!parts.length) return [];
+    const last = parts[Math.floor((parts.length * 3) / 4)];
+    const found = [];
+    let at = parts[Math.floor(parts.length / 4)].parentElement;
+    for (; at && at !== document.body; at = at.parentElement) {
+      if (at.contains(last)) found.push(at);
+    }
+    return found;
+  };
+
   const measure = () => {
     const solid = (element, property) => {
       const color = element && parse(getComputedStyle(element)[property]);
@@ -511,7 +526,15 @@
       solid(document.body, 'backgroundColor') ??
       solid(document.documentElement, 'backgroundColor') ??
       (text > 0.6 ? black : white);
-    const from = oklch(fill).l;
+    let from = oklch(fill).l;
+    // A sheet further from the text than the page behind it is what one reads
+    // on, so it takes the theme's page. Else it would be a raised card that
+    // fills the view.
+    for (const element of holders()) {
+      const own = solid(element, 'backgroundColor');
+      const l = own ? oklch(own).l : from;
+      if (text > from ? l < from : l > from) from = l;
+    }
     // Text too close to its page says nothing about which end is which.
     page = Math.abs(text - from) < 0.2
       ? text > 0.5
@@ -837,13 +860,16 @@
     }
   };
 
-  // Computed page colours; catches selectors such as :has() or a changed selectorText.
-  const surface = () =>
-    [document.documentElement, document.body].map((element) => {
+  // Computed page colours; catches selectors such as :has() or a changed selectorText,
+  // and a sheet that a script has laid over the page since.
+  const surface = () => [
+    ...[document.documentElement, document.body].map((element) => {
       if (!element) return '';
       const style = getComputedStyle(element);
       return `${style.color}|${style.backgroundColor}|${style.backgroundImage}`;
-    });
+    }),
+    ...holders().map((element) => getComputedStyle(element).backgroundColor),
+  ];
 
   // Whether a skippable pass ('load' or 'resize') sees the same rules, sheets
   // and effective page colours as at the end of the last pass.
@@ -866,7 +892,7 @@
       return false;
     }
     const now = surface();
-    return now.every((value, i) => colors[i] === value);
+    return now.length === colors.length && now.every((value, i) => colors[i] === value);
   };
 
   const apply = (mode) => {
