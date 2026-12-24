@@ -2171,7 +2171,9 @@ or lines of it with the commit they are counted in, and never has text of a file
 `conversation/code.rs` is the view's part. The worktree is registered when the panel
 is first open, and again every 5 seconds until Core answers. Until then, and while the
 worktree's folder is gone, nothing is sent, retried or redelivered (`is_held_back`), but
-the message box takes and keeps text. The place is that of the next message only, and
+the message box takes and keeps text. The repository can list a worktree whose folder is
+gone until it is read again, so `Repositories::is_worktree_gone` keeps what the last reads
+of the worktree itself have found. The place is that of the next message only, and
 comes back with one taken back to edit. An agent the person chose is kept by its ID and
 gets the message though another is responsible by then; once it takes part no more, the
 person chooses again.

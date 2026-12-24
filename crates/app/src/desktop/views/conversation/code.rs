@@ -18,6 +18,7 @@ use super::{Conversation, ConversationEvent, DraftBinding, Stored};
 use crate::desktop::{
     agent_status::LiveAgents,
     components as ui,
+    design::tokens,
     drafts::{self, DiscussionKey, DraftKey},
 };
 
@@ -209,7 +210,7 @@ impl Conversation {
     }
 
     /// Why nothing can be sent about code, where waiting does not help.
-    pub(super) fn code_note(&self) -> Option<&'static str> {
+    pub(in crate::desktop::views) fn code_note(&self) -> Option<&'static str> {
         let about = self.code.as_ref()?;
         if about.too_old {
             Some(TOO_OLD)
@@ -292,9 +293,14 @@ impl Conversation {
             .role(gpui::accesskit::Role::Button)
             .underline()
             .child("Save")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationEvent::Save)));
+            .on_click(cx.listener(|conversation, _, window, cx| {
+                // The press took them from whoever is about to write on.
+                conversation.take_keys(window, cx);
+                cx.emit(ConversationEvent::Save);
+            }));
         Some(
             ui::message_meta()
+                .px(gpui::px(tokens().space.s4))
                 .child(ui::link(save))
                 .child(format!("to point at {}", lines(first, last))),
         )

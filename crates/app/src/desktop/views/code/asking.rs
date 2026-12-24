@@ -112,12 +112,21 @@ impl Code {
         worktrees.find(|known| known.top == open.top)
     }
 
+    /// Whether the folder of the open worktree is gone, also while its repository, read
+    /// before that, still lists it.
+    fn is_folder_gone(&self, cx: &App) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            let repos = self.repos.read(cx);
+            open.worktree_gone || repos.is_worktree_gone(&open.common, &open.top)
+        })
+    }
+
     /// The open worktree as Core is told of it. `None` where nobody can be asked about
     /// it: without such a Core, once its folder is gone, or if the folder's name is no
     /// text.
     fn askable(&self, cx: &App) -> Option<Worktree> {
         self.asking.core.as_ref()?;
-        let open = self.open.as_ref().filter(|open| !open.worktree_gone)?;
+        let open = self.open.as_ref().filter(|_| !self.is_folder_gone(cx))?;
         let branch = self.known_worktree(cx)?.branch.as_deref();
         let (repository, worktree) = self.opened(cx)?;
         let name = format!("{repository} · {worktree}");
@@ -127,9 +136,8 @@ impl Code {
     /// Have the conversation about the open worktree at hand, if there is one. No other
     /// one reads Core, and it does only while Code is shown.
     pub(super) fn follow_open(&mut self, cx: &mut Context<Self>) {
-        let here = self.open.as_ref();
-        let here = here.map(|open| (key(open), open.worktree_gone));
-        let (key, is_gone) = here.unwrap_or_default();
+        let key = self.open.as_ref().map(key).unwrap_or_default();
+        let is_gone = self.is_folder_gone(cx);
         let chat = self.asking.chats.get(&key, |_| false, cx);
         let before = mem::replace(&mut self.asking.chat, chat.clone());
         if let Some(before) = before.filter(|before| Some(before) != chat.as_ref()) {

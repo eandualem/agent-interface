@@ -826,14 +826,8 @@ impl Code {
         let (accepted, listed, has_error) = self.repos.update(cx, |repos, cx| {
             let (changed, accepted) = match answer.outcome {
                 ReadOutcome::FolderGone { read_seq, repo } => {
-                    let ok = repos.apply_worktree_error(
-                        None,
-                        read_seq,
-                        &common,
-                        top.clone(),
-                        repo.as_ref(),
-                        "This worktree is no longer there".to_owned(),
-                    );
+                    let ok =
+                        repos.apply_worktree_gone(read_seq, &common, top.clone(), repo.as_ref());
                     (ok, ok)
                 }
                 ReadOutcome::RepoError { .. } if is_kept_back => (false, true),

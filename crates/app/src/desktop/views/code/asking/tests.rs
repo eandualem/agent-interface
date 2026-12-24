@@ -244,6 +244,28 @@ impl Desk {
         self.update(|_, _, cx| chat.update(cx, |chat, cx| chat.set_draft_for_test(text, cx)));
     }
 
+    fn written(&mut self) -> String {
+        let chat = self.chat().unwrap();
+        self.update(|_, _, cx| chat.read(cx).draft(cx).to_owned())
+    }
+
+    /// Have the open worktree read again, also where its folder is gone.
+    fn read_again(&mut self) {
+        self.update(|code, _, cx| {
+            let open = code.open.as_ref().unwrap();
+            let (common, top) = (open.common.clone(), open.top.clone());
+            code.repos.update(cx, |repos, _| {
+                let state = repos.repos.get_mut(&common).unwrap();
+                state.worktree_read_at.remove(&top);
+            });
+            code.start_read_if_stale(cx);
+        });
+        wait_for(&mut self.harness.visual, &self.code, |code| {
+            code.open.as_ref().unwrap().is_idle()
+        });
+        self.harness.draw();
+    }
+
     /// What the next message points at, and whether lines of it are offered.
     fn points_at(&mut self) -> (Place, bool) {
         let chat = self.chat().unwrap();
@@ -390,6 +412,8 @@ fn lines_of_a_text_that_is_not_saved_wait_for_the_save(cx: &mut TestAppContext) 
     desk.ask();
     assert_eq!(desk.points_at(), (desk.place(None), true));
     desk.harness.click("conversation-save");
+    desk.keys("y");
+    assert_eq!(desk.written(), "y", "the keys stay in the message box");
     let (chat, saved) = (desk.chat().unwrap(), desk.place(Some((3, 4))));
     desk.harness
         .wait_until(|_, cx| chat.read(cx).points_at() == Some((&saved, false)));
@@ -464,6 +488,54 @@ fn where_nobody_can_be_asked_there_is_neither_pill_nor_key(cx: &mut TestAppConte
     }
 }
 
+/// As after `git worktree remove`: nobody has read the repository since.
+#[gpui::test]
+fn nothing_is_sent_while_the_folder_is_gone_that_git_still_lists(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-removed"), cx);
+    let (common, top, other) = (desk.common.clone(), desk.top.clone(), desk.other.clone());
+    let away = other.with_extension("away");
+    let note = |desk: &mut Desk| {
+        let chat = desk.chat().unwrap();
+        desk.update(|_, _, cx| chat.read(cx).code_note())
+    };
+    let gone = Some("This worktree's folder is gone, so nothing can be sent.");
+    desk.open_worktree(&other);
+    std::fs::rename(&other, &away).unwrap();
+    desk.read_again();
+    assert!(!desk.is_there(PILL));
+    desk.ask();
+    assert!(desk.chat().is_none());
+
+    std::fs::rename(&away, &other).unwrap();
+    desk.read_again();
+    desk.ask();
+    let chat = desk.chat().unwrap();
+    desk.harness
+        .wait_until(|_, cx| chat.read(cx).stored_for_test().0 == Some(true));
+    drop(chat);
+    desk.write("Why?");
+    std::fs::rename(&other, &away).unwrap();
+    desk.read_again();
+    assert_eq!(note(&mut desk), gone);
+    desk.ask();
+    desk.keys("enter");
+    assert_eq!(desk.written(), "Why?");
+
+    desk.open_worktree(&top);
+    desk.update(|code, _, cx| code.open_worktree(common, other.clone(), cx));
+    assert_eq!(note(&mut desk), gone, "it is known as it is opened anew");
+    desk.read_again();
+    assert_eq!(note(&mut desk), gone);
+
+    std::fs::rename(&away, &other).unwrap();
+    desk.read_again();
+    assert_eq!(note(&mut desk), None);
+    desk.ask();
+    desk.keys("enter");
+    assert_eq!(desk.written(), "", "it is sent");
+    desk.close();
+}
+
 #[gpui::test]
 fn the_chat_is_beside_the_code_or_over_it_and_the_bar_keeps_its_room(cx: &mut TestAppContext) {
     let mut desk = Desk::new(core("ask-widths"), cx);
@@ -523,10 +595,7 @@ fn a_chat_that_comes_to_lie_over_the_code_takes_the_keys(cx: &mut TestAppContext
         assert!(desk.is_open());
         desk.resize(480.0);
         desk.keys("y");
-        let chat = desk.chat().unwrap();
-        let text = desk.update(|_, _, cx| chat.read(cx).draft(cx).to_owned());
-        assert_eq!(text, "y");
-        drop(chat);
+        assert_eq!(desk.written(), "y");
         desk.keys("escape");
         assert!(!desk.is_open());
         assert!(desk.update(|code, _, _| code.open.is_some()));
@@ -559,25 +628,24 @@ fn what_stands_above_a_message_leads_there(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_leads_to_the_line_also_to_an_old_one_that_is_back(cx: &mut TestAppContext) {
-    for is_old in [false, true] {
+    // The last one was counted in another commit than the file is compared with.
+    for (is_old, is_of_base, line) in [(false, false, 99), (true, true, 99), (true, false, 0)] {
         let mut desk = Desk::new(core("ask-line"), cx);
         desk.update(|code, _, cx| code.set_files_mode(FilesMode::AllFiles, cx));
         desk.open("b.rs");
-        let place = if is_old {
-            desk.old_line()
-        } else {
-            desk.place(None)
-        };
-        desk.ask_again(&Place {
+        let commit = if is_of_base { &desk.base } else { &desk.head };
+        let place = Place {
             path: "long.rs".into(),
             first_line: Some(100),
             last_line: Some(100),
-            ..place
-        });
+            side: if is_old { Side::Base } else { Side::Current },
+            commit: Some(commit.clone()),
+        };
+        desk.ask_again(&place);
         let there = (Some("long.rs".to_owned()), FilesMode::AllFiles);
-        assert_eq!(desk.go_back_there(), there, "old: {is_old}");
-        let line = desk.update(|code, _, cx| code.file.read(cx).position(cx));
-        assert_eq!(line, 99, "old: {is_old}");
+        assert_eq!(desk.go_back_there(), there, "{place:?}");
+        let first = desk.update(|code, _, cx| code.file.read(cx).position(cx));
+        assert_eq!(first, line, "{place:?}");
         desk.close();
     }
 }
