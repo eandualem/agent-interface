@@ -78,7 +78,9 @@ fn a_part_can_reach_over_words() {
 
 #[test]
 fn capital_letters_make_no_difference() {
-    let texts = ["README.md", "docs/Über.md"];
+    let texts = ["README.md", "docs/Über.md", "ΚΟΣΜΟΣ"];
     assert_eq!(found("ReadMe", &texts), ["README.md"]);
     assert_eq!(found("üBER", &texts), ["docs/Über.md"]);
+    // The last letter of a Greek word has a small form of its own.
+    assert_eq!(found("κοσμος", &texts), ["ΚΟΣΜΟΣ"]);
 }
