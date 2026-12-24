@@ -1080,17 +1080,74 @@ fn an_agents_options_lie_over_nothing_of_its_machine(cx: &mut gpui::TestAppConte
     assert!(row.contains(&mark.origin) && row.contains(&mark.bottom_right()));
     vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     settle(&mut vcx);
-    assert!(
-        vcx.debug_bounds("agent-options-agent-reviewer").is_some(),
-        "its options are there"
-    );
+    let line = vcx.debug_bounds("agent-line-agent-reviewer").unwrap();
+    let options = vcx.debug_bounds("agent-options-agent-reviewer").unwrap();
+    assert!(line.right() <= options.left(), "its options are there");
     assert_eq!(vcx.debug_bounds("agent-state-agent-reviewer"), Some(mark));
     harness.close(&mut vcx);
 }
 
+/// The options stay when a press on the row's own chevron takes the list past
+/// seven rows or back, which draws it in another way under a still pointer.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agents_options_stay_when_its_chevron_takes_the_list_past_seven(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::desktop::design::tokens;
+    use gpui::{Modifiers, point, px};
+    let mut snapshot = agent_interface_roster::Snapshot {
+        swarms: vec![agent_interface_roster::Swarm {
+            name: "docs".into(),
+            initiator: "lead".into(),
+            members: vec!["writer".into()],
+            integration: None,
+        }],
+        ..Default::default()
+    };
+    // The one at work comes first.
+    snapshot.states.insert("lead".into(), "busy".into());
+    snapshot.states.insert("writer".into(), "idle".into());
+    for agent in 0..6 {
+        snapshot
+            .states
+            .insert(format!("agent-{agent:02}"), "idle".into());
+    }
+    let (harness, mut vcx) =
+        crate::desktop::tests::BrowserHarness::start(Some("agent-fold"), true, snapshot, cx);
+    settle(&mut vcx);
+    let (size, space) = (&tokens().size, &tokens().space);
+    let row = vcx.debug_bounds("agent-lead").unwrap();
+    let chevron = point(
+        row.right() - px(space.s6 + (size.icon_button - space.s2) / 2.0),
+        row.center().y,
+    );
+    vcx.simulate_mouse_move(chevron, None, Modifiers::none());
+    settle(&mut vcx);
+    // Nine rows with its swarm and member, seven without, and nine again.
+    for long in [true, false, true] {
+        let drawn = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.agents_list_virtual)
+            .unwrap();
+        assert_eq!(drawn, long, "the chevron folds and opens");
+        let row = vcx.debug_bounds("agent-lead").unwrap();
+        assert!(row.contains(&chevron), "the row stays under the pointer");
+        let line = vcx.debug_bounds("agent-line-agent-lead").unwrap();
+        let options = vcx.debug_bounds("agent-options-agent-lead");
+        assert!(
+            options.is_some_and(|options| line.right() <= options.left()),
+            "no options with the pointer on the row, long list {long}: {options:?}, {line:?}"
+        );
+        vcx.simulate_click(chevron, Modifiers::none());
+        settle(&mut vcx);
+    }
+    harness.close(&mut vcx);
+}
+
 /// The options stay through their own press, also when the pointer moves a
-/// little before it is let go. With so many agents that the list draws only
-/// the rows in sight, as it does past seven.
+/// little, or leaves the row and comes back, before it is let go. With so many
+/// agents that the list draws only the rows in sight, as it does past seven.
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn a_press_on_an_agents_options_that_moves_a_little_opens_its_menu(cx: &mut gpui::TestAppContext) {
@@ -1116,8 +1173,10 @@ fn a_press_on_an_agents_options_that_moves_a_little_opens_its_menu(cx: &mut gpui
     vcx.simulate_mouse_move(at, None, Modifiers::none());
     vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     let at = at + point(px(2.0), px(1.0));
-    vcx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
-    settle(&mut vcx);
+    for to in [at, point(px(1200.0), px(600.0)), at] {
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        settle(&mut vcx);
+    }
     vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     vcx.run_until_parked();
     harness

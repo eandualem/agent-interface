@@ -497,30 +497,34 @@ impl Browser {
                     format!("waiting on {count} runs")
                 })
             });
-            // The row's options are there only while the pointer is on it, and
-            // take their room from the line, so they lie over nothing. They
-            // stand nearer their neighbours than the row's gap.
+            // The row's options take their room from the line, only while the
+            // pointer is on the row, so they lie over nothing. They stand
+            // nearer their neighbours than the row's gap. Otherwise they are
+            // out of sight, not gone, which would end a press on them that
+            // leaves the row and comes back.
             let nearer = px(t.space.s4 - t.space.s10);
-            let options = over.read(cx).then(|| {
-                ui::nav_icon_button(
-                    SharedString::from(format!("agent-options-{id}")),
-                    "ellipsis",
-                    false,
-                )
-                .debug_selector(|| format!("agent-options-{id}"))
-                .ml(nearer)
-                .when(chevron.is_some(), |button| button.mr(nearer))
-                .on_click(cx.listener(
-                    move |browser, event: &gpui::ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        browser.open_agent_menu(&options_name, event.position(), window, cx);
-                    },
-                ))
-            });
+            let pointed = *over.read(cx);
+            let options = ui::nav_icon_button(
+                SharedString::from(format!("agent-options-{id}")),
+                "ellipsis",
+                false,
+            )
+            .debug_selector(|| format!("agent-options-{id}"))
+            .ml(nearer)
+            .when(chevron.is_some(), |button| button.mr(nearer))
+            .when(!pointed, |button| button.absolute().invisible())
+            .on_click(cx.listener(
+                move |browser, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    browser.open_agent_menu(&options_name, event.position(), window, cx);
+                },
+            ));
             // An element of its own under the row's content: the row takes
             // clicks, and would say the pointer left when it moves in a press.
-            let pointed = div()
-                .id(SharedString::from(format!("agent-hover-{id}")))
+            // It goes with what it tells, which starts anew when the list
+            // changes between its short and its long way of drawing.
+            let pointer = div()
+                .id(("agent-hover", over.entity_id()))
                 .absolute()
                 .inset_0()
                 .on_hover(move |now, _, cx| {
@@ -562,7 +566,7 @@ impl Browser {
                         browser.open_agent_menu(&menu_name, event.position, window, cx);
                     }),
                 )
-                .child(pointed)
+                .child(pointer)
                 .child(symbol)
                 // One line that wraps what does not fit onto a second, hidden
                 // line: the counts go first, whole, the last before the others,
@@ -584,7 +588,7 @@ impl Browser {
                             runs.filter(|_| waiting.is_none()),
                         )),
                 )
-                .children(options)
+                .child(options)
                 .children(chevron)
                 // Only this window's pad's notes land here.
                 .drag_over::<NoteDrag>(move |style, drag, _, _| {
