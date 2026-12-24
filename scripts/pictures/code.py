@@ -252,10 +252,11 @@ VOYAGE_NEW = (
     "stop at both islands, so that nobody has to walk from one end of the long pier to the "
     "other with a trunk, a dog or a bicycle, as is the custom now on most of the busy days.\n\n"
 )
-VOYAGE_REST = """- 🧭 ask for the way, 👩\u200d✈️ the pilot knows it, 👨\u200d👩\u200d👧\u200d👦 families board first, 🏳️\u200d🌈 flags are up all week, 🇯🇵 🇳🇴 🇨🇱 guests are welcome, ⚠️ mind the step, ✅ done
+VOYAGE_LIST = """- 🧭 ask for the way, 👩\u200d✈️ the pilot knows it, 👨\u200d👩\u200d👧\u200d👦 families board first, 🏳️\u200d🌈 flags are up all week, 🇯🇵 🇳🇴 🇨🇱 guests are welcome, ⚠️ mind the step, ✅ done
 - → from here to there, ★ for the harbour master, … and so on, “quoted” words, naïve café, and a dash — like this one
 
-清晨的渡船从北码头出发，想要同行的人必须在第二次钟声响起之前到达。如果风从西边吹来，航行需要大半个上午；冬天的时候，船长可能会决定等待潮水，那时开船的时间会写在售票窗旁边的木板上，旁边还写着下一班船预计到达的时间。
+"""
+VOYAGE_REST = """清晨的渡船从北码头出发，想要同行的人必须在第二次钟声响起之前到达。如果风从西边吹来，航行需要大半个上午；冬天的时候，船长可能会决定等待潮水，那时开船的时间会写在售票窗旁边的木板上，旁边还写着下一班船预计到达的时间。
 
 ```rust
 pub fn crossing(from: &Quay, to: &Quay, tide: Tide, wind: Wind) -> Result<Hours, Closed> { harbour().timetable().between(from, to).with(tide, wind).hours() }
@@ -265,11 +266,16 @@ pub fn crossing(from: &Quay, to: &Quay, tide: Tide, wind: Wind) -> Result<Hours,
 VOYAGE_LAST = (
     "Whoever has read this far may ring the bell once, softly, and then sit down on the bench "
     "by the water until somebody comes, which on a quiet day can take as long as it takes the "
-    "gulls to notice that there is bread in one of the bags."
+    "gulls to notice that there is bread in one of the bags.\n\n"
+    "The bell is old and has a crack in it, so please do not ring it again when nobody "
+    "answers; the gulls will tell the others soon enough."
 )
+# One paragraph is changed, one only taken out and one only put in, with unchanged
+# ones in between, and one is taken out at the very end.
 VOYAGE_MD_BASE = (
     "# Voyage notes\n\n"
     + VOYAGE_FIRST.format(word="Nobody is let on board later.")
+    + VOYAGE_LIST
     + VOYAGE_GONE
     + VOYAGE_REST
     + VOYAGE_LAST
@@ -280,6 +286,7 @@ VOYAGE_MD_BASE = (
 VOYAGE_MD_CHANGED = (
     "# Voyage notes\n\n"
     + VOYAGE_FIRST.format(word="Nobody but the baker is let on board later.")
+    + VOYAGE_LIST
     + VOYAGE_REST
     + VOYAGE_NEW
     + VOYAGE_LAST
@@ -367,9 +374,9 @@ def build_fixtures(repos_root):
             ("crates/router/src/queue/frame.rs", "pub struct QueuedFrame { pub seq: u64 }\n"),
             ("crates/router/src/queue/tests.rs", "// Queue unit tests.\n"),
             ("crates/router/src/codec/mod.rs", "pub mod frame;\n"),
-            # The last one of the changed files, so that none of the others has
-            # another file after it.
-            ("src/voyage.md", VOYAGE_MD_BASE),
+            # Not the last one of the changed files, so that the row to the next
+            # one stands below its text.
+            ("src/passage.md", VOYAGE_MD_BASE),
             ("crates/router/src/codec/frame.rs", "pub struct WireFrame { pub tag: u8 }\n"),
             (
                 "crates/router/src/session.rs",
@@ -402,7 +409,7 @@ def build_fixtures(repos_root):
     write_lines(wt_stream / "src/router.rs", 0, "", ts_stream)
     write_lines(wt_stream / "src/backpressure.rs", 19420, "// frame", ts_stream)
     write_text(wt_stream / "crates/router/src/queue/window.rs", WINDOW_RS_CHANGED, ts_stream)
-    write_text(wt_stream / "src/voyage.md", VOYAGE_MD_CHANGED, ts_stream)
+    write_text(wt_stream / "src/passage.md", VOYAGE_MD_CHANGED, ts_stream)
     write_text(
         wt_stream / "crates/router/src/queue/frame.rs",
         "pub struct QueuedFrame {\n    pub seq: u64,\n    pub bytes: usize,\n}\n",
@@ -925,9 +932,10 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
                     ui.shot("12-code-open-900")
 
-                # 14: Prose, whose lines wrap: its changes from the first to the
-                #     last, then all of it with a selection over the end of a
-                #     line, and in two narrow panes.
+                # 14: Prose, whose lines wrap: its changes, also in two narrow
+                #     panes, then all of it with a selection over the end of a
+                #     line. In a wide pane all of it fits, so the ends (14b and
+                #     14f) are taken in the narrowest.
                 ui.resize(W, H)
                 ui.still()
                 prose = dict(
@@ -937,19 +945,19 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     min_y=80,
                     max_y=H - 180,
                 )
-                if require_click("voyage.md", "14-code-prose-changed", **prose):
+                if require_click("passage.md", "14-code-prose-changed", **prose):
                     ui.still()
                     ui.shot("14-code-prose-changed")
-                    ui.key("End")
-                    ui.still()
-                    ui.shot("14b-code-prose-changed-end")
                     ui.resize(1196, 900)
-                    ui.key("Home")
                     ui.still()
                     ui.shot("14c-code-prose-900")
                     ui.resize(980, 820)
                     ui.still()
                     ui.shot("14d-code-prose-slim")
+                    ui.key("End")
+                    ui.still()
+                    ui.shot("14b-code-prose-changed-end")
+                    ui.key("Home")
                     ui.resize(W, H)
                     ui.still()
                     if require_click(
@@ -974,6 +982,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                             time.sleep(0.2)
                         ui.still()
                         ui.shot("14e-code-prose-all-files")
+                        ui.resize(980, 820)
                         ui.key("End")
                         ui.still()
                         ui.shot("14f-code-prose-all-files-end")
