@@ -62,7 +62,7 @@ body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } m
 </style></head><body><main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
 <button onclick="window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();this.textContent='ESCAPEKEPT'}},{once:true});this.textContent='ESCAPEREADY'">ESCAPETEST</button>
-<dialog>DIALOGOPEN</dialog><button onclick="this.previousElementSibling.showModal()">DIALOGTEST</button>
+<dialog>A dialog</dialog><button onclick="const box=this.previousElementSibling;box.addEventListener('close',()=>this.textContent='DIALOGSHUT');box.showModal();this.textContent='DIALOGOPEN'">DIALOGTEST</button>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p></main><footer><p></p></footer>
 <script>
@@ -241,8 +241,9 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 click('DIALOGTEST')
                 wait_for(lambda: find('DIALOGOPEN'), 'dialog of the page')
                 command('xdotool', 'key', 'Escape')
-                wait_for(lambda: not find('DIALOGOPEN'), 'dialog closed by Escape')
-                wait_for(lambda: find('DOCUMENTREADY'), 'Document still open after the Escape that closed its dialog')
+                still_open = 'Document still open after the Escape that closed its dialog'
+                wait_for(lambda: find('DIALOGSHUT'), still_open)
+                assert find('DIALOGSHUT'), still_open
                 command('xdotool', 'key', 'Escape')
                 wait_for(back_in_the_list, 'Escape after a press in the page leads back to the list')
                 click('Renderer')
