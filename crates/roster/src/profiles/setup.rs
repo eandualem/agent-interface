@@ -56,6 +56,25 @@ pub enum Brief {
     },
 }
 
+/// How the first agent is asked to run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// In the agent sandbox; a machine that can't make one refuses it.
+    #[default]
+    Sandboxed,
+    /// With no agent sandbox, only its tool's own permission settings. Only
+    /// a person's explicit choice, sent only where
+    /// [`setup_agent_mode_listed`](super::Connection::setup_agent_mode_listed).
+    Unsandboxed,
+}
+
+impl Mode {
+    fn is_sandboxed(&self) -> bool {
+        *self == Self::Sandboxed
+    }
+}
+
 /// Agent choices; the provider owns validation and effects in its own context.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Agent {
@@ -75,6 +94,10 @@ pub struct Agent {
     /// so a request without it is the one every Core takes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub orchestrator: bool,
+    /// Whether it runs in the agent sandbox. Left out when it does, so that
+    /// request is the one every Core takes.
+    #[serde(default, skip_serializing_if = "Mode::is_sandboxed")]
+    pub mode: Mode,
 }
 
 /// The two actions share the original request ID and all original choices.

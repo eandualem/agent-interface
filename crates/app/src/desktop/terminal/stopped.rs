@@ -64,6 +64,8 @@ pub(super) struct Card {
     /// once read; read once while the card offers its buttons.
     clis: Option<Vec<(String, String)>>,
     reading: Option<Task<()>>,
+    /// The machine they are of.
+    machine: Option<String>,
     menu: Option<Menu>,
     /// When a press outside closed the menu, so that press, reaching
     /// Start new, does not open it again.
@@ -130,7 +132,35 @@ impl LiveTerminal {
         self.card.since = since;
         self.card.runtime = runtime;
         self.forget_ended_launch();
-        cx.notify();
+        self.redraw(cx);
+    }
+
+    /// Forget the CLIs of the machine the agent `name` was on, and the menu that
+    /// offers them, once the roster places it on another.
+    pub(super) fn follow_machine(&mut self, name: &str, cx: &mut Context<Self>) {
+        let machine = self.hosting(name);
+        if machine.is_none() || machine == self.card.machine {
+            return;
+        }
+        self.card.machine = machine;
+        self.card.clis = None;
+        self.card.reading = None;
+        self.card.menu = None;
+        // The card reads the new one's as it is drawn.
+        self.redraw(cx);
+    }
+
+    /// The machine the roster places the agent `name` on.
+    fn hosting(&self, name: &str) -> Option<String> {
+        let roster = self.roster.as_ref()?;
+        // The roster names no machine for an agent of the connected one.
+        match roster.machine(name) {
+            Some(machine) => Some(machine.id),
+            None => roster
+                .runs_here(name)
+                .then(|| roster.local_machine_id())
+                .flatten(),
+        }
     }
 
     /// Forget a launch Core started once the roster lists the agent stopped
@@ -147,7 +177,7 @@ impl LiveTerminal {
         {
             self.launch_result = None;
             self.launch_result_agent = None;
-            self.launched = false;
+            self.awaited = false;
         }
     }
 
@@ -169,7 +199,7 @@ impl LiveTerminal {
                 if started
                     && self.agent.is_some()
                     && self.target.remote().is_some()
-                    && !self.launched
+                    && !self.awaited
                     && !self.connecting =>
             {
                 self.error.clone().map(Over::Unopened)
@@ -238,15 +268,7 @@ impl LiveTerminal {
     /// read, or when they cannot be, Start new starts its own CLI.
     fn read_clis(&self, agent: &str, cx: &mut Context<Self>) -> Option<Task<()>> {
         let connection = self.target.connection.clone()?;
-        let roster = self.roster.as_ref()?;
-        // The roster names no machine for an agent of the connected one.
-        let machine = match roster.machine(agent) {
-            Some(machine) => machine.id,
-            None => roster
-                .runs_here(agent)
-                .then(|| roster.local_machine_id())
-                .flatten()?,
-        };
+        let machine = self.hosting(agent)?;
         let work = cx
             .background_executor()
             .spawn(async move { connection.machine_tools(&machine) });
@@ -415,13 +437,13 @@ impl LiveTerminal {
             // The main button is the accent's, which has no hover, at the
             // quiet buttons' size; a quiet one's hover is set once, by it.
             let frame = if main {
-                ui::button_frame(id, ui::Button::Primary)
+                ui::button_frame(true, id, ui::Button::Primary)
                     .h(px(t.size.button - t.space.s4))
                     .px(px(t.space.s10))
                     .gap(px(t.space.s6))
                     .text_size(t.text.body.size())
             } else {
-                ui::button_frame(id, ui::Button::Quiet)
+                ui::button_frame(true, id, ui::Button::Quiet)
             };
             frame
                 .debug_selector(move || id.into())
@@ -508,7 +530,7 @@ impl LiveTerminal {
     fn start_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.card.menu.as_ref()?;
         let (own, others) = self.card.clis();
-        let (t, c) = (tokens(), colors());
+        let t = tokens();
         let scale = window.scale_factor();
         // `cli` names the CLI it starts in, when known.
         let row = |id: SharedString,
@@ -526,7 +548,7 @@ impl LiveTerminal {
                 .px(px(t.space.s10))
                 .rounded(px(t.radius.menu_item))
                 .cursor_pointer()
-                .hover(|el| el.bg(colors().selected))
+                .hover(|el| el.bg(ui::wash(true)))
                 .child(
                     div()
                         .w(px(t.size.icon))
@@ -544,9 +566,7 @@ impl LiveTerminal {
                         .text_ellipsis()
                         .child(label),
                 )
-                .when(ticked, |el| {
-                    el.child(ui::icon("check", t.size.icon, c.accent))
-                })
+                .when(ticked, |el| el.child(ui::tick(t.size.icon)))
                 .on_click(cx.listener(move |terminal, _, _, cx| {
                     terminal.pick(runtime.clone(), cli.clone(), cx)
                 }))
@@ -609,9 +629,9 @@ impl LiveTerminal {
 
 #[cfg(test)]
 mod tests {
-    use crate::desktop::tests::BrowserHarness;
+    use crate::desktop::tests::{BrowserHarness, FakeReply};
     use agent_interface_model::{Attachment, Direction};
-    use agent_interface_roster::Snapshot;
+    use agent_interface_roster::{AgentDetails, Machine, Snapshot};
     use gpui::{
         Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
     };
@@ -776,5 +796,60 @@ mod tests {
         assert_eq!(open, Some(true), "the menu is open with the keys");
         assert_eq!(closed, None, "Escape closes it");
         assert_eq!(asked, None);
+    }
+
+    /// Another machine may have other CLIs than the one its last session ran on.
+    #[gpui::test]
+    fn a_stopped_agent_that_moved_is_offered_the_clis_of_its_new_machine(cx: &mut TestAppContext) {
+        let (harness, mut vcx, worker) = stopped("moved-clis", cx);
+        let server = harness.server.as_ref().unwrap();
+        let machines = [("firstmachine", "claude"), ("secondmachine", "codex")];
+        for (machine, cli) in machines {
+            let runtimes = serde_json::json!({
+                "schema_version": 1,
+                "machine": machine,
+                "items": [{
+                    "id": cli, "display_name": cli, "available": true, "launch_supported": true,
+                    "setup_supported": false, "models": [], "efforts": [],
+                    "authentication": "unknown",
+                }],
+            });
+            let path = format!("/api/profile/machines/{machine}/runtimes");
+            server.route("GET", &path, FakeReply::ok(runtimes));
+        }
+        drawn(&mut vcx, "stopped-card");
+        let terminal = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.terminals[&worker].clone())
+            .unwrap();
+        for (machine, cli) in machines {
+            let details = AgentDetails {
+                machine: Some(Machine {
+                    id: machine.into(),
+                    name: machine.into(),
+                }),
+                ..Default::default()
+            };
+            harness.agents.as_ref().unwrap().update(Snapshot {
+                states: [("worker".to_owned(), "offline".to_owned())].into(),
+                details: [("worker".to_owned(), details)].into(),
+                observed_at: Some(Instant::now()),
+                ..Default::default()
+            });
+            let own = vec![(cli.to_owned(), cli.to_owned())];
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                terminal.update(&mut vcx, |_, cx| cx.notify());
+                vcx.run_until_parked();
+                vcx.refresh().unwrap();
+                let clis = terminal.read_with(&vcx, |terminal, _| terminal.card.clis.clone());
+                if clis.as_ref() == Some(&own) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{clis:?} on {machine}");
+                std::thread::yield_now();
+            }
+        }
+        harness.close(&mut vcx);
     }
 }

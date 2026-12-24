@@ -30,7 +30,9 @@ impl Pane {
         self.live_control(button, cx, action)
     }
 
-    fn live_control(
+    /// `button` as a control of the pane: reached with Tab, and `action` on
+    /// a press.
+    pub(in crate::desktop::views::connections) fn live_control(
         &self,
         button: gpui::Stateful<Div>,
         cx: &Context<Self>,
@@ -296,10 +298,13 @@ impl Pane {
                     cx.notify();
                 }));
             let again = id.clone();
-            let retry = self.live_button(
-                "live-submit",
-                "Try again",
-                ui::Button::Primary,
+            let ready = if invite.is_some() {
+                self.can_send_again()
+            } else {
+                actions
+            };
+            let retry = self.live_control(
+                ui::button_if(ready, "live-submit", "Try again", ui::Button::Primary),
                 cx,
                 move |pane, _, cx| {
                     // A reply that was lost goes again under its own key; a
@@ -312,7 +317,8 @@ impl Pane {
                     }
                 },
             );
-            let retry = if actions {
+            let retry = retry.debug_selector(|| "connect-retry".into());
+            let retry = if ready {
                 self.in_view(retry, None, &scroll, window, cx)
             } else {
                 retry.opacity(0.35)
@@ -442,7 +448,7 @@ impl Pane {
             );
             self.in_view(send, None, &scroll, window, cx)
         } else {
-            ui::button("live-submit", "Send request", ui::Button::Primary).opacity(0.35)
+            ui::button_if(false, "live-submit", "Send request", ui::Button::Primary).opacity(0.35)
         };
         let copied = self.copied.as_deref() == Some("copy-local-id-popover");
         let mine = local.to_owned();

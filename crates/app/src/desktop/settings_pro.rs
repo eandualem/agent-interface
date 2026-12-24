@@ -115,7 +115,11 @@ fn heading(status: &Status, phase: Phase) -> (&'static str, Option<Div>) {
             (name, amber(left))
         }
         (_, Plan::ProTrial) if status.founding_member == Some(true) => {
-            ("Pro Trial", amber("Founding Member".to_owned()))
+            let label = status.expires_at.as_deref().map_or_else(
+                || "Founding Member".to_owned(),
+                |at| format!("Founding Member, free until {}", copy::day(at)),
+            );
+            ("Pro Trial", amber(label))
         }
         (_, Plan::ProTrial) => ("Pro Trial", None),
         (_, Plan::Pro) => ("Pro", ok("Active")),
@@ -299,13 +303,15 @@ impl Pro {
             _ => {
                 let founding =
                     status.plan == Plan::ProTrial && status.founding_member == Some(true);
-                words = words.children(ends(status).map(|ends| {
-                    if founding {
-                        format!("Your first month is free. {ends}")
-                    } else {
-                        ends
+                // A Founding Member's pill says until when it is free, but in
+                // the last days it counts them.
+                words = words.children(match (founding, phase) {
+                    (true, Phase::On) => status.days_left.map(copy::days_left),
+                    (true, _) => {
+                        ends(status).map(|ends| format!("Your first month is free. {ends}"))
                     }
-                }));
+                    _ => ends(status),
+                });
                 if status.plan == Plan::ProTrial || phase == Phase::Ending {
                     words = words.child(meta(copy::WHEN_ENDS));
                 }
@@ -345,14 +351,11 @@ impl Pro {
                 );
         }
         let mut row = actions();
-        let renew = match phase {
-            Phase::Ended => Some(ui::Button::Primary),
-            Phase::Ending => Some(ui::Button::Primary),
-            _ if status.plan == Plan::ProTrial => Some(ui::Button::Quiet),
-            _ => None,
-        };
-        if let Some(kind) = renew {
-            let label = pro::start_label(Some(status));
+        if let Some(label) = pro::renew_label(status) {
+            let kind = match phase {
+                Phase::Ended | Phase::Ending => ui::Button::Primary,
+                _ => ui::Button::Quiet,
+            };
             row = row.child(if busy {
                 ui::busy_button("pro-renew", label)
             } else {

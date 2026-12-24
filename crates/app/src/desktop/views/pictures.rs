@@ -44,6 +44,10 @@ struct Picture {
     file: String,
     /// When it was taken, in milliseconds since 1970.
     at: u64,
+    /// Whether a downscaled copy (`<stem>-slim.png`) sits beside `file`
+    /// for slim cards.
+    #[serde(default)]
+    slim: bool,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -109,6 +113,56 @@ fn name(key: &str, at: u64) -> String {
     format!("{name}-{at}.png")
 }
 
+/// The slim picture's file name, derived from the full picture's `<stem>.png`.
+fn slim_name(file: &str) -> Option<String> {
+    let stem = file.strip_suffix(".png")?;
+    Some(format!("{stem}-slim.png"))
+}
+
+/// Width in pixels of the downscaled picture shown on slim cards (2x for
+/// `list_slim_cover` points).
+fn slim_width() -> u32 {
+    (crate::desktop::design::tokens().size.list_slim_cover * 2.0)
+        .round()
+        .max(1.0) as u32
+}
+
+/// Area-average `png` down to `width` pixels wide, keeping its aspect ratio.
+/// Returns `None` if decoding, resizing, or encoding fails, or if the image is
+/// already at most `width` pixels wide.
+fn render_slim(png: &[u8], width: u32) -> Option<Vec<u8>> {
+    if width == 0 {
+        return None;
+    }
+    let decoded = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    let (src_w, src_h) = (decoded.width(), decoded.height());
+    if src_w == 0 || src_h == 0 || src_w <= width {
+        return None;
+    }
+    let height = ((u64::from(src_h) * u64::from(width) + u64::from(src_w) / 2) / u64::from(src_w))
+        .max(1) as u32;
+    let scaled = decoded.thumbnail_exact(width, height);
+    let mut out = Vec::new();
+    scaled
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .ok()?;
+    Some(out)
+}
+
+/// Every file name in the pictures folder that `pictures` retains.
+fn kept_files(pictures: &Pictures) -> Vec<String> {
+    let mut kept = Vec::with_capacity(pictures.documents.len() * 2);
+    for picture in pictures.documents.values() {
+        kept.push(picture.file.clone());
+        if picture.slim
+            && let Some(slim) = slim_name(&picture.file)
+        {
+            kept.push(slim);
+        }
+    }
+    kept
+}
+
 /// Whether `file` is a picture's name and nothing else: the list is a file
 /// anyone could have written, and it must not lead out of the folder.
 fn plain(file: &str) -> bool {
@@ -161,6 +215,7 @@ pub(super) fn keep(
         sha256: metadata.content_sha256.clone(),
         file: file.clone(),
         at,
+        slim: false,
     };
     if !next.put(&key, picture, super::pins::holds_document) {
         return None;
@@ -169,18 +224,37 @@ pub(super) fn keep(
         tracing::warn!(event = "picture_save_failed", %error, "Could not keep a document's picture");
         return None;
     }
+    let mut wrote_slim = None;
+    if let Some(slim_file) = slim_name(&file)
+        && let Some(slim_png) = render_slim(png, slim_width())
+    {
+        match write(&directory, &slim_file, &slim_png) {
+            Ok(()) => {
+                if let Some(kept) = next.documents.get_mut(&key) {
+                    kept.slim = true;
+                }
+                wrote_slim = Some(slim_file);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "picture_slim_save_failed",
+                    %error,
+                    "Could not keep a document's slim picture"
+                );
+            }
+        }
+    }
     // The list is written before any file it named goes: should that fail,
     // or the app stop first, the list read next names files still there.
     if let Err(error) = commit(&directory, &next) {
         tracing::warn!(event = "picture_save_failed", %error, "Could not save pictures.json");
         let _ = std::fs::remove_file(directory.join(&file));
+        if let Some(slim_file) = wrote_slim {
+            let _ = std::fs::remove_file(directory.join(slim_file));
+        }
         return None;
     }
-    let kept: Vec<String> = next
-        .documents
-        .values()
-        .map(|picture| picture.file.clone())
-        .collect();
+    let kept = kept_files(&next);
     *lock() = next;
     Some(sweep(&directory, &kept))
 }
@@ -253,6 +327,8 @@ fn sweep(directory: &Path, kept: &[String]) -> Vec<PathBuf> {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Shot {
     pub path: PathBuf,
+    /// Downscaled copy for slim cards, when one sits beside `path`.
+    pub slim: Option<PathBuf>,
     /// Whether it shows the revision asked about, and not an earlier one.
     pub current: bool,
 }
@@ -274,8 +350,15 @@ impl Lookup<'_> {
         if !plain(&picture.file) {
             return None;
         }
+        let directory = self.directory.as_ref()?;
+        let slim = if picture.slim {
+            slim_name(&picture.file).map(|name| directory.join(name))
+        } else {
+            None
+        };
         Some(Shot {
-            path: self.directory.as_ref()?.join(&picture.file),
+            path: directory.join(&picture.file),
+            slim,
             current: picture.sha256 == metadata.content_sha256,
         })
     }
@@ -314,6 +397,7 @@ mod tests {
             sha256: "0".repeat(64),
             file: file.into(),
             at,
+            slim: false,
         }
     }
 
@@ -337,5 +421,92 @@ mod tests {
             directory: Some(PathBuf::from("/pictures")),
         };
         assert_eq!(lookup.of(&metadata("doc", &"0".repeat(64))), None);
+    }
+
+    #[test]
+    fn slim_picture_averages_fine_stripes() {
+        let mut stripes = image::RgbImage::new(1200, 720);
+        for (x, _, pixel) in stripes.enumerate_pixels_mut() {
+            let value = if x % 2 == 0 { 0 } else { 255 };
+            *pixel = image::Rgb([value, value, value]);
+        }
+        let mut png = Vec::new();
+        stripes
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+
+        let width = slim_width();
+        let slim_bytes = render_slim(&png, width).expect("slim PNG was not generated");
+        let slim = image::load_from_memory_with_format(&slim_bytes, image::ImageFormat::Png)
+            .expect("slim output is not a valid PNG")
+            .to_rgb8();
+        let expected_height = ((720 * u64::from(width) + 600) / 1200) as u32;
+        assert_eq!((slim.width(), slim.height()), (width, expected_height));
+        for (x, y, pixel) in slim.enumerate_pixels() {
+            for channel in pixel.0 {
+                assert!(
+                    (95..=160).contains(&channel),
+                    "pixel ({x}, {y}) = {:?} looks aliased instead of area-averaged",
+                    pixel.0
+                );
+            }
+        }
+        assert_eq!(render_slim(b"not a png", width), None);
+    }
+
+    #[test]
+    fn sweep_keeps_and_evicts_both_full_and_slim_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pictures = Pictures::default();
+        pictures.put(
+            "a|with-slim",
+            Picture {
+                slim: true,
+                ..picture("aaa-1.png", 1)
+            },
+            |_| false,
+        );
+        pictures.put("a|no-slim", picture("bbb-1.png", 2), |_| false);
+
+        for file in [
+            "aaa-1.png",
+            "aaa-1-slim.png",
+            "bbb-1.png",
+            "bbb-1-slim.png",
+            "ccc-1.png",
+            "ccc-1-slim.png",
+        ] {
+            std::fs::write(dir.path().join(file), PNG).unwrap();
+        }
+
+        let removed = sweep(dir.path(), &kept_files(&pictures));
+        let mut removed_names: Vec<String> = removed
+            .iter()
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        removed_names.sort();
+        assert_eq!(
+            removed_names,
+            vec!["bbb-1-slim.png", "ccc-1-slim.png", "ccc-1.png"]
+        );
+        assert!(dir.path().join("aaa-1.png").exists());
+        assert!(dir.path().join("aaa-1-slim.png").exists());
+        assert!(dir.path().join("bbb-1.png").exists());
+
+        let lookup = Lookup {
+            pictures: &pictures,
+            origin: "a",
+            directory: Some(dir.path().to_path_buf()),
+        };
+        let with_slim = lookup
+            .of(&metadata("with-slim", &"0".repeat(64)))
+            .expect("missing with-slim shot");
+        assert_eq!(with_slim.path, dir.path().join("aaa-1.png"));
+        assert_eq!(with_slim.slim, Some(dir.path().join("aaa-1-slim.png")));
+        let no_slim = lookup
+            .of(&metadata("no-slim", &"0".repeat(64)))
+            .expect("missing no-slim shot");
+        assert_eq!(no_slim.path, dir.path().join("bbb-1.png"));
+        assert_eq!(no_slim.slim, None);
     }
 }

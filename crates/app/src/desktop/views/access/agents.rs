@@ -2,7 +2,7 @@
 //! access, one section per kind, each with its changes.
 use super::super::selection;
 use super::{
-    Adding, Change, Menu, Pane, Placing, Shown, Switching, fold_card, fold_note, line, model,
+    Adding, Change, Menu, Pane, Placing, Shown, Slot, Switching, fold_card, fold_note, line, model,
 };
 use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
@@ -26,8 +26,6 @@ const MAIN_SHOWN: usize = 8;
 /// may open both come from it.
 pub(super) struct Listing<'a> {
     pub groups: model::Groups<'a>,
-    /// Whether each of `groups.swarms` shows its members.
-    pub open: Vec<bool>,
     /// The main agents in the list's order, those running first.
     pub main: Vec<&'a Agent>,
     /// How many of `main` are drawn before "N more".
@@ -36,22 +34,12 @@ pub(super) struct Listing<'a> {
 }
 
 impl<'a> Listing<'a> {
-    /// Every listed agent in the list's order, with the closed swarm its row
-    /// is folded under. "N more" never folds the chosen agent away, nor the
-    /// first one drawn.
-    pub(super) fn rows(&self) -> Vec<(&'a Agent, Option<&str>)> {
+    /// Every listed agent in the list's order. "N more" never folds the
+    /// chosen agent away, nor the first one drawn.
+    pub(super) fn rows(&self) -> impl Iterator<Item = &'a Agent> {
         let groups = &self.groups;
-        let mut rows = Vec::new();
-        for agent in groups.orchestrators.iter().chain(&groups.coordinators) {
-            rows.push((*agent, None));
-        }
-        for (swarm, open) in groups.swarms.iter().zip(&self.open) {
-            let closed = (!open).then_some(swarm.name.as_str());
-            rows.extend(swarm.members.iter().map(|agent| (*agent, closed)));
-        }
-        rows.extend(self.main.iter().map(|agent| (*agent, None)));
-        rows.extend(groups.reviewers.iter().map(|agent| (*agent, None)));
-        rows
+        let leads = groups.orchestrators.iter().chain(&groups.coordinators);
+        leads.chain(&self.main).chain(&groups.reviewers).copied()
     }
 }
 
@@ -205,12 +193,6 @@ impl Pane {
         let query = self.query.read(cx).value().to_owned();
         let finding = !query.trim().is_empty();
         let groups = model::matching(model, self.filter, &query);
-        // Found by name, a swarm shows the members that matched.
-        let open = groups
-            .swarms
-            .iter()
-            .map(|swarm| finding || self.open_swarms.contains(&swarm.name))
-            .collect();
         let (main, running) =
             model::by_attention(&groups.main, |name| self.agents.get(name).online);
         // Only agents that don't run are folded away, and never while
@@ -227,7 +209,6 @@ impl Pane {
         };
         Listing {
             groups,
-            open,
             main,
             main_shown,
             finding,
@@ -288,68 +269,12 @@ impl Pane {
                 "Orchestrators"
             }));
             first = false;
-            list = list.children(
-                groups
-                    .orchestrators
-                    .iter()
-                    .map(|a| self.agent_row(a, false, cx)),
-            );
+            list = list.children(groups.orchestrators.iter().map(|a| self.agent_row(a, cx)));
         }
         if !groups.coordinators.is_empty() {
             list = list.child(heading("Coordinators"));
             first = false;
-            list = list.children(
-                groups
-                    .coordinators
-                    .iter()
-                    .map(|a| self.agent_row(a, false, cx)),
-            );
-        }
-        if !groups.swarms.is_empty() {
-            list = list.child(heading("Swarms"));
-            first = false;
-            for (swarm, &open) in groups.swarms.iter().zip(&listing.open) {
-                let name = swarm.name.clone();
-                let members = swarm.members.len();
-                let count = format!("{members} agent{}", if members == 1 { "" } else { "s" });
-                let note = SharedString::from(match &swarm.initiator {
-                    Some(by) => format!("{count} · started by {by}"),
-                    None => count,
-                });
-                list = list.child(
-                    reader::list_row_led(
-                        SharedString::from(format!("access-swarm-{name}")),
-                        ui::icon("users", t.size.icon, c.muted),
-                        swarm.name.clone(),
-                        false,
-                    )
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_expanded(open)
-                    .child(ui::icon(
-                        if open {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        t.size.icon,
-                        c.muted,
-                    ))
-                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(note.clone())).into())
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        // While finding, every swarm is open to its matches.
-                        if finding {
-                            return;
-                        }
-                        if !pane.open_swarms.remove(&name) {
-                            pane.open_swarms.insert(name.clone());
-                        }
-                        cx.notify();
-                    })),
-                );
-                if open {
-                    list = list.children(swarm.members.iter().map(|a| self.agent_row(a, true, cx)));
-                }
-            }
+            list = list.children(groups.coordinators.iter().map(|a| self.agent_row(a, cx)));
         }
         if !listing.main.is_empty() {
             list = list.child(heading("Main agents"));
@@ -359,7 +284,7 @@ impl Pane {
                     .main
                     .iter()
                     .take(listing.main_shown)
-                    .map(|a| self.agent_row(a, false, cx)),
+                    .map(|a| self.agent_row(a, cx)),
             );
             let more = listing.main.len().saturating_sub(listing.main_shown);
             if more > 0 {
@@ -379,12 +304,7 @@ impl Pane {
         if !groups.reviewers.is_empty() {
             list = list.child(heading("Reviewers"));
             first = false;
-            list = list.children(
-                groups
-                    .reviewers
-                    .iter()
-                    .map(|a| self.agent_row(a, false, cx)),
-            );
+            list = list.children(groups.reviewers.iter().map(|a| self.agent_row(a, cx)));
         }
         if first {
             // An empty column would read as still loading.
@@ -401,8 +321,8 @@ impl Pane {
     }
 
     /// An agent's row: in a bulk edit, its box ticked when it is chosen
-    /// for it; a swarm's `member` sits under the swarm's name.
-    fn agent_row(&self, agent: &Agent, member: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// for it.
+    fn agent_row(&self, agent: &Agent, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         // While a bulk edit is open, a row is chosen for it instead.
         let selected = match &self.bulk {
@@ -422,12 +342,9 @@ impl Pane {
                 }),
             None => reader::list_row(id, agent.name.clone(), selected, false),
         };
-        row.when(member, |row| {
-            row.pl(px(t.space.s10 + t.size.icon + t.space.s8))
-        })
         // Words for how it runs are on hover; the mark says it is not
         // sandboxed now or from its next start.
-        .when_some(row_mode(agent.access.confinement()), |row, mode| {
+        row.when_some(row_mode(agent.access.confinement()), |row, mode| {
             let tip = SharedString::from(capitalized(mode));
             row.child(
                 div()
@@ -476,6 +393,7 @@ impl Pane {
             self.active_add_gen = 0;
             self.add_error = None;
             self.notice = None;
+            self.swarm_error = None;
             self.restore_add_draft_for_agent(cx);
             self.fold = self.draft_fold();
             self.sync_commands(cx);
@@ -535,7 +453,7 @@ impl Pane {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(!model.overview.agents.is_empty(), |el| {
+                        .when(model.listed().next().is_some(), |el| {
                             el.child(meta("Choose an agent to see what it may reach.".to_owned()))
                         }),
                 );
@@ -617,6 +535,7 @@ impl Pane {
             for &fold in folds {
                 if (fold == Fold::Extras && !self.connection.runtime_extras_listed())
                     || (fold == Fold::Development && !self.connection.development_access_listed())
+                    || (fold == Fold::Swarms && !self.swarm_access_shown(agent))
                 {
                     continue;
                 }
@@ -628,6 +547,7 @@ impl Pane {
                     && match fold {
                         Fold::Extras => agent.access.extras.is_empty(),
                         Fold::Development => agent.access.development_access.is_none(),
+                        Fold::Swarms => agent.access.swarm_access.is_none(),
                         _ => false,
                     };
                 if reading {
@@ -643,6 +563,7 @@ impl Pane {
                     Fold::Commands => self.approved_commands(agent, cx),
                     Fold::Development => self.development_access(agent, reading, cx),
                     Fold::Extras => self.extras(agent, reading, cx),
+                    Fold::Swarms => self.swarm_access(agent, reading, cx),
                     Fold::Other => self.other_access(agent, model, cx).unwrap_or_else(div),
                     Fold::Manages => div()
                         .flex()
@@ -678,6 +599,10 @@ impl Pane {
                         })),
                 );
                 first = false;
+            }
+            // None of its rows is one this agent has.
+            if first {
+                continue;
             }
             cards = cards.child(
                 div()
@@ -805,8 +730,10 @@ impl Pane {
             if pane.fold == Some(Fold::Docker) {
                 pane.read_ssh_platforms(cx);
             }
-            if matches!(pane.fold, Some(Fold::Extras | Fold::Development))
-                && let Some(name) = pane.selected.clone()
+            if matches!(
+                pane.fold,
+                Some(Fold::Extras | Fold::Development | Fold::Swarms)
+            ) && let Some(name) = pane.selected.clone()
             {
                 pane.read_record(name, cx);
             }
@@ -977,14 +904,14 @@ impl Pane {
             self.busy(dropdown("access-role".into(), role_text.into(), false)),
             true,
             |cx| {
-                Role::ALL
+                Role::CHOICES
                     .into_iter()
                     .map(|choice| {
                         let name = agent.name.clone();
                         let current = agent.role == Some(choice);
                         ui::menu_item(
                             SharedString::from(format!("access-role-{choice:?}")),
-                            current.then(|| ui::icon("check", t.size.icon, c.accent)),
+                            current.then(|| ui::tick(t.size.icon)),
                             model::role_label(choice),
                             None,
                         )
@@ -1016,9 +943,7 @@ impl Pane {
                     std::iter::once(None)
                         .chain(
                             model
-                                .overview
-                                .agents
-                                .iter()
+                                .listed()
                                 .filter(|other| other.name != agent.name)
                                 .map(|other| Some(other.name.clone())),
                         )
@@ -1028,7 +953,7 @@ impl Pane {
                             let label = choice.clone().unwrap_or_else(|| "you".into());
                             ui::menu_item(
                                 SharedString::from(format!("access-superior-{label}")),
-                                current.then(|| ui::icon("check", t.size.icon, c.accent)),
+                                current.then(|| ui::tick(t.size.icon)),
                                 label,
                                 None,
                             )
@@ -1163,15 +1088,20 @@ impl Pane {
                 let (name, role) = (placing.agent.clone(), placing.role);
                 confirm = Some(
                     self.busy(
-                        ui::button("access-role-confirm", label, Button::Primary)
-                            .h(px(t.size.icon_button))
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                pane.send(
-                                    "access-role".into(),
-                                    Change::Place(name.clone(), role, superior.clone()),
-                                    cx,
-                                );
-                            })),
+                        ui::button_if(
+                            self.sending.is_none(),
+                            "access-role-confirm",
+                            label,
+                            Button::Primary,
+                        )
+                        .h(px(t.size.icon_button))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.send(
+                                "access-role".into(),
+                                Change::Place(name.clone(), role, superior.clone()),
+                                cx,
+                            );
+                        })),
                     ),
                 );
             }
@@ -1356,7 +1286,8 @@ impl Pane {
                 let (name, mode) = (switching.agent.clone(), switching.mode);
                 confirm = Some(
                     self.busy(
-                        ui::button(
+                        ui::button_if(
+                            self.sending.is_none(),
                             "access-mode-confirm",
                             format!("Switch to {label}"),
                             Button::Primary,
@@ -1399,12 +1330,14 @@ impl Pane {
             return unknown_access();
         }
         let segment = |choice: Access, label: &'static str| {
-            let segment = ui::segment(
+            let grant = grant.clone().filter(|_| access != choice);
+            let segment = ui::segment_if(
+                self.sending.is_none() && grant.is_some(),
                 SharedString::from(format!("{id}-{label}")),
                 label,
                 access == choice,
             );
-            match grant.clone().filter(|_| access != choice) {
+            match grant {
                 Some((name, grant)) => {
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
@@ -1429,7 +1362,7 @@ impl Pane {
                     }))
                 }
                 // Not changeable here: its own repository or its role.
-                None => segment.cursor_default(),
+                None => segment,
             }
         };
         self.busy(
@@ -1453,12 +1386,14 @@ impl Pane {
             return unknown_access();
         }
         let segment = |choice: RepositoryAccess, label: &'static str| {
-            let segment = ui::segment(
+            let repo = repo.clone().filter(|_| access != choice);
+            let segment = ui::segment_if(
+                self.sending.is_none() && repo.is_some(),
                 SharedString::from(format!("{id}-{label}")),
                 label,
                 access == choice,
             );
-            match repo.clone().filter(|_| access != choice) {
+            match repo {
                 Some((name, repo)) => {
                     let key = id.to_owned();
                     segment.on_click(cx.listener(move |pane, _, _, cx| {
@@ -1470,7 +1405,7 @@ impl Pane {
                     }))
                 }
                 // Not changeable here: its own repository or its role.
-                None => segment.cursor_default(),
+                None => segment,
             }
         };
         self.busy(
@@ -1496,7 +1431,7 @@ impl Pane {
         let (name, grant) = (agent.name.clone(), entry.id.clone());
         let id = format!("{key}-remove");
         self.busy(
-            ui::icon_button(SharedString::from(id.clone()), "x")
+            ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
                 .debug_selector(move || id)
                 .on_click(cx.listener(move |pane, _, _, cx| {
                     pane.revoke(key.clone(), name.clone(), grant.clone(), cx);
@@ -1576,11 +1511,16 @@ impl Pane {
             )
             .child(
                 self.busy(
-                    ui::button("access-revoke-confirm", "Revoke", Button::Danger)
-                        .h(px(t.size.chip + t.space.s4))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
-                        })),
+                    ui::button_if(
+                        self.sending.is_none(),
+                        "access-revoke-confirm",
+                        "Revoke",
+                        Button::Danger,
+                    )
+                    .h(px(t.size.chip + t.space.s4))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
+                    })),
                 ),
             ),
         )
@@ -1588,16 +1528,10 @@ impl Pane {
 
     /// A card's last line: "Add a …", or while adding, the field, the access
     /// it will have, the Add button, and any inline refusal below it.
-    fn add_line(&self, first: bool, repository: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn add_line(&self, first: bool, slot: Slot, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let (label, hint, id) = if repository {
-            ("Add a repository", "owner/name", "access-add-repo")
-        } else {
-            ("Add a folder", "/absolute/path", "access-add-folder")
-        };
-        let adding = self
-            .adding
-            .filter(|adding| matches!(adding, Adding::Repository(_)) == repository);
+        let (label, hint, id) = slot.words();
+        let adding = self.adding.filter(|adding| adding.slot() == slot);
         let line = ui::text(
             div()
                 .id(SharedString::from(id))
@@ -1624,13 +1558,7 @@ impl Pane {
                 .cursor_pointer()
                 .hover(|el| el.bg(colors().hover))
                 .on_click(cx.listener(move |pane, _, window, cx| {
-                    // Read + issues is what collaborating on a repository needs.
-                    let adding = if repository {
-                        Adding::Repository(RepositoryAccess::ReadIssues)
-                    } else {
-                        Adding::Folder(Access::Read)
-                    };
-                    pane.start_add(adding, window, cx);
+                    pane.start_add(slot.first(), window, cx);
                 })),
             Some(adding) => {
                 let segment = |choice: Adding, label: &'static str| {
@@ -1643,23 +1571,9 @@ impl Pane {
                         pane.start_add(choice, window, cx);
                     }))
                 };
-                let segments = if repository {
-                    ui::segments()
-                        .child(segment(Adding::Repository(RepositoryAccess::Read), "Read"))
-                        .child(segment(
-                            Adding::Repository(RepositoryAccess::ReadIssues),
-                            "Read + issues",
-                        ))
-                        .child(segment(
-                            Adding::Repository(RepositoryAccess::Write),
-                            "Write",
-                        ))
-                } else {
-                    ui::segments()
-                        .child(segment(Adding::Folder(Access::Read), "Read"))
-                        .child(segment(Adding::Folder(Access::Write), "Write"))
-                        .child(segment(Adding::ExternalFolder, "External, read-only"))
-                };
+                let choices = slot.choices().iter();
+                let segments =
+                    ui::segments().children(choices.map(|&(choice, label)| segment(choice, label)));
                 line.child(
                     ui::field_frame(true)
                         .flex_1()
@@ -1669,7 +1583,7 @@ impl Pane {
                         .child(hinted(&self.add_field, hint, cx)),
                 )
                 .child(segments)
-                .when(repository, |el| {
+                .when(slot == Slot::Repository, |el| {
                     el.child(
                         ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
                             .child("Recommended for collaboration"),
@@ -1677,7 +1591,8 @@ impl Pane {
                 })
                 .child(
                     self.busy(
-                        ui::button(
+                        ui::button_if(
+                            self.sending.is_none(),
                             SharedString::from(format!("{id}-submit")),
                             "Add",
                             Button::Secondary,
@@ -1812,7 +1727,7 @@ impl Pane {
         if reach_unknown {
             card
         } else {
-            card.child(self.add_line(!has_rows, true, cx))
+            card.child(self.add_line(!has_rows, Slot::Repository, cx))
         }
     }
 
@@ -1847,7 +1762,8 @@ impl Pane {
                 Some(mode) => github.source == identity::Source::Override && github.mode == mode,
             };
             let name = name.to_owned();
-            ui::segment(
+            ui::segment_if(
+                self.sending.is_none(),
                 SharedString::from(format!("access-github-identity-{label}")),
                 label,
                 on,
@@ -2091,8 +2007,8 @@ impl Pane {
             card = card.children(self.confirm_revoke(key, agent, entry, cx));
             first = false;
         }
-        if agent.access.writable() {
-            card.child(self.add_line(first, false, cx))
+        if offers_add(agent, Slot::Folder) {
+            card.child(self.add_line(first, Slot::Folder, cx))
         } else {
             card
         }
@@ -2369,7 +2285,7 @@ pub(super) fn docker_note(entry: Option<&GrantEntry>) -> String {
 }
 
 /// An access this version doesn't know, which can't be changed here.
-fn unknown_access() -> Div {
+pub(super) fn unknown_access() -> Div {
     let (t, c) = (tokens(), colors());
     div()
         .flex()
@@ -2504,6 +2420,17 @@ fn mode_label(mode: Mode) -> &'static str {
     }
 }
 
+/// Whether the form `slot` is offered for `agent`.
+pub(super) fn offers_add(agent: &Agent, slot: Slot) -> bool {
+    match slot {
+        Slot::Repository => offers_add_repo(agent),
+        Slot::Folder => agent.access.writable(),
+        Slot::SwarmFolder | Slot::SwarmRepository => {
+            agent.access.writable() && agent.access.swarm_access.is_some()
+        }
+    }
+}
+
 /// Whether the GitHub card offers "Add a repository" for `agent`.
 pub(super) fn offers_add_repo(agent: &Agent) -> bool {
     agent.access.execution_access.reach != Reach::Unknown && agent.access.writable()
@@ -2511,7 +2438,7 @@ pub(super) fn offers_add_repo(agent: &Agent) -> bool {
 
 /// What a grant's row is for, a path or a repository: its icon and its name,
 /// which wraps rather than being cut short.
-fn target(icon: &'static str, key: &str, name: impl IntoElement) -> Div {
+pub(super) fn target(icon: &'static str, key: &str, name: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     let selector = format!("{key}-target");
     div()
@@ -2532,7 +2459,7 @@ fn target(icon: &'static str, key: &str, name: impl IntoElement) -> Div {
 }
 
 /// The space a row without a remove mark keeps, so access controls line up.
-fn no_remove() -> Div {
+pub(super) fn no_remove() -> Div {
     div().w(px(tokens().size.icon_button)).flex_shrink_0()
 }
 
@@ -2552,12 +2479,15 @@ pub(super) enum Fold {
     Other,
     Manages,
     Role,
+    /// What the swarms it starts begin with.
+    Swarms,
 }
 
 impl Fold {
-    /// An agent's rows on their two cards: what it may do as itself and for
-    /// others, then what it can reach.
-    const CARDS: [(&'static str, &'static [Self]); 2] = [
+    /// An agent's rows on their cards: what it may do as itself and for
+    /// others, what it can reach, and what its swarms begin with, which gives
+    /// the agent itself nothing.
+    const CARDS: [(&'static str, &'static [Self]); 3] = [
         ("AUTHORITY", &[Self::Role, Self::Manages, Self::Runs]),
         (
             "CAN REACH",
@@ -2572,6 +2502,7 @@ impl Fold {
                 Self::Other,
             ],
         ),
+        ("ITS SWARMS", &[Self::Swarms]),
     ];
 
     fn label(self) -> &'static str {
@@ -2587,14 +2518,16 @@ impl Fold {
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
+            Self::Swarms => "New swarms",
         }
     }
 
     /// The row an add form for `adding` sits in.
     pub(super) fn of(adding: Adding) -> Self {
-        match adding {
-            Adding::Repository(_) => Self::GitHub,
-            Adding::Folder(_) | Adding::ExternalFolder => Self::Folders,
+        match adding.slot() {
+            Slot::Repository => Self::GitHub,
+            Slot::Folder => Self::Folders,
+            Slot::SwarmFolder | Slot::SwarmRepository => Self::Swarms,
         }
     }
 }
@@ -2836,6 +2769,7 @@ pub(super) fn fold_summary(
         },
         Fold::Extras => super::extras::summary(access, refreshing),
         Fold::Development => super::development::summary(access, refreshing),
+        Fold::Swarms => super::swarms::summary(access),
         Fold::Other => {
             let entries = other_access_entries(agent, model);
             let n = entries.len();

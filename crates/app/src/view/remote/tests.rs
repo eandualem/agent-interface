@@ -73,6 +73,11 @@ fn key(ch: &str) -> Input {
     })
 }
 
+/// What a terminal hears that goes on with no session before it.
+fn nothing_older() -> Receiver<Option<History>> {
+    mpsc::channel().1
+}
+
 fn fixture(
     grant: &'static str,
     serve: impl FnOnce(BufReader<UnixStream>) + Send + 'static,
@@ -115,6 +120,11 @@ fn saved_remote_attachment_drives_ghostty_with_the_granted_access() {
                     .get_mut()
                     .write_all(b"{\"type\":\"resized\",\"cols\":90,\"rows\":28}\n")
                     .unwrap();
+                // Asked for again, after another client sized the session.
+                assert_eq!(
+                    command(&mut stream),
+                    json!({"type":"resize","cols":90,"rows":28})
+                );
             }
             assert_eq!(command(&mut stream), json!({"type":"pause"}));
             end_stream.recv_timeout(WAIT).unwrap();
@@ -172,9 +182,9 @@ fn saved_remote_attachment_drives_ghostty_with_the_granted_access() {
             .as_ref()
             .unwrap();
         let connection = profile.connect().unwrap();
-        let (stream, writer, close) = connection.open_terminal(&attachment.session).unwrap();
+        let (stream, writer, close) = connection.open_terminal(&attachment.session, None).unwrap();
         let (wake, woken) = mpsc::channel();
-        let remote = Remote::start(stream, writer, close, move || {
+        let remote = Remote::start(stream, writer, close, nothing_older(), move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -200,6 +210,10 @@ fn saved_remote_attachment_drives_ghostty_with_the_granted_access() {
                 if remote.take_update().is_some_and(|u| u.layout[0].cols == 90) {
                     break;
                 }
+            }
+            remote.set_size(90, 28).unwrap();
+            while remote.state.lock().unwrap().size_again {
+                thread::yield_now();
             }
         }
         remote.set_visible(false);
@@ -237,9 +251,13 @@ fn a_stalled_repaint_ends_the_view_and_detaches_the_socket() {
         let mut byte = [0; 1];
         assert_eq!(stream.read(&mut byte).unwrap(), 0);
     });
-    let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
+    let (stream, writer, close) = profile
+        .connect()
+        .unwrap()
+        .open_terminal("worker", None)
+        .unwrap();
     let (wake, done) = mpsc::channel();
-    let view = Remote::start(stream, writer, close, move || {
+    let view = Remote::start(stream, writer, close, nothing_older(), move || {
         let _ = wake.send(());
     })
     .unwrap();
@@ -324,10 +342,14 @@ fn large_remote_paste_over_8_mib_streams_with_echo_ordering_and_place_guard() {
         let _ = received_tx.send((received, saw_resize));
     });
 
-    let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
+    let (stream, writer, close) = profile
+        .connect()
+        .unwrap()
+        .open_terminal("worker", None)
+        .unwrap();
     let (wake, woken) = mpsc::channel();
     let remote = Arc::new(
-        Remote::start(stream, writer, close, move || {
+        Remote::start(stream, writer, close, nothing_older(), move || {
             let _ = wake.send(());
         })
         .unwrap(),
@@ -431,10 +453,14 @@ fn closing_remote_cancels_in_flight_large_paste() {
         let _ = done_rx.recv_timeout(WAIT);
     });
 
-    let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
+    let (stream, writer, close) = profile
+        .connect()
+        .unwrap()
+        .open_terminal("worker", None)
+        .unwrap();
     let (wake, woken) = mpsc::channel();
     let remote = Arc::new(
-        Remote::start(stream, writer, close, move || {
+        Remote::start(stream, writer, close, nothing_older(), move || {
             let _ = wake.send(());
         })
         .unwrap(),
@@ -464,9 +490,13 @@ fn closing_remote_cancels_in_flight_large_paste() {
 
 /// Open the fixture's terminal, and hear of every screen it publishes.
 fn open(profile: &Profile) -> (Arc<Remote>, Receiver<()>) {
-    let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
+    let (stream, writer, close) = profile
+        .connect()
+        .unwrap()
+        .open_terminal("worker", None)
+        .unwrap();
     let (wake, woken) = mpsc::channel();
-    let remote = Remote::start(stream, writer, close, move || {
+    let remote = Remote::start(stream, writer, close, nothing_older(), move || {
         let _ = wake.send(());
     })
     .unwrap();
@@ -628,6 +658,52 @@ fn a_hidden_repaint_refuses_input_after_its_time_and_keeps_the_stream() {
 }
 
 #[test]
+fn a_slow_repaint_goes_on_but_a_key_waits_only_for_its_own_limit() {
+    let (go_tx, go) = mpsc::channel::<()>();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        for piece in ["\x1bcone\r\n", "two\r\n"] {
+            go.recv_timeout(WAIT).unwrap();
+            output(&mut stream, piece);
+        }
+        go.recv_timeout(WAIT).unwrap();
+        repaint(&mut stream, &["three"]);
+        let data = STANDARD.encode(b"c");
+        assert_eq!(
+            command(&mut stream),
+            json!({"type": "input", "data_b64": data})
+        );
+    });
+    let (remote, woken) = open(&profile);
+    let typing = Arc::clone(&remote);
+    let (answer_tx, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = answer_tx.send(typing.send_reserved_input(PANE, key("a"), None));
+    });
+    // Each piece comes within the limit of the one before it, but all of them
+    // together take longer than one.
+    for _ in 0..2 {
+        go_tx.send(()).unwrap();
+        thread::sleep(REPAINT_TIMEOUT * 2 / 3);
+    }
+    assert_eq!(remote.failure(), None, "the repaint was cut off on its way");
+    let refused = answer
+        .try_recv()
+        .expect("the key waited longer than its own limit")
+        .unwrap_err();
+    assert!(refused.to_string().contains("not sent"), "{refused}");
+    // Nor does a later one go out without it.
+    let refused = remote
+        .send_reserved_input(PANE, key("b"), None)
+        .unwrap_err();
+    assert!(refused.to_string().contains("not sent"), "{refused}");
+    go_tx.send(()).unwrap();
+    let shown = next_screen(&remote, &woken);
+    assert_eq!(rows(&shown)[..3], ["one", "two", "three"]);
+    remote.send_reserved_input(PANE, key("c"), None).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn a_scroll_during_a_repaint_costs_no_key_typed_after_it() {
     let (seen_tx, seen) = mpsc::channel();
     let (_dir, profile, server) = fixture("type", move |mut stream| {
@@ -679,5 +755,136 @@ fn a_watched_terminal_refuses_input_at_once_during_a_repaint() {
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
     }
     remote.shutdown();
+    server.join().unwrap();
+}
+
+/// A screen as Core draws it after its reset. The family is one character.
+const LIVE: &str = "\x1b[H\x1b[2Jlive 👩\u{200d}👦";
+
+fn write_frame(stream: &mut BufReader<UnixStream>, frame: Value) {
+    writeln!(stream.get_mut(), "{frame}").unwrap();
+}
+
+fn output(stream: &mut BufReader<UnixStream>, text: &str) {
+    let data = STANDARD.encode(text);
+    write_frame(stream, json!({"type": "output", "data_b64": data}));
+}
+
+/// Send a repaint in `pieces`, and its end.
+fn repaint(stream: &mut BufReader<UnixStream>, pieces: &[&str]) {
+    for piece in pieces {
+        output(stream, piece);
+    }
+    write_frame(stream, json!({"type": "repaint_end"}));
+}
+
+/// More lines than the fixture's screen of 24 holds: 36 are above it.
+fn numbered() -> Vec<String> {
+    (0..60).map(|line| format!("line {line}")).collect()
+}
+
+fn rows(screen: &Screen) -> Vec<String> {
+    (0..screen.rows())
+        .map(|row| {
+            let line: String = (0..screen.cols())
+                .filter_map(|col| screen.cell(row, col).map(|(text, _)| text))
+                .collect();
+            line.trim_end().to_owned()
+        })
+        .collect()
+}
+
+fn next_screen(remote: &Remote, woken: &Receiver<()>) -> Screen {
+    loop {
+        if let Some(mut update) = remote.take_update() {
+            return update.screens.remove(0).1;
+        }
+        woken.recv_timeout(WAIT).unwrap();
+    }
+}
+
+/// Open a terminal of [`numbered`] lines, and scroll up until every line shown
+/// is from above the screen.
+fn open_scrolled_up(profile: &Profile) -> (Arc<Remote>, Receiver<()>) {
+    let (remote, woken) = open(profile);
+    assert_eq!(rows(&next_screen(&remote, &woken)), numbered()[36..]);
+    let up = Input::Scroll(Scroll::Lines(-30));
+    remote.send_reserved_input(PANE, up, None).unwrap();
+    assert_eq!(rows(&next_screen(&remote, &woken)), numbered()[6..30]);
+    (remote, woken)
+}
+
+#[test]
+fn a_person_scrolled_up_reads_on_when_output_was_lost() {
+    // Core resets the terminal first. The reset can come in two frames, and
+    // whatever else a repaint begins with has to arrive.
+    let (reset, half) = (format!("\x1bc{LIVE}"), format!("c{LIVE}"));
+    let starts: [Vec<String>; 4] = [
+        vec![reset],
+        vec!["\x1b".into(), half],
+        vec![LIVE.into()],
+        vec!["\x1b".into(), LIVE[1..].to_owned()],
+    ];
+    let repaints = starts.clone();
+    let (go_tx, go) = mpsc::channel::<()>();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        repaint(&mut stream, &["\x1bc", &numbered().join("\r\n")]);
+        for pieces in &repaints {
+            go.recv_timeout(WAIT).unwrap();
+            write_frame(&mut stream, json!({"type": "dropped"}));
+            let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+            repaint(&mut stream, &pieces);
+        }
+        // This one is the program's own.
+        go.recv_timeout(WAIT).unwrap();
+        output(&mut stream, "\x1bcreset");
+    });
+    let (remote, woken) = open_scrolled_up(&profile);
+    for start in &starts {
+        go_tx.send(()).unwrap();
+        let shown = next_screen(&remote, &woken);
+        assert_eq!(rows(&shown), numbered()[6..30], "after {start:?}");
+        let all = remote.read_rows(PANE, 0..37).unwrap();
+        assert_eq!(rows(&all)[..36], numbered()[..36], "after {start:?}");
+        let (family, _) = all.cell(36, 5).unwrap();
+        assert_eq!(family, "👩\u{200d}👦", "after {start:?}");
+    }
+    go_tx.send(()).unwrap();
+    assert_eq!(rows(&next_screen(&remote, &woken))[0], "reset");
+    server.join().unwrap();
+}
+
+#[test]
+fn a_place_among_older_lines_outlives_a_second_loss_but_not_another_width() {
+    let (go_tx, go) = mpsc::channel::<()>();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        repaint(&mut stream, &["\x1bc", &numbered().join("\r\n")]);
+        go.recv_timeout(WAIT).unwrap();
+        write_frame(&mut stream, json!({"type": "dropped"}));
+        output(&mut stream, "\x1bc\x1b[H\x1b[2Jhalf");
+        write_frame(&mut stream, json!({"type": "dropped"}));
+        repaint(&mut stream, &["\x1bc", LIVE]);
+
+        go.recv_timeout(WAIT).unwrap();
+        write_frame(&mut stream, json!({"type": "dropped"}));
+        write_frame(
+            &mut stream,
+            json!({"type": "resized", "cols": 70, "rows": 24}),
+        );
+        repaint(&mut stream, &["\x1bc", LIVE]);
+        // Open until everything was read.
+        go.recv_timeout(WAIT).unwrap();
+    });
+    let (remote, woken) = open_scrolled_up(&profile);
+    go_tx.send(()).unwrap();
+    assert_eq!(rows(&next_screen(&remote, &woken)), numbered()[6..30]);
+
+    go_tx.send(()).unwrap();
+    let shown = next_screen(&remote, &woken);
+    assert_eq!(shown.cols(), 70);
+    assert!(rows(&shown)[0].starts_with("live"), "{:?}", rows(&shown));
+    let above = remote.read_rows(PANE, 0..36).unwrap();
+    assert_eq!(rows(&above), numbered()[..36]);
+    go_tx.send(()).unwrap();
     server.join().unwrap();
 }

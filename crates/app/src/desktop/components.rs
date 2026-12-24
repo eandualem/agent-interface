@@ -19,6 +19,8 @@ mod conversation;
 mod interactions;
 mod reveal;
 mod scrolls;
+#[cfg(test)]
+mod tests;
 mod views;
 pub use cards::*;
 use cards::{card_selected, review_pulse_mark, script_cursor_mark, turning_arc};
@@ -57,23 +59,36 @@ pub fn icon(name: &str, size: f32, color: Rgba) -> Svg {
         .text_color(color)
 }
 
+/// The tick of the one chosen, on a menu or a pane. On an accent fill it is
+/// an [`icon`] in `on_accent`.
+pub fn tick(size: f32) -> Svg {
+    icon("check", size, colors().accent_text)
+}
+
 /// A square button showing one icon.
 pub fn icon_button(id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
-    icon_button_in(id, name, colors().muted)
+    icon_button_if(true, id, name)
+}
+
+/// An [`icon_button`] that is `ready` or not, as [`button_if`].
+pub fn icon_button_if(ready: bool, id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
+    let c = colors();
+    icon_button_on(ready, id, name, c.muted, c.selected)
 }
 
 /// [`icon_button`] with its icon in `color`, as when it is on.
 pub fn icon_button_in(id: impl Into<SharedString>, name: &str, color: Rgba) -> Stateful<Div> {
-    icon_button_on(id, name, color, colors().selected)
+    icon_button_on(true, id, name, color, colors().selected)
 }
 
 /// An [`icon_button`] in the navigation panel, washed on hover; `strong`
 /// inside the workspace block, which is itself washed on hover.
 pub fn nav_icon_button(id: impl Into<SharedString>, name: &str, strong: bool) -> Stateful<Div> {
-    icon_button_on(id, name, colors().muted, wash(strong))
+    icon_button_on(true, id, name, colors().muted, wash(strong))
 }
 
 fn icon_button_on(
+    ready: bool,
     id: impl Into<SharedString>,
     name: &str,
     color: Rgba,
@@ -88,9 +103,17 @@ fn icon_button_on(
         .items_center()
         .justify_center()
         .rounded(px(t.radius.icon_button))
-        .cursor_pointer()
+        .when(ready, |el| el.cursor_pointer())
+        .when(!ready, |el| el.cursor_default())
         .text_color(c.muted)
-        .hover(move |el| el.bg(hover).text_color(colors().text))
+        // As in `choice_pill`: always registered, so the hover stays tracked.
+        .hover(move |el| {
+            if ready {
+                el.bg(hover).text_color(colors().text)
+            } else {
+                el
+            }
+        })
         .child(icon(name, t.size.icon, color))
 }
 
@@ -182,12 +205,35 @@ pub fn button(
     label: impl Into<SharedString>,
     kind: Button,
 ) -> Stateful<Div> {
-    button_frame(id, kind).child(label.into())
+    button_if(true, id, label, kind)
+}
+
+/// A [`button`] that can be pressed only while it is `ready`. While it is
+/// not, it does not answer the pointer; the caller dims it and leaves out
+/// what a press does.
+pub fn button_if(
+    ready: bool,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    kind: Button,
+) -> Stateful<Div> {
+    button_frame(ready, id, kind).child(label.into())
 }
 
 /// A text button led by an icon: muted on a Secondary button, in the
 /// button's own colour otherwise.
 pub fn icon_label_button(
+    id: impl Into<SharedString>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    kind: Button,
+) -> Stateful<Div> {
+    icon_label_button_if(true, id, name, label, kind)
+}
+
+/// An [`icon_label_button`] that is `ready` or not, as [`button_if`].
+pub fn icon_label_button_if(
+    ready: bool,
     id: impl Into<SharedString>,
     name: &'static str,
     label: impl Into<SharedString>,
@@ -199,12 +245,18 @@ pub fn icon_label_button(
         Button::Secondary | Button::Quiet => c.muted,
         Button::Danger => c.attention_text,
     };
-    button_frame(id, kind)
+    button_frame(ready, id, kind)
         .child(icon(name, t.size.icon, tint))
         .child(label.into())
 }
 
-pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Stateful<Div> {
+/// A button's frame, for what the caller puts in it; `ready` as in
+/// [`button_if`].
+pub(super) fn button_frame(
+    ready: bool,
+    id: impl Into<SharedString>,
+    kind: Button,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let base = text(
         div()
@@ -216,9 +268,12 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
             .h(px(t.size.button))
             .px(px(t.space.s14))
             .rounded(px(t.radius.row))
-            .cursor_pointer(),
+            .when(ready, |el| el.cursor_pointer())
+            .when(!ready, |el| el.cursor_default()),
         &t.text.row,
     );
+    // As in `choice_pill`: a hover is registered when not ready too, so it
+    // stays tracked.
     match kind {
         Button::Primary => base
             .bg(c.accent)
@@ -229,7 +284,14 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
             .border(px(t.size.hairline))
             .border_color(c.line_strong)
             .text_color(c.text)
-            .hover(|el| el.bg(colors().hover)),
+            // A hover replaces the fill, so the wash is laid over it here.
+            .hover(|el| {
+                if ready {
+                    el.bg(over(wash(true), colors().field))
+                } else {
+                    el
+                }
+            }),
         Button::Quiet => text(
             base.h(px(t.size.button - t.space.s4))
                 .px(px(t.space.s10))
@@ -237,16 +299,24 @@ pub(super) fn button_frame(id: impl Into<SharedString>, kind: Button) -> Statefu
                 .bg(Rgba { a: 0.08, ..c.text })
                 .text_color(c.text)
                 .hover(|el| {
-                    el.bg(Rgba {
-                        a: 0.12,
-                        ..colors().text
-                    })
+                    if ready {
+                        el.bg(Rgba {
+                            a: 0.12,
+                            ..colors().text
+                        })
+                    } else {
+                        el
+                    }
                 }),
             &t.text.body,
         ),
-        Button::Danger => base
-            .text_color(c.attention_text)
-            .hover(|el| el.bg(colors().attention_soft)),
+        Button::Danger => base.text_color(c.attention_text).hover(|el| {
+            if ready {
+                el.bg(colors().attention_soft)
+            } else {
+                el
+            }
+        }),
     }
 }
 
@@ -343,14 +413,20 @@ pub fn wash(strong: bool) -> Rgba {
     }
 }
 
-/// `top` laid over the opaque `under`, as it is seen.
+/// `top` laid over `under` as one colour. It is as opaque as the two are
+/// together, so on any ground it looks as they do one after the other.
 pub fn over(top: Rgba, under: Rgba) -> Rgba {
-    let mix = |t: f32, u: f32| t * top.a + u * (1.0 - top.a);
+    let below = under.a * (1.0 - top.a);
+    let a = top.a + below;
+    if a <= 0.0 {
+        return under;
+    }
+    let mix = |t: f32, u: f32| (t * top.a + u * below) / a;
     Rgba {
         r: mix(top.r, under.r),
         g: mix(top.g, under.g),
         b: mix(top.b, under.b),
-        a: 1.0,
+        a,
     }
 }
 
@@ -381,6 +457,19 @@ pub fn menu_item(
     label: impl Into<SharedString>,
     right: Option<String>,
 ) -> Stateful<Div> {
+    menu_item_if(true, id, mark, label, right)
+}
+
+/// A [`menu_item`] that can be chosen only while it is `ready`. While it is
+/// not, it does not answer the pointer; the caller dims it and leaves out
+/// what a press does.
+pub fn menu_item_if(
+    ready: bool,
+    id: impl Into<SharedString>,
+    mark: Option<Svg>,
+    label: impl Into<SharedString>,
+    right: Option<String>,
+) -> Stateful<Div> {
     let t = tokens();
     div()
         .id(id.into())
@@ -390,8 +479,10 @@ pub fn menu_item(
         .h(px(t.size.menu_row))
         .px(px(t.space.s8))
         .rounded(px(t.radius.menu_item))
-        .cursor_pointer()
-        .hover(|el| el.bg(wash(true)))
+        .when(ready, |el| el.cursor_pointer())
+        .when(!ready, |el| el.cursor_default())
+        // As in `choice_pill`: always registered, so the hover stays tracked.
+        .hover(|el| if ready { el.bg(wash(true)) } else { el })
         .child(
             div()
                 .w(px(t.size.icon_large))
@@ -411,6 +502,10 @@ pub fn menu_item(
         )
         .children(right.map(key_hint))
 }
+
+/// Restart in an agent's menus: its conversation ends, or goes on.
+pub const RESTART_NEW: &str = "Restart (new session)";
+pub const RESTART_RESUME: &str = "Restart (resume)";
 
 /// A menu about one item keeps its name in sentence case beside its status.
 pub fn menu_subject(name: impl Into<SharedString>, detail: impl IntoElement) -> Div {
@@ -705,38 +800,20 @@ pub fn machine_tag(name: &str, offline: bool) -> Div {
     )
 }
 
-/// What an agent's row counts of everything under it: each item an icon and
-/// a number, drawn open or folded. Where the row is too narrow, whole items
-/// give way from the end, starting with its own background runs.
-pub fn glance_counts(
+/// What an agent's row counts of everything under it, drawn open or folded:
+/// each item an icon and a number, its own background runs last. An item keeps
+/// its width, so on a line that wraps it shows whole or not at all.
+pub fn glance_items(
     counts: &super::agent_groups::Counts,
     runs: Option<agent_interface_roster::Background>,
-) -> Option<Div> {
+) -> Vec<Div> {
     use super::agent_groups::{Glance, Tone};
     let (t, c) = (tokens(), colors());
-    let items = counts.items(runs);
-    if items.is_empty() {
-        return None;
-    }
     let size = t.size.glance_icon;
-    let line = t.size.keycap;
-    Some(
-        text(
-            // One line that wraps what does not fit onto a second, hidden
-            // line: an item that does not fit goes whole, the last first.
-            // The empty first item lets the first count go too.
-            div()
-                .min_w_0()
-                .h(px(line))
-                .overflow_hidden()
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .whitespace_nowrap(),
-            &t.text.status,
-        )
-        .child(div().w(px(0.)).h(px(line)))
-        .children(items.into_iter().map(|(glance, number, tone)| {
+    counts
+        .items(runs)
+        .into_iter()
+        .map(|(glance, number, tone)| {
             let color = match tone {
                 Tone::Muted => c.muted,
                 Tone::Accent => c.accent_text,
@@ -749,17 +826,45 @@ pub fn glance_counts(
                 Glance::Queued => icon("clock", size, color).into_any_element(),
                 Glance::Browsers => icon("globe", size, color).into_any_element(),
             };
-            div()
-                .flex_shrink_0()
-                .h(px(line))
-                .pl(px(t.space.s8))
-                .flex()
-                .items_center()
-                .gap(px(t.space.s4))
-                .text_color(color)
-                .child(mark)
-                .children(number.map(|number| number.to_string()))
-        })),
+            text(
+                div()
+                    .flex_shrink_0()
+                    .h(px(t.size.keycap))
+                    .pl(px(t.space.s8))
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s4))
+                    .whitespace_nowrap()
+                    .text_color(color),
+                &t.text.status,
+            )
+            .child(mark)
+            .children(number.map(|number| number.to_string()))
+        })
+        .collect()
+}
+
+/// The [`glance_items`] of a row that gives them a place of their own. Where
+/// it is too narrow, whole items give way from the end.
+pub fn glance_counts(counts: &super::agent_groups::Counts) -> Option<Div> {
+    let items = glance_items(counts, None);
+    if items.is_empty() {
+        return None;
+    }
+    let line = tokens().size.keycap;
+    Some(
+        // One line that wraps what does not fit onto a second, hidden line:
+        // an item that does not fit goes whole, the last first. The empty
+        // first item lets the first count go too.
+        div()
+            .min_w_0()
+            .h(px(line))
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .child(div().w(px(0.)).h(px(line)))
+            .children(items),
     )
 }
 

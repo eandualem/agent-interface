@@ -8,20 +8,32 @@
 //! through it ([`endpoint`]): `Target.getTargets` lists the pages,
 //! `Target.attachToTarget` attaches to one, and `Target.getTargetInfo` reads
 //! its address and title. Chrome keeps a few frames in flight and sends more
-//! only after the client acknowledges them. The client acknowledges frames
-//! only when the view takes one to draw, then also those a newer frame
-//! replaced, so a view that is not painting pauses Chrome after a few frames
-//! instead of decoding a full-rate stream. A frame that cannot be decoded is
-//! acknowledged at once. Frames come at the page's own pixel
-//! size, with its size in CSS pixels, and are decoded on the client's own
-//! thread into one slot that the newest frame replaces, so nothing queues.
+//! only after the client acknowledges them. Frames put in the view's slot are
+//! acknowledged when the view takes one to draw, together with those a newer
+//! frame replaced, so a view that is not painting pauses Chrome after a few
+//! frames instead of decoding a full-rate stream. Dropped frames, and those
+//! that cannot be decoded, are acknowledged at once. The client asks Chrome to
+//! keep the newest frame it holds back and send it at the next
+//! acknowledgement (`sendLastFrame`). Frames come at the page's own pixel
+//! size, with its size in CSS pixels, and are decoded off the UI thread into
+//! one slot that the newest frame replaces, so nothing queues: each on a
+//! thread of its own, so that input never waits for it.
+//!
+//! Frames are JPEG while the page moves or takes input, and PNG once it has
+//! rested for `REST`, since JPEG dulls coloured text at any quality. After a
+//! key it rests only `TYPING` later, or slow typing would change the tone of
+//! the page twice with every key. The same
+//! screencast restarts in the other format ([`Cast`]): as PNG when the rest
+//! begins, and as JPEG right ahead of the input that ends it, or once frames
+//! come fast or in the wrong order.
+//!
 //! To the page, the client sends seven methods only: `Page.startScreencast`,
 //! `Page.screencastFrameAck`, `Page.stopScreencast` and, for a hidden page,
 //! `Page.captureScreenshot`, and for what the person does in the view,
 //! `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent` and
 //! `Input.insertText`. No script or emulation reaches the page. Input goes on the same connection, so it never waits
-//! behind the agent's commands. At most one mouse move and one wheel turn
-//! wait for Chrome's answer: newer ones join the one waiting, also when moves
+//! behind the agent's commands. At most one mouse move and [`TURNS`] wheel
+//! turns wait for Chrome's answer: newer ones join the next one, also when moves
 //! and turns interleave, so a fast trackpad never builds a backlog. Otherwise
 //! the page's address and title are read from Chrome's target list. After some
 //! navigations Chrome sends no frame of the new page until it changes again,
@@ -42,8 +54,9 @@
 
 use std::{
     collections::{HashSet, VecDeque},
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::{SocketAddr, TcpStream},
+    os::unix::net::UnixStream,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -54,8 +67,12 @@ use std::{
 
 use base64::Engine as _;
 use gpui::RenderImage;
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+};
 use serde_json::Value;
-use tungstenite::{Message, WebSocket};
+use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
 mod endpoint;
 
@@ -67,22 +84,30 @@ pub fn watchable(endpoint: &str) -> bool {
     endpoint::parse(endpoint).is_some()
 }
 
-/// JPEG quality of the frames, agent-browser's own default.
-const QUALITY: u32 = 80;
-/// How long a read waits before the client checks for an acknowledgement
-/// to send or a request to stop. Short, so the next frame is asked for soon
-/// after the view draws one.
-const POLL: Duration = Duration::from_millis(5);
-/// How long a read waits while no frame waits to be drawn or acknowledged.
+/// JPEG quality of a moving page's frames and of the screenshots. 80 leaves
+/// marks around letters; 95 looks the same on text but slows a moving page
+/// (ARCHITECTURE.md).
+const QUALITY: u32 = 90;
+/// The largest WebSocket frame the client reads, as large as a whole message
+/// may be. tungstenite's own 16 MiB would end the connection at the PNG of a
+/// 2880x1800 page that hardly compresses, over 20 MB in base64.
+const LARGEST: usize = 64 << 20;
+/// How long a read waits at most, so that what is due at a time is done about
+/// then. The view ends it sooner ([`Shared::ring`]).
 const IDLE: Duration = Duration::from_millis(100);
-/// How long a read waits while the view has the keyboard but no input has
-/// come lately: short enough that the first key after a pause leaves soon,
-/// long enough that a view left focused does not wake the client 200 times a
-/// second.
-const FOCUSED: Duration = Duration::from_millis(20);
-/// How long a waiting frame keeps reads short. A view that has not taken it
-/// by then is not painting, so the client looks less often.
-const EAGER: Duration = Duration::from_secs(1);
+/// How long a page has neither input nor a new frame before it rests.
+const REST: Duration = Duration::from_millis(400);
+/// How long after the last key or text a page rests at the soonest. Counted
+/// from the key alone: a caret's blinks go on after it, and would put off a
+/// longer `REST` for good.
+const TYPING: Duration = Duration::from_secs(1);
+/// Two frames closer than this, in seconds of Chrome's clock, are motion. A
+/// caret blinks every half second, so it leaves the page at rest.
+const MOTION: f64 = 0.25;
+/// How long after Chrome refused a restart the client asks again, and for how
+/// long it does so before it connects anew.
+const AGAIN: Duration = Duration::from_millis(50);
+const REFUSED: Duration = Duration::from_secs(1);
 /// How long the client waits before it tries an unreachable page again.
 const RETRY: Duration = Duration::from_secs(2);
 /// How often the client reads the page's address and title.
@@ -97,6 +122,13 @@ const REFRESH: Duration = Duration::from_millis(1500);
 /// How long a mouse move or wheel turn waits for Chrome's answer before the
 /// next is sent anyway.
 const ANSWER: Duration = Duration::from_secs(1);
+/// How many wheel turns wait for Chrome's answer at most. Chrome answers one
+/// about two pictures after it, so a client that waits for each answer scrolls
+/// at half the page's rate (ARCHITECTURE.md).
+const TURNS: usize = 4;
+/// How long after the last answer a swipe is over, so that one more turn,
+/// without distance, ends its scroll in Chrome ([`Inputs::ended`]).
+const SWIPE: Duration = Duration::from_millis(50);
 /// How often a hidden page's screenshot is taken.
 const SHOT: Duration = Duration::from_secs(1);
 /// How long a screenshot is awaited before the page is connected to anew.
@@ -321,8 +353,8 @@ fn push(waiting: &mut VecDeque<Input>, input: Input) {
 }
 
 /// The next input to send: none while the first waiting is a move or wheel
-/// turn and one of its kind waits for Chrome's answer, so what follows it
-/// waits too and nothing is reordered.
+/// turn and as many of its kind as may do wait for Chrome's answer, so what
+/// follows it waits too and nothing is reordered.
 fn next(waiting: &mut VecDeque<Input>, moving: bool, wheeling: bool) -> Option<Input> {
     match waiting.front()? {
         Input::Moved(_) if moving => None,
@@ -354,6 +386,16 @@ pub struct Frame {
     /// The page's size in CSS pixels, which the frame shows.
     pub width: f32,
     pub height: f32,
+    /// How many pixels its browser draws for a CSS pixel, however few a
+    /// limited frame holds.
+    pub scale: f32,
+}
+
+impl Frame {
+    /// The page's size in CSS pixels.
+    pub fn page(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
 }
 
 /// What the client last heard from the page.
@@ -367,17 +409,16 @@ struct Latest {
     /// Frames replaced before they were drawn, acknowledged when the view
     /// next takes one.
     replaced: Vec<i64>,
-    /// Whether the view took a frame since the client last looked.
-    taken: bool,
     address: Option<String>,
     title: Option<String>,
     /// The person's input waiting to be sent, oldest first.
     input: VecDeque<Input>,
-    /// When the view last gave input.
-    input_at: Option<Instant>,
     /// The largest frame the view asks for, in pixels; none for the page's
-    /// own size.
+    /// own size. See [`Latest::asked`].
     limit: Option<(u32, u32)>,
+    /// How many pixels the browser draws for a CSS pixel, read from the first
+    /// live frame, which is never limited.
+    scale: Option<f32>,
     /// Set once the page is hidden, while screenshots stand in for frames,
     /// until the view takes a screencast frame again.
     still: bool,
@@ -386,22 +427,107 @@ struct Latest {
     hidden: bool,
     /// Consecutive unusable captures since the view last took a picture.
     shot_failures: u8,
+    /// How many frames have come, and which of them was shown last: one that
+    /// came before it is outdated.
+    arrived: u64,
+    shown: u64,
+    /// Changes when a connection begins or ends.
+    connection: u64,
+    /// Whether the screencast was last started as PNG.
+    png: bool,
 }
+
+impl Latest {
+    /// The limit to start the screencast with: none before the first live
+    /// frame, whose whole size gives the browser's scale. The view may draw a
+    /// hidden page's screenshot, and ask for its limit, before that.
+    fn asked(&self) -> Option<(u32, u32)> {
+        self.limit.filter(|_| self.scale.is_some())
+    }
+}
+
+/// Tells the view that something new can be taken.
+type Wake = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Shared {
     latest: Mutex<Latest>,
     stop: AtomicBool,
-    /// Whether the view has the keyboard, so input may come at any moment.
-    focused: AtomicBool,
-    /// Whether the pointer is over the page in the view, so a click may.
-    hovered: AtomicBool,
+    /// Ends the client's read, by its other end in [`Line`].
+    bell: Option<UnixStream>,
+}
+
+impl Shared {
+    /// Have the client look at once at what changed. Rung before its next
+    /// read, it ends that one.
+    fn ring(&self) {
+        if let Some(mut bell) = self.bell.as_ref() {
+            // It never waits: a full one rings already.
+            let _ = bell.write(&[0]);
+        }
+    }
+}
+
+/// The connection to Chrome.
+struct Line {
+    stream: TcpStream,
+    /// Once set, a read ends with `WouldBlock` when it rings or after `wait`,
+    /// also in the middle of a message: tungstenite keeps what it has of one
+    /// and goes on at the next read. Not during its handshake, which would
+    /// fail.
+    bell: Option<UnixStream>,
+    wait: Duration,
+}
+
+impl Line {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            bell: None,
+            wait: IDLE,
+        }
+    }
+}
+
+impl Read for Line {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(mut bell) = self.bell.as_ref() {
+            let mut ends = [
+                PollFd::new(&self.stream, PollFlags::IN),
+                PollFd::new(bell, PollFlags::IN),
+            ];
+            match poll(&mut ends, Timespec::try_from(self.wait).ok().as_ref()) {
+                // A signal only ends the wait early.
+                Ok(_) | Err(Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let [came, rung] = ends.map(|end| !end.revents().is_empty());
+            if rung {
+                let _ = bell.read(&mut [0; 64]);
+            }
+            if rung || !came {
+                return Err(ErrorKind::WouldBlock.into());
+            }
+        }
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for Line {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 /// Every message the client sends.
 enum Outgoing {
-    /// Start the screencast, with frames no larger than the limit.
-    Start(Option<(u32, u32)>),
+    /// Start the screencast, with frames no larger than the limit, as PNG or
+    /// else JPEG.
+    Start(Option<(u32, u32)>, bool),
     /// Take a screenshot of the page.
     Shot,
     /// A frame drawn or replaced.
@@ -429,9 +555,14 @@ impl Outgoing {
         let (method, params) = match self {
             Self::Listing(_) => unreachable!("answered above"),
             Self::Input(input) => input.message(),
-            Self::Start(limit) => {
-                let mut params =
-                    serde_json::json!({"format": "jpeg", "quality": QUALITY, "everyNthFrame": 1});
+            Self::Start(limit, png) => {
+                let mut params = if *png {
+                    serde_json::json!({"format": "png"})
+                } else {
+                    serde_json::json!({"format": "jpeg", "quality": QUALITY})
+                };
+                params["everyNthFrame"] = 1.into();
+                params["sendLastFrame"] = true.into();
                 if let Some((width, height)) = limit {
                     params["maxWidth"] = (*width).into();
                     params["maxHeight"] = (*height).into();
@@ -465,7 +596,7 @@ impl Stream {
     /// Watch the page `target` of the Chrome that the agent-browser daemon
     /// `daemon` started. `wake` is called from the client's thread whenever
     /// something new can be taken.
-    pub fn open(daemon: u32, target: String, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn open(daemon: u32, target: String, wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self::open_on(
             Source::Port {
                 // Once that Chrome has gone, another can take its port: never
@@ -490,7 +621,7 @@ impl Stream {
         endpoint: String,
         target: Option<String>,
         strict: bool,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let source = Source::Endpoint {
             endpoint,
@@ -501,12 +632,21 @@ impl Stream {
     }
 
     /// Watch the page `source` leads to, found again before each connection.
-    fn open_on(source: Source, wake: impl Fn() + Send + 'static) -> Self {
-        let shared = Arc::new(Shared::default());
+    fn open_on(source: Source, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        // Without a bell the client still looks every `IDLE`.
+        let (bell, heard) = UnixStream::pair()
+            .and_then(|(bell, heard)| bell.set_nonblocking(true).map(|()| (bell, heard)))
+            .ok()
+            .unzip();
+        let shared = Arc::new(Shared {
+            bell,
+            ..Shared::default()
+        });
         let worker = shared.clone();
+        let wake: Wake = Arc::new(wake);
         let started = thread::Builder::new()
             .name("agent-browser-stream".into())
-            .spawn(move || run(&source, &worker, &wake));
+            .spawn(move || run(&source, &worker, heard.as_ref(), &wake));
         if started.is_err() {
             lock(&shared).state = State::Unreachable;
         }
@@ -530,10 +670,11 @@ impl Stream {
         let replaced = std::mem::take(&mut latest.replaced);
         latest.acks.extend(replaced);
         latest.acks.extend(frame.id);
-        latest.taken = true;
         // A live frame drawn: the page shows, and takes input again.
         latest.still &= frame.id.is_none();
         latest.shot_failures = 0;
+        drop(latest);
+        self.shared.ring();
         Some(frame)
     }
 
@@ -546,13 +687,16 @@ impl Stream {
             return;
         }
         push(&mut latest.input, input);
-        latest.input_at = Some(Instant::now());
+        drop(latest);
+        self.shared.ring();
     }
 
-    /// Ask for frames no larger than `limit` in pixels, none for the page's
-    /// own size. The screencast restarts with it.
-    pub fn limit(&self, limit: Option<(u32, u32)>) {
-        self.latest().limit = limit;
+    /// Ask for frames no larger than `limit` in pixels: Chrome fits the page
+    /// in it, and never enlarges it. The screencast restarts for a new one,
+    /// and the view keeps its frame until the next comes.
+    pub fn limit(&self, limit: (u32, u32)) {
+        self.latest().limit = Some(limit);
+        self.shared.ring();
     }
 
     /// Whether the page is hidden behind another, so the view shows a
@@ -566,18 +710,6 @@ impl Stream {
         latest.still && latest.shot_failures >= STALE_AFTER
     }
 
-    /// Whether the view has the keyboard, so the client looks for input
-    /// often.
-    pub fn set_focused(&self, focused: bool) {
-        self.shared.focused.store(focused, Ordering::Relaxed);
-    }
-
-    /// Whether the pointer is over the page in the view, so the client
-    /// looks for input often.
-    pub fn set_hovered(&self, hovered: bool) {
-        self.shared.hovered.store(hovered, Ordering::Relaxed);
-    }
-
     fn latest(&self) -> std::sync::MutexGuard<'_, Latest> {
         lock(&self.shared)
     }
@@ -586,6 +718,7 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.ring();
     }
 }
 
@@ -632,7 +765,7 @@ enum Over {
 
 /// A connection to the page `target`.
 struct Connected {
-    socket: WebSocket<TcpStream>,
+    socket: WebSocket<Line>,
     over: Over,
     target: String,
 }
@@ -679,7 +812,7 @@ impl Source {
     }
 }
 
-fn run(source: &Source, shared: &Shared, wake: &dyn Fn()) {
+fn run(source: &Source, shared: &Arc<Shared>, bell: Option<&UnixStream>, wake: &Wake) {
     while !shared.stop.load(Ordering::Relaxed) {
         match source.connect() {
             Found::Connected(connected) => {
@@ -688,6 +821,7 @@ fn run(source: &Source, shared: &Shared, wake: &dyn Fn()) {
                     over,
                     target,
                 } = *connected;
+                socket.get_mut().bell = bell.and_then(|bell| bell.try_clone().ok());
                 restart(shared);
                 wake();
                 let ended = watch(&mut socket, &over, &target, shared, wake);
@@ -732,6 +866,7 @@ fn restart(shared: &Shared) {
     let mut latest = lock(shared);
     latest.frame = None;
     latest.hidden = false;
+    latest.png = false;
     reset(&mut latest, State::Connecting);
 }
 
@@ -741,11 +876,22 @@ fn restart(shared: &Shared) {
 fn hide(latest: &mut Latest) {
     latest.still = true;
     latest.hidden = true;
+    // Nor one still being decoded.
+    latest.shown = latest.arrived;
     latest
         .input
         .retain(|input| matches!(input, Input::Released(_)));
     if let Some(frame) = latest.frame.take_if(|frame| frame.id.is_some()) {
         latest.acks.extend(frame.id);
+    }
+}
+
+/// The page shows, as Chrome also says after each start. If it was hidden,
+/// a frame that came meanwhile and is still being decoded is not drawn: it
+/// was sent before Chrome hid the page.
+fn unhide(latest: &mut Latest) {
+    if std::mem::take(&mut latest.hidden) {
+        latest.shown = latest.arrived;
     }
 }
 
@@ -762,6 +908,7 @@ struct Shots {
 /// button pressed across the client's connections until it hears one.
 fn reset(latest: &mut Latest, state: State) {
     latest.state = state;
+    latest.connection += 1;
     latest.acks.clear();
     latest.replaced.clear();
     latest
@@ -783,23 +930,28 @@ fn page_id(target: &str) -> bool {
     !target.is_empty() && target.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-fn connect(port: u16, target: &str) -> Option<WebSocket<TcpStream>> {
+/// How large a frame a connection to Chrome takes.
+fn sizes() -> WebSocketConfig {
+    WebSocketConfig::default().max_frame_size(Some(LARGEST))
+}
+
+fn connect(port: u16, target: &str) -> Option<WebSocket<Line>> {
     if !page_id(target) {
         return None;
     }
     let stream = local(port)?;
     stream.set_nodelay(true).ok()?;
     let url = format!("ws://127.0.0.1:{port}/devtools/page/{target}");
-    let (socket, _) = tungstenite::client(url, stream).ok()?;
-    socket.get_ref().set_read_timeout(Some(IDLE)).ok()?;
+    let line = Line::new(stream);
+    let (socket, _) = tungstenite::client::client_with_config(url, line, Some(sizes())).ok()?;
+    socket.get_ref().stream.set_read_timeout(Some(IDLE)).ok()?;
     Some(socket)
 }
 
 /// How watching a page over one connection ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
-    /// Chrome refused the client's own restart, as during a change of
-    /// renderer.
+    /// Chrome refused the client's own restart for `REFUSED`.
     RestartRefused,
     /// The page closed or the browser ended the attachment to it.
     Detached,
@@ -807,19 +959,167 @@ enum Ended {
     Lost,
 }
 
+/// The screencast of one connection: JPEG while the page moves or takes
+/// input, PNG while it rests.
+struct Cast {
+    /// The request that started it last.
+    id: u64,
+    limit: Option<(u32, u32)>,
+    /// Whether it was last started as PNG.
+    png: bool,
+    /// Whether the page rests, so that it should be PNG.
+    rests: bool,
+    /// When the last input was sent or the last frame came.
+    moved: Instant,
+    /// When the last key or text was sent.
+    typed: Option<Instant>,
+    /// Chrome's time of the first frame since the last start, once it came. It
+    /// is sent for the start, not because the page changed.
+    first: Option<f64>,
+    /// Chrome's time of the last frame after that one.
+    drawn: Option<f64>,
+    /// Whether the last start was a restart.
+    restarted: bool,
+    /// When Chrome first refused a start since the last frame, and when to
+    /// start again.
+    refused: Option<Instant>,
+    again: Option<Instant>,
+}
+
+impl Cast {
+    /// Just started by request `id`, as JPEG.
+    fn new(id: u64, limit: Option<(u32, u32)>, now: Instant) -> Self {
+        Self {
+            id,
+            limit,
+            png: false,
+            rests: false,
+            moved: now,
+            typed: None,
+            first: None,
+            drawn: None,
+            restarted: false,
+            refused: None,
+            again: None,
+        }
+    }
+
+    /// When the page rests if nothing more happens.
+    fn rest_at(&self) -> Instant {
+        let rest = self.moved + REST;
+        self.typed.map_or(rest, |typed| rest.max(typed + TYPING))
+    }
+
+    /// Let the page rest once it is time.
+    fn settle(&mut self, now: Instant) {
+        self.rests |= self.first.is_some() && now >= self.rest_at();
+    }
+
+    /// How long a read may wait at `now`: until the page may rest or a refused
+    /// start is asked for again, at most `IDLE`.
+    fn wait(&self, now: Instant) -> Duration {
+        let rest = (!self.rests && self.first.is_some()).then_some(self.rest_at());
+        self.again
+            .or(rest)
+            // A rest already due waits for the view, which rings.
+            .filter(|due| *due > now)
+            .map_or(IDLE, |due| IDLE.min(due - now))
+    }
+
+    /// `input` is about to be sent. A move with no button held is no reason
+    /// to expect a change.
+    fn touched(&mut self, input: &Input, now: Instant) {
+        if !matches!(input, Input::Moved(pointer) if pointer.buttons == 0) {
+            self.rests = false;
+            self.moved = now;
+        }
+        if matches!(input, Input::Key(_) | Input::Text(_)) {
+            self.typed = Some(now);
+        }
+    }
+
+    /// A frame came in the format asked for, sent `at` by Chrome's clock.
+    fn came(&mut self, at: f64, now: Instant) {
+        self.moved = now;
+        self.refused = None;
+        let Some(first) = self.first else {
+            self.first = Some(at);
+            return;
+        };
+        // Chrome encodes frames side by side, so a small one can arrive before
+        // a large one taken earlier: an old picture came last, and stays if the
+        // page stands still. The next start brings the page as it is.
+        let late = at > 0.0 && at < first;
+        let fast = self
+            .drawn
+            .replace(at)
+            .is_some_and(|last| at - last < MOTION);
+        if late || fast {
+            self.rests = false;
+        }
+    }
+
+    /// Chrome refused request `id`: how the connection ends, if it does. A
+    /// page that took the first start refuses another only for a moment, as
+    /// the next page takes over, so it is asked again, as JPEG.
+    fn refused(&mut self, id: Option<u64>, now: Instant) -> Option<Ended> {
+        let Some(id) = id.filter(|id| self.restarted && *id <= self.id) else {
+            return Some(Ended::Lost);
+        };
+        // One before the last start no longer matters.
+        if id == self.id {
+            if now.duration_since(*self.refused.get_or_insert(now)) >= REFUSED {
+                return Some(Ended::RestartRefused);
+            }
+            self.rests = false;
+            self.again = Some(now + AGAIN);
+        }
+        None
+    }
+
+    /// Whether the page began or ended a rest since the last start.
+    fn outdated(&self) -> bool {
+        self.rests != self.png
+    }
+
+    /// Stop and start the screencast with `limit`, in the format the page
+    /// needs now. Whether both could be sent.
+    fn restart(
+        &mut self,
+        limit: Option<(u32, u32)>,
+        shared: &Shared,
+        mut send: impl FnMut(Outgoing) -> Option<u64>,
+    ) -> bool {
+        lock(shared).png = self.rests;
+        let started = send(Outgoing::Stop).and_then(|_| send(Outgoing::Start(limit, self.rests)));
+        let Some(id) = started else {
+            return false;
+        };
+        *self = Self {
+            png: self.rests,
+            rests: self.rests,
+            restarted: true,
+            typed: self.typed,
+            refused: self.refused,
+            ..Self::new(id, limit, self.moved)
+        };
+        true
+    }
+}
+
 fn watch(
-    socket: &mut WebSocket<TcpStream>,
+    socket: &mut WebSocket<Line>,
     over: &Over,
     target: &str,
-    shared: &Shared,
-    wake: &dyn Fn(),
+    shared: &Arc<Shared>,
+    wake: &Wake,
 ) -> Ended {
     let session = match over {
         Over::Page { .. } => None,
         Over::Browser { session } => Some(session.as_str()),
     };
     let mut sent = 0;
-    let mut send = |socket: &mut WebSocket<TcpStream>, message: Outgoing| {
+    let mut send = |socket: &mut WebSocket<Line>, message: Outgoing| {
         sent += 1;
         socket
             .send(Message::text(message.text(sent, session)))
@@ -830,38 +1130,47 @@ fn watch(
     // endpoint.
     let mut listing: Option<u64> = None;
     // A view that went while this connected asks for nothing.
-    let mut limit = lock(shared).limit;
-    if shared.stop.load(Ordering::Relaxed) || send(socket, Outgoing::Start(limit)).is_none() {
+    let limit = lock(shared).asked();
+    if shared.stop.load(Ordering::Relaxed) {
         return Ended::Lost;
     }
+    let Some(id) = send(socket, Outgoing::Start(limit, false)) else {
+        return Ended::Lost;
+    };
+    let mut cast = Cast::new(id, limit, Instant::now());
     // While Chrome says the page is hidden, when its next screenshot is due.
     let mut hidden: Option<Instant> = None;
     let mut shots = Shots::default();
     let mut inputs = Inputs::default();
-    let mut timeout = IDLE;
+    // The last wheel turn, without its distance.
+    let mut turned: Option<Input> = None;
     let mut listed: Option<Instant> = None;
-    let mut waiting_since: Option<Instant> = None;
     let mut refresh = Refresh::default();
-    // Whether a restart was sent and no frame has come since.
-    let mut restarting = false;
     loop {
         if shared.stop.load(Ordering::Relaxed) {
             send(socket, Outgoing::Stop);
             return Ended::Lost;
         }
-        let (wanted, idle) = {
+        let (wanted, idle, input) = {
             let latest = lock(shared);
-            (latest.limit, latest.frame.is_none())
+            (
+                latest.asked(),
+                latest.frame.is_none(),
+                !latest.input.is_empty(),
+            )
         };
         let now = Instant::now();
-        if refresh.due(now) || wanted != limit {
-            limit = wanted;
-            if send(socket, Outgoing::Stop).is_none()
-                || send(socket, Outgoing::Start(limit)).is_none()
-            {
-                return Ended::Lost;
-            }
-            restarting = true;
+        // Neither a hidden page nor a view that is not painting needs a PNG,
+        // and input about to be sent would end the rest at once.
+        if idle && !input && hidden.is_none() {
+            cast.settle(now);
+        }
+        let due = match cast.again {
+            Some(at) => now >= at,
+            None => refresh.due(now) || wanted != cast.limit || cast.outdated(),
+        };
+        if due && !cast.restart(wanted, shared, |message| send(socket, message)) {
+            return Ended::Lost;
         }
         // A page that does not answer its screenshot is connected to anew,
         // so unanswered requests never pile up.
@@ -906,26 +1215,7 @@ fn watch(
                 },
             }
         }
-        let (acks, waiting, taken, input_at) = {
-            let mut latest = lock(shared);
-            (
-                std::mem::take(&mut latest.acks),
-                latest.frame.is_some(),
-                std::mem::take(&mut latest.taken),
-                latest.input_at,
-            )
-        };
-        let wanted = read_wait(
-            eager(&mut waiting_since, waiting, taken, Instant::now()),
-            input_at.is_some_and(|at| at.elapsed() < EAGER) || inputs.waiting(),
-            shared.focused.load(Ordering::Relaxed) || shared.hovered.load(Ordering::Relaxed),
-        );
-        if wanted != timeout {
-            if socket.get_ref().set_read_timeout(Some(wanted)).is_err() {
-                return Ended::Lost;
-            }
-            timeout = wanted;
-        }
+        let acks = std::mem::take(&mut lock(shared).acks);
         for frame in acks {
             if send(socket, Outgoing::Ack(frame)).is_none() {
                 return Ended::Lost;
@@ -939,10 +1229,31 @@ fn watch(
             };
             let kind = match input {
                 Input::Moved(_) => Some(Pending::Move),
-                Input::Wheel { .. } => Some(Pending::Wheel),
+                Input::Wheel {
+                    x, y, modifiers, ..
+                } => {
+                    turned = Some(Input::Wheel {
+                        x,
+                        y,
+                        dx: 0.,
+                        dy: 0.,
+                        modifiers,
+                    });
+                    Some(Pending::Wheel)
+                }
                 _ => None,
             };
-            let Some(id) = send(socket, Outgoing::Input(input.clone())) else {
+            // The input that ends a rest goes right behind the switch to
+            // JPEG, so what it changes comes as JPEG already.
+            cast.touched(&input, now);
+            let ready = !cast.outdated()
+                || cast.restart(cast.limit, shared, |message| send(socket, message));
+            let sent = if ready {
+                send(socket, Outgoing::Input(input.clone()))
+            } else {
+                None
+            };
+            let Some(id) = sent else {
                 // A release that could not be sent waits for the next
                 // connection, which keeps it.
                 if matches!(input, Input::Released(_)) {
@@ -952,26 +1263,63 @@ fn watch(
             };
             inputs.sent(id, kind, now);
         }
+        let more = lock(shared)
+            .input
+            .iter()
+            .any(|input| matches!(input, Input::Wheel { .. }));
+        // It moves nothing, so it is no reason to put off the page's rest.
+        if inputs.ended(more, now)
+            && let Some(turn) = turned.take()
+        {
+            let Some(id) = send(socket, Outgoing::Input(turn)) else {
+                return Ended::Lost;
+            };
+            inputs.sent(id, Some(Pending::Wheel), now);
+        }
+        let now = Instant::now();
+        socket.get_mut().wait = cast.wait(now).min(inputs.wait(now));
         match socket.read() {
             Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
                 endpoint::Routed::Page => match receive(&text, shared, &mut inputs, &mut shots) {
-                    Received::Frame => {
-                        restarting = false;
-                        wake();
+                    Received::Frame(frame) => {
+                        cast.came(frame.at(), Instant::now());
+                        let (id, shared, wake) = (frame.id, shared.clone(), wake.clone());
+                        let undrawn = shared.clone();
+                        let decoding = thread::Builder::new()
+                            .name("agent-browser-frame".into())
+                            .spawn(move || {
+                                let new = frame.show(&shared);
+                                // It may be acknowledged already, and the
+                                // first one tells the scale a limit waits for.
+                                shared.ring();
+                                if new {
+                                    wake();
+                                }
+                            });
+                        if decoding.is_err() {
+                            lock(&undrawn).acks.push(id);
+                        }
                     }
                     Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
                         hidden = None;
-                        lock(shared).hidden = false;
+                        unhide(&mut lock(shared));
                     }
                     Received::Shown(false) => {
                         hidden.get_or_insert_with(Instant::now);
+                        cast.rests = false;
+                        // Another page may show next: it gets no turn that
+                        // ends a scroll of this one.
+                        (inputs.open, inputs.quiet) = (false, None);
                         hide(&mut lock(shared));
                         wake();
                     }
                     Received::Nothing => {}
-                    Received::Refused if restarting => return Ended::RestartRefused,
-                    Received::Refused => return Ended::Lost,
+                    Received::Refused(id) => {
+                        if let Some(ended) = cast.refused(id, Instant::now()) {
+                            return ended;
+                        }
+                    }
                 },
                 endpoint::Routed::Listed(address, title) => {
                     listing = None;
@@ -1003,7 +1351,7 @@ fn show_page(
     title: Option<String>,
     refresh: &mut Refresh,
     shared: &Shared,
-    wake: &dyn Fn(),
+    wake: &Wake,
 ) {
     refresh.listed(address.as_deref(), Instant::now());
     let mut latest = lock(shared);
@@ -1011,19 +1359,6 @@ fn show_page(
         (latest.address, latest.title) = (address, title);
         drop(latest);
         wake();
-    }
-}
-
-/// How long a read waits: `POLL` while a frame waits to be acknowledged or
-/// input came within `EAGER` or waits for Chrome's answer, `FOCUSED` while
-/// the view only has the keyboard or the pointer over the page, else `IDLE`.
-fn read_wait(frames: bool, input: bool, focused: bool) -> Duration {
-    if frames || input {
-        POLL
-    } else if focused {
-        FOCUSED
-    } else {
-        IDLE
     }
 }
 
@@ -1066,17 +1401,6 @@ impl Refresh {
     }
 }
 
-/// Whether reads should be short: while a frame has waited for the view less
-/// than `EAGER`, so its acknowledgement leaves soon after it is drawn. A view
-/// that takes a frame is painting, so the wait starts again even when a newer
-/// frame already waits.
-fn eager(since: &mut Option<Instant>, waiting: bool, taken: bool, now: Instant) -> bool {
-    if taken || !waiting {
-        *since = None;
-    }
-    waiting && now.duration_since(*since.get_or_insert(now)) < EAGER
-}
-
 /// Which kind of input waits for Chrome's answer before the next of its kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
@@ -1088,10 +1412,16 @@ enum Pending {
 #[derive(Default)]
 struct Inputs {
     unanswered: HashSet<u64>,
-    /// The mouse move and wheel turn sent last, until answered or `ANSWER`
+    /// The mouse move sent last and the wheel turns, until answered or `ANSWER`
     /// has passed.
     moving: Option<(u64, Instant)>,
-    wheeling: Option<(u64, Instant)>,
+    wheeling: Vec<(u64, Instant)>,
+    /// Whether two turns were under way together since a scroll was ended.
+    /// Chrome may then keep the scroll open: the page does not snap or say
+    /// `scrollend`, and the next turn still moves what the last one did.
+    open: bool,
+    /// Since when no turn has been under way or waiting.
+    quiet: Option<Instant>,
     /// Whether a refused input has been logged.
     refused: bool,
 }
@@ -1101,42 +1431,58 @@ impl Inputs {
         self.unanswered.insert(id);
         match kind {
             Some(Pending::Move) => self.moving = Some((id, now)),
-            Some(Pending::Wheel) => self.wheeling = Some((id, now)),
+            Some(Pending::Wheel) => {
+                self.wheeling.push((id, now));
+                self.open |= self.wheeling.len() > 1;
+            }
             None => {}
         }
     }
 
-    /// Whether a move and a wheel turn wait for Chrome's answer at `now`.
+    /// Whether a move, and as many wheel turns as may, wait for Chrome's answer
+    /// at `now`.
     fn in_flight(&mut self, now: Instant) -> (bool, bool) {
-        let waits = |sent: &mut Option<(u64, Instant)>| {
-            if sent.is_some_and(|(_, at)| now.duration_since(at) >= ANSWER) {
-                *sent = None;
-            }
-            sent.is_some()
-        };
-        (waits(&mut self.moving), waits(&mut self.wheeling))
+        let waits = |(_, at): &(u64, Instant)| now.duration_since(*at) < ANSWER;
+        self.moving = self.moving.filter(waits);
+        self.wheeling.retain(waits);
+        (self.moving.is_some(), self.wheeling.len() >= TURNS)
     }
 
-    fn waiting(&self) -> bool {
-        self.moving.is_some() || self.wheeling.is_some()
+    /// Whether a swipe has just ended that Chrome may keep open, and its scroll
+    /// is to be ended by a turn without distance. `more` turns waiting go first.
+    fn ended(&mut self, more: bool, now: Instant) -> bool {
+        if !self.open || more || !self.wheeling.is_empty() {
+            self.quiet = None;
+            return false;
+        }
+        if now.duration_since(*self.quiet.get_or_insert(now)) < SWIPE {
+            return false;
+        }
+        (self.open, self.quiet) = (false, None);
+        true
+    }
+
+    /// How long a read may wait at `now` before a swipe may have ended.
+    fn wait(&self, now: Instant) -> Duration {
+        self.quiet.map_or(IDLE, |since| {
+            (since + SWIPE).saturating_duration_since(now).min(IDLE)
+        })
     }
 
     /// Chrome answered request `id`: whether it was an input request.
     fn answered(&mut self, id: u64) -> bool {
-        for sent in [&mut self.moving, &mut self.wheeling] {
-            if sent.is_some_and(|(sent, _)| sent == id) {
-                *sent = None;
-            }
-        }
+        self.moving = self.moving.filter(|(sent, _)| *sent != id);
+        self.wheeling.retain(|(sent, _)| *sent != id);
         self.unanswered.remove(&id)
     }
 }
 
 /// What one message from Chrome did.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Received {
-    /// A screencast frame came.
-    Frame,
+    /// A screencast frame came. It is decoded on a thread of its own, so input
+    /// never waits for that.
+    Frame(Arrived),
     /// The screenshot asked for came, to show while the page is hidden.
     Shot,
     /// Repeated failures mean the picture can no longer be trusted.
@@ -1144,8 +1490,9 @@ enum Received {
     /// Chrome says whether the page shows or is hidden behind another.
     Shown(bool),
     Nothing,
-    /// Chrome refused the screencast, as for a page that has closed.
-    Refused,
+    /// Chrome refused this request to the screencast, as for a page that has
+    /// closed.
+    Refused(Option<u64>),
 }
 
 /// Take in one message from Chrome. A refused input request is logged once
@@ -1153,7 +1500,7 @@ enum Received {
 /// answer to the screenshot awaited is shown while Chrome still says the
 /// page is hidden.
 fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) -> Received {
-    let Ok(message) = serde_json::from_str::<Value>(text) else {
+    let Ok(mut message) = serde_json::from_str::<Value>(text) else {
         return Received::Nothing;
     };
     let id = message.get("id").and_then(Value::as_u64);
@@ -1169,7 +1516,14 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
         return match taken {
             // A screenshot answered once the page shows would replace the
             // live frame that follows.
-            Some(taken) if latest.hidden => {
+            Some(mut taken) if latest.hidden => {
+                // A screenshot does not say the page's size: it holds every
+                // pixel the browser draws.
+                if let Some(scale) = latest.scale {
+                    taken.scale = scale;
+                    taken.width /= scale;
+                    taken.height /= scale;
+                }
                 if let Some(replaced) = latest.frame.replace(taken).and_then(|frame| frame.id) {
                     latest.replaced.push(replaced);
                 }
@@ -1189,7 +1543,7 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
     let input = id.is_some_and(|id| inputs.answered(id));
     if let Some(error) = message.get("error") {
         if !input {
-            return Received::Refused;
+            return Received::Refused(id);
         }
         if !std::mem::replace(&mut inputs.refused, true) {
             tracing::warn!(event = "browser_input_refused", %error, "Agent browser refused input");
@@ -1210,39 +1564,95 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
     let Some(id) = params.get("sessionId").and_then(Value::as_i64) else {
         return Received::Nothing;
     };
-    let frame = params
-        .get("data")
-        .and_then(Value::as_str)
-        .and_then(|data| decode(Some(id), data, &params["metadata"]));
-    let mut latest = lock(shared);
-    latest.state = State::Live;
-    if latest.hidden {
-        // Sent before Chrome hid the page: it may be the last one to show.
-        latest.acks.push(id);
+    let mut params = message["params"].take();
+    let (frame, png) = {
+        let mut latest = lock(shared);
+        latest.arrived += 1;
+        let frame = Arrived {
+            id,
+            data: match params["data"].take() {
+                Value::String(data) => data,
+                _ => String::new(),
+            },
+            metadata: params["metadata"].take(),
+            turn: latest.arrived,
+            connection: latest.connection,
+        };
+        (frame, latest.png)
+    };
+    // Sent before Chrome was asked for the other format: a newer picture is on
+    // its way, whose place this one must not take.
+    if frame.png() != png {
+        lock(shared).acks.push(id);
         return Received::Nothing;
     }
-    match frame {
-        // A newer frame replaces one that was never drawn. Its
-        // acknowledgement waits for the view to take a frame, so Chrome
-        // pauses while the view is not painting.
-        Some(frame) => {
-            if let Some(replaced) = latest.frame.replace(frame).and_then(|frame| frame.id) {
-                latest.replaced.push(replaced);
-            }
-        }
-        // A frame that cannot be drawn is acknowledged at once.
-        None => latest.acks.push(id),
-    }
-    Received::Frame
+    Received::Frame(frame)
 }
 
-/// A frame's JPEG, decoded into the BGRA pixels the renderer draws, with
-/// the page's CSS size from its `metadata`, else its own size.
+/// A screencast frame as it came.
+#[derive(Debug, PartialEq)]
+struct Arrived {
+    id: i64,
+    data: String,
+    metadata: Value,
+    /// Its place among the frames that came.
+    turn: u64,
+    connection: u64,
+}
+
+impl Arrived {
+    /// Whether it is a PNG, by the first bytes of one in base64.
+    fn png(&self) -> bool {
+        self.data.starts_with("iVBOR")
+    }
+
+    /// When Chrome sent it, in seconds; 0 when it does not say.
+    fn at(&self) -> f64 {
+        self.metadata["timestamp"].as_f64().unwrap_or_default()
+    }
+
+    /// Decode it and hand it to the view, unless a newer frame was handed
+    /// over meanwhile. Whether the view has something new to take or say.
+    fn show(self, shared: &Shared) -> bool {
+        let frame = decode(Some(self.id), &self.data, &self.metadata);
+        let mut latest = lock(shared);
+        if latest.connection != self.connection {
+            return false;
+        }
+        latest.state = State::Live;
+        let frame = frame.map(|frame| Frame {
+            scale: *latest.scale.get_or_insert(frame.scale),
+            ..frame
+        });
+        match frame {
+            // One that comes while the page is hidden was sent before Chrome
+            // hid it: it may be the last one to show.
+            Some(frame) if !latest.hidden && self.turn > latest.shown => {
+                latest.shown = self.turn;
+                // A newer frame replaces one that was never drawn. Its
+                // acknowledgement waits for the view to take a frame, so
+                // Chrome pauses while the view is not painting.
+                if let Some(replaced) = latest.frame.replace(frame).and_then(|frame| frame.id) {
+                    latest.replaced.push(replaced);
+                }
+            }
+            // A frame that is not drawn is acknowledged at once.
+            _ => latest.acks.push(self.id),
+        }
+        !latest.hidden
+    }
+}
+
+/// A frame's JPEG or PNG, decoded into the BGRA pixels the renderer draws,
+/// with the page's CSS size from its `metadata`, else its own size.
 fn decode(id: Option<i64>, data: &str, metadata: &Value) -> Option<Frame> {
-    let jpeg = base64::engine::general_purpose::STANDARD
+    let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
-    let mut pixels = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+    let format = image::guess_format(&bytes)
+        .ok()
+        .filter(|format| matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Png))?;
+    let mut pixels = image::load_from_memory_with_format(&bytes, format)
         .ok()?
         .into_rgba8();
     let css = |key: &str, pixels: u32| {
@@ -1260,11 +1670,13 @@ fn decode(id: Option<i64>, data: &str, metadata: &Value) -> Option<Frame> {
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
+    let scale = pixels.width() as f32 / width;
     Some(Frame {
         id,
         image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
         width,
         height,
+        scale,
     })
 }
 
@@ -1381,12 +1793,17 @@ mod tests {
     use std::{net::TcpListener, sync::mpsc};
 
     fn jpeg() -> String {
+        sized(4, 2)
+    }
+
+    fn sized(width: u32, height: u32) -> String {
+        picture(width, height, image::ImageFormat::Jpeg)
+    }
+
+    fn picture(width: u32, height: u32, format: image::ImageFormat) -> String {
         let mut bytes = Vec::new();
-        image::RgbImage::new(4, 2)
-            .write_to(
-                &mut std::io::Cursor::new(&mut bytes),
-                image::ImageFormat::Jpeg,
-            )
+        image::RgbImage::new(width, height)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), format)
             .unwrap();
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
@@ -1422,6 +1839,19 @@ mod tests {
             dy,
             modifiers: 0,
         }
+    }
+
+    fn key(kind: KeyKind) -> Input {
+        Input::Key(Key {
+            kind,
+            key: "a".into(),
+            code: "KeyA",
+            virtual_key: 65,
+            text: (kind == KeyKind::Down).then(|| "a".into()),
+            modifiers: 0,
+            repeat: false,
+            commands: &[],
+        })
     }
 
     #[test]
@@ -1605,6 +2035,387 @@ mod tests {
     }
 
     #[test]
+    fn a_page_keeps_its_size_and_scale_in_limited_frames_and_screenshots() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let heard = |message: &str, awaited| {
+            let mut shots = Shots { awaited };
+            let heard = receive(message, &stream.shared, &mut Inputs::default(), &mut shots);
+            if let Received::Frame(frame) = heard {
+                frame.show(&stream.shared);
+            }
+            let taken = stream.take_frame().unwrap();
+            (taken.page(), taken.scale)
+        };
+        let shot = serde_json::json!({"id": 1, "result": {"data": jpeg()}}).to_string();
+        let awaited = Some((1, Instant::now()));
+        // Hidden at first, a 2x page of 2x1 CSS pixels counts as 1x, and the
+        // limit the view asks for waits for the live frame that tells.
+        hide(&mut lock(&stream.shared));
+        assert_eq!(heard(&shot, awaited), ((4., 2.), 1.));
+        stream.limit((2, 1));
+        assert_eq!(lock(&stream.shared).asked(), None);
+        unhide(&mut lock(&stream.shared));
+        assert_eq!(heard(&frame(1, &jpeg()), None), ((2., 1.), 2.));
+        assert_eq!(lock(&stream.shared).asked(), Some((2, 1)));
+        // Limited to half, then hidden, it stays the same page.
+        assert_eq!(heard(&frame(2, &sized(2, 1)), None), ((2., 1.), 2.));
+        hide(&mut lock(&stream.shared));
+        assert_eq!(heard(&shot, awaited), ((2., 1.), 2.));
+    }
+
+    #[test]
+    fn a_frame_decoded_too_late_is_never_drawn() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let heard = |id, data: &str| {
+            receive(
+                &frame(id, data),
+                &stream.shared,
+                &mut Inputs::default(),
+                &mut Shots::default(),
+            )
+        };
+        let came = |id, data: &str| match heard(id, data) {
+            Received::Frame(frame) => frame,
+            other => panic!("{other:?}"),
+        };
+        let png = |id| came(id, &picture(4, 2, image::ImageFormat::Png));
+        let drawn = || stream.take_frame().and_then(|frame| frame.id);
+        let acks = || std::mem::take(&mut lock(&stream.shared).acks);
+        lock(&stream.shared).png = true;
+        assert!(png(1).show(&stream.shared));
+        assert_eq!((drawn(), acks()), (Some(1), vec![1]));
+        // A newer frame came while it was decoded, after input.
+        let late = png(2);
+        lock(&stream.shared).png = false;
+        assert!(came(3, &jpeg()).show(&stream.shared));
+        late.show(&stream.shared);
+        assert_eq!((drawn(), acks()), (Some(3), vec![2, 3]));
+        // The page was hidden, and shows again.
+        lock(&stream.shared).png = true;
+        let late = png(4);
+        hide(&mut lock(&stream.shared));
+        unhide(&mut lock(&stream.shared));
+        late.show(&stream.shared);
+        assert!(drawn().is_none() && stream.still());
+        assert_eq!(acks(), [4]);
+        // A JPEG that was still on its way is not drawn over the PNG.
+        assert_eq!(heard(5, &jpeg()), Received::Nothing);
+        assert_eq!((drawn(), acks()), (None, vec![5]));
+        // Its connection ended: its number means nothing on the next.
+        let late = png(6);
+        restart(&stream.shared);
+        assert!(!late.show(&stream.shared));
+        assert_eq!((drawn(), acks()), (None, vec![]));
+        assert_eq!(stream.state(), State::Connecting);
+        // One that comes once JPEG is asked for is not even decoded.
+        let png = picture(4, 2, image::ImageFormat::Png);
+        assert_eq!(heard(7, &png), Received::Nothing);
+        assert_eq!((drawn(), acks()), (None, vec![7]));
+    }
+
+    #[test]
+    fn a_frame_that_came_while_the_page_was_hidden_is_not_drawn_once_it_shows() {
+        let stream = Stream {
+            shared: Arc::new(Shared::default()),
+        };
+        let came = |id| {
+            let message = frame(id, &jpeg());
+            let (mut inputs, mut shots) = (Inputs::default(), Shots::default());
+            match receive(&message, &stream.shared, &mut inputs, &mut shots) {
+                Received::Frame(frame) => frame,
+                other => panic!("{other:?}"),
+            }
+        };
+        let acks = || std::mem::take(&mut lock(&stream.shared).acks);
+        hide(&mut lock(&stream.shared));
+        let late = came(1);
+        unhide(&mut lock(&stream.shared));
+        late.show(&stream.shared);
+        assert!(stream.take_frame().is_none() && stream.still());
+        assert_eq!(acks(), [1]);
+        // Chrome says that the page shows after each start too, which drops
+        // no frame being decoded.
+        let live = came(2);
+        unhide(&mut lock(&stream.shared));
+        live.show(&stream.shared);
+        assert!(stream.take_frame().is_some() && !stream.still());
+        assert_eq!(acks(), [2]);
+    }
+
+    #[test]
+    fn a_page_rests_between_blinks_of_a_caret_and_moves_with_input_or_fast_frames() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let shared = Shared::default();
+        let mut cast = Cast::new(1, None, start);
+        let frame = |cast: &mut Cast, ms: u64| cast.came(ms as f64 / 1000., at(ms));
+        let restart = |cast: &mut Cast| assert!(cast.restart(None, &shared, |_| Some(1)));
+        // No rest before the first frame, nor sooner than 400 ms after it.
+        cast.settle(at(900));
+        assert!(!cast.rests);
+        frame(&mut cast, 1000);
+        cast.settle(at(1399));
+        assert!(!cast.rests);
+        cast.settle(at(1400));
+        assert!(cast.outdated());
+        restart(&mut cast);
+        assert!(cast.png && !cast.outdated());
+        // The frame the start brings comes just before a blink of the caret.
+        for ms in [1450, 1500, 2000, 2500] {
+            frame(&mut cast, ms);
+            assert!(cast.rests, "{ms}");
+        }
+        // Only a move with no button held leaves it at rest.
+        let mut bare = pointer(5.);
+        bare.buttons = 0;
+        cast.touched(&Input::Moved(bare), at(2600));
+        assert!(cast.rests);
+        cast.touched(&Input::Moved(pointer(5.)), at(2600));
+        assert!(cast.outdated());
+        restart(&mut cast);
+        assert!(!cast.png);
+        frame(&mut cast, 2650);
+        cast.settle(at(3050));
+        restart(&mut cast);
+        // Frames that come fast end the rest without input.
+        for ms in [3100, 3500, 3700] {
+            assert!(cast.rests, "{ms}");
+            frame(&mut cast, ms);
+        }
+        assert!(cast.outdated());
+    }
+
+    #[test]
+    fn a_picture_older_than_the_first_after_a_start_ends_the_rest() {
+        let shared = Shared::default();
+        let now = Instant::now();
+        // Whether the page still rests after the first two frames of a PNG
+        // start, by Chrome's times of them.
+        let rests = |first: f64, second: f64| {
+            let mut cast = Cast::new(1, None, now);
+            cast.came(20., now);
+            cast.rests = true;
+            assert!(cast.restart(None, &shared, |_| Some(2)));
+            cast.came(first, now);
+            cast.came(second, now);
+            !cast.outdated()
+        };
+        // A caret blinks just after the start.
+        assert!(rests(10., 10.05));
+        // The page changed just after it, and the new picture came first.
+        assert!(!rests(10.05, 10.));
+        // Chrome does not say when it took the second.
+        assert!(rests(10., 0.));
+    }
+
+    #[test]
+    fn a_page_rests_a_second_after_the_last_key_though_its_caret_blinks() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let shared = Shared::default();
+        let mut cast = Cast::new(1, None, start);
+        let frame = |cast: &mut Cast, ms: u64| cast.came(ms as f64 / 1000., at(ms));
+        let restart = |cast: &mut Cast| assert!(cast.restart(None, &shared, |_| Some(1)));
+        frame(&mut cast, 0);
+        cast.settle(at(400));
+        restart(&mut cast);
+        frame(&mut cast, 450);
+        assert!(cast.png);
+        // The first key ends the rest, and none begins between slow keys.
+        for ms in [1000, 1500, 2000] {
+            cast.settle(at(ms));
+            assert_eq!(cast.rests, ms == 1000, "{ms}");
+            cast.touched(&key(KeyKind::Down), at(ms));
+            if cast.outdated() {
+                restart(&mut cast);
+            }
+            frame(&mut cast, ms + 20);
+        }
+        // Nor for a second after the last, whose caret goes on blinking.
+        frame(&mut cast, 2520);
+        cast.settle(at(2999));
+        assert!(!cast.png && !cast.outdated());
+        cast.settle(at(3000));
+        assert!(cast.outdated());
+        restart(&mut cast);
+        for ms in [3050, 3520, 4020] {
+            frame(&mut cast, ms);
+            cast.settle(at(ms));
+            assert!(cast.png && !cast.outdated(), "{ms}");
+        }
+        // A wheel turn puts the rest off by 400 ms only.
+        cast.touched(&wheel(5., 40.), at(5000));
+        cast.settle(at(5399));
+        assert!(!cast.rests);
+        cast.settle(at(5400));
+        assert!(cast.rests);
+        // A click does not shorten the second after a text.
+        cast.touched(&Input::Text("x".into()), at(6000));
+        cast.touched(&Input::Pressed(pointer(5.)), at(6200));
+        cast.settle(at(6999));
+        assert!(!cast.rests);
+        cast.settle(at(7000));
+        assert!(cast.rests);
+    }
+
+    #[test]
+    fn a_refused_png_is_followed_by_jpeg_and_the_first_input_after_a_rest_too() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, received) = mpsc::channel();
+        // It takes one connection only, and refuses the first PNG as during a
+        // navigation.
+        thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            let mut frames = 0;
+            let mut refused = false;
+            while let Ok(Message::Text(text)) = socket.read() {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let method = message["method"].as_str().unwrap().to_owned();
+                let format = message["params"]["format"].as_str().map(str::to_owned);
+                if format.as_deref() == Some("png") && !std::mem::replace(&mut refused, true) {
+                    let error = serde_json::json!({"code": -32000, "message": "Not attached"});
+                    let answer = serde_json::json!({"id": message["id"], "error": error});
+                    let _ = socket.send(Message::text(answer.to_string()));
+                } else if let Some(format) = &format {
+                    frames += 1;
+                    let format = match format.as_str() {
+                        "png" => image::ImageFormat::Png,
+                        _ => image::ImageFormat::Jpeg,
+                    };
+                    let data = picture(4, 2, format);
+                    let _ = socket.send(Message::text(frame(frames, &data)));
+                }
+                if method != "Page.screencastFrameAck" {
+                    let _ = sent.send((method, format));
+                }
+            }
+        });
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            || {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut heard = Vec::new();
+        let mut typed = false;
+        while heard
+            .last()
+            .is_none_or(|(method, _)| method != "Input.insertText")
+        {
+            assert!(Instant::now() < deadline, "{heard:?}");
+            stream.take_frame();
+            heard.extend(received.try_iter());
+            let png = |(_, format): &&(String, Option<String>)| format.as_deref() == Some("png");
+            if !typed && heard.iter().filter(png).count() == 2 {
+                stream.send(Input::Text("x".into()));
+                typed = true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let heard: Vec<_> = heard
+            .iter()
+            .map(|(method, format)| (method.as_str(), format.as_deref()))
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                ("Page.startScreencast", Some("jpeg")),
+                ("Page.stopScreencast", None),
+                ("Page.startScreencast", Some("png")),
+                ("Page.stopScreencast", None),
+                ("Page.startScreencast", Some("jpeg")),
+                ("Page.stopScreencast", None),
+                ("Page.startScreencast", Some("png")),
+                ("Page.stopScreencast", None),
+                ("Page.startScreencast", Some("jpeg")),
+                ("Input.insertText", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_view_that_paints_again_ends_on_the_last_picture_of_a_page_at_rest() {
+        const LAST: i64 = 6;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // It sends as Chrome 159 does: no more than three frames before one
+        // is acknowledged. It drops what the page draws meanwhile, or keeps
+        // the newest for the next acknowledgement if asked to. The page
+        // changes four times once it rests, all before an acknowledgement is
+        // heard, as while the view does not paint. Before the rest, the
+        // switch to PNG would bring the last picture anyway.
+        thread::spawn(move || {
+            let connection = listener.accept().unwrap().0;
+            drop(listener);
+            let mut socket = tungstenite::accept(connection).unwrap();
+            let (mut picture_id, mut flying, mut kept) = (0, Vec::<i64>::new(), None);
+            while let Ok(Message::Text(text)) = socket.read() {
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let params = &message["params"];
+                let mut format = image::ImageFormat::Png;
+                let drawn = match message["method"].as_str().unwrap() {
+                    "Page.startScreencast" => {
+                        (flying, kept) = (Vec::new(), None);
+                        if params["format"] == "jpeg" {
+                            format = image::ImageFormat::Jpeg;
+                            1
+                        } else {
+                            5
+                        }
+                    }
+                    "Page.screencastFrameAck" => {
+                        flying.retain(|id| params["sessionId"] != *id);
+                        0
+                    }
+                    _ => 0,
+                };
+                let mut due: Vec<i64> = kept.take_if(|_| flying.len() < 3).into_iter().collect();
+                for _ in 0..drawn {
+                    picture_id += 1;
+                    if flying.len() + due.len() < 3 {
+                        due.push(picture_id);
+                    } else if params["sendLastFrame"] == true {
+                        kept = Some(picture_id);
+                    }
+                }
+                for id in due {
+                    flying.push(id);
+                    let sent = frame(id, &picture(4, 2, format));
+                    let mut sent: Value = serde_json::from_str(&sent).unwrap();
+                    // A second apart by Chrome's clock: motion would end the
+                    // rest, and the switches bring the last picture too.
+                    sent["params"]["metadata"]["timestamp"] = id.into();
+                    let _ = socket.send(Message::text(sent.to_string()));
+                }
+            }
+        });
+        let (wake, woken) = mpsc::channel();
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            move || {
+                let _ = wake.send(());
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut shown = None;
+        while shown != Some(LAST) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(woken.recv_timeout(left).is_ok(), "stays on {shown:?}");
+            shown = stream.take_frame().and_then(|frame| frame.id).or(shown);
+        }
+    }
+
+    #[test]
     fn a_hidden_page_takes_no_input_until_a_live_frame_is_drawn() {
         let stream = Stream {
             shared: Arc::new(Shared::default()),
@@ -1631,8 +2442,14 @@ mod tests {
         lock(&stream.shared).frame = decode(Some(6), &jpeg(), &Value::Null);
         hide(&mut lock(&stream.shared));
         assert!(stream.take_frame().is_none());
-        let late = frame(8, &jpeg());
-        receive(&late, &stream.shared, &mut inputs, &mut Shots::default());
+        let show = |id, inputs: &mut Inputs| {
+            let message = frame(id, &jpeg());
+            match receive(&message, &stream.shared, inputs, &mut Shots::default()) {
+                Received::Frame(frame) => frame.show(&stream.shared),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(!show(8, &mut inputs));
         assert!(stream.take_frame().is_none());
         stream.send(Input::Text("x".into()));
         assert!(stream.still() && lock(&stream.shared).input.is_empty());
@@ -1649,7 +2466,7 @@ mod tests {
             ),
             Received::Shown(true)
         );
-        lock(&stream.shared).hidden = false;
+        unhide(&mut lock(&stream.shared));
         lock(&stream.shared).frame = decode(Some(7), &jpeg(), &Value::Null);
         assert!(stream.take_frame().is_some() && !stream.still());
         stream.send(Input::Text("x".into()));
@@ -1658,13 +2475,161 @@ mod tests {
         // was hidden when it ended.
         hide(&mut lock(&stream.shared));
         restart(&stream.shared);
-        receive(
-            &frame(9, &jpeg()),
-            &stream.shared,
-            &mut inputs,
-            &mut Shots::default(),
-        );
+        assert!(show(9, &mut inputs));
         assert!(stream.take_frame().is_some() && !stream.still());
+    }
+
+    #[test]
+    fn wheel_turns_go_on_before_chrome_answers_and_then_join() {
+        let (mut waiting, mut inputs) = (VecDeque::new(), Inputs::default());
+        let now = Instant::now();
+        let mut turn = |inputs: &mut Inputs, id: u64, dy: f32, now: Instant| {
+            push(&mut waiting, wheel(5., dy));
+            let (moving, wheeling) = inputs.in_flight(now);
+            let sent = next(&mut waiting, moving, wheeling);
+            if sent.is_some() {
+                inputs.sent(id, Some(Pending::Wheel), now);
+            }
+            sent
+        };
+        for id in 0..TURNS as u64 {
+            assert_eq!(turn(&mut inputs, id, 1., now), Some(wheel(5., 1.)));
+        }
+        // As many as may wait for an answer: the next ones become one turn,
+        // which goes with any answer.
+        assert_eq!(turn(&mut inputs, 10, 2., now), None);
+        assert_eq!(turn(&mut inputs, 10, 3., now), None);
+        assert!(inputs.answered(2));
+        assert_eq!(turn(&mut inputs, 10, 4., now), Some(wheel(5., 9.)));
+        assert_eq!(turn(&mut inputs, 11, 5., now), None);
+        // Answers that never come hold nothing back for longer than `ANSWER`.
+        assert_eq!(
+            turn(&mut inputs, 11, 6., now + ANSWER),
+            Some(wheel(5., 11.))
+        );
+    }
+
+    #[test]
+    fn a_swipe_of_turns_under_way_together_is_ended_once() {
+        let (mut inputs, start) = (Inputs::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        let turn = |inputs: &mut Inputs, id| inputs.sent(id, Some(Pending::Wheel), start);
+        // Turns one after another leave no scroll open.
+        for id in 0..3 {
+            turn(&mut inputs, id);
+            assert!(inputs.answered(id));
+            assert!(!inputs.ended(false, at(0)) && !inputs.ended(false, at(500)));
+        }
+        turn(&mut inputs, 3);
+        turn(&mut inputs, 4);
+        assert!(inputs.answered(3));
+        assert!(!inputs.ended(false, at(500)), "one is still under way");
+        assert!(inputs.answered(4));
+        assert!(!inputs.ended(false, at(1000)));
+        assert_eq!(inputs.wait(at(1020)), Duration::from_millis(30));
+        // The swipe goes on: the time starts anew.
+        assert!(!inputs.ended(true, at(1040)));
+        assert!(!inputs.ended(false, at(1060)) && !inputs.ended(false, at(1109)));
+        assert!(inputs.ended(false, at(1110)));
+        // The turn that ends it needs no other.
+        turn(&mut inputs, 5);
+        assert!(inputs.answered(5));
+        assert!(!inputs.ended(false, at(2000)) && !inputs.ended(false, at(3000)));
+        assert_eq!(inputs.wait(at(3000)), IDLE);
+    }
+
+    #[test]
+    fn a_ring_ends_a_read_and_a_message_half_read_goes_on() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut page = listener.accept().unwrap().0;
+        let (bell, heard) = UnixStream::pair().unwrap();
+        let shared = Shared {
+            bell: Some(bell),
+            ..Shared::default()
+        };
+        let line = Line {
+            stream,
+            bell: Some(heard),
+            wait: RETRY * 10,
+        };
+        let role = tungstenite::protocol::Role::Client;
+        let mut socket = WebSocket::from_raw_socket(line, role, None);
+        let start = Instant::now();
+        let mut ended = || {
+            matches!(socket.read(), Err(tungstenite::Error::Io(error))
+                if error.kind() == ErrorKind::WouldBlock)
+        };
+        page.write_all(b"\x81\x04pa").unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(IDLE);
+                shared.ring();
+            });
+            assert!(ended());
+        });
+        // Rung between the client's look and its read.
+        shared.ring();
+        assert!(ended());
+        page.write_all(b"ge").unwrap();
+        assert_eq!(socket.read().unwrap(), Message::text("page"));
+        assert!(start.elapsed() < RETRY * 10);
+    }
+
+    #[test]
+    fn one_turn_without_distance_follows_a_swipe_of_turns_under_way_together() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, turns) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            // No target list, and no wait for one.
+            thread::spawn(move || listener.incoming().for_each(drop));
+            let live = Message::text(frame(1, &jpeg()));
+            socket.send(live).unwrap();
+            let mut held = Vec::new();
+            while let Ok(message) = socket.read() {
+                let Message::Text(text) = message else { break };
+                let message: Value = serde_json::from_str(&text).unwrap();
+                if message["params"]["type"] != "mouseWheel" {
+                    continue;
+                }
+                let down = message["params"]["deltaY"].as_f64().unwrap();
+                held.push(message["id"].clone());
+                // The turn of 2 px is answered only with the one after it.
+                if down != 2. {
+                    for id in held.drain(..) {
+                        let answer = serde_json::json!({"id": id, "result": {}});
+                        socket.send(Message::text(answer.to_string())).unwrap();
+                    }
+                }
+                sent.send(down).unwrap();
+            }
+        });
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            || {},
+        );
+        let next = || turns.recv_timeout(Duration::from_secs(10)).unwrap();
+        let nothing = || turns.recv_timeout(SWIPE * 6).is_err();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stream.take_frame().is_none() {
+            assert!(Instant::now() < deadline, "the page never delivered");
+            thread::sleep(Duration::from_millis(5));
+        }
+        stream.send(wheel(5., 1.));
+        assert_eq!(next(), 1.);
+        assert!(nothing(), "a turn answered alone ends its own scroll");
+        stream.send(wheel(5., 2.));
+        assert_eq!(next(), 2.);
+        stream.send(wheel(5., 3.));
+        assert_eq!((next(), next()), (3., 0.));
+        assert!(nothing());
+        drop(stream);
+        server.join().unwrap();
     }
 
     #[test]
@@ -1771,23 +2736,13 @@ mod tests {
             .expect("the client acknowledged a frame");
         // The person's input, the first refused: the rest still arrives on
         // the same connection.
-        let key = |kind| Key {
-            kind,
-            key: "a".into(),
-            code: "KeyA",
-            virtual_key: 65,
-            text: (kind == KeyKind::Down).then(|| "a".into()),
-            modifiers: 0,
-            repeat: false,
-            commands: &[],
-        };
         for input in [
             Input::Moved(pointer(5.)),
             Input::Pressed(pointer(5.)),
             Input::Released(pointer(5.)),
             wheel(5., 40.),
-            Input::Key(key(KeyKind::Down)),
-            Input::Key(key(KeyKind::Up)),
+            key(KeyKind::Down),
+            key(KeyKind::Up),
             Input::Text("é".into()),
         ] {
             stream.send(input);

@@ -6,7 +6,8 @@
 //! `POST .../grant`, `DELETE .../grants/{id}`,
 //! `PUT .../mode` after `GET .../mode/preflight`,
 //! `PUT .../unsandboxed-skip-prompts`, `PUT .../extras/{category}`,
-//! `PUT .../development-access`, `POST /api/access/bulk`, and the role with
+//! `PUT .../development-access`, `PUT .../swarm-access` ([`SwarmAccess`]),
+//! `POST /api/access/bulk`, and the role with
 //! `GET /api/roles/{role}/defaults` and `PUT /api/agents/{name}/place`.
 //!
 //! Core judges every change and replies with the record as it holds it
@@ -14,10 +15,13 @@
 //! version cannot fully read is shown, never changed: see
 //! [`AgentAccess::writable`].
 use super::{Connection, Error, successful};
-use crate::{RESPONSE_LIMIT, Swarm, transport::local, views::encode};
+use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
+
+mod swarms;
+pub use swarms::{SwarmAccess, SwarmGrant};
 
 /// The access record's schema this version reads and writes; a record of
 /// another schema is shown read-only.
@@ -359,14 +363,13 @@ pub enum Role {
 }
 
 impl Role {
-    /// Every role an agent can be placed in, in the order a person picks one.
-    pub const ALL: [Self; 6] = [
+    /// The roles a person gives an agent, in the order they pick one. A swarm
+    /// gives its agents theirs.
+    pub const CHOICES: [Self; 4] = [
         Self::Orchestrator,
         Self::Coordinator,
         Self::Main,
         Self::Reviewer,
-        Self::SwarmCoordinator,
-        Self::SwarmMember,
     ];
 }
 
@@ -1024,6 +1027,10 @@ pub struct AgentAccess {
     /// Only in the agent's own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub development_access: Option<Box<DevelopmentAccess>>,
+    /// What the swarms it starts from now on begin with, only in the agent's
+    /// own record. Missing or unreadable means unknown.
+    #[serde(deserialize_with = "crate::lenient_object")]
+    pub swarm_access: Option<Box<SwarmAccess>>,
     /// Whether every part the record needs was read, of its own type.
     #[serde(skip)]
     complete: bool,
@@ -1062,6 +1069,9 @@ impl<'de> Deserialize<'de> for AgentAccess {
         let complete = Required::deserialize(&value).is_ok();
         let mut access = AgentAccess::deserialize(value).map_err(serde::de::Error::custom)?;
         access.complete = complete;
+        if let Some(swarms) = &mut access.swarm_access {
+            swarms.revision = access.revision;
+        }
         Ok(access)
     }
 }
@@ -1186,13 +1196,23 @@ pub struct Agent {
     pub access: AgentAccess,
 }
 
-/// The agents whose access is recorded, and the running swarms.
+impl Agent {
+    /// Whether a swarm brought it ([`crate::is_swarm_agent`]).
+    pub fn is_swarm_agent(&self) -> bool {
+        let role = match self.role {
+            Some(Role::SwarmCoordinator) => Some("swarm_coordinator"),
+            Some(Role::SwarmMember) => Some("swarm_member"),
+            _ => None,
+        };
+        crate::is_swarm_agent(role, &self.tags)
+    }
+}
+
+/// The agents whose access is recorded.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overview {
     /// Registered agents in Core's order.
     pub agents: Vec<Agent>,
-    /// Running swarms; empty when their read failed, as they only group agents.
-    pub swarms: Vec<Swarm>,
 }
 
 /// The reply to placing an agent: where it stands now.
@@ -1459,24 +1479,12 @@ impl From<Error> for Failure {
 const CHANGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl Connection {
-    /// Read every registered agent's place and access, and the running
-    /// swarms. Runs on an I/O worker.
+    /// Read every registered agent's place and access. Runs on an I/O worker.
     pub fn access_overview(&self) -> Result<Overview, Error> {
         let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
         successful(&response)?;
         let agents = decode_agents(&response.body).ok_or(Error::Invalid)?;
-        // Swarms only group agents, so their own failure leaves them out.
-        let swarms = match self.response("/api/swarms", None, RESPONSE_LIMIT) {
-            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
-            Err(_) => None,
-            Ok(response) => successful(&response).is_ok().then_some(response),
-        };
-        let mut snapshot = crate::Snapshot::default();
-        snapshot.update_swarms(swarms.as_ref().map(|response| response.body.as_slice()));
-        Ok(Overview {
-            agents,
-            swarms: snapshot.swarms,
-        })
+        Ok(Overview { agents })
     }
 
     /// Read the agent `name`'s whole access record. Runs on an I/O worker.

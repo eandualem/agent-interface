@@ -9,9 +9,9 @@ use gpui::{Context, Window, prelude::*};
 
 use super::{
     Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
-    agent_status, creation_origin, edit_key, layout_edit, leave_view_proposal, navigation_origin,
-    open_browser_with_status, profile_shells, recent_agents, tab_name, watch_swarm, workspace,
-    workspace_profiles,
+    agent_status, creation_origin, edit_key, follow_agent::new_input, layout_edit,
+    leave_view_proposal, navigation_origin, open_browser_with_status, profile_shells,
+    recent_agents, tab_name, watch_swarm, workspace, workspace_profiles,
 };
 use crate::library::{Library, Update, WindowLayout};
 
@@ -632,6 +632,7 @@ impl Browser {
         self.error = update.error.map(|error| error.to_string());
         if let Some(document) = update.document {
             if let Some(layout) = &mut self.layout {
+                let before = layout.model().clone();
                 match layout.refresh(document, "layouts.db".as_ref()) {
                     Ok(result) if result.conflict => {
                         self.reset_focus = true;
@@ -640,7 +641,8 @@ impl Browser {
                             Some("The library changed. Showing the latest saved layout.".into());
                     }
                     Ok(result) => {
-                        self.reset_focus |= result.active_tree_changed;
+                        self.reset_focus |= result.active_tree_changed
+                            && new_input(&self.workspace_profiles, before, layout.model());
                         // Its pane may have moved from under it.
                         if result.active_tree_changed {
                             self.account_menu = None;
@@ -939,8 +941,7 @@ impl Browser {
     /// Show a swarm in a tab of its own, named after it: the initiator in the
     /// left half and the members tiled in the right half, each opened through
     /// its own machine. A tab already carrying the swarm's name is shown
-    /// instead, its panes that hold a remote agent as a local session
-    /// repaired. Nothing is started.
+    /// instead. Nothing is started.
     pub(super) fn open_swarm_tab(
         &mut self,
         (initiator, name, members): (&str, &str, &[String]),
@@ -996,25 +997,7 @@ impl Browser {
                         })
                     })
             })
-            .map(|tab| {
-                // Only from local to remote: an unread roster names no machine,
-                // and a pane on another tmux server is not this swarm's.
-                let wrong: Vec<(String, Attachment)> = tab
-                    .tree
-                    .leaves()
-                    .into_iter()
-                    .filter_map(|leaf| {
-                        let shown = leaf.attachment.as_ref()?;
-                        let local = shown.remote_profile.is_none()
-                            && (shown.source_socket.is_none() || shown.source_socket == source);
-                        let remote = wanted.iter().find(|wanted| {
-                            wanted.session == shown.session && wanted.remote_profile.is_some()
-                        })?;
-                        local.then(|| (leaf.id.clone(), remote.clone()))
-                    })
-                    .collect();
-                (tab.id.clone(), tab.focus.clone(), wrong)
-            });
+            .map(|tab| tab.id.clone());
         let key = (space.id.clone(), name.to_owned());
         let cwd = self.launch_directory();
         self.close_menus();
@@ -1024,25 +1007,11 @@ impl Browser {
         let Some(layout) = &mut self.layout else {
             return;
         };
-        if let Some((tab, focus, wrong)) = existing {
+        if let Some(tab) = existing {
             // Even the tab it was begun from: going there leaves the draft.
             self.draft = None;
-            if wrong.is_empty() {
-                self.reset_focus |= layout.model_mut().choose_tab(&tab);
-                cx.notify();
-                return;
-            }
-            let (base, mut proposed) = layout.save_snapshot();
-            proposed.choose_tab(&tab);
-            for (pane, attachment) in wrong {
-                if proposed.choose_pane(&pane) {
-                    proposed.attach(Some(attachment));
-                }
-            }
-            proposed.choose_pane(&focus);
-            self.creation_from = Some(Selection::capture(layout.model()));
-            self.pending_save = Some((base, proposed));
-            self.save(cx);
+            self.reset_focus |= layout.model_mut().choose_tab(&tab);
+            cx.notify();
             return;
         }
         let (Some(source), Some(cwd)) = (source, cwd) else {
@@ -1250,13 +1219,24 @@ impl Browser {
         self.unsaved_feeds.retain(|id| feeds.contains_key(id));
         let (base, mut proposed) = layout.save_snapshot();
         if proposed.set_feeds(|pane| feeds.get(pane).copied()) {
-            self.pending_save = Some((base, proposed));
-            self.feeds_saving = true;
-            // The notice of an edit that met another window's stays.
-            let notice = self.save_notice.take();
-            self.save(cx);
-            self.save_notice = notice;
+            self.save_in_background(base, proposed, cx);
         }
+    }
+
+    /// Save an edit the person did not ask for, such as a feed switched to or
+    /// an agent's new machine: the notice of their own edit stays, and one that
+    /// meets another window's edit says nothing, as it is tried again.
+    pub(super) fn save_in_background(
+        &mut self,
+        base: Document,
+        proposed: Layout,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_save = Some((base, proposed));
+        self.background_saving = true;
+        let notice = self.save_notice.take();
+        self.save(cx);
+        self.save_notice = notice;
     }
 
     /// The tmux server of the shown workspace's own shells when it is a
@@ -1317,7 +1297,7 @@ impl Browser {
             let (base, local, result) = work.await;
             let _ = this.update(cx, |browser, cx| {
                 browser.saving = false;
-                let feeds = std::mem::take(&mut browser.feeds_saving);
+                let background = std::mem::take(&mut browser.background_saving);
                 match result {
                     Ok(result) => {
                         let drag = browser.pane_drag.take();
@@ -1325,7 +1305,9 @@ impl Browser {
                         if let Some(layout) = &mut browser.layout {
                             let follow = browser.creation_from.as_ref()
                                 .is_some_and(|original| original.unchanged(layout.model()));
-                            browser.reset_focus |= layout.saved(base, &result);
+                            let before = layout.model().clone();
+                            browser.reset_focus |= layout.saved(base, &result)
+                                && new_input(&browser.workspace_profiles, before, layout.model());
                             if let Some(drag) = &drag {
                                 if !result.conflict {
                                     // A pane dropped into another tab keeps the focus it was given there.
@@ -1355,8 +1337,9 @@ impl Browser {
                         browser.shell_to_open = if result.conflict { browser.shell_after_save = None; None } else { browser.shell_after_save.take() };
                         browser.start_reader(cx);
                         // Feeds that met another window's edit are saved
-                        // again on the latest layout below.
-                        if result.conflict && !feeds {
+                        // again on the latest layout below, a moved agent's
+                        // panes after the next roster read.
+                        if result.conflict && !background {
                             // A profile's binding that did not land left no shells.
                             browser.binding_report = None;
                             if let Some(pane) = browser.section_saving.take() {
@@ -1369,9 +1352,9 @@ impl Browser {
                             browser.bind_workspace(item, connection, &name, cx);
                         }
                         browser.first_open_saved(!result.conflict, cx);
-                        // A feeds-only save that met another window's edit
+                        // A background save that met another window's edit
                         // left no notice, so a drop made during it still lands.
-                        let reorder = if feeds && result.conflict {
+                        let reorder = if background && result.conflict {
                             browser.queued_reorder.take()
                         } else {
                             browser.finish_queued_reorder(Some(&result))
@@ -1386,8 +1369,8 @@ impl Browser {
                         // Retry succeeds or Discard drops it; a drag under way
                         // can no longer land.
                         browser.finish_queued_reorder(None);
-                        // Retry saving sends the same feeds-only save.
-                        browser.feeds_saving = feeds;
+                        // Retry saving sends the same background save.
+                        browser.background_saving = background;
                         browser.reorder_target = None;
                         browser.save_failed = true;
                         browser.pending_save = Some((base, local));
@@ -1463,7 +1446,7 @@ impl Browser {
         self.pending_creation = None;
         self.draft_choice = None;
         self.unsaved_feeds.clear();
-        self.feeds_saving = false;
+        self.background_saving = false;
         self.creation_from = None;
         self.shell_after_save = None;
         self.shell_to_open = None;

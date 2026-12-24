@@ -31,6 +31,21 @@ pub(in crate::desktop) fn write_test_script(
     target
 }
 
+std::thread_local! {
+    static DRAWS: std::cell::RefCell<HashMap<gpui::EntityId, usize>> = Default::default();
+}
+
+/// Count one drawing of a window or pane, for [`draws`].
+pub(in crate::desktop) fn count_draw(view: gpui::EntityId) {
+    DRAWS.with_borrow_mut(|draws| *draws.entry(view).or_default() += 1);
+}
+
+/// How often `view` was drawn in this test, not counting frames that reused
+/// what was drawn before.
+pub(in crate::desktop) fn draws(view: gpui::EntityId) -> usize {
+    DRAWS.with_borrow(|draws| draws.get(&view).copied().unwrap_or(0))
+}
+
 /// One API request captured by [`FakeCore`] (excluding auto-served
 /// `/health`, `/api/profile`, and `/api/stream*` boilerplate requests).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -355,6 +370,8 @@ impl FakeCore {
     /// Upgrade `POST /api/terminals/open` for `agent` to `101 Switching Protocols`
     /// (`agent-interface-terminal-v1`), sending `opened`, `output`, and `repaint_end`, and
     /// returning a shared buffer of every NDJSON client frame received on the stream.
+    /// With no `initial_output` it sends only `opened`, and its screen comes with
+    /// [`Self::repaint_remote_terminal`].
     pub fn enable_remote_terminal(
         &self,
         agent: &str,
@@ -379,6 +396,32 @@ impl FakeCore {
         received
     }
 
+    /// Send the open terminal its screen, up to the repaint's end. Only for one
+    /// that has had none yet: a second end breaks the protocol, and the app
+    /// gives up the connection. More output comes with
+    /// [`Self::print_to_remote_terminal`].
+    pub fn repaint_remote_terminal(&self, output: &[u8]) {
+        self.send_to_remote_terminal(&repaint_frames(output));
+    }
+
+    /// Print `output` to the open terminal, whose screen has been sent.
+    pub fn print_to_remote_terminal(&self, output: &[u8]) {
+        self.send_to_remote_terminal(&output_frame(output));
+    }
+
+    /// Give the open terminal another size, as Core does once it is asked.
+    pub fn resize_remote_terminal(&self, cols: u64, rows: u64) {
+        let resized = serde_json::json!({"type": "resized", "cols": cols, "rows": rows});
+        self.send_to_remote_terminal(&format!("{resized}\n"));
+    }
+
+    fn send_to_remote_terminal(&self, frames: &str) {
+        use std::io::Write;
+        let mut streams = self.upgraded_sockets.lock().unwrap();
+        let stream = streams.last_mut().expect("open terminal");
+        stream.write_all(frames.as_bytes()).unwrap();
+    }
+
     pub fn end_remote_terminal(&self, reason: &str) {
         use std::io::Write;
         let mut streams = self.upgraded_sockets.lock().unwrap();
@@ -389,6 +432,20 @@ impl FakeCore {
             serde_json::json!({"type":"ended", "reason":reason})
         )
         .unwrap();
+    }
+
+    /// End the open terminal as `agent`'s process exits. Later opens find no
+    /// session until [`Self::enable_remote_terminal`].
+    pub fn stop_remote_terminal(&self, agent: &str) {
+        self.withdraw_remote_terminal(agent);
+        self.end_remote_terminal("process_exited");
+    }
+
+    /// Answer later opens of `agent` as routed, or that it has no session. The
+    /// open terminal stays.
+    pub fn withdraw_remote_terminal(&self, agent: &str) {
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        state.remote_terminals.remove(agent);
     }
 
     /// Tell the open terminal that output was lost, with no repaint after it.
@@ -674,6 +731,19 @@ fn serve_loop(listener: std::os::unix::net::UnixListener, ctx: ServeContext) {
     }
 }
 
+/// The frame of what a remote terminal prints.
+fn output_frame(output: &[u8]) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(output);
+    let output = serde_json::json!({"type": "output", "data_b64": data});
+    format!("{output}\n")
+}
+
+/// The frames of a remote terminal's whole screen.
+fn repaint_frames(output: &[u8]) -> String {
+    format!("{}{{\"type\":\"repaint_end\"}}\n", output_frame(output))
+}
+
 fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeContext) {
     let shared = &ctx.shared;
     let peer_streams = &ctx.peer_streams;
@@ -682,7 +752,6 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     let identity_body = ctx.identity_body.as_str();
     let health_body = ctx.health_body.as_str();
     use agent_interface_test_support::unix_http;
-    use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::{BufRead, BufReader, Write};
 
     let Ok(raw_headers) = unix_http::read_headers(&mut stream) else {
@@ -783,6 +852,10 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             } else {
                 (Action::Reply(FakeReply::raw(404, "")), true)
             }
+        } else if key.method == "POST" && key.path == "/api/terminals/open" {
+            // As the service answers for an agent without a session.
+            let reply = FakeReply::refused(404, "not_found", "The agent has no running session.");
+            (Action::Reply(reply), false)
         } else {
             (Action::Reply(FakeReply::raw(404, "")), false)
         };
@@ -860,12 +933,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                 "cols": cols,
                 "rows": rows,
             });
-            let output = serde_json::json!({
-                "type": "output",
-                "data_b64": STANDARD.encode(&initial_output),
-            });
+            let screen = if initial_output.is_empty() {
+                String::new()
+            } else {
+                repaint_frames(&initial_output)
+            };
             let payload = format!(
-                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{opened}\n{output}\n{{\"type\":\"repaint_end\"}}\n"
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{opened}\n{screen}"
             );
             let _ = stream.write_all(payload.as_bytes());
             let _ = stream.flush();
@@ -1365,4 +1439,52 @@ impl BrowserHarness {
         drop(self.server);
         drop(self.dir);
     }
+}
+
+#[gpui::test]
+fn page_focus_event_closes_open_bar_menu(cx: &mut gpui::TestAppContext) {
+    let (harness, mut vcx) = BrowserHarness::start(
+        Some("bar-menu-page-focus"),
+        true,
+        agent_interface_roster::Snapshot::default(),
+        cx,
+    );
+    let leaf = harness.reload_model().pane().unwrap().id.clone();
+    harness
+        .window
+        .update(&mut vcx, |browser, window, cx| {
+            let view = View {
+                feed: Some(views::Section::Documents),
+                ..View::of(agent_interface_model::ViewKind::Reports)
+            };
+            assert!(browser.open_view(&leaf, view, window, cx));
+        })
+        .unwrap();
+    harness.wait_until(&mut vcx, |browser| browser.views.contains_key(&leaf));
+    let view = harness
+        .window
+        .read_with(&vcx, |browser, _| browser.views[&leaf].0.clone())
+        .unwrap();
+
+    vcx.update(|_, cx| {
+        view.update(cx, |pane, cx| {
+            pane.occlude_web(false);
+            pane.open_bar_menu_for_test(cx);
+        });
+    });
+    vcx.run_until_parked();
+    assert!(
+        view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
+        "More should be open before page focus"
+    );
+    vcx.update(|_, cx| {
+        view.update(cx, |_, cx| cx.emit(views::ViewEvent::Focus));
+    });
+    vcx.run_until_parked();
+    assert!(
+        !view.read_with(&vcx, |pane, cx| pane.has_bar_menu_open_for_test(cx)),
+        "More should close when a shown page reports ViewEvent::Focus"
+    );
+
+    harness.close(&mut vcx);
 }

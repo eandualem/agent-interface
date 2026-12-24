@@ -546,8 +546,9 @@ pub(super) fn message(error: &Error) -> SharedString {
 }
 
 /// A row of the picker, drawn as a menu's: no fill of its own on the
-/// lifted menu, the wash under the pointer.
-fn menu_row(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+/// lifted menu, the wash under the pointer. One that is not `ready` does not
+/// answer the pointer, as [`ui::menu_item_if`].
+fn menu_row(ready: bool, id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     let t = tokens();
     ui::text(
         div()
@@ -561,8 +562,9 @@ fn menu_row(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
             .rounded(px(t.radius.menu_item))
             .overflow_hidden()
             .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(|el| el.bg(ui::wash(true))),
+            .when(ready, |el| el.cursor_pointer())
+            .when(!ready, |el| el.cursor_default())
+            .hover(|el| if ready { el.bg(ui::wash(true)) } else { el }),
         &t.text.row,
     )
 }
@@ -700,12 +702,10 @@ impl Render for ProfilePicker {
             let selected = !self.on_new && self.catalog.focused.as_deref() == Some(id.as_str());
             let key = SharedString::from(format!("profile-{id}"));
             // The keys' row is checked, as a menu's current choice.
-            let check = ui::icon("check", t.size.menu_icon, c.accent);
+            let check = ui::tick(t.size.menu_icon);
             rows = rows.child(
-                menu_row(key)
-                    .when(item.state == State::Failed, |row| {
-                        row.cursor_default().opacity(0.65)
-                    })
+                menu_row(choosable(item), key)
+                    .when(item.state == State::Failed, |row| row.opacity(0.65))
                     .child(ui::profile_mark(&item.display_name, t.size.icon_large))
                     .child(
                         div()
@@ -754,7 +754,7 @@ impl Render for ProfilePicker {
             return menu;
         }
         menu.child(ui::menu_rule()).child(
-            menu_row("profiles-new")
+            menu_row(true, "profiles-new")
                 // With the keys on it, the wash, as under the pointer.
                 .when(self.on_new, |row| row.bg(ui::wash(true)))
                 .text_color(c.text_2)

@@ -90,7 +90,23 @@ PICTURES=/tmp/pictures cargo nextest run -p agent-interface-app scenarios::pictu
 
 Add the view's name (`scenarios::pictures::usage`) to draw only that one, and
 set `THEME` for a theme other than dark. The data is a fixture. Documents'
-pages and terminals are not drawn, since they need a web view and tmux.
+pages and this machine's terminals are not drawn, since they need a web view
+and tmux; `scenarios::pictures::remote` draws the panes of an agent elsewhere.
+
+On Linux, `scripts/pictures/draw.sh` draws the running app instead, pages and
+terminals included, against a stand-in Agent Interface Core. It needs `xvfb`, `xfwm4`,
+`dbus`, `xdotool`, `imagemagick`, `tesseract-ocr` and tmux, and a debug build:
+
+```sh
+cargo build -p agent-interface-app
+scripts/pictures/draw.sh /tmp/pictures views:usage writing:sheets
+```
+
+Without a part it draws them all, in Dark and Light; `THEMES="nord one-light"`
+draws those bundled themes instead, by their ids. `browser:2x` and `browser:1x`
+draw a Browser view of a stand-in browser at that scale; add `ZOOM=200` to see
+them as on a 2x screen. From another computer, run either in a copy of your
+checkout on a Linux host with `scripts/on-linux.sh HOST FOLDER COMMAND`.
 
 ### Before you submit
 
@@ -125,7 +141,9 @@ The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --al
 Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
 and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. CI targets five minutes per job. Tests and builds run in
-parallel in `.github/workflows/ci-test.yml`. Once both Linux targets finish,
+parallel in `.github/workflows/ci-test.yml`. On Linux one job compiles the
+tests (`cargo nextest archive`) and two more run half of them each
+(`--partition slice:1/2` and `slice:2/2`). Once both Linux targets finish,
 the graphical checks run in parallel using the debug apps from those builds.
 Each test job compiles without debug information and keeps Cargo's timings as the
 `cargo-timings-test-<runner>` artifact. A new entry of its cache keeps only

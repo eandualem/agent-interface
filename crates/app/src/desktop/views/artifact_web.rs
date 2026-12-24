@@ -391,6 +391,8 @@ pub(super) fn content_policy(scripts: bool) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn canvas<V: 'static>(
     surface: std::rc::Rc<std::cell::RefCell<Surface>>,
+    menu: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    chat: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     page: Page,
     policy: &'static str,
     figure_script: Option<std::sync::Arc<str>>,
@@ -408,6 +410,11 @@ pub(super) fn canvas<V: 'static>(
         move |bounds, (), window, cx| {
             let focus_entity = focus_entity.clone();
             let async_cx = async_cx.clone();
+            let overlay = match (menu.take(), chat.take()) {
+                (Some(menu), Some(chat)) => Some(menu.union(&chat)),
+                (menu, chat) => menu.or(chat),
+            };
+            surface.borrow_mut().set_menu(overlay);
             let painted = surface.borrow_mut().paint(
                 bounds,
                 window,
@@ -460,6 +467,8 @@ pub(super) struct Surface {
     occluded: bool,
     /// What lies over part of the page, in the window, cut out of it.
     over: Option<Bounds<Pixels>>,
+    /// The open bar menu's outer rectangle for this frame, united with `over`.
+    menu: Option<Bounds<Pixels>>,
     /// The page's size and the part of it cut out, from its top-left, as
     /// last applied.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -603,6 +612,21 @@ impl Surface {
         self.policy
     }
 
+    #[cfg(test)]
+    pub(super) fn menu(&self) -> Option<Bounds<Pixels>> {
+        self.menu
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_focused_for_test(&self, focused: bool) {
+        self.focused.set(focused);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_focused_for_test(&self) -> bool {
+        self.focused.get()
+    }
+
     pub fn clear(&mut self) {
         self.page_generation = self.page_generation.wrapping_add(1);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -618,6 +642,7 @@ impl Surface {
         self.bounds = None;
         self.theme = None;
         self.policy = None;
+        self.menu = None;
         self.uncut = false;
         self.stale = false;
         self.parked.set(false);
@@ -689,6 +714,24 @@ impl Surface {
         self.apply_hole();
     }
 
+    /// Record the open bar menu's rectangle for this frame, releasing page
+    /// focus when a menu opens so Escape and reader keys stay with it.
+    pub fn set_menu(&mut self, menu: Option<Bounds<Pixels>>) {
+        if self.menu.is_none() && menu.is_some() {
+            self.release_focus();
+        }
+        self.menu = menu;
+    }
+
+    /// The single window rectangle cut out of the page: `over`, `menu`, or
+    /// the rectangle spanning both.
+    pub(super) fn cut_bounds(&self) -> Option<Bounds<Pixels>> {
+        match (self.over, self.menu) {
+            (Some(over), Some(menu)) => Some(over.union(&menu)),
+            (over, menu) => over.or(menu),
+        }
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn apply_hole(&mut self) {
         // A hidden page is cut when shown again: moving a panel over hidden
@@ -700,29 +743,19 @@ impl Surface {
             return;
         };
         let scale = self.scale;
-        // Wry places the page at whole points (pixels on Linux), rounded:
-        // the hole is cut against where it stands.
-        let page = Bounds::new(
-            gpui::point(page.origin.x.round(), page.origin.y.round()),
-            gpui::size(page.size.width.round(), page.size.height.round()),
-        );
-        let hole = self.over.and_then(|over| {
+        // The cut is made against the rounded page's size: a page sized again
+        // needs it again, even with the hole where it was.
+        let cut = self.cut_bounds().and_then(|over| {
             let over = Bounds::new(
                 gpui::point(over.origin.x * scale, over.origin.y * scale),
                 gpui::size(over.size.width * scale, over.size.height * scale),
             );
-            page.intersects(&over).then(|| {
-                let cut = page.intersect(&over);
-                Bounds::new(cut.origin - page.origin, cut.size)
-            })
+            page_hole(page, over)
         });
-        // The cut is made against the page's size: a page sized again
-        // needs it again, even with the hole where it was.
-        let cut = hole.map(|hole| (page.size, hole));
         if self.hole == cut && !self.stale {
             return;
         }
-        let rect = hole.map(|hole| {
+        let rect = cut.map(|(_, hole)| {
             #[cfg(target_os = "macos")]
             let rect = wry::Rect {
                 position: wry::dpi::LogicalPosition::new(
@@ -1176,6 +1209,53 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
     CARDS.with(|cards| {
         cards.borrow_mut().insert(key, inside);
     });
+}
+
+/// The rounded page's size and the part of it cut out by `over`, relative to
+/// the rounded page's top-left. Wry places the page at whole points (pixels on
+/// Linux), rounded; any edge of `over` that reaches the unrounded page's edge
+/// goes to the rounded page's edge so a full-page cover leaves no strip. All
+/// other edges stay where they are.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn page_hole(
+    page: Bounds<Pixels>,
+    over: Bounds<Pixels>,
+) -> Option<(gpui::Size<Pixels>, Bounds<Pixels>)> {
+    if over.size.width <= gpui::px(0.) || over.size.height <= gpui::px(0.) {
+        return None;
+    }
+    let rounded = Bounds::new(
+        gpui::point(page.origin.x.round(), page.origin.y.round()),
+        gpui::size(page.size.width.round(), page.size.height.round()),
+    );
+    let tolerance = gpui::px(0.01);
+    let left = if over.left() <= page.left() + tolerance {
+        rounded.left()
+    } else {
+        over.left().max(rounded.left())
+    };
+    let top = if over.top() <= page.top() + tolerance {
+        rounded.top()
+    } else {
+        over.top().max(rounded.top())
+    };
+    let right = if over.right() >= page.right() - tolerance {
+        rounded.right()
+    } else {
+        over.right().min(rounded.right())
+    };
+    let bottom = if over.bottom() >= page.bottom() - tolerance {
+        rounded.bottom()
+    } else {
+        over.bottom().min(rounded.bottom())
+    };
+    (left < right && top < bottom).then(|| {
+        let hole = Bounds::new(
+            gpui::point(left - rounded.left(), top - rounded.top()),
+            gpui::size(right - left, bottom - top),
+        );
+        (rounded.size, hole)
+    })
 }
 
 /// Which bottom corners of a view at `bounds` meet a bottom corner of one of
@@ -1697,5 +1777,47 @@ mod tests {
             }],
         );
         assert!(bad_oob.render_bytes().is_err());
+    }
+
+    #[test]
+    fn cut_bounds_unites_over_and_menu_into_one_rectangle() {
+        use gpui::{point, px, size};
+
+        let mut surface = Surface::default();
+        assert_eq!(surface.cut_bounds(), None);
+        let over = Bounds::new(point(px(10.), px(20.)), size(px(100.), px(80.)));
+        let menu = Bounds::new(point(px(200.), px(40.)), size(px(120.), px(160.)));
+        surface.over = Some(over);
+        assert_eq!(surface.cut_bounds(), Some(over));
+        surface.set_menu(Some(menu));
+        assert_eq!(surface.cut_bounds(), Some(over.union(&menu)));
+        surface.set_menu(None);
+        assert_eq!(surface.cut_bounds(), Some(over));
+        surface.over = None;
+        assert_eq!(surface.cut_bounds(), None);
+    }
+
+    #[test]
+    fn page_hole_reaches_rounded_edges_and_keeps_inner_menu_fraction() {
+        use gpui::{point, px, size};
+
+        let page = Bounds::new(point(px(1.25), px(56.25)), size(px(517.5), px(841.25)));
+        let rounded_size = size(px(518.), px(841.));
+        assert_eq!(
+            page_hole(page, page),
+            Some((
+                rounded_size,
+                Bounds::new(point(px(0.), px(0.)), rounded_size)
+            ))
+        );
+
+        let menu = Bounds::new(point(px(100.25), px(80.5)), size(px(180.75), px(220.25)));
+        assert_eq!(
+            page_hole(page, menu),
+            Some((
+                rounded_size,
+                Bounds::new(point(px(99.25), px(24.5)), size(px(180.75), px(220.25))),
+            ))
+        );
     }
 }

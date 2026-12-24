@@ -399,7 +399,7 @@ fn menu(pane: &ViewPane, library: &PolicyLibrary, cx: &mut Context<ViewPane>) ->
         let on = pane.audience == choice;
         ui::menu_item(
             SharedString::from(id),
-            on.then(|| ui::icon("check", t.size.icon, c.accent)),
+            on.then(|| ui::tick(t.size.icon)),
             label,
             None,
         )
@@ -900,7 +900,8 @@ fn removal(
                             .on_click(cx.listener(|pane, _, _, cx| pane.ask_removal(false, cx))),
                     )
                     .child(
-                        ui::button(
+                        ui::button_if(
+                            !removal.sending,
                             "policy-removal-confirm",
                             if removal.sending {
                                 "Sending…"

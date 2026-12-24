@@ -1,0 +1,998 @@
+#!/usr/bin/env python3
+"""Shoot the Code repositories list and opened repository views under Xvfb.
+
+Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
+         python3 code.py ROOT OUT - [THEME] [WIDTH HEIGHT]
+Everything (HOME, XDG, repositories, fake Core) is private to this run; every
+agent, repository, branch and commit below is invented sample data.
+"""
+import http.server
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
+ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
+THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
+W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
+OUT.mkdir(parents=True, exist_ok=True)
+for old in OUT.glob("*.png"):
+    old.unlink()
+
+from linux_smoke import (
+    prepare_profile_env,
+    send_json,
+    start_unix_server,
+    wait_for,
+    write_library,
+)
+from window import open_window, window_manager
+
+NOW = int(time.time())
+
+
+def git(cwd, *args, stamp=None):
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(cwd),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Sample Developer",
+        "GIT_AUTHOR_EMAIL": "sample@example.invalid",
+        "GIT_COMMITTER_NAME": "Sample Developer",
+        "GIT_COMMITTER_EMAIL": "sample@example.invalid",
+    }
+    if stamp is not None:
+        date = f"{int(stamp)} +0000"
+        env["GIT_AUTHOR_DATE"] = date
+        env["GIT_COMMITTER_DATE"] = date
+    subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        env=env,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+
+
+def write_lines(path, count, prefix, stamp):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{prefix} {i:05d}\n" for i in range(1, count + 1)))
+    os.utime(path, (stamp, stamp))
+
+
+def write_text(path, content, stamp):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    os.utime(path, (stamp, stamp))
+
+
+def write_bytes(path, data, stamp):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    os.utime(path, (stamp, stamp))
+
+
+WINDOW_RS_BASE = """//! Sliding backpressure window for paired packet queues.
+
+use std::collections::VecDeque;
+
+/// Maximum frames held in flight before pausing the upstream reader.
+pub const DEFAULT_LIMIT: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowState {
+    Open,
+    Paused,
+}
+
+#[derive(Debug)]
+pub struct QueueWindow {
+    limit: usize,
+    pending: VecDeque<u64>,
+}
+
+impl QueueWindow {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// How full the window is, in words for the log.
+    pub fn describe(&self) -> &'static str {
+        let free = self.limit.saturating_sub(self.pending.len());
+        if self.pending.is_empty() {
+            "idle"
+        } else if free == 0 {
+            "full"
+        } else if free < self.limit / 4 {
+            "nearly full"
+        } else {
+            "flowing"
+        }
+    }
+
+    pub fn push(&mut self, seq: u64) -> FlowState {
+        self.pending.push_back(seq);
+        if self.pending.len() >= self.limit {
+            FlowState::Paused
+        } else {
+            FlowState::Open
+        }
+    }
+}
+"""
+
+WINDOW_RS_CHANGED = """//! Sliding backpressure window for paired packet queues.
+
+use std::collections::VecDeque;
+
+/// Maximum frames held in flight before pausing the upstream reader; once the ring reaches high-water, paired workers pause reads until an acknowledgement drains the queue below threshold and restores normal streaming throughput.
+pub const DEFAULT_LIMIT: usize = 128;
+
+/// High-water ratio at which the queue pauses upstream reads.
+const HIGH_WATER_NUM: usize = 3;
+const HIGH_WATER_DEN: usize = 4;
+
+/// Where the window reports each pause.
+const LOG_TARGET: &str = "router::queue::window";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowState {
+    Open,
+    Backpressure,
+    Draining,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowMetrics {
+    pub in_flight: usize,
+    pub high_water: usize,
+    pub dropped_frames: u64,
+}
+
+#[derive(Debug)]
+pub struct QueueWindow {
+    limit: usize,
+    high_water: usize,
+    dropped_frames: u64,
+    pending: VecDeque<u64>,
+}
+
+impl QueueWindow {
+    pub fn new(limit: usize) -> Self {
+        let limit = limit.max(4);
+        let high_water = ((limit * HIGH_WATER_NUM) / HIGH_WATER_DEN).max(1);
+        Self {
+            limit,
+            high_water,
+            dropped_frames: 0,
+            pending: VecDeque::with_capacity(limit),
+        }
+    }
+
+    /// How full the window is, in words for the log.
+    pub fn describe(&self) -> &'static str {
+        let free = self.limit.saturating_sub(self.pending.len());
+        if self.pending.is_empty() {
+            "idle"
+        } else if free == 0 {
+            "full"
+        } else if free < self.limit / 4 {
+            "nearly full"
+        } else {
+            "flowing"
+        }
+    }
+
+    /// Queue a frame sequence number and report the resulting flow state.
+    pub fn push(&mut self, seq: u64) -> FlowState {
+        if self.pending.len() >= self.limit {
+            self.dropped_frames = self.dropped_frames.saturating_add(1);
+            return FlowState::Backpressure;
+        }
+        self.pending.push_back(seq);
+        self.state()
+    }
+
+    /// Acknowledge all frames up to and including `ack_seq`.
+    pub fn acknowledge(&mut self, ack_seq: u64) -> FlowState {
+        while let Some(&front) = self.pending.front() {
+            if front <= ack_seq {
+                self.pending.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.state()
+    }
+
+    pub fn state(&self) -> FlowState {
+        if self.pending.len() >= self.high_water {
+            FlowState::Backpressure
+        } else if self.pending.is_empty() {
+            FlowState::Open
+        } else {
+            FlowState::Draining
+        }
+    }
+
+    pub fn metrics(&self) -> WindowMetrics {
+        WindowMetrics {
+            in_flight: self.pending.len(),
+            high_water: self.high_water,
+            dropped_frames: self.dropped_frames,
+        }
+    }
+}
+"""
+
+COBALT_README = """# Cobalt ledger
+
+A small **double-entry** ledger that keeps its journal in *append-only* files.
+
+Every entry is written twice, once for the account it leaves and once for the account it reaches, and a snapshot is only taken when both sides add up to nothing, so a journal that was cut short by a crash is found the next time it is opened and never counted as balanced.
+
+## Use
+
+- Add entries with `Entry { account, delta }`.
+- Check them with `is_balanced` before a snapshot.
+- Read [the snapshot format](docs/snapshot.md) before you change it.
+"""
+
+RANKER_RS_BASE = """//! Incremental token ranker for local shard indexes.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Posting {
+    pub doc_id: u32,
+    pub offset: u32,
+    pub weight: u16,
+}
+
+/// Rank postings by descending weight, breaking ties by document order.
+pub fn rank_postings(postings: &mut [Posting]) {
+    postings.sort_by(|a, b| {
+        b.weight
+            .cmp(&a.weight)
+            .then_with(|| a.doc_id.cmp(&b.doc_id))
+            .then_with(|| a.offset.cmp(&b.offset))
+    });
+}
+
+/// Keep only the top `limit` ranked postings for the caller.
+pub fn top_postings(mut postings: Vec<Posting>, limit: usize) -> Vec<Posting> {
+    rank_postings(&mut postings);
+    postings.truncate(limit);
+    postings
+}
+"""
+
+
+def init_repo(repo_dir, subject, stamp, files=None, texts=None):
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    git(repo_dir, "init", "-q", "-b", "main", stamp=stamp)
+    readme = repo_dir / "README.md"
+    readme.write_text(f"# {repo_dir.name}\n")
+    os.utime(readme, (stamp, stamp))
+    for rel, count, prefix in files or []:
+        write_lines(repo_dir / rel, count, prefix, stamp)
+    for rel, content in texts or []:
+        write_text(repo_dir / rel, content, stamp)
+    git(repo_dir, "add", "-A", stamp=stamp)
+    git(repo_dir, "commit", "-qm", subject, stamp=stamp)
+
+
+def build_fixtures(repos_root):
+    """Create invented private Git repositories spanning several days."""
+    # 1. Two long changed worktrees with large counts, two agents (one working),
+    #    plus realistic Rust files, duplicate basenames, deleted/renamed/binary
+    #    files, and four worktrees for the opened-repository views. A fifth, the
+    #    newest, is a swarm's: listed there, but no tag and no agent of its own.
+    harbor = repos_root / "harbor-router"
+    base_ts = NOW - 6 * 3600
+    init_repo(
+        harbor,
+        "Initialize packet router skeleton",
+        base_ts,
+        files=[
+            ("src/router.rs", 3210, "// router line"),
+            ("src/handshake.rs", 1140, "// handshake line"),
+        ],
+        texts=[
+            ("Cargo.toml", '[workspace]\nmembers = ["crates/router"]\n'),
+            ("docs/protocol.md", "# Harbor Packet Protocol\n\nFrame layout notes.\n"),
+            ("crates/router/Cargo.toml", '[package]\nname = "harbor-router"\nversion = "0.1.0"\n'),
+            ("crates/router/src/lib.rs", "pub mod channel;\npub mod codec;\npub mod queue;\n"),
+            ("crates/router/src/queue/mod.rs", "pub mod frame;\npub mod window;\n"),
+            ("crates/router/src/queue/window.rs", WINDOW_RS_BASE),
+            ("crates/router/src/queue/frame.rs", "pub struct QueuedFrame { pub seq: u64 }\n"),
+            ("crates/router/src/queue/tests.rs", "// Queue unit tests.\n"),
+            ("crates/router/src/codec/mod.rs", "pub mod frame;\n"),
+            ("crates/router/src/codec/frame.rs", "pub struct WireFrame { pub tag: u8 }\n"),
+            (
+                "crates/router/src/session.rs",
+                "pub struct Session { pub id: u64, pub active: bool }\n"
+                "impl Session {\n"
+                "    pub fn open(id: u64) -> Self { Self { id, active: true } }\n"
+                "    pub fn close(&mut self) { self.active = false; }\n"
+                "}\n",
+            ),
+            (
+                "crates/router/src/legacy_poll.rs",
+                "// Legacy polling loop removed in favor of backpressure windows.\n"
+                "pub fn poll_once() -> bool { false }\n",
+            ),
+        ],
+    )
+    wt_stream = repos_root / "harbor-router-stream"
+    ts_stream = NOW - 3600
+    git(
+        harbor,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature/streaming-backpressure-queue-window",
+        str(wt_stream),
+        "main",
+        stamp=ts_stream,
+    )
+    write_lines(wt_stream / "src/router.rs", 0, "", ts_stream)
+    write_lines(wt_stream / "src/backpressure.rs", 19420, "// frame", ts_stream)
+    write_text(wt_stream / "crates/router/src/queue/window.rs", WINDOW_RS_CHANGED, ts_stream)
+    write_text(
+        wt_stream / "crates/router/src/queue/frame.rs",
+        "pub struct QueuedFrame {\n    pub seq: u64,\n    pub bytes: usize,\n}\n",
+        ts_stream,
+    )
+    write_text(
+        wt_stream / "crates/router/src/codec/frame.rs",
+        "pub struct WireFrame {\n    pub tag: u8,\n    pub flags: u8,\n    pub len: u32,\n}\n",
+        ts_stream,
+    )
+    (wt_stream / "crates/router/src/legacy_poll.rs").unlink()
+    git(
+        wt_stream,
+        "mv",
+        "crates/router/src/session.rs",
+        "crates/router/src/channel.rs",
+        stamp=ts_stream,
+    )
+    write_text(
+        wt_stream / "crates/router/src/counters.rs",
+        "#[derive(Default)]\npub struct Counters {\n    pub frames_in: u64,\n    pub frames_out: u64,\n}\n",
+        ts_stream,
+    )
+    write_bytes(
+        wt_stream / "crates/router/assets/binary.dat",
+        b"\x89PKT\x00\x01\x02\x03\x00harbor-sample-frame",
+        ts_stream,
+    )
+    git(wt_stream, "add", "-A", stamp=ts_stream)
+    git(
+        wt_stream,
+        "commit",
+        "-qm",
+        "Route backpressure frames across paired workers",
+        stamp=ts_stream,
+    )
+    # The renamed file too has the time of its checkout until it is given one.
+    for changed in ("src/backpressure.rs", "crates/router/src/channel.rs"):
+        os.utime(wt_stream / changed, (ts_stream, ts_stream))
+
+    wt_handshake = repos_root / "harbor-router-handshake"
+    ts_handshake = NOW - 2 * 3600
+    git(
+        harbor,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "fix/reconnect-handshake-timeout-budget",
+        str(wt_handshake),
+        "main",
+        stamp=ts_handshake,
+    )
+    write_lines(wt_handshake / "src/handshake.rs", 0, "", ts_handshake)
+    write_lines(wt_handshake / "src/timeout_budget.rs", 12180, "// budget", ts_handshake)
+    git(wt_handshake, "add", "-A", stamp=ts_handshake)
+    git(
+        wt_handshake,
+        "commit",
+        "-qm",
+        "Budget reconnect handshakes per peer",
+        stamp=ts_handshake,
+    )
+    os.utime(wt_handshake / "src/timeout_budget.rs", (ts_handshake, ts_handshake))
+
+    wt_baseline = repos_root / "harbor-router-baseline"
+    ts_baseline = NOW - 5 * 3600
+    git(
+        harbor,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "release/v2-baseline",
+        str(wt_baseline),
+        "main",
+        stamp=ts_baseline,
+    )
+
+    wt_limits = repos_root / "harbor-router-frame-limits"
+    ts_limits = NOW - 1200
+    git(
+        harbor,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "swarm/frame-limits",
+        str(wt_limits),
+        "main",
+        stamp=ts_limits,
+    )
+    write_lines(wt_limits / "src/frame_limits.rs", 260, "// limit", ts_limits)
+
+    # 2. Today: one changed worktree tag, 16 worktrees total (for many-worktrees view).
+    lantern = repos_root / "lantern-index"
+    init_repo(
+        lantern,
+        "Prepare shard reader",
+        NOW - 19 * 3600,
+        texts=[("src/ranker.rs", RANKER_RS_BASE)],
+    )
+    wt_ranker = repos_root / "lantern-index-ranker"
+    ts_ranker = NOW - 3 * 3600
+    git(
+        lantern,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "topic/incremental-ranker",
+        str(wt_ranker),
+        "main",
+        stamp=ts_ranker,
+    )
+    write_text(
+        wt_ranker / "src/ranker.rs",
+        RANKER_RS_BASE
+        + "\n/// Merge two sorted posting slices without allocating twice.\n"
+        "pub fn merge_postings(a: &[Posting], b: &[Posting]) -> Vec<Posting> {\n"
+        "    let mut merged = Vec::with_capacity(a.len() + b.len());\n"
+        "    merged.extend_from_slice(a);\n"
+        "    merged.extend_from_slice(b);\n"
+        "    rank_postings(&mut merged);\n"
+        "    merged\n"
+        "}\n",
+        ts_ranker,
+    )
+    write_lines(wt_ranker / "src/incremental.rs", 340, "// token offset", ts_ranker)
+    git(wt_ranker, "add", "-A", stamp=ts_ranker)
+    git(
+        wt_ranker,
+        "commit",
+        "-qm",
+        "Index incremental token offsets for fast lookup",
+        stamp=ts_ranker,
+    )
+    os.utime(wt_ranker / "src/incremental.rs", (ts_ranker, ts_ranker))
+
+    # 14 additional clean worktrees (total 16 with main + topic/incremental-ranker)
+    # ordered deterministically by decreasing committer_time so shard-08 sits at #8.
+    for idx in range(2, 16):
+        wt_shard = repos_root / f"lantern-index-shard-{idx:02d}"
+        ts_shard = NOW - (3 + idx) * 3600
+        git(
+            lantern,
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            f"shard-{idx:02d}",
+            str(wt_shard),
+            "main",
+            stamp=ts_shard,
+        )
+        git(
+            wt_shard,
+            "commit",
+            "--allow-empty",
+            "-qm",
+            f"Checkpoint shard {idx:02d} baseline",
+            stamp=ts_shard,
+        )
+
+    # 3. Yesterday: clean repository (single worktree, realistic files).
+    cobalt = repos_root / "cobalt-ledger"
+    init_repo(
+        cobalt,
+        "Verify balanced journal entries before snapshot",
+        NOW - 26 * 3600,
+        texts=[
+            ("README.md", COBALT_README),
+            ("Cargo.toml", '[package]\nname = "cobalt-ledger"\nversion = "0.2.0"\n'),
+            ("src/ledger.rs", "pub struct Entry { pub account: u32, pub delta: i64 }\n"),
+            ("src/snapshot.rs", "pub fn checksum(entries: &[super::ledger::Entry]) -> i64 {\n    entries.iter().map(|e| e.delta).sum()\n}\n"),
+            ("src/balance.rs", "pub fn is_balanced(sum: i64) -> bool { sum == 0 }\n"),
+        ],
+    )
+
+    # 4. Last week: clean repository.
+    quartz = repos_root / "quartz-parser"
+    init_repo(
+        quartz,
+        "Stream nested grammar tokens without copying",
+        NOW - 4 * 86400,
+    )
+
+    # 5. Earlier month: clean repository.
+    terracotta = repos_root / "terracotta-cli"
+    init_repo(
+        terracotta,
+        "Format table output with fixed column widths",
+        NOW - 35 * 86400,
+    )
+
+    # 6. Unreadable repository (discovered by place::find, fails git read).
+    meadow = repos_root / "meadow-bridge"
+    init_repo(meadow, "Draft bridge transport", NOW - 12 * 86400)
+    (meadow / ".git/config").write_text("[broken\n")
+
+    return {
+        "sparrow": ("codex", "busy", 180, wt_stream),
+        "kestrel": ("claude", "idle", 900, wt_handshake),
+        "marlin": ("antigravity", "idle", 1400, wt_ranker),
+        "osprey": ("codex", "idle", 3600, cobalt),
+        "finch": ("claude", "idle", 7200, quartz),
+        "wren": ("antigravity", "idle", 9000, terracotta),
+        "plover": ("codex", "idle", 5400, meadow),
+        "frame-limits-coder": ("claude", "busy", 240, wt_limits, "frame-limits", "kestrel"),
+    }
+
+
+with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
+    root = Path(d)
+    env, served, socket_path = prepare_profile_env(
+        root, settings_prefix=f'theme = "{THEME}"\n'
+    )
+    agents_by_name = build_fixtures(root / "repos")
+    mode = {"agents": "full"}
+    polls = {"n": 0}
+    requests = []
+
+    def agent_item(name, runtime, state, since, folder, swarm=None, superior=None):
+        return dict(
+            name=name,
+            registration_id="r-" + name,
+            runtime=runtime,
+            model=None,
+            role="swarm_member" if swarm else "main",
+            superior=superior,
+            tags=[f"swarm:{swarm}"] if swarm else [],
+            state=state,
+            online=True,
+            state_since=NOW - since,
+            dir=str(folder),
+            machine=dict(id=served["machine"]["id"], name="linux-build-1"),
+        )
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            path = self.path.split("?", 1)[0]
+            status = 200
+            body = dict(items=[], has_more=False, next_cursor=None, next_before_id=None)
+            if path == "/health":
+                body = dict(status="ok", version="0.5.5")
+            elif path == "/api/profile":
+                body = served
+            elif path == "/api/agents":
+                polls["n"] += 1
+                which = mode["agents"]
+                if which == "full":
+                    names = list(agents_by_name.keys())
+                elif which == "clean":
+                    names = ["osprey", "finch"]
+                else:
+                    names = []
+                body = dict(
+                    items=[
+                        agent_item(name, *agents_by_name[name]) for name in names
+                    ]
+                )
+            elif path == "/api/swarms":
+                crew = ["frame-limits-coder"]
+                body = dict(
+                    items=[
+                        dict(
+                            name="frame-limits",
+                            status="developing",
+                            initiator="kestrel",
+                            coordinator=crew[0],
+                            members=[dict(name=name) for name in crew],
+                        )
+                    ]
+                )
+            elif path.startswith("/api/conversations") or path == "/api/stream":
+                status, body = 404, {}
+            send_json(self, status, body)
+
+        def do_POST(self):
+            requests.append("POST " + self.path)
+            send_json(self, 404, {})
+
+        def log_message(self, *_):
+            pass
+
+    server = start_unix_server(socket_path, Provider)
+
+    code_tab = dict(
+        id="000000000002",
+        name="Code",
+        focus="000000000003",
+        tree=dict(id="000000000003", agent=None, view="reports", view_feed="code"),
+    )
+    model = dict(
+        version=2,
+        focus=False,
+        selected="000000000001",
+        workspaces=[
+            dict(
+                id="000000000001",
+                name="Sample space",
+                profile_id=served["profile_id"],
+                selected="000000000002",
+                tabs=[code_tab],
+            )
+        ],
+    )
+    library = write_library(root, model)
+
+    try:
+        with window_manager(env, OUT), open_window(
+            ROOT, env, library, OUT, (W, H)
+        ) as ui:
+            PANEL = 260
+            missed = []
+
+            def require_click(word, shot_name, **kwargs):
+                found = ui.click(word, **kwargs)
+                if not found:
+                    msg = f"{shot_name}: could not find {word!r}"
+                    print("MISSING SHOT:", msg)
+                    missed.append(msg)
+                return found
+
+            def scroll_horiz(x, y, *, left=False, times=30):
+                ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(y))
+                ui.command(
+                    "xdotool",
+                    "click",
+                    "--repeat",
+                    str(times),
+                    "--delay",
+                    "40",
+                    "6" if left else "7",
+                )
+                time.sleep(1.5)
+
+            # 01: Full list at wide size (several days, two long tags with large
+            # counts, one tag, clean repos, unreadable repo, two agents, one working).
+            wait_for(lambda: polls["n"] >= 1, "initial agents poll", 60)
+            time.sleep(5)
+            ui.still()
+            ui.shot("01-code-list")
+
+            # 02: One agent chosen from the Agents column.
+            if require_click(
+                "sparrow",
+                "02-code-agent-chosen",
+                tries=8,
+                min_x=PANEL,
+                max_x=PANEL + 260,
+                min_y=160,
+            ):
+                time.sleep(2)
+                ui.shot("02-code-agent-chosen")
+                ui.click(
+                    "repositories",
+                    tries=6,
+                    min_x=PANEL,
+                    max_x=PANEL + 260,
+                    min_y=60,
+                    max_y=260,
+                )
+
+            # 03: Nothing found via search.
+            if not ui.click(
+                "repository",
+                tries=6,
+                min_x=PANEL,
+                max_x=PANEL + 260,
+                min_y=40,
+                max_y=180,
+            ):
+                ui.key("slash")
+            ui.command(
+                "xdotool", "type", "--clearmodifiers", "--delay", "40", "zzznomatch"
+            )
+            time.sleep(2)
+            ui.shot("03-code-nothing-found")
+            ui.key("ctrl+a")
+            ui.key("BackSpace")
+            ui.key("Escape")
+            time.sleep(1.5)
+
+            # 04: Code in a pane ~1100 px wide (two tags, shrinking names).
+            ui.resize(1396, 900)
+            ui.still()
+            ui.shot("04-code-1100")
+
+            # 05: Code in a pane ~900 px wide (left column + one tag, cut name).
+            ui.resize(1196, 900)
+            ui.still()
+            ui.shot("05-code-900")
+
+            # 06: Slim pane (< 900 px) with choices menu open.
+            ui.resize(980, 820)
+            ui.still()
+            if require_click(
+                "repositories",
+                "06-code-slim-choices",
+                tries=8,
+                min_x=PANEL,
+                max_y=140,
+            ):
+                time.sleep(1.5)
+                ui.shot("06-code-slim-choices")
+                ui.key("Escape")
+
+            # Back to wide for opened-repository shots (S4) before mutating agents.
+            ui.resize(W, H)
+            ui.still()
+
+            # 09: Changed open (realistic Rust file with a wide line for sideways
+            #     scrolling, duplicate basenames with muted folders,
+            #     deleted/renamed/binary files, Worktrees at foot). The swarm's
+            #     worktree is newer, but the row does not open it by itself.
+            if require_click(
+                "harbor-router",
+                "09-code-open-changed",
+                tries=10,
+                min_x=PANEL + 260,
+                min_y=80,
+            ):
+                time.sleep(2.5)
+                ui.still()
+                if require_click(
+                    "window.rs",
+                    "09-code-open-changed",
+                    tries=10,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                ):
+                    ui.still()
+                    ui.shot("09-code-open-changed")
+
+                    # 09b: Same file scrolled sideways to the right stop so the
+                    #      final word of the longest line is visible whole.
+                    scroll_horiz(PANEL + 600, H // 2, left=False, times=30)
+                    ui.still()
+                    ui.shot("09b-code-open-scrolled-right")
+                    scroll_horiz(PANEL + 600, H // 2, left=True, times=30)
+                    ui.still()
+
+                    # 09e: A page down, where lines between two changes are
+                    #      folded away.
+                    ui.key("Page_Down")
+                    ui.still()
+                    ui.shot("09e-code-open-fold")
+
+                    # 09c: The end of its changes, with the row that names the
+                    #      next file. 09d: That file, after a click on the row.
+                    ui.key("End")
+                    ui.still()
+                    ui.shot("09c-code-open-next-row")
+                    if require_click(
+                        "backpressure.rs",
+                        "09d-code-open-next-file",
+                        tries=8,
+                        min_x=PANEL + 280,
+                        min_y=80,
+                    ):
+                        ui.still()
+                        ui.shot("09d-code-open-next-file")
+                        # Back to the last change of the file before, and up.
+                        ui.key("shift+F7")
+                        ui.still()
+                    ui.key("Home")
+
+                # 10: All files with a deep file revealed (indent guides, folder
+                #     change dots, M/A/D/R badges).
+                if require_click(
+                    "files",
+                    "10-code-open-all-files",
+                    tries=8,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=40,
+                    max_y=140,
+                ):
+                    ui.still()
+                    ui.shot("10-code-open-all-files")
+
+                # 11: File that cannot be shown (binary -> "Not a text file").
+                if require_click(
+                    "Changed",
+                    "11-code-open-unreadable-file",
+                    tries=8,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=40,
+                    max_y=140,
+                ):
+                    ui.still()
+                    if require_click(
+                        "binary.dat",
+                        "11-code-open-unreadable-file",
+                        tries=10,
+                        min_x=PANEL,
+                        max_x=PANEL + 280,
+                        min_y=80,
+                        max_y=H - 180,
+                    ):
+                        ui.still()
+                        ui.shot("11-code-open-unreadable-file")
+
+                # 12: Open repository in a pane ~900 px wide.
+                if require_click(
+                    "window.rs",
+                    "12-code-open-900",
+                    tries=10,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                ):
+                    ui.resize(1196, 900)
+                    ui.still()
+                    ui.shot("12-code-open-900")
+
+                # Return to wide list via Escape.
+                ui.resize(W, H)
+                ui.key("Escape")
+                ui.still()
+            else:
+                for skipped in (
+                    "10-code-open-all-files",
+                    "11-code-open-unreadable-file",
+                    "12-code-open-900",
+                ):
+                    msg = f"{skipped}: skipped because harbor-router did not open"
+                    print("MISSING SHOT:", msg)
+                    missed.append(msg)
+
+            # 13: 16 worktrees with the open one below the fifth (shard-08).
+            if require_click(
+                "lantern-index",
+                "13-code-open-many-worktrees",
+                tries=10,
+                min_x=PANEL + 260,
+                min_y=80,
+            ):
+                time.sleep(2.5)
+                ui.still()
+                require_click(
+                    "ranker.rs",
+                    "13-code-open-many-worktrees",
+                    tries=8,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                )
+                wt_part = dict(
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=H - 220,
+                    max_y=H - 28,
+                )
+                found_wt = None
+                for _ in range(8):
+                    found_wt = ui.find("shard-08", **wt_part)
+                    if found_wt:
+                        break
+                    ui.scroll(PANEL + 110, H - 80, up=False, times=1)
+                if found_wt:
+                    ui.click_on(found_wt, settle=2.0)
+                    ui.still()
+                    ui.shot("13-code-open-many-worktrees")
+                else:
+                    seen_words = ", ".join(w["text"] for w in ui.words(**wt_part))
+                    msg = (
+                        "13-code-open-many-worktrees: could not find 'shard-08' "
+                        f"(saw: {seen_words})"
+                    )
+                    print("MISSING SHOT:", msg)
+                    ui.shot("13-missed")
+                    missed.append(msg)
+                ui.key("Escape")
+                ui.still()
+
+            # 14: Clean worktree (Changed dimmed, All files active, "Choose a file").
+            if require_click(
+                "cobalt-ledger",
+                "14-code-open-clean",
+                tries=10,
+                min_x=PANEL + 260,
+                min_y=80,
+            ):
+                time.sleep(2.5)
+                ui.still()
+                ui.shot("14-code-open-clean")
+
+                # 14b: Markdown, with a paragraph longer than the pane is wide.
+                if require_click(
+                    "README.md",
+                    "14b-code-open-markdown",
+                    tries=8,
+                    min_x=PANEL,
+                    max_x=PANEL + 280,
+                    min_y=80,
+                    max_y=H - 180,
+                ):
+                    ui.still()
+                    ui.shot("14b-code-open-markdown")
+                ui.key("Escape")
+                ui.still()
+
+            # 07: Being changed with nothing (only clean repositories active).
+            before = polls["n"]
+            mode["agents"] = "clean"
+            wait_for(lambda: polls["n"] > before, "clean agents poll", 30)
+            time.sleep(3)
+            if require_click(
+                "changed",
+                "07-code-being-changed-empty",
+                tries=8,
+                min_x=PANEL,
+                max_x=PANEL + 260,
+                min_y=80,
+                max_y=280,
+            ):
+                time.sleep(2)
+                ui.shot("07-code-being-changed-empty")
+                ui.click(
+                    "repositories",
+                    tries=6,
+                    min_x=PANEL,
+                    max_x=PANEL + 260,
+                    min_y=60,
+                    max_y=260,
+                )
+
+            # 08: No repositories yet.
+            before = polls["n"]
+            mode["agents"] = "empty"
+            wait_for(lambda: polls["n"] > before, "empty agents poll", 30)
+            time.sleep(3)
+            ui.still()
+            ui.shot("08-code-no-repositories")
+            if missed:
+                raise RuntimeError("missed shots: " + "; ".join(missed))
+            print("done")
+    finally:
+        (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
+        server.shutdown()
+        server.server_close()

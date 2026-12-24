@@ -9,10 +9,9 @@ use agent_interface_roster::{
     profiles::{
         Connection, Error,
         access::{
-            Access, AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
-            CleanupNotice, Entry, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed,
-            Preflight, Refusal, RepositoryAccess, Revocation, RevocationStatus, Role, RoleDefaults,
-            ScopeKind,
+            AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
+            CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
+            Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
         },
         browsers::{
             self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
@@ -30,6 +29,7 @@ use std::{
     time::Duration,
 };
 
+mod adding;
 mod agents;
 mod browsers;
 mod bulk;
@@ -41,8 +41,11 @@ mod model;
 mod restart;
 mod scope;
 mod ssh;
+mod swarms;
 #[cfg(test)]
 mod tests;
+
+use adding::{Adding, Slot};
 
 /// How often the pane reads Core again, as the other live views do.
 const EVERY: Duration = Duration::from_secs(3);
@@ -100,15 +103,6 @@ struct LaunchSigns {
     settings: Option<(Option<bool>, Option<String>)>,
 }
 
-/// A thing being added to the chosen agent, with the access chosen for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Adding {
-    Repository(RepositoryAccess),
-    Folder(Access),
-    /// A folder outside the workspace root, which is read-only.
-    ExternalFolder,
-}
-
 /// A change sent to Core.
 #[derive(Clone, Debug)]
 enum Change {
@@ -120,6 +114,8 @@ enum Change {
     /// Allow an agent one of its CLI's extras, or not.
     RuntimeExtra(String, Extra, bool),
     DevelopmentAccess(String, bool),
+    /// All of what the swarms an agent starts from now on begin with.
+    SwarmAccess(String, SwarmAccess),
     Mode(String, Mode),
     /// Whether an unsandboxed agent skips its CLI's permission prompts.
     SkipPrompts(String, bool),
@@ -266,8 +262,6 @@ pub(super) struct Pane {
     /// chosen agent in place of the list: the side the person works in,
     /// kept at any width.
     narrow_detail: bool,
-    /// Swarms shown with their members.
-    open_swarms: HashSet<String>,
     /// The width the agents and their detail were last drawn at.
     width: super::listing::Width,
     /// Whether every main agent is listed, not only the first few.
@@ -284,16 +278,16 @@ pub(super) struct Pane {
     add_field: Entity<NameField>,
     /// Inline refusal for the open add-repository/folder form.
     add_error: Option<String>,
-    /// Saved add-repository/folder drafts keyed by `(agent_name, is_repo)`.
-    add_drafts: HashMap<(String, bool), AddDraft>,
+    /// Saved add drafts, by agent and form.
+    add_drafts: HashMap<(String, Slot), AddDraft>,
     /// The in-flight add change.
     add_pending: Option<AddPending>,
     /// Monotonic counter distinguishing add submissions and explicit cancels.
     add_generation: u64,
     /// Generation of the currently open add-repository/folder draft (0 when closed).
     pub(super) active_add_gen: u64,
-    /// Last explicit cancel generation per `(agent_name, is_repo)` slot.
-    add_cancelled_gen: HashMap<(String, bool), u64>,
+    /// Last explicit cancel generation, by agent and form.
+    add_cancelled_gen: HashMap<(String, Slot), u64>,
     /// The control whose change is under way; one change at a time.
     sending: Option<String>,
     switching: Option<Switching>,
@@ -301,6 +295,9 @@ pub(super) struct Pane {
     bulk: Option<bulk::Bulk>,
     restart: restart::State,
     notice: Option<Notice>,
+    /// Why the last change to what an agent's swarms begin with was refused,
+    /// with that agent.
+    swarm_error: Option<(String, String)>,
     /// Agent whose DELETE grant produced the active `Revocation pending` notice,
     /// cleared automatically once a fresh detail read confirms revocation cleared.
     revocation_notice_agent: Option<String>,
@@ -479,7 +476,7 @@ impl Pane {
     #[cfg(test)]
     pub(super) fn start_add_repo_for_test(
         &mut self,
-        access: RepositoryAccess,
+        access: agent_interface_roster::profiles::access::RepositoryAccess,
         value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -659,7 +656,6 @@ impl Pane {
             query,
             selected: None,
             narrow_detail: false,
-            open_swarms: HashSet::new(),
             width: Default::default(),
             all_main: false,
             fold: None,
@@ -681,6 +677,7 @@ impl Pane {
             bulk: None,
             restart: restart::State::default(),
             notice: None,
+            swarm_error: None,
             revocation_notice_agent: None,
             reg_mismatch_reread: None,
             suppress_add_changes: 0,
@@ -1285,6 +1282,7 @@ impl Pane {
                 (self.connection.runtime_extras_listed() && agent.access.extras.is_empty())
                     || (self.connection.development_access_listed()
                         && agent.access.development_access.is_none())
+                    || (self.swarm_access_shown(agent) && agent.access.swarm_access.is_none())
             })
     }
 
@@ -1503,6 +1501,7 @@ impl Pane {
         let other = |agent: &String| agent != name;
         self.switching = self.switching.take().filter(|s| other(&s.agent));
         self.placing = self.placing.take().filter(|p| other(&p.agent));
+        self.swarm_error = self.swarm_error.take().filter(|(of, _)| other(of));
         self.restart.clear_for(name);
         if self
             .reg_mismatch_reread
@@ -1537,16 +1536,14 @@ impl Pane {
         self.keep_chosen(true, cx);
     }
 
-    /// Keep the chosen agent while the list keeps it, its row unfolded;
-    /// otherwise choose the first agent the list draws, or none.
+    /// Keep the chosen agent while the list keeps it; otherwise choose the
+    /// first agent the list draws, or none.
     fn keep_listed(&mut self, cx: &mut Context<Self>) {
         self.keep_chosen(false, cx);
     }
 
     fn keep_chosen(&mut self, existing: bool, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
-        // A read leaves the list as the person left it, a swarm they closed
-        // over the chosen agent too.
         if existing
             && self
                 .selected
@@ -1556,24 +1553,14 @@ impl Pane {
             return;
         }
         let listing = self.listing(model, cx);
-        let rows = listing.rows();
-        let kept = self.selected.as_deref().and_then(|name| {
-            rows.iter()
-                .find(|(agent, _)| agent.name == name)
-                .map(|(_, folded)| *folded)
-        });
-        match kept {
-            Some(None) => return,
-            Some(Some(swarm)) => {
-                self.open_swarms.insert(swarm.to_owned());
-                return;
-            }
-            None => {}
+        let kept = self
+            .selected
+            .as_deref()
+            .is_some_and(|name| listing.rows().any(|agent| agent.name == name));
+        if kept {
+            return;
         }
-        let first = rows
-            .iter()
-            .find(|(_, folded)| folded.is_none())
-            .map(|(agent, _)| agent.name.clone());
+        let first = listing.rows().next().map(|agent| agent.name.clone());
         self.newest_due = true;
         self.selected = first;
         // An agent the person didn't choose leaves a narrow pane on the list.
@@ -1634,6 +1621,10 @@ impl Pane {
         // answer may be of what the change ends.
         self.browsing.watch_asked += 1;
         self.notice = None;
+        self.swarm_error = None;
+        if let Change::SwarmAccess(name, _) = &change {
+            self.forget_swarm_refusals(name);
+        }
         self.menu = None;
         self.revoking = None;
         // The agent a form or panel's change is for: its reply settles only
@@ -1651,6 +1642,7 @@ impl Pane {
             | Change::Capability(name, ..)
             | Change::RuntimeExtra(name, ..)
             | Change::DevelopmentAccess(name, _)
+            | Change::SwarmAccess(name, _)
             | Change::Mode(name, _)
             | Change::SkipPrompts(name, _)
             | Change::Scope(name, _)
@@ -1673,6 +1665,11 @@ impl Pane {
             _ => record_for.clone(),
         };
         let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
+        // What the change would have an agent's swarms begin with.
+        let swarms_sent = match &change {
+            Change::SwarmAccess(_, to) => Some(to.clone()),
+            _ => None,
+        };
         // The browser whose policies the change sets.
         let policies_for = match &change {
             Change::Browser(BrowserChange::Policies(id, ..)) => Some(id.clone()),
@@ -1709,6 +1706,9 @@ impl Pane {
                     .map(|access| Applied::Access(Box::new(access), None)),
                 Change::DevelopmentAccess(name, enabled) => connection
                     .set_development_access(&name, enabled)
+                    .map(|access| Applied::Access(Box::new(access), None)),
+                Change::SwarmAccess(name, to) => connection
+                    .set_swarm_access(&name, &to)
                     .map(|access| Applied::Access(Box::new(access), None)),
                 Change::Mode(name, mode) => connection.set_mode(&name, mode).map(|changed| {
                     Applied::Access(Box::new(changed.access), changed.session_reset_notice)
@@ -1989,10 +1989,10 @@ impl Pane {
                                 ..
                             }) = pending
                             {
-                                let is_repo = matches!(sent_adding, Adding::Repository(_));
+                                let slot = sent_adding.slot();
                                 let cancelled = pane
                                     .add_cancelled_gen
-                                    .get(&(agent.clone(), is_repo))
+                                    .get(&(agent.clone(), slot))
                                     .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
                                 if !cancelled {
                                     let active_matches = pane.selected.as_deref()
@@ -2005,17 +2005,17 @@ impl Pane {
                                         pane.active_add_gen = 0;
                                         pane.add_field.update(cx, |field, cx| field.clear(cx));
                                         pane.add_error = None;
-                                        pane.add_drafts.remove(&(agent, is_repo));
+                                        pane.add_drafts.remove(&(agent, slot));
                                     } else if pane
                                         .add_drafts
-                                        .get(&(agent.clone(), is_repo))
+                                        .get(&(agent.clone(), slot))
                                         .is_some_and(|draft| {
                                             draft.generation == submit_gen
                                                 && draft.adding == sent_adding
                                                 && draft.text.trim() == sent_value
                                         })
                                     {
-                                        pane.add_drafts.remove(&(agent, is_repo));
+                                        pane.add_drafts.remove(&(agent, slot));
                                     }
                                 }
                             }
@@ -2034,7 +2034,17 @@ impl Pane {
                             }
                         }
                         Err(failure) => {
-                            let message = refusal(failure);
+                            let message = match (&failure, &pending, &swarms_sent) {
+                                (Failure::Refused(refused), Some(pending), Some(sent)) => {
+                                    let typed = (pending.adding.slot() == Slot::SwarmFolder)
+                                        .then_some(pending.sent_value.as_str());
+                                    swarms::refusal(refused, sent, typed)
+                                }
+                                (_, Some(pending), None) => {
+                                    add_refusal(pending.adding.slot(), failure)
+                                }
+                                _ => refusal(failure),
+                            };
                             if let Some(AddPending {
                                 agent,
                                 adding: sent_adding,
@@ -2043,10 +2053,10 @@ impl Pane {
                                 submit_gen,
                             }) = pending
                             {
-                                let is_repo = matches!(sent_adding, Adding::Repository(_));
+                                let slot = sent_adding.slot();
                                 let cancelled = pane
                                     .add_cancelled_gen
-                                    .get(&(agent.clone(), is_repo))
+                                    .get(&(agent.clone(), slot))
                                     .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
                                 // Its form is drawn only for an agent still
                                 // written, which the failure may have changed.
@@ -2054,20 +2064,12 @@ impl Pane {
                                     .model
                                     .as_ref()
                                     .and_then(|model| model.agent(&agent))
-                                    .is_some_and(|agent| {
-                                        if is_repo {
-                                            agents::offers_add_repo(agent)
-                                        } else {
-                                            agent.access.writable()
-                                        }
-                                    });
+                                    .is_some_and(|agent| agents::offers_add(agent, slot));
                                 let active_same_slot = pane.shown == Shown::Agents
                                     && pane.bulk.is_none()
                                     && offered
                                     && pane.selected.as_deref() == Some(agent.as_str())
-                                    && pane.adding.is_some_and(|a| {
-                                        matches!(a, Adding::Repository(_)) == is_repo
-                                    });
+                                    && pane.adding.is_some_and(|open| open.slot() == slot);
                                 if cancelled {
                                     pane.notice = Some(Notice {
                                         text: message,
@@ -2081,7 +2083,7 @@ impl Pane {
                                     {
                                         pane.add_error = Some(message.clone());
                                         pane.add_drafts.insert(
-                                            (agent, is_repo),
+                                            (agent, slot),
                                             AddDraft {
                                                 adding: sent_adding,
                                                 text: current_text,
@@ -2102,7 +2104,7 @@ impl Pane {
                                     }
                                 } else {
                                     let preserved =
-                                        match pane.add_drafts.get(&(agent.clone(), is_repo)) {
+                                        match pane.add_drafts.get(&(agent.clone(), slot)) {
                                             None => Some(raw_value),
                                             Some(draft)
                                                 if draft.generation == submit_gen
@@ -2115,7 +2117,7 @@ impl Pane {
                                         };
                                     if let Some(kept_raw) = preserved {
                                         pane.add_drafts.insert(
-                                            (agent, is_repo),
+                                            (agent, slot),
                                             AddDraft {
                                                 adding: sent_adding,
                                                 text: kept_raw,
@@ -2331,6 +2333,12 @@ impl Pane {
                     }
                     other => Some(other),
                 };
+                let swarms_refused = match (&unsettled, &swarms_sent) {
+                    (Some(Err(Failure::Refused(refused))), Some(sent)) => {
+                        Some(swarms::refusal(refused, sent, None))
+                    }
+                    _ => None,
+                };
                 pane.notice = match (unsettled, pane.model.as_mut()) {
                     // Core distinguishes enabling (owner only) from turning it off.
                     (Some(Err(Failure::Refused(reason))), _)
@@ -2352,6 +2360,12 @@ impl Pane {
                     text,
                     refused: true,
                 }));
+                if swarms_sent.is_some()
+                    && let Some(agent) = record_for.first()
+                    && let Some(refused) = pane.notice.take_if(|notice| notice.refused)
+                {
+                    pane.swarm_refused(agent, swarms_refused.unwrap_or(refused.text));
+                }
                 if ssh_revoke && let Some(notice) = &mut pane.notice {
                     notice.text = crate::desktop::command_requests::core_text(&notice.text);
                 }
@@ -2404,19 +2418,19 @@ impl Pane {
             .update(cx, |field, cx| field.set_value(text, cx));
     }
 
-    /// Save the currently open add-repository/folder draft under `(agent, is_repo)`.
+    /// Save the currently open add draft under its agent and form.
     fn save_add_draft(&mut self, cx: &gpui::App) {
         let (Some(adding), Some(agent)) = (self.adding, self.selected.clone()) else {
             return;
         };
-        let is_repo = matches!(adding, Adding::Repository(_));
+        let slot = adding.slot();
         let text = self.add_field.read(cx).value().to_owned();
         if !text.is_empty() || self.add_error.is_some() {
             if self.active_add_gen == 0 {
                 self.active_add_gen = self.next_add_generation();
             }
             self.add_drafts.insert(
-                (agent, is_repo),
+                (agent, slot),
                 AddDraft {
                     adding,
                     text,
@@ -2425,32 +2439,23 @@ impl Pane {
                 },
             );
         } else {
-            self.add_drafts.remove(&(agent, is_repo));
+            self.add_drafts.remove(&(agent, slot));
         }
     }
 
-    /// Restore any saved add-repository/folder draft for the selected agent,
+    /// Restore any saved add draft for the selected agent,
     /// preferring a draft with an inline error so failed submissions reappear
     /// immediately on return.
     fn restore_add_draft_for_agent(&mut self, cx: &mut Context<Self>) {
         let Some(agent) = self.selected.clone() else {
             return;
         };
-        let repo = self.add_drafts.get(&(agent.clone(), true)).cloned();
-        let folder = self.add_drafts.get(&(agent, false)).cloned();
-        let chosen = match (repo, folder) {
-            (Some(r), Some(f)) => {
-                if f.error.is_some() && r.error.is_none() {
-                    Some((false, f))
-                } else {
-                    Some((true, r))
-                }
-            }
-            (Some(r), None) => Some((true, r)),
-            (None, Some(f)) => Some((false, f)),
-            (None, None) => None,
-        };
-        if let Some((_, draft)) = chosen {
+        let kept: Vec<&AddDraft> = Slot::ALL
+            .into_iter()
+            .filter_map(|slot| self.add_drafts.get(&(agent.clone(), slot)))
+            .collect();
+        let refused = kept.iter().find(|draft| draft.error.is_some());
+        if let Some(draft) = refused.or(kept.first()).copied().cloned() {
             self.adding = Some(draft.adding);
             self.active_add_gen = draft.generation;
             self.set_add_field(&draft.text, cx);
@@ -2466,11 +2471,11 @@ impl Pane {
     /// Explicitly drop the currently open add-repository/folder draft.
     fn cancel_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(adding), Some(agent)) = (self.adding.take(), self.selected.clone()) {
-            let is_repo = matches!(adding, Adding::Repository(_));
+            let slot = adding.slot();
             let cancel_gen = self.next_add_generation();
             self.add_cancelled_gen
-                .insert((agent.clone(), is_repo), cancel_gen);
-            self.add_drafts.remove(&(agent, is_repo));
+                .insert((agent.clone(), slot), cancel_gen);
+            self.add_drafts.remove(&(agent, slot));
         }
         self.active_add_gen = 0;
         self.add_error = None;
@@ -2491,57 +2496,53 @@ impl Pane {
         if value.is_empty() || self.sending.is_some() {
             return false;
         }
-        if let Some((model, agent)) = self
+        let slot = adding.slot();
+        let grant = adding.grant(value.clone());
+        let shown = self
             .model
             .as_ref()
-            .and_then(|model| model.agent(&name).map(|agent| (model, agent)))
-        {
-            let local_error: Option<&'static str> = if !agent.access.writable() {
-                Some("This version can't change this.")
-            } else {
-                model.add_held(agent, matches!(adding, Adding::Repository(_)), &value)
-            };
-            if let Some(message) = local_error {
+            .and_then(|model| Some((model, model.agent(&name)?)));
+        let change = if slot.for_swarms() {
+            // Core alone judges it: what the agent itself holds says nothing
+            // of what its swarms may have.
+            shown
+                .filter(|(_, agent)| agents::offers_add(agent, slot))
+                .and_then(|(_, agent)| agent.access.swarm_access.as_deref())
+                .map(|setting| {
+                    Change::SwarmAccess(name.clone(), setting.clone().with_grant(&grant))
+                })
+                .ok_or("This version can't change this.")
+        } else {
+            let held = shown.and_then(|(model, agent)| {
+                if agent.access.writable() {
+                    model.add_held(agent, slot == Slot::Repository, &value)
+                } else {
+                    Some("This version can't change this.")
+                }
+            });
+            held.map_or_else(|| Ok(Change::Grant(name.clone(), grant)), Err)
+        };
+        let change = match change {
+            Ok(change) => change,
+            Err(message) => {
                 self.add_error = Some(message.into());
                 self.save_add_draft(cx);
                 cx.notify();
                 return false;
             }
-        }
-        let grant = match adding {
-            Adding::Repository(access) => Grant::Repository {
-                repo: value.clone(),
-                access,
-            },
-            Adding::Folder(access) => Grant::Folder {
-                entry: Entry::Folder,
-                machine: None,
-                machine_name: None,
-                path: value.clone(),
-                access,
-                external_read_only: false,
-            },
-            Adding::ExternalFolder => Grant::Folder {
-                entry: Entry::Folder,
-                machine: None,
-                machine_name: None,
-                path: value.clone(),
-                access: Access::Read,
-                external_read_only: true,
-            },
         };
         self.add_error = None;
         let submit_gen = self.next_add_generation();
         self.active_add_gen = submit_gen;
         self.save_add_draft(cx);
         self.add_pending = Some(AddPending {
-            agent: name.clone(),
+            agent: name,
             adding,
             sent_value: value,
             raw_value,
             submit_gen,
         });
-        self.send("access-add".into(), Change::Grant(name, grant), cx);
+        self.send("access-add".into(), change, cx);
         true
     }
 
@@ -2549,11 +2550,8 @@ impl Pane {
     fn start_add(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<Self>) {
         // The form is drawn in its row, open while it is.
         self.fold = Some(agents::Fold::of(adding));
-        let is_repo = matches!(adding, Adding::Repository(_));
-        let same_kind = self
-            .adding
-            .is_some_and(|open| matches!(open, Adding::Repository(_)) == is_repo);
-        if same_kind {
+        let slot = adding.slot();
+        if self.adding.is_some_and(|open| open.slot() == slot) {
             self.add_error = None;
             self.adding = Some(adding);
             if self.active_add_gen == 0 {
@@ -2563,7 +2561,7 @@ impl Pane {
         } else {
             self.save_add_draft(cx);
             if let Some(agent) = self.selected.clone()
-                && let Some(draft) = self.add_drafts.get(&(agent, is_repo)).cloned()
+                && let Some(draft) = self.add_drafts.get(&(agent, slot)).cloned()
             {
                 self.adding = Some(draft.adding);
                 self.active_add_gen = draft.generation;
@@ -2792,13 +2790,18 @@ impl Pane {
                     .py(px(t.space.s2))
                     .child(super::selection::text(self, &cleanup_words(notice), cx)),
             )
-            .child(self.busy(
-                ui::icon_button(gpui::SharedString::from(key.clone()), "x").on_click(cx.listener(
-                    move |pane, _, _, cx| {
+            .child(
+                self.busy(
+                    ui::icon_button_if(
+                        self.sending.is_none(),
+                        gpui::SharedString::from(key.clone()),
+                        "x",
+                    )
+                    .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.send(key.clone(), Change::DismissCleanup(id.clone()), cx);
-                    },
-                )),
-            ))
+                    })),
+                ),
+            )
         });
         // Many machines' notices scroll, leaving the agents their room.
         Some(
@@ -2901,8 +2904,9 @@ fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
 }
 
 /// A digest of the labels the pane draws from the time now: a browser's
-/// last use and a session's "today" or "yesterday". A poll that changes no
-/// record still draws when one of them changed.
+/// last use, a session's "today" or "yesterday", and the day of a check, a
+/// hold, a wait or a request. A poll that changes no record still draws when
+/// one of them changed.
 fn age_digest(
     model: Option<&model::Model>,
     browsing: &browsers::Browsing,
@@ -2910,6 +2914,29 @@ fn age_digest(
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut digest = std::hash::DefaultHasher::new();
+    let mut moment = |at: &str| {
+        model::time(at, now)
+            .map(|at| crate::desktop::site_requests::moment(&at, now))
+            .hash(&mut digest);
+    };
+    if let Some(model) = model {
+        for browser in &model.browsers.items {
+            browser
+                .holder
+                .iter()
+                .for_each(|holder| moment(&holder.since));
+        }
+        for request in model.requests.iter().flatten() {
+            moment(&request.created_at);
+        }
+    }
+    if let Some(detail) = &browsing.detail {
+        detail.browser.checked_at.iter().for_each(|at| moment(at));
+        detail
+            .waiters
+            .iter()
+            .for_each(|waiter| moment(&waiter.since));
+    }
     if let Some(model) = model {
         for session in model.newest.values() {
             browsers::last_used(session, now).hash(&mut digest);
@@ -3085,6 +3112,23 @@ pub(in crate::desktop) fn refusal(failure: Failure) -> String {
     }
 }
 
+/// Core's code for a path outside the profile's Dedicated Workspace Root. Its
+/// message names a field of the request, so the pane says it in words of its own.
+const OUTSIDE_ROOT: &str = "outside_workspace_root";
+
+/// How such a folder is granted, said only by a form that offers it.
+const WITH_EXTERNAL: &str = " It can only be granted for reading, with External, read-only.";
+
+/// Why adding a grant to the agent itself in the form `slot` was refused.
+fn add_refusal(slot: Slot, failure: Failure) -> String {
+    let outside = matches!(&failure, Failure::Refused(refused) if refused.code == OUTSIDE_ROOT);
+    let mut words = refusal(failure);
+    if outside && slot == Slot::Folder {
+        words.push_str(WITH_EXTERNAL);
+    }
+    words
+}
+
 /// What the person reads of a revocation Core did not say is done:
 /// pending, with why, or not confirmed yet. None once it is done.
 fn unconfirmed(revocation: &Revocation) -> Option<String> {
@@ -3133,10 +3177,8 @@ fn refused_words(refused: Refusal) -> String {
         ("outside_authority", Some(AuthorityReason::RootOwnerOnly)) => {
             "Only the profile's owner can change this.".into()
         }
-        ("outside_workspace_root", _) => {
-            "That file or folder is outside the profile's Dedicated Workspace Root, so it \
-             can't be granted."
-                .into()
+        (OUTSIDE_ROOT, _) => {
+            "That file or folder is not inside the profile's Dedicated Workspace Root.".into()
         }
         ("invalid_request", _) => format!(
             "Agent Interface Core can't take this change: {}.",

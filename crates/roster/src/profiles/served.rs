@@ -228,16 +228,24 @@ pub(super) fn show(bytes: &[u8]) -> Result<Profile, Error> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct LocalMachine {
     pub name: Option<String>,
+    /// Whether it said that it is the profile's home. Only a plain `true` does.
+    pub home: bool,
     /// Whether the connected Core listed `document_streams_v1` in
     /// `GET /api/profile`'s `capabilities`.
     pub document_streams_listed: bool,
     /// Whether it listed `review_runs_v1` there.
     pub reviews_listed: bool,
+    /// Whether it listed `conversations_changed_v1` there.
+    pub conversations_changed_listed: bool,
     /// Whether it listed `runtime_extras_v1` there.
     pub runtime_extras_listed: bool,
     /// Whether it listed `development_access_v1` there.
     pub development_access_listed: bool,
+    /// Whether it listed `swarm_access_v1` there.
+    pub swarm_access_listed: bool,
     pub runtime_skills_listed: bool,
+    /// Whether it listed `setup_agent_mode_v1` there.
+    pub setup_agent_mode_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -254,6 +262,8 @@ pub(super) fn verify(
         profile_id: String,
         instance_id: String,
         machine: VerifiedMachine,
+        #[serde(default, deserialize_with = "crate::lenient")]
+        home: Option<bool>,
         #[serde(default, deserialize_with = "crate::lenient")]
         capabilities: Option<Vec<String>>,
     }
@@ -276,11 +286,15 @@ pub(super) fn verify(
     let listed = |token: &str| capabilities.iter().any(|cap| cap == token);
     Ok(LocalMachine {
         name,
+        home: reply.home == Some(true),
         document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
+        conversations_changed_listed: listed("conversations_changed_v1"),
         runtime_extras_listed: listed("runtime_extras_v1"),
         development_access_listed: listed("development_access_v1"),
+        swarm_access_listed: listed("swarm_access_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
+        setup_agent_mode_listed: listed("setup_agent_mode_v1"),
     })
 }
 
@@ -623,7 +637,16 @@ mod tests {
             )
             .unwrap();
             assert!(!local.document_streams_listed && !local.runtime_skills_listed);
+            assert!(!local.setup_agent_mode_listed);
         }
+        let mut reply = base;
+        reply["capabilities"] = json!(["setup_agent_mode_v1"]);
+        let local = verify(&serde_json::to_vec(&reply).unwrap(), &expected, None).unwrap();
+        assert!(local.setup_agent_mode_listed && !local.document_streams_listed);
+        assert!(!local.conversations_changed_listed);
+        reply["capabilities"] = json!(["conversations_changed_v1"]);
+        let local = verify(&serde_json::to_vec(&reply).unwrap(), &expected, None).unwrap();
+        assert!(local.conversations_changed_listed && !local.setup_agent_mode_listed);
     }
 
     #[test]

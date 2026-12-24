@@ -25,12 +25,12 @@ use std::{
 use agent_interface_roster::{
     conversations::{self as stored, Kind},
     feedback::{self, Outcome},
-    profiles::{Connection, Identity},
+    profiles::{Connection, Identity, conversations::Change},
     views::{ReportContent, ReportItem},
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Subscription,
-    Task, Window, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Task, Window,
+    prelude::*, px,
 };
 
 use super::selection::{Selectable, Selection};
@@ -45,6 +45,7 @@ use crate::desktop::{
 mod attachments;
 mod history;
 mod images;
+mod news;
 /// Image reading shared with Notes.
 pub(in crate::desktop) use images::{
     Source as ImageSource, THUMBNAIL, load as load_image, read as read_image,
@@ -53,6 +54,7 @@ pub(in crate::desktop) use images::{
 mod render;
 #[cfg(test)]
 mod tests;
+mod thread;
 
 /// What became of one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,19 +115,34 @@ struct Message {
     /// When this definitively refused message occupies the persisted outgoing
     /// slot alongside a newer draft, holds that persisted outgoing request ID.
     persisted_refused_id: Option<String>,
+    /// Whether the shared outgoing record had it, so that it goes with that
+    /// record while it is unconfirmed.
+    follows_record: bool,
     /// Origin on which this message was first dispatched.
     origin: Option<Origin>,
     /// Guarded replay metadata for one-way `/api/messages` feedback fallback.
     feedback_expected_target: Option<String>,
     feedback_expected_body: Option<String>,
     feedback_item: Option<(u64, bool, String)>,
-    /// Draft `edit_gen` moved into this send so newer edits survive.
-    captured_draft_gen: Option<u64>,
+    /// Whether a per-message waiting entry exists in `drafts` under `request_id`.
+    waiting_entry: bool,
     at: f64,
     delivery: Delivery,
 }
 
 impl Message {
+    /// Whether the thread shows it: one moved back into the message box, or
+    /// stored by Core, which the thread shows instead, it does not.
+    fn is_shown(&self) -> bool {
+        !matches!(self.delivery, Delivery::Moved | Delivery::Stored)
+    }
+
+    /// Whether a background send worker currently holds this waiting entry
+    /// (uploading images, verifying feedback, or promoting before POST).
+    fn waiting_worker_active(&self) -> bool {
+        self.waiting_entry && self.via.is_some() && self.delivery == Delivery::Sending
+    }
+
     fn local(
         request_id: String,
         via: Option<Via>,
@@ -149,11 +166,12 @@ impl Message {
             prior_may_have_arrived: false,
             replay_conflicted: false,
             persisted_refused_id: None,
+            follows_record: false,
             origin: None,
             feedback_expected_target: None,
             feedback_expected_body: None,
             feedback_item: None,
-            captured_draft_gen: None,
+            waiting_entry: false,
             at,
             delivery,
         }
@@ -196,6 +214,16 @@ pub(super) enum BodyKey {
     Local(usize),
 }
 
+impl BodyKey {
+    /// The hover group of its message, which names its elements too.
+    fn group(self) -> SharedString {
+        match self {
+            Self::Stored(id) => format!("conversation-entry-{id}").into(),
+            Self::Local(index) => format!("conversation-local-{index}").into(),
+        }
+    }
+}
+
 /// Cached parsed Markdown blocks for one message: full text (parsed on demand)
 /// and, for an owner's own message, its folded preview if the message exceeds
 /// [`OWN_LINES`].
@@ -203,6 +231,9 @@ pub(super) enum BodyKey {
 struct CachedBody {
     full: Option<Rc<Vec<super::markdown::Block>>>,
     folded: Option<Option<Rc<Vec<super::markdown::Block>>>>,
+    /// The selectable text of each, as drawn.
+    full_words: Option<Rc<[Rc<super::selection::Words>]>>,
+    folded_words: Option<Rc<[Rc<super::selection::Words>]>>,
 }
 
 /// Default cap for retained [`Conversation`] maps per pane/view.
@@ -317,8 +348,9 @@ pub(super) struct Conversation {
     /// A key asked to open or close the panel; done when it next renders.
     toggle_requested: bool,
     messages: Vec<Message>,
-    /// Retains the reader's position; new replies follow only at the bottom.
-    scroll: ScrollHandle,
+    /// The rows between its header and its message box. Retains the reader's
+    /// position; new replies follow only at the bottom.
+    thread: thread::Thread,
     /// Explicit view focus to return to when this conversation's toggle sits
     /// outside the owning view's focus scope (e.g. elevated Sheet header).
     default_return_focus: Option<FocusHandle>,
@@ -348,9 +380,13 @@ pub(super) struct Conversation {
     /// The width of the pane beside which the panel opens, which sets its
     /// width until it is dragged.
     pane: super::listing::Width,
+    /// When set (documents only), the slot recording this panel's outer bounds
+    /// during prepaint while it covers a narrow pane instead of sitting beside
+    /// the page.
+    cover: Option<Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>>,
     /// The panel was just made or opened: the first thread drawn with a New
     /// line scrolls it into sight, until a read finds nothing unread.
-    reveal_new: Rc<Cell<bool>>,
+    reveal_new: bool,
     /// The message whose text was just copied, until its button rests.
     copied: Option<SharedString>,
     /// The person's long messages shown in full; the others are cut short.
@@ -404,6 +440,17 @@ pub(super) struct Conversation {
     /// Local opt-in draft persistence binding for this discussion surface.
     draft_binding: Option<DraftBinding>,
     draft_edit_gen: u64,
+    /// Whether the shared draft store held a draft for this binding as last
+    /// written or synced here (tracks `keep_waiting`, which moves the draft
+    /// into a waiting entry).
+    draft_present: bool,
+    /// Last draft text shared with the store (set when this composer saves or
+    /// applies the store), used to extract only newly committed text when an
+    /// IME composition ends after another pane updated the store.
+    last_shared_text: String,
+    /// Byte start and trailing byte count of the active IME marked range while
+    /// composing, used to extract only the committed span when composition ends.
+    composition_span: Option<(usize, usize)>,
     /// Exact text pushed by `set_value` during draft hydration so the deferred
     /// `NameEvent::Changed` it emits does not count as a new user edit.
     restored_text: Option<String>,
@@ -417,11 +464,16 @@ pub(super) struct Conversation {
     /// True when the current draft was edited from an uncertain prior attempt.
     prior_may_have_arrived: bool,
     _poll: Option<Task<()>>,
+    /// The interval that timer last went by ([`Self::keep_pace`]).
+    pace: Option<Duration>,
+    /// Core's word that a conversation changed, once this one is first read.
+    news: Option<(Entity<news::News>, Subscription)>,
     _input: Subscription,
     _paste: Subscription,
     _viewer_blur: Subscription,
     _release: Subscription,
     _sends: Subscription,
+    _drafts: Subscription,
 }
 
 /// The windows an image covers in this frame. No thread behind one counts
@@ -580,6 +632,21 @@ struct Stored {
 }
 
 impl Stored {
+    /// Every entry held, oldest first.
+    fn entries(&self) -> impl DoubleEndedIterator<Item = &stored::Entry> {
+        self.earlier
+            .iter()
+            .chain(self.page.iter().flat_map(|page| &page.entries))
+    }
+
+    /// The entry at `at` among [`Self::entries`].
+    fn entry_at(&self, at: usize) -> Option<&stored::Entry> {
+        match at.checked_sub(self.earlier.len()) {
+            Some(at) => self.page.as_ref()?.entries.get(at),
+            None => self.earlier.get(at),
+        }
+    }
+
     fn new(bound: stored::Client, kind: Kind) -> Self {
         Self {
             bound,
@@ -803,8 +870,13 @@ const OWN_LINES: usize = 4;
 /// How many characters fit one of those lines in the narrowest card.
 const OWN_LINE_CHARS: usize = 43;
 
+/// Why a message that was not sent stays where it is.
+const NEWER_DRAFT: &str =
+    "A newer draft already exists; clear or send it before editing this message.";
+
 /// How often the shown conversation is read: often while open, for its
-/// replies, and slowly while closed, for its button's count.
+/// replies, and slowly while closed, for its button's count, or while Core
+/// announces its changes.
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
@@ -816,11 +888,20 @@ fn stored_spinner_id(entry_id: u64, occurrence: usize) -> SharedString {
     }
 }
 
-fn poll_interval(shown: bool, open: bool, supported: Option<bool>) -> Option<Duration> {
+fn poll_interval(
+    shown: bool,
+    open: bool,
+    supported: Option<bool>,
+    announced: bool,
+) -> Option<Duration> {
     if !shown || supported == Some(false) {
         return None;
     }
-    Some(if open { OPEN_POLL } else { CLOSED_POLL })
+    Some(if open && !announced {
+        OPEN_POLL
+    } else {
+        CLOSED_POLL
+    })
 }
 
 /// Time until the next poll tick given the cadence and how long ago the last
@@ -1032,10 +1113,12 @@ impl Conversation {
     }
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
-        if self.poll_interval().is_none() {
+        self.pace = self.poll_interval(cx);
+        if self.pace.is_none() {
             self._poll = None;
             return;
         }
+        self.follow_news(cx);
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some(wait)) = this.update(cx, |conversation, cx| {
@@ -1055,10 +1138,22 @@ impl Conversation {
     /// A draft, or a message still sending or awaiting a retry: closing
     /// the view that keeps this conversation would lose it.
     pub fn unfinished(&self, cx: &App) -> bool {
-        !self.draft(cx).is_empty()
+        self.has_draft(cx)
             || !self.draft_images.is_empty()
             || self.loading_images > 0
             || !self.disposable()
+    }
+
+    /// Whether its text is a draft. A hidden conversation keeps the one that
+    /// another view sent or cleared since, until it shows again.
+    fn has_draft(&self, cx: &App) -> bool {
+        let field = self.field.read(cx);
+        let kept = self.draft_binding.as_ref().is_none_or(|binding| {
+            field.composing()
+                || drafts::draft_state(&binding.profile_id, &binding.key).1
+                || !self.draft_present
+        });
+        kept && !self.draft(cx).is_empty()
     }
 
     /// Whether LRU eviction must retain this conversation: an unfinished
@@ -1148,6 +1243,33 @@ impl Conversation {
         self
     }
 
+    /// Record an open covering panel's outer bounds into `slot` when a
+    /// document pane is too narrow to keep `conversation_page_min` beside it.
+    pub(super) fn with_document_cover(
+        mut self,
+        slot: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    ) -> Self {
+        self.cover = Some(slot);
+        self
+    }
+
+    /// Minimum width a document page keeps beside this panel, or `None` for
+    /// readers that always lay out side by side (such as Sheets).
+    pub(super) fn page_min(&self) -> Option<f32> {
+        self.cover
+            .is_some()
+            .then(|| crate::desktop::design::tokens().size.conversation_page_min)
+    }
+
+    /// Whether this conversation covers its pane instead of sitting beside the
+    /// page: true once measured and narrower than `conversation_width + page_min`.
+    pub(super) fn covers(&self) -> bool {
+        let pane = self.pane.get();
+        self.page_min().is_some_and(|min| {
+            pane > 0.0 && pane < crate::desktop::design::tokens().size.conversation_width + min
+        })
+    }
+
     /// A conversation bound to no record yet, in a pane that can be seen
     /// while `visible`.
     pub fn unbound(visible: Rc<Cell<bool>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1184,11 +1306,25 @@ impl Conversation {
                 NameEvent::Save => conversation.send(cx),
                 NameEvent::Cancel => conversation.close(window, cx),
                 NameEvent::Changed(value) => {
+                    let marked = conversation.field.read(cx).marked_range();
+                    let ended_composition = if let Some(marked) = marked {
+                        conversation.composition_span =
+                            Some((marked.start, value.len().saturating_sub(marked.end)));
+                        None
+                    } else {
+                        conversation.composition_span.take()
+                    };
                     if conversation.restored_text.as_deref() == Some(value.as_str()) {
                         conversation.restored_text = None;
                     } else {
                         conversation.restored_text = None;
-                        conversation.persist_draft(cx);
+                        if conversation.composition_span.is_some() {
+                            // Uncommitted IME text stays local to this composer.
+                        } else if let Some(span) = ended_composition {
+                            conversation.finish_composition(value, span, cx);
+                        } else {
+                            conversation.persist_draft(cx);
+                        }
                     }
                     let state = conversation.draft_state(cx);
                     if state != conversation.presented_draft {
@@ -1224,8 +1360,16 @@ impl Conversation {
         let release = cx.on_release_in(window, |conversation, window, _| {
             conversation.release_images(window)
         });
+        // Release waiting entries this pane still owns when the entity drops,
+        // including when its window closes (where `on_release_in` is dropped).
+        cx.on_release(|conversation, cx| conversation.release_waiting(cx))
+            .detach();
         // Another view's images done going up may let this one send.
         let sends = cx.observe_global::<ImageSends>(|conversation, cx| conversation.redraw(cx));
+        // Another view on the same document changed or sent its shared draft.
+        let drafts = cx.observe_global::<drafts::Changed>(|conversation, cx| {
+            conversation.sync_shown(cx);
+        });
         Self {
             fills: false,
             agents: crate::desktop::agent_status::LiveAgents::default(),
@@ -1241,7 +1385,7 @@ impl Conversation {
             document: None,
             toggle_requested: false,
             messages: Vec::new(),
-            scroll: ScrollHandle::new(),
+            thread: thread::Thread::new(),
             default_return_focus: None,
             return_focus: None,
             stored: None,
@@ -1256,7 +1400,8 @@ impl Conversation {
             bounds: Rc::new(Cell::new(None)),
             resizing: None,
             pane: super::listing::Width::default(),
-            reveal_new: Rc::new(Cell::new(true)),
+            cover: None,
+            reveal_new: true,
             copied: None,
             expanded: std::collections::HashSet::new(),
             parsed_bodies: RefCell::default(),
@@ -1283,17 +1428,23 @@ impl Conversation {
             attaching: None,
             draft_binding: None,
             draft_edit_gen: 0,
+            draft_present: false,
+            last_shared_text: String::new(),
+            composition_span: None,
             restored_text: None,
             draft_revision: None,
             restored_dropped_images: Vec::new(),
             dropped_images_notice: None,
             prior_may_have_arrived: false,
             _poll: None,
+            pace: None,
+            news: None,
             _input: input,
             _paste: paste,
             _viewer_blur: viewer_blur,
             _release: release,
             _sends: sends,
+            _drafts: drafts,
         }
     }
 
@@ -1467,6 +1618,21 @@ impl Conversation {
         self.messages.len() - 1
     }
 
+    fn release_waiting(&mut self, cx: &mut App) {
+        let Some(binding) = &self.draft_binding else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .messages
+            .iter()
+            .filter(|m| m.waiting_entry && !m.waiting_worker_active())
+            .map(|m| m.request_id.clone())
+            .collect();
+        if !ids.is_empty() {
+            drafts::release_waiting(&binding.profile_id, &binding.key, &ids, cx);
+        }
+    }
+
     fn attach_draft_binding(&mut self, binding: DraftBinding, cx: &mut Context<Self>) {
         self.draft_binding = Some(binding);
         self.restore_draft(cx);
@@ -1476,144 +1642,275 @@ impl Conversation {
         let Some(binding) = self.draft_binding.clone() else {
             return;
         };
-        let Some(record) = drafts::get(&binding.profile_id, &binding.key) else {
-            return;
-        };
-        self.draft_edit_gen = record.edit_gen;
-        self.prior_may_have_arrived = record.prior_may_have_arrived;
-        if let Some(DraftData::Discussion {
-            text,
-            revision_id,
-            revision_label,
-            recipient,
-            dropped_images,
-        }) = record.draft
+        let record = drafts::get(&binding.profile_id, &binding.key);
+        self.apply_store_draft(record.as_ref(), cx);
+        if let Some(outgoing) = record.and_then(|record| record.outgoing)
+            && self.show_outgoing(outgoing, "May have been sent before the app closed.")
         {
-            if self.draft(cx).is_empty() && !text.is_empty() {
-                self.restored_text = Some(text.clone());
-                self.field
-                    .update(cx, |field, cx| field.set_value(&text, cx));
-            }
-            self.restore_recipient(recipient);
-            self.draft_revision = revision_label
-                .or_else(|| revision_id.clone())
-                .map(|label| (revision_id, label));
-            self.restored_dropped_images = dropped_images;
-            self.dropped_images_notice =
-                drafts::dropped_images_notice(&self.restored_dropped_images);
             self.presented_draft = self.draft_state(cx);
         }
-        if let Some(outgoing) = record.outgoing
-            && (outgoing.was_uncertain || outgoing.refused_reason.is_some())
-            && !self.messages.iter().any(|m| {
-                m.request_id == outgoing.request_id
-                    || m.persisted_refused_id.as_deref() == Some(outgoing.request_id.as_str())
+        self.restore_waiting(cx);
+    }
+
+    /// Give `outgoing`, the shared record of what was last sent from this
+    /// discussion, a row when it was refused or not confirmed, as `unconfirmed`
+    /// says then, and has none here. Whether it got one.
+    fn show_outgoing(&mut self, outgoing: Outgoing, unconfirmed: &str) -> bool {
+        let settled = outgoing.was_uncertain || outgoing.refused_reason.is_some();
+        if !settled
+            || self.messages.iter().any(|m| {
+                m.delivery != Delivery::Moved
+                    && (m.request_id == outgoing.request_id
+                        || m.persisted_refused_id.as_deref() == Some(outgoing.request_id.as_str()))
             })
         {
-            let at = drafts::request_id_timestamp_ms(&outgoing.request_id)
-                .map_or(0.0, |ms| ms as f64 / 1000.0);
-            let (msg_request_id, delivery, was_uncertain, persisted_refused_id) =
-                match outgoing.refused_reason {
-                    Some(reason) => (
-                        uuid::Uuid::now_v7().simple().to_string(),
-                        Delivery::NotSent(reason),
-                        false,
-                        Some(outgoing.request_id),
-                    ),
-                    None => (
-                        outgoing.request_id,
-                        Delivery::Unconfirmed("May have been sent before the app closed.".into()),
-                        true,
-                        None,
-                    ),
-                };
+            return false;
+        }
+        let at = drafts::request_id_timestamp_ms(&outgoing.request_id)
+            .map_or(0.0, |ms| ms as f64 / 1000.0);
+        let (msg_request_id, delivery, was_uncertain, persisted_refused_id) =
+            match outgoing.refused_reason {
+                Some(reason) => (
+                    uuid::Uuid::now_v7().simple().to_string(),
+                    Delivery::NotSent(reason),
+                    false,
+                    Some(outgoing.request_id),
+                ),
+                None => (
+                    outgoing.request_id,
+                    Delivery::Unconfirmed(unconfirmed.into()),
+                    true,
+                    None,
+                ),
+            };
+        match outgoing.payload {
+            OutgoingPayload::StoredConversation {
+                text,
+                recipient,
+                anchor,
+                anchor_label,
+                attachments,
+                uploaded_image_labels,
+                dropped_images,
+                ..
+            } => {
+                let mut msg = Message::local(
+                    msg_request_id,
+                    Some(Via::Stored),
+                    text,
+                    anchor_label,
+                    at,
+                    delivery,
+                );
+                msg.recipient = recipient;
+                msg.stored_anchor = anchor;
+                msg.restored_attachments = attachments;
+                msg.uploaded_image_labels = uploaded_image_labels;
+                msg.dropped_images = dropped_images;
+                msg.was_uncertain = was_uncertain;
+                msg.replay_conflicted = outgoing.replay_conflicted;
+                msg.follows_record = true;
+                msg.persisted_refused_id = persisted_refused_id;
+                msg.origin = Some(outgoing.origin);
+                self.messages.push(msg);
+            }
+            OutgoingPayload::FeedbackFallback {
+                item_id,
+                is_document,
+                author_id,
+                target_session,
+                message,
+                text,
+                anchor_label,
+            } => {
+                let mut msg = Message::local(
+                    msg_request_id,
+                    Some(Via::Feedback),
+                    text,
+                    anchor_label.clone(),
+                    at,
+                    delivery,
+                );
+                msg.stored_anchor = Some(stored::Anchor {
+                    revision_id: Some(item_id.to_string()),
+                    label: anchor_label.or_else(|| Some(format!("rev #{item_id}"))),
+                    ..stored::Anchor::default()
+                });
+                msg.was_uncertain = was_uncertain;
+                msg.replay_conflicted = outgoing.replay_conflicted;
+                msg.follows_record = true;
+                msg.persisted_refused_id = persisted_refused_id;
+                msg.origin = Some(outgoing.origin);
+                msg.feedback_expected_target = Some(target_session);
+                msg.feedback_expected_body = Some(message);
+                msg.feedback_item = Some((item_id, is_document, author_id));
+                self.messages.push(msg);
+            }
+            OutgoingPayload::SheetFeedback {
+                observed_revision_id,
+                text,
+                anchor_label,
+                ..
+            } if persisted_refused_id.is_some() => {
+                let mut msg = Message::local(
+                    msg_request_id,
+                    Some(Via::Owner),
+                    text,
+                    anchor_label,
+                    at,
+                    delivery,
+                );
+                msg.stored_anchor = Some(stored::Anchor {
+                    revision_id: Some(observed_revision_id),
+                    ..stored::Anchor::default()
+                });
+                msg.persisted_refused_id = persisted_refused_id;
+                msg.origin = Some(outgoing.origin);
+                self.messages.push(msg);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Bring the rows of what was sent in line with its shared record, which
+    /// other panes on this discussion settle too. One that a pane closed before
+    /// it was refused has a row in none, and holds back the next message. One
+    /// that was sent again, edited or discarded elsewhere is no longer this
+    /// pane's to send. Whether a row came or went.
+    fn sync_outgoing(&mut self, binding: &DraftBinding, cx: &mut Context<Self>) -> bool {
+        // One on its way from here settles its own row.
+        if self
+            .messages
+            .iter()
+            .any(|message| message.delivery == Delivery::Sending && message.via.is_some())
+        {
+            return false;
+        }
+        let record = drafts::get(&binding.profile_id, &binding.key);
+        let outgoing = record.and_then(|record| record.outgoing);
+        // Under one ID it can be refused, sent again and then unconfirmed.
+        let held = outgoing
+            .as_ref()
+            .map(|outgoing| (&*outgoing.request_id, outgoing.refused_reason.is_some()));
+        let mut gone = Vec::new();
+        for (index, message) in self.messages.iter().enumerate() {
+            let of = match message.delivery {
+                Delivery::NotSent(_) => {
+                    message.persisted_refused_id.as_deref().map(|id| (id, true))
+                }
+                Delivery::Unconfirmed(_) if message.follows_record => {
+                    Some((&*message.request_id, false))
+                }
+                _ => None,
+            };
+            if of.is_some() && of != held {
+                gone.push(index);
+            }
+        }
+        for &index in &gone {
+            self.take_row(index);
+        }
+        let came = outgoing.is_some_and(|outgoing| {
+            self.show_outgoing(outgoing, "Agent Interface Core did not confirm it.")
+        });
+        let changed = came || !gone.is_empty();
+        if changed {
+            self.presented_draft = self.draft_state(cx);
+        }
+        changed
+    }
+
+    /// Take message `index` out of the thread; its place in the list stays.
+    fn take_row(&mut self, index: usize) {
+        self.messages[index].delivery = Delivery::Moved;
+        self.drop_message_images(index);
+        self.parsed_bodies
+            .borrow_mut()
+            .remove(&BodyKey::Local(index));
+    }
+
+    /// Restore any waiting entries for this discussion not owned by a living
+    /// pane as `NotSent` rows, claiming living-pane ownership under one lock so
+    /// a waiting row stands in one living pane at a time, keeping their request
+    /// IDs and without doubling rows already present in `self.messages`.
+    fn restore_waiting(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(binding) = self.draft_binding.clone() else {
+            return false;
+        };
+        let entries = drafts::take_waiting(&binding.profile_id, &binding.key);
+        let mut added = false;
+        for (request_id, record) in entries {
+            let Some(outgoing) = record.outgoing else {
+                continue;
+            };
+            if self.messages.iter().any(|m| {
+                m.request_id == request_id
+                    || m.persisted_refused_id.as_deref() == Some(request_id.as_str())
+            }) {
+                continue;
+            }
+            let at =
+                drafts::request_id_timestamp_ms(&request_id).map_or(0.0, |ms| ms as f64 / 1000.0);
+            let reason = drafts::WAITING_NOT_SENT_REASON.to_owned();
             match outgoing.payload {
                 OutgoingPayload::StoredConversation {
                     text,
                     recipient,
                     anchor,
                     anchor_label,
-                    attachments,
-                    uploaded_image_labels,
                     dropped_images,
                     ..
                 } => {
                     let mut msg = Message::local(
-                        msg_request_id,
-                        Some(Via::Stored),
+                        request_id,
+                        None,
                         text,
                         anchor_label,
                         at,
-                        delivery,
+                        Delivery::NotSent(reason),
                     );
                     msg.recipient = recipient;
                     msg.stored_anchor = anchor;
-                    msg.restored_attachments = attachments;
-                    msg.uploaded_image_labels = uploaded_image_labels;
                     msg.dropped_images = dropped_images;
-                    msg.was_uncertain = was_uncertain;
-                    msg.replay_conflicted = outgoing.replay_conflicted;
-                    msg.persisted_refused_id = persisted_refused_id;
+                    msg.waiting_entry = true;
+                    msg.prior_may_have_arrived = record.prior_may_have_arrived;
                     msg.origin = Some(outgoing.origin);
                     self.messages.push(msg);
+                    added = true;
                 }
                 OutgoingPayload::FeedbackFallback {
                     item_id,
-                    is_document,
-                    author_id,
-                    target_session,
-                    message,
-                    text,
-                    anchor_label,
-                } => {
-                    let mut msg = Message::local(
-                        msg_request_id,
-                        Some(Via::Feedback),
-                        text,
-                        anchor_label.clone(),
-                        at,
-                        delivery,
-                    );
-                    msg.stored_anchor = Some(stored::Anchor {
-                        revision_id: Some(item_id.to_string()),
-                        label: anchor_label.or_else(|| Some(format!("rev #{item_id}"))),
-                        ..stored::Anchor::default()
-                    });
-                    msg.was_uncertain = was_uncertain;
-                    msg.replay_conflicted = outgoing.replay_conflicted;
-                    msg.persisted_refused_id = persisted_refused_id;
-                    msg.origin = Some(outgoing.origin);
-                    msg.feedback_expected_target = Some(target_session);
-                    msg.feedback_expected_body = Some(message);
-                    msg.feedback_item = Some((item_id, is_document, author_id));
-                    self.messages.push(msg);
-                }
-                OutgoingPayload::SheetFeedback {
-                    observed_revision_id,
                     text,
                     anchor_label,
                     ..
-                } if persisted_refused_id.is_some() => {
+                } => {
                     let mut msg = Message::local(
-                        msg_request_id,
-                        Some(Via::Owner),
+                        request_id,
+                        None,
                         text,
-                        anchor_label,
+                        anchor_label.clone(),
                         at,
-                        delivery,
+                        Delivery::NotSent(reason),
                     );
                     msg.stored_anchor = Some(stored::Anchor {
-                        revision_id: Some(observed_revision_id),
+                        revision_id: Some(item_id.to_string()),
+                        label: anchor_label.or_else(|| Some(format!("#{item_id}"))),
                         ..stored::Anchor::default()
                     });
-                    msg.persisted_refused_id = persisted_refused_id;
+                    msg.waiting_entry = true;
+                    msg.prior_may_have_arrived = record.prior_may_have_arrived;
                     msg.origin = Some(outgoing.origin);
                     self.messages.push(msg);
+                    added = true;
                 }
                 _ => {}
             }
+        }
+        if added {
             self.presented_draft = self.draft_state(cx);
         }
+        added
     }
 
     /// Choose again whom a kept text was written to, saved as the agent's
@@ -1690,22 +1987,228 @@ impl Conversation {
         }
     }
 
+    /// Apply `record`'s draft metadata, original revision, recipient, and
+    /// dropped-image notices without touching the composer text field. Subtracts
+    /// live local image labels (counting duplicates) so attached images held by
+    /// this composer are not shown as missing or doubled on the next edit.
+    fn apply_store_draft_metadata(&mut self, record: Option<&drafts::Record>) {
+        self.composition_span = None;
+        let (edit_gen, prior_may_have_arrived, draft) = match record {
+            Some(record) => (
+                record.edit_gen,
+                record.prior_may_have_arrived,
+                record.draft.as_ref(),
+            ),
+            None => (0, false, None),
+        };
+        self.draft_edit_gen = edit_gen;
+        self.prior_may_have_arrived = prior_may_have_arrived;
+        match draft {
+            Some(DraftData::Discussion {
+                text,
+                revision_id,
+                revision_label,
+                recipient,
+                dropped_images,
+            }) => {
+                self.draft_present = true;
+                self.last_shared_text = text.clone();
+                if recipient.is_some() {
+                    self.restore_recipient(recipient.clone());
+                } else {
+                    self.missing_recipient = None;
+                }
+                self.draft_revision = revision_label
+                    .clone()
+                    .or_else(|| revision_id.clone())
+                    .map(|label| (revision_id.clone(), label));
+                let mut local_counts: HashMap<&str, usize> = HashMap::new();
+                for picked in &self.draft_images {
+                    *local_counts.entry(picked.label.as_str()).or_default() += 1;
+                }
+                self.restored_dropped_images = dropped_images
+                    .iter()
+                    .filter(|label| {
+                        if let Some(count) = local_counts.get_mut(label.as_str())
+                            && *count > 0
+                        {
+                            *count -= 1;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .cloned()
+                    .collect();
+                self.dropped_images_notice =
+                    drafts::dropped_images_notice(&self.restored_dropped_images);
+            }
+            _ => {
+                self.draft_present = false;
+                self.last_shared_text.clear();
+                self.draft_revision = None;
+                self.missing_recipient = None;
+                self.restored_dropped_images.clear();
+                self.dropped_images_notice = None;
+            }
+        }
+    }
+
+    /// Apply `record`'s draft text, original revision, recipient, and notices
+    /// to this composer. Keeps local attached images and never moves focus or
+    /// opens a closed chat.
+    fn apply_store_draft(&mut self, record: Option<&drafts::Record>, cx: &mut Context<Self>) {
+        self.apply_store_draft_metadata(record);
+        let text = self.last_shared_text.clone();
+        if self.draft(cx) != text.as_str() {
+            if text.is_empty() {
+                self.restored_text = None;
+                self.field.update(cx, |field, cx| field.clear(cx));
+            } else {
+                self.restored_text = Some(text.clone());
+                self.field
+                    .update(cx, |field, cx| field.set_value(&text, cx));
+            }
+        }
+        self.presented_draft = self.draft_state(cx);
+    }
+
+    /// Bring this composer in line with the shared draft store when another
+    /// pane or revision edited, cleared, sent, or released a waiting message,
+    /// and the rows with what became of the last one. Keeps local attached
+    /// images and defers replacement while an IME is composing.
+    pub(super) fn sync_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(binding) = self.draft_binding.clone() else {
+            return;
+        };
+        let settled = self.sync_outgoing(&binding, cx);
+        let rows = self.restore_waiting(cx) || settled;
+        if drafts::draft_state_matches(
+            &binding.profile_id,
+            &binding.key,
+            self.draft_edit_gen,
+            self.draft_present,
+        ) {
+            if rows {
+                self.redraw(cx);
+            }
+            return;
+        }
+        if self.field.read(cx).composing() {
+            if rows {
+                self.redraw(cx);
+            }
+            return;
+        }
+        let record = drafts::get(&binding.profile_id, &binding.key);
+        self.apply_store_draft(record.as_ref(), cx);
+        self.redraw(cx);
+    }
+
+    /// [`Self::sync_draft`] while the person can see it; it is done again when
+    /// it shows.
+    fn sync_shown(&mut self, cx: &mut Context<Self>) {
+        if self.shown() {
+            self.sync_draft(cx);
+        }
+    }
+
+    /// Reconcile the composer when an IME composition ends: if the store did
+    /// not change, save normally; otherwise take the store's draft when nothing
+    /// changed in the field, keep the field in place when only non-text
+    /// metadata changed in the store, or append the composed span onto the
+    /// store's latest text.
+    fn finish_composition(
+        &mut self,
+        value: &str,
+        (start, trailing): (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(binding) = self.draft_binding.clone() else {
+            return;
+        };
+        if drafts::draft_state_matches(
+            &binding.profile_id,
+            &binding.key,
+            self.draft_edit_gen,
+            self.draft_present,
+        ) {
+            self.persist_draft(cx);
+            return;
+        }
+        let record = drafts::get(&binding.profile_id, &binding.key);
+        if value == self.last_shared_text {
+            self.apply_store_draft(record.as_ref(), cx);
+            if !self.draft_images.is_empty() {
+                self.persist_draft_images(cx);
+            }
+            self.redraw(cx);
+            return;
+        }
+        let store_text = match record.as_ref().and_then(|r| r.draft.as_ref()) {
+            Some(DraftData::Discussion { text, .. }) => text.as_str(),
+            _ => "",
+        };
+        if store_text == self.last_shared_text {
+            self.apply_store_draft_metadata(record.as_ref());
+            self.persist_draft(cx);
+            self.presented_draft = self.draft_state(cx);
+            self.redraw(cx);
+            return;
+        }
+        let added = value
+            .len()
+            .checked_sub(trailing)
+            .and_then(|end| value.get(start..end))
+            .unwrap_or("")
+            .to_owned();
+        if added.is_empty() {
+            self.apply_store_draft(record.as_ref(), cx);
+            if !self.draft_images.is_empty() {
+                self.persist_draft_images(cx);
+            }
+            self.redraw(cx);
+            return;
+        }
+        self.apply_store_draft_metadata(record.as_ref());
+        let mut combined = self.last_shared_text.clone();
+        combined.push_str(&added);
+        if self.draft(cx) != combined.as_str() {
+            self.restored_text = Some(combined.clone());
+            self.field
+                .update(cx, |field, cx| field.set_value(&combined, cx));
+        }
+        self.persist_draft(cx);
+        self.presented_draft = self.draft_state(cx);
+        self.redraw(cx);
+    }
+
     /// Clear local and persisted draft state when the composer becomes empty.
     fn clear_empty_draft(&mut self, binding: &DraftBinding, cx: &mut Context<Self>) {
         self.draft_revision = None;
         self.restored_dropped_images.clear();
         self.dropped_images_notice = None;
         self.prior_may_have_arrived = false;
-        if let Some(new_gen) =
-            drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, self.draft_edit_gen, cx)
+        let prev_gen = self.draft_edit_gen;
+        let prev_present = self.draft_present;
+        if let Some(edit_gen) =
+            drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, prev_gen, cx)
         {
-            self.draft_edit_gen = new_gen;
+            self.draft_edit_gen = edit_gen;
+            self.draft_present = false;
+            self.last_shared_text.clear();
+        } else if prev_present {
+            self.sync_draft(cx);
         }
     }
 
-    /// Persist a genuine text edit in the composer. Clearing is gated on
-    /// `draft_edit_gen` so a stale empty pane never erases another pane's edit.
+    /// Persist a genuine text edit in the composer against the expected store
+    /// state `(draft_edit_gen, draft_present)` so a stale view never overwrites
+    /// a newer edit or resurrects a cleared draft.
     pub(super) fn persist_draft(&mut self, cx: &mut Context<Self>) {
+        if self.field.read(cx).composing() {
+            return;
+        }
         let Some(binding) = self.draft_binding.clone() else {
             return;
         };
@@ -1714,14 +2217,32 @@ impl Conversation {
             self.clear_empty_draft(&binding, cx);
             return;
         }
-        let data = self.build_draft_data(&binding, text);
-        self.draft_edit_gen = drafts::save_draft(&binding.profile_id, &binding.key, Some(data), cx);
+        let prev_gen = self.draft_edit_gen;
+        let prev_present = self.draft_present;
+        let data = self.build_draft_data(&binding, text.clone());
+        if let Some(edit_gen) = drafts::save_draft_if_state(
+            &binding.profile_id,
+            &binding.key,
+            prev_gen,
+            prev_present,
+            data,
+            cx,
+        ) {
+            self.draft_edit_gen = edit_gen;
+            self.draft_present = true;
+            self.last_shared_text = text;
+        } else {
+            self.sync_draft(cx);
+        }
     }
 
     /// Update draft recipient metadata only while this pane holds the active
     /// non-empty draft at `draft_edit_gen`. Never writes or clears on an empty
     /// chooser click.
     pub(super) fn persist_draft_metadata(&mut self, cx: &mut Context<Self>) {
+        if self.field.read(cx).composing() {
+            return;
+        }
         let Some(binding) = self.draft_binding.clone() else {
             return;
         };
@@ -1732,41 +2253,53 @@ impl Conversation {
         {
             return;
         }
-        let data = self.build_draft_data(&binding, text);
-        if let Some(new_gen) = drafts::save_draft_if_gen(
-            &binding.profile_id,
-            &binding.key,
-            self.draft_edit_gen,
-            data,
-            cx,
-        ) {
-            self.draft_edit_gen = new_gen;
+        let prev_gen = self.draft_edit_gen;
+        let data = self.build_draft_data(&binding, text.clone());
+        if let Some(edit_gen) =
+            drafts::save_draft_if_state(&binding.profile_id, &binding.key, prev_gen, true, data, cx)
+        {
+            self.draft_edit_gen = edit_gen;
+            self.draft_present = true;
+            self.last_shared_text = text;
         }
     }
 
     /// Persist image attachment additions/removals gated on `draft_edit_gen` so
     /// a stale pane never clears or overwrites another pane's newer draft.
     pub(super) fn persist_draft_images(&mut self, cx: &mut Context<Self>) {
+        if self.field.read(cx).composing() {
+            return;
+        }
         let Some(binding) = self.draft_binding.clone() else {
             return;
         };
+        if !drafts::draft_state_matches(
+            &binding.profile_id,
+            &binding.key,
+            self.draft_edit_gen,
+            self.draft_present,
+        ) {
+            return;
+        }
         let text = self.field.read(cx).value().to_owned();
         if text.trim().is_empty() && self.draft_images.is_empty() {
             self.clear_empty_draft(&binding, cx);
             return;
         }
-        let data = self.build_draft_data(&binding, text);
-        if let Some(new_gen) = drafts::save_draft_if_gen(
+        let prev_gen = self.draft_edit_gen;
+        let prev_present = self.draft_present;
+        let data = self.build_draft_data(&binding, text.clone());
+        if let Some(edit_gen) = drafts::save_draft_if_state(
             &binding.profile_id,
             &binding.key,
-            self.draft_edit_gen,
-            data.clone(),
+            prev_gen,
+            prev_present,
+            data,
             cx,
         ) {
-            self.draft_edit_gen = new_gen;
-        } else if drafts::get(&binding.profile_id, &binding.key).is_none_or(|r| r.draft.is_none()) {
-            self.draft_edit_gen =
-                drafts::save_draft(&binding.profile_id, &binding.key, Some(data), cx);
+            self.draft_edit_gen = edit_gen;
+            self.draft_present = true;
+            self.last_shared_text = text;
         }
     }
 
@@ -1954,7 +2487,11 @@ impl Conversation {
             self.release_hidden(cx);
         }
         if active && !was {
-            self.read_now(cx);
+            if self.shown() {
+                self.read_now(cx);
+            } else {
+                self.sync_draft(cx);
+            }
         }
     }
 
@@ -1969,32 +2506,100 @@ impl Conversation {
     /// while hidden.
     pub fn read_now(&mut self, cx: &mut Context<Self>) {
         if self.shown() {
+            self.sync_draft(cx);
             self.refresh(cx);
             self.start_polling(cx);
         }
     }
 
-    fn poll_interval(&self) -> Option<Duration> {
-        let supported = self.stored.as_ref()?.supported;
-        poll_interval(self.shown(), self.open, supported)
+    fn poll_interval(&self, cx: &App) -> Option<Duration> {
+        let stored = self.stored.as_ref()?;
+        // What a failed read missed is not announced again, nor what became
+        // of a message as it left the newest page, nor that a read marker is
+        // still to be moved: each is soon looked at again.
+        let announced = self.read_error.is_none()
+            && stored.older_unsettled().next().is_none()
+            && !self.marker_owed()
+            && self
+                .news
+                .as_ref()
+                .is_some_and(|(news, _)| news.read(cx).sure());
+        poll_interval(self.shown(), self.open, stored.supported, announced)
+    }
+
+    /// Look sooner if the timer was set for longer than it now should be.
+    fn keep_pace(&mut self, cx: &mut Context<Self>) {
+        if self
+            .poll_interval(cx)
+            .is_some_and(|due| self.pace.is_some_and(|pace| due < pace))
+        {
+            self.start_polling(cx);
+        }
+    }
+
+    /// Whether Core has yet to be told of an entry the person saw.
+    fn marker_owed(&self) -> bool {
+        let Some(stored) = self.stored.as_ref().filter(|_| self.open) else {
+            return false;
+        };
+        let last = stored.last().min(self.painted);
+        last.is_some()
+            && stored
+                .page
+                .as_ref()
+                .is_some_and(|page| page.read_through < last && stored.marking < last)
+    }
+
+    /// Hear of changes to this conversation as Core announces them.
+    fn follow_news(&mut self, cx: &mut Context<Self>) {
+        let (None, Some(stored)) = (&self.news, &self.stored) else {
+            return;
+        };
+        let news = news::News::shared(stored.bound.connection(), cx);
+        let heard = cx.subscribe(&news, |conversation, _, heard, cx| {
+            conversation.hear(heard, cx);
+        });
+        self.news = Some((news, heard));
+    }
+
+    /// Read what was announced, if the person can see it; a hidden one is
+    /// read as it shows ([`Self::read_now`]).
+    fn hear(&mut self, heard: &news::Heard, cx: &mut Context<Self>) {
+        let ours = match heard {
+            // Read as often as without announcements from now on.
+            news::Heard::Ended => return self.keep_pace(cx),
+            news::Heard::Changed(Change::Read) => true,
+            news::Heard::Changed(Change::Conversation { kind, artifact_id }) => {
+                self.stored.as_ref().is_some_and(|stored| {
+                    let (_, own, id) = stored.bound.thread();
+                    own.name() == kind && id == *artifact_id
+                })
+            }
+        };
+        if ours && self.shown() {
+            self.refresh(cx);
+        }
     }
 
     /// Read again if shown, and say when to look next; `None` stops polling
     /// while the conversation is inactive or hidden, until it is shown again,
     /// and once Core turns out to keep no conversations.
-    /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed; opening
-    /// or revealing restarts the timer immediately.
+    /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed or while
+    /// Core announces changes; opening or revealing restarts the timer
+    /// immediately.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let due = self.poll_interval()?;
-        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
-        let sleep = next_poll_wait(due, elapsed);
-        if elapsed.is_none_or(|elapsed| elapsed >= due) {
-            self.refresh(cx);
-        }
+        // The interval is settled here: until then nothing restarts this timer.
+        self.pace = None;
         if let Some(painted) = self.painted {
             self.mark_read(painted, cx);
         }
-        Some(sleep)
+        self.pace = self.poll_interval(cx);
+        let due = self.pace?;
+        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
+        if elapsed.is_none_or(|elapsed| elapsed >= due) {
+            self.refresh(cx);
+        }
+        Some(next_poll_wait(due, elapsed))
     }
 
     /// The person can see this conversation's button or panel.
@@ -2130,7 +2735,7 @@ impl Conversation {
                 // at its foot, and a later reply does not move it. A failed
                 // read says nothing of what is unread, so it keeps looking.
                 if read && !follow_up && !stored.has_unseen() {
-                    conversation.reveal_new.set(false);
+                    conversation.reveal_new = false;
                 }
                 if reset_earlier {
                     conversation.earlier_error = None;
@@ -2152,6 +2757,7 @@ impl Conversation {
                 if follow_up {
                     conversation.refresh(cx);
                 }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -2184,6 +2790,42 @@ impl Conversation {
         let blocks = folded(text).map(|start| super::markdown::authored(&start));
         entry.folded = Some(blocks.clone());
         blocks
+    }
+
+    /// A message's selectable text as it is drawn now, folded or whole.
+    fn words(
+        &self,
+        key: BodyKey,
+        text: &str,
+        own: bool,
+        cx: &mut Context<Self>,
+    ) -> Rc<[Rc<super::selection::Words>]> {
+        let folded = own
+            .then(|| self.folded_blocks(key, text))
+            .flatten()
+            .filter(|_| !self.expanded.contains(&key.group()));
+        let is_folded = folded.is_some();
+        let kept = self.parsed_bodies.borrow().get(&key).and_then(|body| {
+            if is_folded {
+                body.folded_words.clone()
+            } else {
+                body.full_words.clone()
+            }
+        });
+        if let Some(words) = kept {
+            return words;
+        }
+        let blocks = folded.unwrap_or_else(|| self.blocks(key, text));
+        // Drawn once to learn it, so it is what drawing it registers.
+        let words = super::selection::words(self, || self.render_blocks(&blocks, own, cx));
+        let mut cache = self.parsed_bodies.borrow_mut();
+        let body = cache.entry(key).or_default();
+        if is_folded {
+            body.folded_words = Some(Rc::clone(&words));
+        } else {
+            body.full_words = Some(Rc::clone(&words));
+        }
+        words
     }
 
     fn invalidate_stored_bodies(&self, ids: &[u64]) {
@@ -2282,6 +2924,7 @@ impl Conversation {
                 if follow_up {
                     conversation.refresh(cx);
                 }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -2290,7 +2933,8 @@ impl Conversation {
     /// A painted frame reached this entry; never include a later poll.
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
         // Where the thread was last painted, none before it is.
-        let area = Some(self.scroll.bounds()).filter(|area| area.size.height > px(0.));
+        let area =
+            Some(self.thread.list.viewport_bounds()).filter(|area| area.size.height > px(0.));
         let covered = self.viewing.is_some()
             || ImageCover::covers(self.window_id, cx)
             || ReadCover::covers(self.window_id, &self.visible, area, cx);
@@ -2303,7 +2947,7 @@ impl Conversation {
             return;
         };
         if !read_marker_due(stored.mark_at, std::time::Instant::now()) {
-            return;
+            return self.keep_pace(cx);
         }
         let (Some(last), Some(page)) = (stored.last(), stored.page.as_ref()) else {
             return;
@@ -2350,6 +2994,7 @@ impl Conversation {
                 {
                     cx.notify();
                 }
+                conversation.keep_pace(cx);
             });
         })
         .detach();
@@ -2373,6 +3018,19 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
+        if self.messages[index].waiting_entry
+            && self
+                .messages
+                .iter()
+                .enumerate()
+                .any(|(i, m)| i != index && m.waiting_worker_active())
+        {
+            self.messages[index].delivery = Delivery::NotSent(
+                "An earlier submission for this draft is still pending or unconfirmed.".into(),
+            );
+            self.redraw(cx);
+            return;
+        }
         let chosen = self
             .recipient
             .as_deref()
@@ -2381,18 +3039,25 @@ impl Conversation {
         let binding = self.draft_binding.clone();
         let message = &mut self.messages[index];
         // A retry reuses the request, so it keeps the first recipient too.
-        if message.via != Some(Via::Stored) {
+        if message.recipient.is_none() && message.via != Some(Via::Stored) {
             message.recipient = chosen;
         }
-        let recipient = message.recipient.clone();
         message.via = Some(Via::Stored);
+        let recipient = message.recipient.clone();
         // A refused retry says nothing about an earlier attempt that may have
         // been stored.
         let uncertain =
             message.was_uncertain || matches!(message.delivery, Delivery::Unconfirmed(_));
         message.was_uncertain = uncertain;
         let (_, artifact_kind, artifact_id) = target.thread();
-        let request_id = message.request_id.clone();
+        let waiting_id = message.waiting_entry.then(|| message.request_id.clone());
+        let request_id = if waiting_id.is_some()
+            && drafts::is_expired_idempotency(&message.request_id, drafts::now_ms())
+        {
+            uuid::Uuid::now_v7().simple().to_string()
+        } else {
+            message.request_id.clone()
+        };
         let sent_request_id = request_id.clone();
         let replace_refused_id = message.persisted_refused_id.clone();
         let anchor_label = message.anchor.clone();
@@ -2450,47 +3115,64 @@ impl Conversation {
                 .origin
                 .clone()
                 .unwrap_or_else(|| Origin::from_identity(&b.origin));
+            (b.profile_id.clone(), b.key.clone(), origin)
+        });
+        if let (Some((profile_id, key, origin)), Some(wid)) = (&persist_ctx, &waiting_id) {
+            if let Err(why) = drafts::check_waiting_promotable(profile_id, key, wid) {
+                message.delivery = Delivery::NotSent(why.into());
+                // What stands in its way may have no row here yet.
+                self.sync_draft(cx);
+                self.redraw(cx);
+                return;
+            }
+            message.origin = Some(origin.clone());
+        } else if let Some((profile_id, key, origin)) = &persist_ctx {
             let initial_attachments: Vec<String> = restored_attachments
                 .iter()
                 .cloned()
                 .chain(kept.iter().flatten().cloned())
                 .collect();
-            let payload = OutgoingPayload::StoredConversation {
-                artifact_kind,
-                artifact_id: artifact_id.clone(),
-                text: request.text.clone(),
-                recipient: recipient.clone(),
-                anchor: request.anchor.clone(),
-                anchor_label: anchor_label.clone(),
-                attachments: initial_attachments,
-                uploaded_image_labels: initial_uploaded_labels,
-                dropped_images: unuploaded_labels,
-            };
-            (
-                b.profile_id.clone(),
-                b.key.clone(),
-                Outgoing {
-                    request_id: request_id.clone(),
-                    origin,
-                    was_uncertain: uncertain,
-                    replay_conflicted: false,
-                    refused_reason: None,
-                    payload,
+            let outgoing = Outgoing {
+                request_id: request_id.clone(),
+                origin: origin.clone(),
+                was_uncertain: uncertain,
+                replay_conflicted: false,
+                refused_reason: None,
+                payload: OutgoingPayload::StoredConversation {
+                    artifact_kind,
+                    artifact_id: artifact_id.clone(),
+                    text: request.text.clone(),
+                    recipient: recipient.clone(),
+                    anchor: request.anchor.clone(),
+                    anchor_label: anchor_label.clone(),
+                    attachments: initial_attachments,
+                    uploaded_image_labels: initial_uploaded_labels,
+                    dropped_images: unuploaded_labels,
                 },
-                message.captured_draft_gen,
-            )
-        });
-        if !persist_outgoing(
-            message,
-            persist_ctx.as_ref(),
-            replace_refused_id.as_deref(),
-            uncertain,
-        ) {
-            self.redraw(cx);
-            return;
+            };
+            if !persist_outgoing(
+                message,
+                Some((profile_id, key, &outgoing)),
+                replace_refused_id.as_deref(),
+                uncertain,
+            ) {
+                self.redraw(cx);
+                return;
+            }
         }
+        let has_persist = persist_ctx.is_some();
+        let notify_now = has_persist && waiting_id.is_none();
+        let release_on_drop = match (&persist_ctx, &waiting_id) {
+            (Some((profile_id, key, _)), Some(wid)) => {
+                Some((profile_id.clone(), key.clone(), wid.clone()))
+            }
+            _ => None,
+        };
         message.delivery = Delivery::Sending;
         let sending = (!message.images.is_empty()).then(|| target.thread());
+        if notify_now {
+            drafts::notify_changed(cx);
+        }
         if let Some(thread) = &sending {
             cx.default_global::<ImageSends>().begin(thread.clone());
         }
@@ -2500,35 +3182,43 @@ impl Conversation {
                     stored::Upload::Kept(id) => kept[at] = Some(id),
                     // The message was never posted, so nothing was sent.
                     stored::Upload::Refused(why) => {
-                        let settlement = persist_ctx.as_ref().map_or(
-                            RefusalSettlement::Cleared,
-                            |(profile_id, key, _, _)| {
-                                drafts::settle_refused_on_worker(
-                                    profile_id,
-                                    key,
-                                    &request.request_id,
-                                    None,
-                                    Some(why.as_str()),
-                                )
-                            },
-                        );
-                        return (kept, Err(why), settlement);
+                        let settlement = if waiting_id.is_none() {
+                            persist_ctx.as_ref().map_or(
+                                RefusalSettlement::Cleared,
+                                |(profile_id, key, _)| {
+                                    drafts::settle_refused_on_worker(
+                                        profile_id,
+                                        key,
+                                        &request.request_id,
+                                        None,
+                                        Some(why.as_str()),
+                                    )
+                                },
+                            )
+                        } else {
+                            RefusalSettlement::Cleared
+                        };
+                        return (kept, false, Err(why), settlement);
                     }
                     stored::Upload::Unknown => {
                         let why = "An image did not finish uploading. Nothing was sent.";
-                        let settlement = persist_ctx.as_ref().map_or(
-                            RefusalSettlement::Cleared,
-                            |(profile_id, key, _, _)| {
-                                drafts::settle_refused_on_worker(
-                                    profile_id,
-                                    key,
-                                    &request.request_id,
-                                    None,
-                                    Some(why),
-                                )
-                            },
-                        );
-                        return (kept, Err(why.into()), settlement);
+                        let settlement = if waiting_id.is_none() {
+                            persist_ctx.as_ref().map_or(
+                                RefusalSettlement::Cleared,
+                                |(profile_id, key, _)| {
+                                    drafts::settle_refused_on_worker(
+                                        profile_id,
+                                        key,
+                                        &request.request_id,
+                                        None,
+                                        Some(why),
+                                    )
+                                },
+                            )
+                        } else {
+                            RefusalSettlement::Cleared
+                        };
+                        return (kept, false, Err(why.into()), settlement);
                     }
                 }
             }
@@ -2536,8 +3226,9 @@ impl Conversation {
                 .into_iter()
                 .chain(kept.iter().flatten().cloned())
                 .collect();
-            // Durably persist and verify the exact outgoing payload and request ID before POST.
-            if let Some((profile_id, key, _, _)) = &persist_ctx {
+            let mut promoted = false;
+            // Durably promote or persist the exact outgoing payload and request ID before POST.
+            if let Some((profile_id, key, origin)) = &persist_ctx {
                 let final_payload = OutgoingPayload::StoredConversation {
                     artifact_kind,
                     artifact_id: artifact_id.clone(),
@@ -2549,30 +3240,51 @@ impl Conversation {
                     uploaded_image_labels: all_image_labels.clone(),
                     dropped_images: Vec::new(),
                 };
-                drafts::update_outgoing_payload(
-                    profile_id,
-                    key,
-                    &request.request_id,
-                    final_payload.clone(),
-                );
-                if drafts::persist_before_send(profile_id, key, &request.request_id, &final_payload)
-                    .is_err()
-                {
-                    let why = drafts::not_saved(uncertain);
-                    let settlement = drafts::settle_refused_on_worker(
+                if let Some(wid) = &waiting_id {
+                    let final_outgoing = Outgoing {
+                        request_id: request.request_id.clone(),
+                        origin: origin.clone(),
+                        was_uncertain: false,
+                        replay_conflicted: false,
+                        refused_reason: None,
+                        payload: final_payload,
+                    };
+                    if let Err(why) = drafts::promote_waiting(profile_id, key, wid, final_outgoing)
+                    {
+                        return (kept, false, Err(why.into()), RefusalSettlement::Cleared);
+                    }
+                    promoted = true;
+                } else {
+                    drafts::update_outgoing_payload(
                         profile_id,
                         key,
                         &request.request_id,
-                        None,
-                        Some(why),
+                        final_payload.clone(),
                     );
-                    return (kept, Err(why.into()), settlement);
+                    if drafts::persist_before_send(
+                        profile_id,
+                        key,
+                        &request.request_id,
+                        &final_payload,
+                    )
+                    .is_err()
+                    {
+                        let why = drafts::not_saved(uncertain);
+                        let settlement = drafts::settle_refused_on_worker(
+                            profile_id,
+                            key,
+                            &request.request_id,
+                            None,
+                            Some(why),
+                        );
+                        return (kept, false, Err(why.into()), settlement);
+                    }
                 }
             }
             let outcome = target.send(&request);
             // Settle directly against the shared store regardless of whether the pane stayed open.
             let mut settlement = RefusalSettlement::Cleared;
-            if let Some((profile_id, key, _, _)) = &persist_ctx {
+            if let Some((profile_id, key, _)) = &persist_ctx {
                 match &outcome {
                     stored::Outcome::Accepted(_) => {
                         drafts::settle_accepted_on_worker(
@@ -2633,15 +3345,23 @@ impl Conversation {
                     }
                 }
             }
-            (kept, Ok(outcome), settlement)
+            (kept, promoted, Ok(outcome), settlement)
         });
         cx.spawn(async move |this, cx| {
-            let (kept, outcome, settlement) = worker.await;
+            let (kept, promoted, outcome, settlement) = worker.await;
             // Settled in the same turn as the message, even if this view went.
             if let Some(thread) = sending {
                 cx.update(|cx| cx.default_global::<ImageSends>().end(&thread));
             }
-            let _ = this.update(cx, |conversation, cx| {
+            if has_persist {
+                cx.update(drafts::notify_changed);
+            }
+            let updated = this.update(cx, |conversation, cx| {
+                if promoted {
+                    conversation.messages[index].waiting_entry = false;
+                    conversation.messages[index].request_id = sent_request_id.clone();
+                    conversation.messages[index].follows_record = true;
+                }
                 conversation.apply_refusal_settlement(index, settlement, &sent_request_id);
                 for (picked, id) in conversation.messages[index].images.iter_mut().zip(kept) {
                     picked.uploaded = id;
@@ -2654,6 +3374,12 @@ impl Conversation {
                         } else {
                             Delivery::NotSent(why)
                         };
+                        if conversation.messages[index].waiting_entry
+                            && let Some(binding) = &conversation.draft_binding
+                        {
+                            drafts::flush_profile_in_background(&binding.profile_id, cx);
+                        }
+                        conversation.sync_shown(cx);
                         conversation.redraw(cx);
                         return;
                     }
@@ -2678,7 +3404,7 @@ impl Conversation {
                                 }
                             }
                         }
-                        conversation.add_entry(*entry);
+                        conversation.add_entry(*entry, cx);
                         // A closed or hidden thread keeps none; it reads them when shown.
                         if !conversation.open || !conversation.shown() {
                             conversation.release_hidden(cx);
@@ -2717,8 +3443,18 @@ impl Conversation {
                         Delivery::Unconfirmed("Agent Interface Core did not confirm it.".into())
                     }
                 };
+                conversation.sync_shown(cx);
                 conversation.redraw(cx);
             });
+            if updated.is_err()
+                && !promoted
+                && let Some((profile_id, key, wid)) = release_on_drop
+            {
+                cx.update(|cx| {
+                    drafts::release_waiting(&profile_id, &key, &[wid], cx);
+                    drafts::flush_profile_in_background(&profile_id, cx);
+                });
+            }
         })
         .detach();
         self.redraw(cx);
@@ -2750,11 +3486,12 @@ impl Conversation {
             close_redelivery(&key, &sent, previously_unconfirmed, &state);
             let _ = this.update(cx, |conversation, cx| {
                 if let Some(accepted) = accepted {
-                    conversation.add_entry(*accepted);
+                    conversation.add_entry(*accepted, cx);
                 }
                 if let Some(stored) = conversation.stored.as_mut() {
                     stored.redelivery.insert(entry, state);
                 }
+                conversation.keep_pace(cx);
                 conversation.redraw(cx);
             });
         })
@@ -2762,8 +3499,10 @@ impl Conversation {
         cx.notify();
     }
 
-    /// Put an entry Core returned in its place, replacing the shown copy.
-    fn add_entry(&mut self, entry: stored::Entry) {
+    /// Put an entry Core returned in its place, replacing the shown copy, and
+    /// read it again: its delivery may have been announced and read before
+    /// this older answer came.
+    fn add_entry(&mut self, entry: stored::Entry, cx: &mut Context<Self>) {
         let id = entry.id;
         let Some(stored) = self.stored.as_mut() else {
             return;
@@ -2775,6 +3514,9 @@ impl Conversation {
             page.entries.sort_by_key(|entry| entry.id);
         }
         self.parsed_bodies.borrow_mut().remove(&BodyKey::Stored(id));
+        if self.shown() {
+            self.refresh(cx);
+        }
     }
 
     /// Whether the expanded discussion currently occupies its panel width.
@@ -2816,8 +3558,8 @@ impl Conversation {
                     .as_ref()
                     .map(|page| page.read_through.unwrap_or_default());
             }
-            self.scroll = ScrollHandle::new();
-            self.reveal_new.set(true);
+            self.thread = thread::Thread::new();
+            self.reveal_new = true;
             self.refresh(cx);
             self.start_polling(cx);
             let focus = self.field.read(cx).focus.clone();
@@ -2858,9 +3600,10 @@ impl Conversation {
         }
         let mut refreshed = false;
         if open {
-            self.scroll = ScrollHandle::new();
-            self.reveal_new.set(true);
+            self.thread = thread::Thread::new();
+            self.reveal_new = true;
             if self.shown() {
+                self.sync_draft(cx);
                 self.refresh(cx);
                 refreshed = true;
             }
@@ -2938,35 +3681,25 @@ impl Conversation {
             return;
         }
         let text = self.field.read(cx).value().to_owned();
-        let captured_draft_gen = self.draft_binding.as_ref().map(|_| self.draft_edit_gen);
-        let preserved_rev = self.draft_revision.take();
-        self.restored_dropped_images.clear();
-        self.dropped_images_notice = None;
-        let prior_may_have_arrived = std::mem::take(&mut self.prior_may_have_arrived);
-        self.field.update(cx, |field, cx| field.clear(cx));
-        let images = std::mem::take(&mut self.draft_images);
-        self.image_note = None;
-        self.presented_draft = self.draft_state(cx);
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |now| now.as_secs_f64());
+        let request_id = uuid::Uuid::now_v7().simple().to_string();
         // Written on what is shown now, it names that, such as a Sheet's
         // cells; only an older draft names its own revision.
         let current = self
             .draft_binding
             .as_ref()
             .and_then(|binding| binding.revision_id.clone());
-        let kept = preserved_rev.as_ref().map(|(_, label)| label.clone());
-        let anchor_label = match &preserved_rev {
+        let kept = self.draft_revision.as_ref().map(|(_, label)| label.clone());
+        let anchor_label = match &self.draft_revision {
             Some((id, _)) if *id != current => kept,
             _ => self.anchor.clone().or(kept),
         };
-        let stored_anchor = match preserved_rev {
+        let stored_anchor = match &self.draft_revision {
             // A kept draft points at the revision it was written on; one
             // written on the workbook revision shown, at the cells shown.
-            Some((orig_id, orig_label)) if self.place.is_none() || orig_id != current => {
+            Some((orig_id, orig_label)) if self.place.is_none() || *orig_id != current => {
                 Some(stored::Anchor {
                     revision_id: orig_id
+                        .clone()
                         .or_else(|| {
                             self.fixed_anchor
                                 .as_ref()
@@ -2974,7 +3707,7 @@ impl Conversation {
                         })
                         .or_else(|| self.record.as_ref().map(|(item, _)| item.id.to_string())),
                     sheet: self.fixed_anchor.as_ref().and_then(|a| a.sheet.clone()),
-                    label: Some(orig_label),
+                    label: Some(orig_label.clone()),
                 })
             }
             _ => self
@@ -2989,26 +3722,117 @@ impl Conversation {
                     })
                 }),
         };
+        let recipient = self
+            .recipient
+            .as_deref()
+            .filter(|_| self.needs_recipient())
+            .map(|name| self.recipient_id(name));
         let origin = self
             .draft_binding
             .as_ref()
             .map(|b| Origin::from_identity(&b.origin));
-        let mut msg = Message::local(
-            uuid::Uuid::now_v7().simple().to_string(),
-            None,
-            text,
-            anchor_label,
-            at,
-            Delivery::Sending,
-        );
+        let waiting_entry = if let Some(binding) = self.draft_binding.clone() {
+            let payload = match &binding.key {
+                DraftKey::Discussion(DiscussionKey::Artifact { kind, id }) => {
+                    OutgoingPayload::StoredConversation {
+                        artifact_kind: *kind,
+                        artifact_id: id.clone(),
+                        text: text.clone(),
+                        recipient: recipient.clone(),
+                        anchor: stored_anchor.clone(),
+                        anchor_label: anchor_label.clone(),
+                        attachments: Vec::new(),
+                        uploaded_image_labels: Vec::new(),
+                        dropped_images: self
+                            .draft_images
+                            .iter()
+                            .map(|picked| picked.label.clone())
+                            .collect(),
+                    }
+                }
+                DraftKey::Discussion(DiscussionKey::ResponseRecord { id, .. }) => {
+                    let (is_document, author_id, target_session) = self
+                        .record
+                        .as_ref()
+                        .map(|(item, _)| {
+                            (
+                                matches!(item.content, ReportContent::Document(_)),
+                                item.author_id.clone().unwrap_or_default(),
+                                item.author.clone(),
+                            )
+                        })
+                        .unwrap_or_else(|| (false, String::new(), self.agent.clone()));
+                    OutgoingPayload::FeedbackFallback {
+                        item_id: *id,
+                        is_document,
+                        author_id,
+                        target_session,
+                        message: String::new(),
+                        text: text.clone(),
+                        anchor_label: anchor_label.clone(),
+                    }
+                }
+                _ => return,
+            };
+            let waiting = Outgoing {
+                request_id: request_id.clone(),
+                origin: origin
+                    .clone()
+                    .unwrap_or_else(|| Origin::from_identity(&binding.origin)),
+                was_uncertain: false,
+                replay_conflicted: false,
+                refused_reason: Some(drafts::WAITING_NOT_SENT_REASON.to_owned()),
+                payload,
+            };
+            match drafts::keep_waiting(
+                &binding.profile_id,
+                &binding.key,
+                self.draft_edit_gen,
+                self.draft_present,
+                waiting,
+                cx,
+            ) {
+                Ok(edit_gen) => {
+                    self.draft_edit_gen = edit_gen;
+                    self.draft_present = false;
+                    true
+                }
+                Err(_) => {
+                    self.sync_draft(cx);
+                    return;
+                }
+            }
+        } else {
+            false
+        };
+        self.draft_revision = None;
+        self.restored_dropped_images.clear();
+        self.dropped_images_notice = None;
+        self.composition_span = None;
+        self.last_shared_text.clear();
+        let prior_may_have_arrived = std::mem::take(&mut self.prior_may_have_arrived);
+        self.field.update(cx, |field, cx| field.clear(cx));
+        let images = std::mem::take(&mut self.draft_images);
+        self.image_note = None;
+        self.presented_draft = self.draft_state(cx);
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |now| now.as_secs_f64());
+        let mut msg = Message::local(request_id, None, text, anchor_label, at, Delivery::Sending);
+        msg.recipient = recipient;
         msg.stored_anchor = stored_anchor;
         msg.images = images;
         msg.origin = origin;
         msg.prior_may_have_arrived = prior_may_have_arrived;
-        msg.captured_draft_gen = captured_draft_gen;
+        msg.waiting_entry = waiting_entry;
         self.messages.push(msg);
         let index = self.messages.len() - 1;
         self.route(index, cx);
+        if self.messages[index].waiting_entry
+            && let Some(binding) = &self.draft_binding
+        {
+            drafts::flush_profile_in_background(&binding.profile_id, cx);
+        }
     }
 
     /// Send message `index` the way this conversation sends; until Core
@@ -3064,6 +3888,11 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
+        if matches!(self.messages[index].delivery, Delivery::NotSent(_))
+            && !self.messages[index].dropped_images.is_empty()
+        {
+            return;
+        }
         let message = &self.messages[index];
         match (message.via, &message.delivery) {
             (Some(Via::Stored), Delivery::NotSent(_) | Delivery::Unconfirmed(_)) => {
@@ -3080,35 +3909,189 @@ impl Conversation {
         }
     }
 
+    /// Whether nothing is in the composer, nor on its way there.
+    fn composer_is_free(&self, cx: &gpui::App) -> bool {
+        self.draft(cx).is_empty() && self.draft_images.is_empty() && self.loading_images == 0
+    }
+
     /// Move a message that was not sent back into an empty composer.
     pub(super) fn edit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked
-            || !self.draft(cx).is_empty()
-            || !self.draft_images.is_empty()
-            || self.loading_images > 0
+            || !self.composer_is_free(cx)
             || !matches!(self.messages[index].delivery, Delivery::NotSent(_))
         {
             return;
         }
-        if let Some(binding) = &self.draft_binding
-            && let Some(record) = drafts::get(&binding.profile_id, &binding.key)
-            && record.draft.is_some()
-            && Some(record.edit_gen) != self.messages[index].captured_draft_gen
+        if self.messages[index].waiting_entry
+            && let Some(binding) = self.draft_binding.clone()
         {
-            self.messages[index].delivery = Delivery::NotSent(
-                "A newer draft already exists; clear or send it before editing this message."
-                    .into(),
-            );
+            let text = self.messages[index].text.clone();
+            let request_id = self.messages[index].request_id.clone();
+            let orig_rev_id = self.messages[index]
+                .stored_anchor
+                .as_ref()
+                .and_then(|a| a.revision_id.clone());
+            let orig_label = self.messages[index].anchor.clone();
+            let dropped: Vec<String> = self.messages[index]
+                .dropped_images
+                .iter()
+                .chain(self.messages[index].uploaded_image_labels.iter())
+                .cloned()
+                .collect();
+            let chosen = (self.recipient.clone(), self.missing_recipient.clone());
+            self.restore_recipient(self.messages[index].recipient.clone());
+            let draft_data = DraftData::Discussion {
+                text: text.clone(),
+                revision_id: orig_rev_id.clone().or_else(|| binding.revision_id.clone()),
+                revision_label: orig_label
+                    .clone()
+                    .or_else(|| binding.revision_label.clone()),
+                recipient: self.saved_recipient(),
+                dropped_images: dropped
+                    .iter()
+                    .cloned()
+                    .chain(self.messages[index].images.iter().map(|p| p.label.clone()))
+                    .collect(),
+            };
+            let has_draft = !text.trim().is_empty()
+                || !dropped.is_empty()
+                || !self.messages[index].images.is_empty();
+            match drafts::edit_waiting(
+                &binding.profile_id,
+                &binding.key,
+                &request_id,
+                draft_data,
+                cx,
+            ) {
+                Ok((edit_gen, prior)) => {
+                    self.draft_edit_gen = edit_gen;
+                    self.draft_present = has_draft;
+                    self.last_shared_text = if has_draft {
+                        text.clone()
+                    } else {
+                        String::new()
+                    };
+                    self.prior_may_have_arrived =
+                        prior || self.messages[index].prior_may_have_arrived;
+                    self.messages[index].waiting_entry = false;
+                }
+                Err(why) => {
+                    (self.recipient, self.missing_recipient) = chosen;
+                    self.messages[index].delivery = Delivery::NotSent(why.into());
+                    cx.notify();
+                    return;
+                }
+            }
+            self.draft_revision = orig_label.map(|label| (orig_rev_id, label));
+            self.draft_images = std::mem::take(&mut self.messages[index].images);
+            self.messages[index].dropped_images.clear();
+            self.messages[index].uploaded_image_labels.clear();
+            self.restored_dropped_images = dropped;
+            self.dropped_images_notice =
+                drafts::dropped_images_notice(&self.restored_dropped_images);
+            self.messages[index].delivery = Delivery::Moved;
+            self.parsed_bodies
+                .borrow_mut()
+                .remove(&BodyKey::Local(index));
+            self.restored_text = Some(text.clone());
+            self.field
+                .update(cx, |field, cx| field.set_value(&text, cx));
+            self.presented_draft = self.draft_state(cx);
+            let focus = self.field.read(cx).focus.clone();
+            window.focus(&focus, cx);
             cx.notify();
             return;
         }
-        if let Some(binding) = &self.draft_binding
-            && let Some(refused_id) = self.messages[index].persisted_refused_id.take()
+        if let Some(refused_id) = self.messages[index].persisted_refused_id.clone()
+            && let Some(binding) = &self.draft_binding
         {
-            drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&refused_id), cx);
+            let profile_id = binding.profile_id.clone();
+            self.edit_refused(index, refused_id, profile_id, window, cx);
+            return;
         }
-        if let Some(g) = self.messages[index].captured_draft_gen {
-            self.draft_edit_gen = g;
+        self.take_back(index, true, window, cx);
+    }
+
+    /// [`Self::edit`] of a message whose refusal is kept on disk. Another copy
+    /// of the app may have sent it again, or have begun a newer draft, so what
+    /// it wrote is taken over first.
+    fn edit_refused(
+        &mut self,
+        index: usize,
+        refused_id: String,
+        profile_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = cx
+            .background_executor()
+            .spawn(async move { drafts::take_other_copies(&profile_id) });
+        let keys = window.focused(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            // Other windows show drafts too, also if this one has closed.
+            let app: &gpui::AsyncApp = cx;
+            app.update(drafts::notify_changed);
+            let _ = this.update_in(cx, |conversation, window, cx| {
+                conversation.sync_draft(cx);
+                let refused = conversation.messages.get(index).is_some_and(|message| {
+                    matches!(message.delivery, Delivery::NotSent(_))
+                        && message.persisted_refused_id.as_ref() == Some(&refused_id)
+                });
+                if conversation.blocked || !refused {
+                    return;
+                }
+                let why = if read.is_err() {
+                    "Your saved drafts could not be read, so it may have been sent from another copy of the app. Try Edit again."
+                } else if !conversation.composer_is_free(cx) {
+                    NEWER_DRAFT
+                } else {
+                    // The person may type elsewhere by now.
+                    let stayed = conversation.open
+                        && conversation.shown()
+                        && window.focused(cx) == keys;
+                    conversation.take_back(index, stayed, window, cx);
+                    return;
+                };
+                conversation.messages[index].delivery = Delivery::NotSent(why.into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Put message `index`, which was not sent, into the empty composer, with
+    /// the keys if `focus` says so.
+    fn take_back(
+        &mut self,
+        index: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing_record = self
+            .draft_binding
+            .as_ref()
+            .and_then(|binding| drafts::get(&binding.profile_id, &binding.key));
+        if let Some(record) = &existing_record
+            && record.draft.is_some()
+        {
+            self.messages[index].delivery = Delivery::NotSent(NEWER_DRAFT.into());
+            cx.notify();
+            return;
+        }
+        if let Some(binding) = &self.draft_binding {
+            if let Some(refused_id) = self.messages[index].persisted_refused_id.take()
+                && !drafts::clear_refused(&binding.profile_id, &binding.key, &refused_id, cx)
+            {
+                // Sent again or discarded elsewhere since: its text is no draft.
+                self.take_row(index);
+                cx.notify();
+                return;
+            }
+            (self.draft_edit_gen, self.draft_present) = existing_record
+                .as_ref()
+                .map_or((0, false), |r| (r.edit_gen, r.draft.is_some()));
         }
         self.restore_recipient(self.messages[index].recipient.clone());
         let text = self.messages[index].text.clone();
@@ -3144,10 +4127,15 @@ impl Conversation {
         self.parsed_bodies
             .borrow_mut()
             .remove(&BodyKey::Local(index));
+        self.restored_text = Some(text.clone());
         self.field
             .update(cx, |field, cx| field.set_value(&text, cx));
-        let focus = self.field.read(cx).focus.clone();
-        window.focus(&focus, cx);
+        self.persist_draft(cx);
+        self.presented_draft = self.draft_state(cx);
+        if focus {
+            let field = self.field.read(cx).focus.clone();
+            window.focus(&field, cx);
+        }
         cx.notify();
     }
 
@@ -3159,21 +4147,20 @@ impl Conversation {
     }
 
     /// Explicitly discard a message that was not sent, removing any persisted
-    /// refused outgoing record without touching a newer draft in the composer.
+    /// waiting or refused outgoing record without touching a newer draft in
+    /// the composer.
     pub(super) fn discard_not_sent(&mut self, index: usize, cx: &mut Context<Self>) {
         if !matches!(self.messages[index].delivery, Delivery::NotSent(_)) {
             return;
         }
-        self.messages[index].delivery = Delivery::Moved;
-        self.drop_message_images(index);
-        self.parsed_bodies
-            .borrow_mut()
-            .remove(&BodyKey::Local(index));
+        self.take_row(index);
         if let Some(binding) = &self.draft_binding {
-            if let Some(refused_id) = self.messages[index].persisted_refused_id.take() {
-                drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&refused_id), cx);
-            } else if let Some(g) = self.messages[index].captured_draft_gen.take() {
-                let _ = drafts::clear_draft_if_gen(&binding.profile_id, &binding.key, g, cx);
+            if self.messages[index].waiting_entry {
+                self.messages[index].waiting_entry = false;
+                let request_id = self.messages[index].request_id.clone();
+                drafts::discard_waiting(&binding.profile_id, &binding.key, &request_id, cx);
+            } else if let Some(refused_id) = self.messages[index].persisted_refused_id.take() {
+                drafts::clear_refused(&binding.profile_id, &binding.key, &refused_id, cx);
             }
         }
         self.presented_draft = self.draft_state(cx);
@@ -3216,7 +4203,7 @@ impl Conversation {
             .collect();
         let chosen = (self.recipient.clone(), self.missing_recipient.clone());
         self.restore_recipient(self.messages[index].recipient.clone());
-        if let Some(binding) = &self.draft_binding {
+        if let Some(binding) = self.draft_binding.clone() {
             let draft_data = DraftData::Discussion {
                 text: text.clone(),
                 revision_id: orig_rev_id.clone().or_else(|| binding.revision_id.clone()),
@@ -3230,6 +4217,9 @@ impl Conversation {
                     .chain(self.messages[index].images.iter().map(|p| p.label.clone()))
                     .collect(),
             };
+            let has_draft = !text.trim().is_empty()
+                || !dropped.is_empty()
+                || !self.messages[index].images.is_empty();
             match drafts::edit_uncertain(
                 &binding.profile_id,
                 &binding.key,
@@ -3237,7 +4227,15 @@ impl Conversation {
                 draft_data,
                 cx,
             ) {
-                Ok(edit_gen) => self.draft_edit_gen = edit_gen,
+                Ok(edit_gen) => {
+                    self.draft_edit_gen = edit_gen;
+                    self.draft_present = has_draft;
+                    self.last_shared_text = if has_draft {
+                        text.clone()
+                    } else {
+                        String::new()
+                    };
+                }
                 Err(why) => {
                     (self.recipient, self.missing_recipient) = chosen;
                     self.messages[index].delivery = Delivery::Unconfirmed(why.into());
@@ -3279,11 +4277,7 @@ impl Conversation {
         }
         let via = self.messages[index].via;
         let request_id = self.messages[index].request_id.clone();
-        self.messages[index].delivery = Delivery::Moved;
-        self.drop_message_images(index);
-        self.parsed_bodies
-            .borrow_mut()
-            .remove(&BodyKey::Local(index));
+        self.take_row(index);
         if let Some(binding) = &self.draft_binding {
             drafts::clear_outgoing(&binding.profile_id, &binding.key, Some(&request_id), cx);
         }
@@ -3312,6 +4306,19 @@ impl Conversation {
         }
         if let Some(blocked) = self.replay_block(&self.messages[index]) {
             self.messages[index].delivery = Delivery::Unconfirmed(blocked);
+            self.redraw(cx);
+            return;
+        }
+        if self.messages[index].waiting_entry
+            && self
+                .messages
+                .iter()
+                .enumerate()
+                .any(|(i, m)| i != index && m.waiting_worker_active())
+        {
+            self.messages[index].delivery = Delivery::NotSent(
+                "An earlier submission for this draft is still pending or unconfirmed.".into(),
+            );
             self.redraw(cx);
             return;
         }
@@ -3347,7 +4354,14 @@ impl Conversation {
         let uncertain =
             message.was_uncertain || matches!(message.delivery, Delivery::Unconfirmed(_));
         message.was_uncertain = uncertain;
-        let request_id = message.request_id.clone();
+        let waiting_id = message.waiting_entry.then(|| message.request_id.clone());
+        let request_id = if waiting_id.is_some()
+            && drafts::is_expired_idempotency(&message.request_id, drafts::now_ms())
+        {
+            uuid::Uuid::now_v7().simple().to_string()
+        } else {
+            message.request_id.clone()
+        };
         let sent_request_id = request_id.clone();
         let replace_refused_id = message.persisted_refused_id.clone();
         let text = message.text.clone();
@@ -3362,54 +4376,75 @@ impl Conversation {
                 .origin
                 .clone()
                 .unwrap_or_else(|| Origin::from_identity(&b.origin));
-            let initial_message = format!("{}\n\n{text}", feedback::reference(&item));
-            let payload = OutgoingPayload::FeedbackFallback {
-                item_id,
-                is_document,
-                author_id: author_id.clone(),
-                target_session: expected_target
-                    .clone()
-                    .unwrap_or_else(|| item.author.clone()),
-                message: expected_body.clone().unwrap_or(initial_message),
-                text: text.clone(),
-                anchor_label: anchor_label.clone(),
-            };
-            (
-                b.profile_id.clone(),
-                b.key.clone(),
-                Outgoing {
-                    request_id: request_id.clone(),
-                    origin,
-                    was_uncertain: uncertain,
-                    replay_conflicted: false,
-                    refused_reason: None,
-                    payload,
-                },
-                message.captured_draft_gen,
-            )
+            (b.profile_id.clone(), b.key.clone(), origin)
         });
-        if persist_ctx.is_some() {
+        if let (Some((profile_id, key, origin)), Some(wid)) = (&persist_ctx, &waiting_id) {
+            if let Err(why) = drafts::check_waiting_promotable(profile_id, key, wid) {
+                message.delivery = Delivery::NotSent(why.into());
+                // What stands in its way may have no row here yet.
+                self.sync_draft(cx);
+                self.redraw(cx);
+                return;
+            }
+            message.origin = Some(origin.clone());
             message.feedback_item = Some((item_id, is_document, author_id.clone()));
+        } else if let Some((profile_id, key, origin)) = &persist_ctx {
+            let initial_message = format!("{}\n\n{text}", feedback::reference(&item));
+            let outgoing = Outgoing {
+                request_id: request_id.clone(),
+                origin: origin.clone(),
+                was_uncertain: uncertain,
+                replay_conflicted: false,
+                refused_reason: None,
+                payload: OutgoingPayload::FeedbackFallback {
+                    item_id,
+                    is_document,
+                    author_id: author_id.clone(),
+                    target_session: expected_target
+                        .clone()
+                        .unwrap_or_else(|| item.author.clone()),
+                    message: expected_body.clone().unwrap_or(initial_message),
+                    text: text.clone(),
+                    anchor_label: anchor_label.clone(),
+                },
+            };
+            message.feedback_item = Some((item_id, is_document, author_id.clone()));
+            if !persist_outgoing(
+                message,
+                Some((profile_id, key, &outgoing)),
+                replace_refused_id.as_deref(),
+                uncertain,
+            ) {
+                self.redraw(cx);
+                return;
+            }
         }
-        if !persist_outgoing(
-            message,
-            persist_ctx.as_ref(),
-            replace_refused_id.as_deref(),
-            uncertain,
-        ) {
-            self.redraw(cx);
-            return;
-        }
+        let has_persist = persist_ctx.is_some();
+        let notify_now = has_persist && waiting_id.is_none();
+        let release_on_drop = match (&persist_ctx, &waiting_id) {
+            (Some((profile_id, key, _)), Some(wid)) => {
+                Some((profile_id.clone(), key.clone(), wid.clone()))
+            }
+            _ => None,
+        };
         message.delivery = Delivery::Sending;
-        let fallback_settle = persist_ctx
-            .as_ref()
-            .map(|(p, k, _, _)| (p.clone(), k.clone(), request_id.clone()));
+        if notify_now {
+            drafts::notify_changed(cx);
+        }
+        let fallback_settle = if waiting_id.is_none() {
+            persist_ctx
+                .as_ref()
+                .map(|(p, k, _)| (p.clone(), k.clone(), request_id.clone()))
+        } else {
+            None
+        };
         let (sender, worker) = futures::channel::oneshot::channel();
         let queued = feedback_worker().is_some_and(|queue| {
             queue
                 .send(Box::new(move || {
                     let started = std::time::Instant::now();
                     let mut verified: Option<(String, String)> = None;
+                    let mut promoted = false;
                     let outcome = target.send_with_request_id(
                         &text,
                         &request_id,
@@ -3425,7 +4460,7 @@ impl Conversation {
                                 );
                             }
                             verified = Some((verified_target.to_owned(), exact_message.to_owned()));
-                            if let Some((profile_id, key, _, _)) = &persist_ctx {
+                            if let Some((profile_id, key, origin)) = &persist_ctx {
                                 let final_payload = OutgoingPayload::FeedbackFallback {
                                     item_id,
                                     is_document,
@@ -3435,27 +4470,48 @@ impl Conversation {
                                     text: text.clone(),
                                     anchor_label: anchor_label.clone(),
                                 };
-                                drafts::update_outgoing_payload(
-                                    profile_id,
-                                    key,
-                                    &request_id,
-                                    final_payload.clone(),
-                                );
-                                drafts::persist_before_send(
-                                    profile_id,
-                                    key,
-                                    &request_id,
-                                    &final_payload,
-                                )
-                                .map_err(|_| {
-                                    drafts::not_saved(uncertain).to_owned()
-                                })?;
+                                if let Some(wid) = &waiting_id {
+                                    let final_outgoing = Outgoing {
+                                        request_id: request_id.clone(),
+                                        origin: origin.clone(),
+                                        was_uncertain: false,
+                                        replay_conflicted: false,
+                                        refused_reason: None,
+                                        payload: final_payload,
+                                    };
+                                    drafts::promote_waiting(
+                                        profile_id,
+                                        key,
+                                        wid,
+                                        final_outgoing,
+                                    )
+                                    .map_err(str::to_owned)?;
+                                    promoted = true;
+                                } else {
+                                    drafts::update_outgoing_payload(
+                                        profile_id,
+                                        key,
+                                        &request_id,
+                                        final_payload.clone(),
+                                    );
+                                    drafts::persist_before_send(
+                                        profile_id,
+                                        key,
+                                        &request_id,
+                                        &final_payload,
+                                    )
+                                    .map_err(|_| {
+                                        drafts::not_saved(uncertain).to_owned()
+                                    })?;
+                                }
                             }
                             Ok(())
                         },
                     );
                     let mut settlement = RefusalSettlement::Cleared;
-                    if let Some((profile_id, key, _, _)) = &persist_ctx {
+                    if (waiting_id.is_none() || promoted)
+                        && let Some((profile_id, key, _)) = &persist_ctx
+                    {
                         match &outcome {
                             Outcome::Accepted(_) => {
                                 drafts::settle_accepted_on_worker(
@@ -3493,7 +4549,7 @@ impl Conversation {
                         elapsed_ms = started.elapsed().as_millis() as u64,
                         "Feedback submission finished"
                     );
-                    let _ = sender.send((outcome, verified, settlement));
+                    let _ = sender.send((outcome, verified, settlement, promoted));
                 }))
                 .is_ok()
         });
@@ -3513,12 +4569,13 @@ impl Conversation {
             })
         });
         cx.spawn(async move |this, cx| {
-            let (outcome, verified, settlement) = match unqueued {
+            let (outcome, verified, settlement, promoted) = match unqueued {
                 // Never started: nothing was sent.
                 Some(settled) => (
                     Outcome::Refused("Could not start sending. Try again.".into()),
                     None,
                     settled.await,
+                    false,
                 ),
                 None => worker.await.unwrap_or_else(|_| {
                     (
@@ -3528,21 +4585,49 @@ impl Conversation {
                         ),
                         None,
                         RefusalSettlement::Cleared,
+                        false,
                     )
                 }),
             };
-            let _ = this.update(cx, |conversation, cx| {
+            if has_persist {
+                cx.update(drafts::notify_changed);
+            }
+            let updated = this.update(cx, |conversation, cx| {
+                if promoted {
+                    conversation.messages[index].waiting_entry = false;
+                    conversation.messages[index].request_id = sent_request_id.clone();
+                    conversation.messages[index].follows_record = true;
+                }
                 conversation.apply_refusal_settlement(index, settlement, &sent_request_id);
-                if !uncertain && matches!(outcome, Outcome::Refused(_)) {
+                if !uncertain
+                    && !conversation.messages[index].waiting_entry
+                    && matches!(outcome, Outcome::Refused(_))
+                {
                     conversation.messages[index].request_id =
                         uuid::Uuid::now_v7().simple().to_string();
+                }
+                if conversation.messages[index].waiting_entry
+                    && matches!(outcome, Outcome::Refused(_))
+                    && let Some(binding) = &conversation.draft_binding
+                {
+                    drafts::flush_profile_in_background(&binding.profile_id, cx);
                 }
                 if let Some((verified_target, exact_message)) = verified {
                     conversation.messages[index].feedback_expected_target = Some(verified_target);
                     conversation.messages[index].feedback_expected_body = Some(exact_message);
                 }
-                conversation.complete(index, outcome, cx)
+                conversation.complete(index, outcome, cx);
+                conversation.sync_shown(cx);
             });
+            if updated.is_err()
+                && !promoted
+                && let Some((profile_id, key, wid)) = release_on_drop
+            {
+                cx.update(|cx| {
+                    drafts::release_waiting(&profile_id, &key, &[wid], cx);
+                    drafts::flush_profile_in_background(&profile_id, cx);
+                });
+            }
         })
         .detach();
         self.redraw(cx);
@@ -3656,10 +4741,6 @@ fn should_defer_mark_read(
     !(read_through.is_some_and(|read| read >= last) || marking >= Some(last))
 }
 
-fn at_latest(height: gpui::Pixels, offset: gpui::Pixels, maximum: gpui::Pixels) -> bool {
-    height > px(0.) && offset + maximum <= px(1.)
-}
-
 /// What becomes of a message written before Core first answered.
 #[derive(Debug, PartialEq, Eq)]
 enum Waiting {
@@ -3693,11 +4774,11 @@ fn waiting_send(supported: Option<bool>, failure: Option<stored::Error>) -> Wait
 /// redraw and abort the send.
 fn persist_outgoing(
     message: &mut Message,
-    persist_ctx: Option<&(String, DraftKey, Outgoing, Option<u64>)>,
+    persist_ctx: Option<(&str, &DraftKey, &Outgoing)>,
     replace_refused_id: Option<&str>,
     uncertain: bool,
 ) -> bool {
-    let Some((profile_id, key, outgoing, clear_gen)) = persist_ctx else {
+    let Some((profile_id, key, outgoing)) = persist_ctx else {
         return true;
     };
     message.origin = Some(outgoing.origin.clone());
@@ -3705,7 +4786,6 @@ fn persist_outgoing(
         profile_id,
         key,
         outgoing.clone(),
-        *clear_gen,
         replace_refused_id,
     ) {
         message.delivery = if uncertain {
@@ -3716,6 +4796,7 @@ fn persist_outgoing(
         return false;
     }
     message.persisted_refused_id = None;
+    message.follows_record = true;
     true
 }
 

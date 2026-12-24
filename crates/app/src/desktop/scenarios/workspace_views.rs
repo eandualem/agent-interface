@@ -424,6 +424,30 @@ fn workspace_views_keep_place_across_tab_and_workspace_switches(cx: &mut TestApp
         pane.open_section(Section::Sheets, window, cx)
     });
     assert_eq!(saved_feed(&mut vcx), Some(Section::Sheets));
+    live_doc_vp.update_in(&mut vcx, |pane, window, cx| {
+        pane.open_section(Section::Code, window, cx)
+    });
+    assert_eq!(saved_feed(&mut vcx), Some(Section::Code));
+    // Reopening the pane from its saved feed restores Code rather than Documents.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.views.remove(&doc_pane);
+            cx.notify();
+        })
+        .expect("drop cached ViewPane to simulate reopen");
+    vcx.refresh().expect("recreate ViewPane from saved feed");
+    vcx.run_until_parked();
+    let live_doc_vp = window
+        .read_with(&vcx, |browser, cx| {
+            let (vp, _) = browser
+                .views
+                .get(&doc_pane)
+                .expect("recreated ViewPane for Code");
+            assert_eq!(vp.read(cx).view.feed, Some(Section::Code));
+            assert_eq!(vp.read(cx).shown, crate::desktop::views::Shown::Code);
+            vp.clone()
+        })
+        .expect("verify recreated Code ViewPane");
 
     // --- Leave back to the empty-pane chooser ---
     live_doc_vp.update(&mut vcx, |pane, cx| pane.leave_for_test(cx));
@@ -979,6 +1003,94 @@ fn a_command_from_a_quick_view_keeps_the_focus_it_places(cx: &mut TestAppContext
     );
     assert!(!keyed, "the quick view kept the keys from the command");
     assert!(jump_focused, "Jump's field lost the keys");
+    close_browser(window, &mut vcx);
+}
+
+/// Open on the page of a profile just joined, with another profile's
+/// workspace shown: the joined one gets a workspace of its own, without a
+/// tab and so without an agent, and opening it again goes back to that one.
+#[gpui::test]
+fn open_after_a_join_shows_a_workspace_of_the_joined_profile(cx: &mut TestAppContext) {
+    let core = FakeCore::start("join-open");
+    route_default_core(&core);
+    let joined = FakeCore::start("join-open-joined");
+    route_default_core(&joined);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let profile = joined.profile_id().to_owned();
+    let open = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_profile_workspace(&profile, "Team", window, cx)
+            })
+            .expect("open the joined profile");
+        wait_until(vcx, window, |browser, _| {
+            !browser.saving && browser.pending_save.is_none()
+        });
+        window
+            .read_with(vcx, |browser, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                let space = model.workspace().expect("a workspace is shown");
+                assert_eq!(space.profile_id.as_deref(), Some(profile.as_str()));
+                assert_eq!(space.name, "Team");
+                assert!(space.tabs.is_empty());
+                (space.id.clone(), model.workspaces.len())
+            })
+            .expect("read browser")
+    };
+    let made = open(&mut vcx);
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let first = model.workspaces[0].id.clone();
+            assert_ne!(first, made.0);
+            model.choose_workspace(&first);
+            cx.notify();
+        })
+        .expect("show the first workspace");
+    assert_eq!(open(&mut vcx), made);
+
+    // Left before, the profile could not be reached from its workspace:
+    // joined again, Open reaches it.
+    let cli_dir = tempfile::tempdir().expect("fake profile cli dir");
+    let cli_script = format!(
+        "#!/bin/sh\nif [ \"$1 $2\" = \"profiles show\" ]; then\n  /bin/cat \"{base}/$5.json\"\n  exit 0\nfi\nexit 9\n",
+        base = cli_dir.path().display()
+    );
+    let cli_exec = crate::desktop::tests::write_test_script(cli_dir.path(), "core", &cli_script);
+    let client = crate::profiles::Client::new(cli_exec, "/usr/bin:/bin".into())
+        .expect("profile discovery client");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.profile_client = Some(Ok(client));
+            cx.notify();
+        })
+        .expect("give the window a client");
+    wait_until(&mut vcx, window, |browser, _| {
+        let model = browser.layout.as_ref().unwrap().model();
+        let space = model.workspace().unwrap();
+        browser.workspace_profiles.failure(space).is_some()
+    });
+    let show = json!({
+        "state": "serving",
+        "protocol_version": 2,
+        "core_version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
+        "profile_id": profile,
+        "display_name": "Team",
+        "instance_id": joined.identity_json()["instance_id"],
+        "machine": {"id": joined.connection().identity().installation_id},
+        "socket": joined.socket_path(),
+        "tmux_socket": cli_dir.path().join("tmux.sock"),
+        "credential_reference": {"type": "socket"},
+    });
+    std::fs::write(
+        cli_dir.path().join(format!("{profile}.json")),
+        show.to_string(),
+    )
+    .unwrap();
+    assert_eq!(open(&mut vcx), made);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.quick_connection().is_some()
+    });
     close_browser(window, &mut vcx);
 }
 

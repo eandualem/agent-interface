@@ -327,7 +327,8 @@ impl Browser {
         } else if let Some(terminal) = cards.terminals.get(&leaf.id) {
             // GPUI's cached prepaint replays drawing and input, but not the
             // accessibility nodes or focus. Rebuild those on every active frame.
-            if cards.focus_changed || cards.accessibility_active {
+            let stale = terminal.read(cx).take_stale();
+            if stale || cards.focus_changed || cards.accessibility_active {
                 terminal.clone().into_any_element()
             } else {
                 terminal

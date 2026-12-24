@@ -498,6 +498,8 @@ impl Render for ShareMenu {
                         .child(
                             div()
                                 .id("share-popover")
+                                .debug_selector(|| "share-popover".into())
+                                .relative()
                                 .occlude()
                                 .on_mouse_down_out(cx.listener(|menu, _, _, cx| {
                                     menu.open = false;
@@ -505,6 +507,7 @@ impl Render for ShareMenu {
                                     menu.dismissed = Some(((), Instant::now()));
                                     cx.notify();
                                 }))
+                                .child(self.room.measure_menu())
                                 .child(content),
                         ),
                 );
@@ -555,6 +558,7 @@ fn trigger(narrow: bool) -> gpui::Stateful<gpui::Div> {
 /// A filled button inside the menu: Share or Retry beside a profile, or,
 /// `small`, a format to save as.
 fn pill(
+    ready: bool,
     id: impl Into<SharedString>,
     words: &'static str,
     small: bool,
@@ -579,8 +583,10 @@ fn pill(
             .bg(ui::wash(false))
             .text_color(c.text)
             .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(|el| el.bg(ui::wash(true))),
+            .when(ready, |el| el.cursor_pointer())
+            .when(!ready, |el| el.cursor_default())
+            // Always registered, so the hover stays tracked.
+            .hover(|el| if ready { el.bg(ui::wash(true)) } else { el }),
         style,
     )
     .font_weight(t.text.row_selected.weight())
@@ -726,8 +732,8 @@ impl ShareMenu {
             // The same request again, under its key.
             Some((sending, Outcome::Unknown(_))) => {
                 let again = sending.clone();
-                pill(format!("share-retry-{generation}"), "Retry", false)
-                    .when(busy, |el| el.opacity(0.5).cursor_default())
+                pill(!busy, format!("share-retry-{generation}"), "Retry", false)
+                    .when(busy, |el| el.opacity(0.5))
                     .on_click(cx.listener(move |menu, _, window, cx| {
                         cx.stop_propagation();
                         menu.restore_focus(window, cx);
@@ -739,14 +745,14 @@ impl ShareMenu {
                 let (name, shown) = (name.clone(), shown.clone());
                 let id = format!("share-with-{generation}");
                 let sheet = matches!(shown, Shown::Sheet { .. });
-                pill(id, "Share", false)
+                pill(!busy, id, "Share", false)
                     .when(sheet, |el| {
                         el.tooltip(|_, cx| {
                             cx.new(|_| ui::Tip::new("Shares the whole workbook, every tab."))
                                 .into()
                         })
                     })
-                    .when(busy, |el| el.opacity(0.5).cursor_default())
+                    .when(busy, |el| el.opacity(0.5))
                     .on_click(cx.listener(move |menu, _, window, cx| {
                         cx.stop_propagation();
                         menu.restore_focus(window, cx);
@@ -839,7 +845,7 @@ impl ShareMenu {
             (Format::Json, "JSON"),
         ] {
             let id = format!("share-save-{}", format.name());
-            row = row.child(pill(id, words, true).on_click(cx.listener(
+            row = row.child(pill(true, id, words, true).on_click(cx.listener(
                 move |menu, _, window, cx| {
                     cx.stop_propagation();
                     menu.restore_focus(window, cx);

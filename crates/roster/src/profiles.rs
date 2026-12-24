@@ -12,6 +12,7 @@ pub mod access;
 pub mod agent_browser;
 pub mod browsers;
 pub mod commands;
+pub mod conversations;
 pub mod files;
 pub mod github_identity;
 pub mod github_setup;
@@ -299,7 +300,6 @@ impl Profile {
                 installation_id: binding.installation_id.clone(),
                 lifecycle_id: binding.lifecycle_id.clone(),
             },
-            instance: binding.instance.clone(),
             socket: binding.socket.clone(),
             tmux: binding.tmux.clone(),
             connection_key: ConnectionKey(Arc::new(())),
@@ -332,7 +332,6 @@ impl Hash for ConnectionKey {
 /// Immutable identity and endpoint snapshot for one connection's work.
 #[derive(Clone)]
 pub struct Connection {
-    instance: String,
     identity: Identity,
     socket: PathBuf,
     tmux: Tmux,
@@ -360,12 +359,9 @@ impl Connection {
     }
 
     /// Whether `other` verified the same identity and endpoints, so either can
-    /// stand in for the other.
+    /// stand in for the other. The service may have restarted in between.
     pub fn same_snapshot(&self, other: &Self) -> bool {
-        self.identity == other.identity
-            && self.instance == other.instance
-            && self.socket == other.socket
-            && self.tmux == other.tmux
+        self.identity == other.identity && self.socket == other.socket && self.tmux == other.tmux
     }
 
     /// The authenticated identity retained by every operation on this connection.
@@ -400,6 +396,14 @@ impl Connection {
         self.local_machine.reviews_listed
     }
 
+    /// Whether the connected Core listed `conversations_changed_v1`, so that
+    /// its stream says when a conversation changed. Set and kept as
+    /// [`Self::document_streams_listed`] is. A joined machine's Core lists
+    /// nothing and may announce changes all the same.
+    pub fn conversations_changed_listed(&self) -> bool {
+        self.local_machine.conversations_changed_listed
+    }
+
     /// Whether the connected Core listed `runtime_extras_v1`, read and kept
     /// as [`Self::document_streams_listed`] is. Without it a record carries no
     /// [`access::AgentAccess::extras`] and none can be changed.
@@ -407,9 +411,21 @@ impl Connection {
         self.local_machine.runtime_extras_listed
     }
 
+    /// Whether the connected Core listed `setup_agent_mode_v1`, so that setup
+    /// takes [`setup::Mode::Unsandboxed`]; without it that is never sent. Set
+    /// and kept as [`Self::document_streams_listed`] is.
+    pub fn setup_agent_mode_listed(&self) -> bool {
+        self.local_machine.setup_agent_mode_listed
+    }
+
     /// Whether Core advertised per-agent development access on connection.
     pub fn development_access_listed(&self) -> bool {
         self.local_machine.development_access_listed
+    }
+
+    /// Whether Core advertised [`access::SwarmAccess`] on connection.
+    pub fn swarm_access_listed(&self) -> bool {
+        self.local_machine.swarm_access_listed
     }
 
     pub(crate) fn runtime_skills_listed(&self) -> bool {

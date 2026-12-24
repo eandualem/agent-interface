@@ -9,7 +9,9 @@ members = [
     "crates/store",
     "crates/tmux",
     "crates/term",
+    "crates/code-text",
     "crates/roster",
+    "crates/code",
     "crates/release",
     "crates/install",
     "crates/app",
@@ -62,6 +64,17 @@ toml = "=0.8.23"
 serde_json = { version = "=1.0.157", features = ["raw_value", "arbitrary_precision"] }
 unicode-bidi = "=0.3.18"
 unicode-segmentation = "=1.13.3"
+# How many columns a character takes (MIT OR Apache-2.0). GPUI already brings
+# this version, so it adds no package.
+unicode-width = "=0.2.2"
+# The text of the file open in the code view (MIT). Without its default
+# features only a line feed ends a line, as in Git.
+ropey = { version = "=1.6.1", default-features = false, features = ["simd"] }
+# Compares that text with its base (Apache-2.0).
+imara-diff = { version = "=0.2.0", default-features = false }
+# Finds text in the open file and in all files of a worktree (MIT OR
+# Apache-2.0). GPUI already brings this version, so it adds no package.
+regex = "=1.13.1"
 # CommonMark parsing for the document readers (MIT). Exact: its event types
 # change between minor versions.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
@@ -117,4 +130,14 @@ opt-level = 1
 opt-level = 1
 
 [profile.dev.package.memchr]
+opt-level = 1
+
+# Unoptimized, laying out took most of the time of the tests that draw views;
+# with these two optimized they need about a quarter of the processor time.
+# taffy's generic code is compiled in gpui-pre, which takes 12 s longer to
+# build, once.
+[profile.dev.package.taffy]
+opt-level = 1
+
+[profile.dev.package.gpui-pre]
 opt-level = 1

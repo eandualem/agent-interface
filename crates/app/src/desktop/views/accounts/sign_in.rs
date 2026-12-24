@@ -188,6 +188,8 @@ pub(super) struct Dialog {
     pub(super) runtime: Option<String>,
     /// Opened from one CLI, whose list is not shown.
     pub(super) scoped: bool,
+    /// On a page of its own, over nothing: as before a first agent.
+    pub(super) alone: bool,
     /// Signing in to a kept account again, by account ID, rather than adding one.
     renewal_account: Option<String>,
     /// The agent signed in from its pane, by name: Core picks its account,
@@ -216,6 +218,9 @@ pub(super) struct Dialog {
     adopted: bool,
     /// The owner asked to cancel.
     cancelling: bool,
+    /// They asked before Core had said which sign-in it began: it is
+    /// cancelled as soon as it has.
+    leaving: bool,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
     unconfirmed: bool,
     /// Whether a start whose answer was lost began isn't known.
@@ -241,6 +246,8 @@ pub(super) struct Dialog {
     /// A code picked up from the clipboard, waiting for the owner.
     picked: Option<String>,
     typing: Option<(Entity<NameField>, Subscription)>,
+    /// Whether that field has the keyboard, as last drawn.
+    typing_keyed: bool,
     /// A typed or confirmed clipboard code Core didn't take, to correct in the field.
     draft: Option<String>,
     /// The owner closed the code field: it opens again only on their asking.
@@ -550,6 +557,7 @@ impl Dialog {
             choices: Vec::new(),
             runtime,
             scoped,
+            alone: false,
             renewal_account: None,
             agent: None,
             registration_id: None,
@@ -562,6 +570,7 @@ impl Dialog {
             gone: false,
             adopted: false,
             cancelling: false,
+            leaving: false,
             unconfirmed: false,
             finished: false,
             unanswered: false,
@@ -573,6 +582,7 @@ impl Dialog {
             clipboard: None,
             picked: None,
             typing: None,
+            typing_keyed: false,
             draft: None,
             declined: false,
             keys: window.focused(cx),
@@ -889,7 +899,7 @@ impl Dialog {
         !self.busy && self.supported()
     }
 
-    fn continue_in_browser(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn continue_in_browser(&mut self, cx: &mut Context<Self>) {
         if self.stage != Stage::Choose || !self.can_continue() {
             return;
         }
@@ -966,7 +976,17 @@ impl Dialog {
             }
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
+                let leaving = std::mem::take(&mut dialog.leaving);
                 match started {
+                    // Its page never opens.
+                    Ok(action) if leaving && dialog.matches_target(&action) => {
+                        dialog.adopted = recovered;
+                        dialog.stage = Stage::Running(action);
+                        // It may have finished first: then this reads how.
+                        dialog.follow(cx);
+                        dialog.close(cx);
+                    }
+                    Err(failure) if leaving && !lost(&failure) => cx.emit(Ended::Closed),
                     Ok(action) => {
                         dialog.adopted = recovered;
                         dialog.take(action, cx);
@@ -992,6 +1012,11 @@ impl Dialog {
                         }
                         dialog.note = Some(if pending {
                             "A sign-in is already running on that machine. Check its accounts before trying again.".into()
+                        } else if leaving {
+                            format!(
+                                "{} If a sign-in began, it ends when it expires.",
+                                dialog.refusal(failure)
+                            )
                         } else {
                             dialog.refusal(failure)
                         });
@@ -1562,7 +1587,7 @@ impl Dialog {
         }
         let draft = self.draft.take().unwrap_or_default();
         self.declined = false;
-        let field = cx.new(|cx| NameField::new(&draft, window, cx).without_cancel_on_blur());
+        let field = cx.new(|cx| NameField::inline(&draft, window, cx).without_cancel_on_blur());
         let events = cx.subscribe(&field, |dialog, field, event, cx| match event {
             NameEvent::Save => {
                 let code = field.read(cx).value().trim().to_owned();
@@ -1791,8 +1816,10 @@ impl Dialog {
             if !(self.busy && self.stage == Stage::Starting) {
                 self.clear_challenge(cx, true);
                 cx.emit(Ended::Closed);
-                cx.notify();
+            } else if self.agent.is_none() {
+                self.leaving = true;
             }
+            cx.notify();
             return;
         };
         // Core can't be reached to cancel it: it ends by itself when it
@@ -2085,6 +2112,10 @@ impl Render for Dialog {
         // A redraw can cross the deadline before the next poll.
         self.clear_inactive_field(cx);
         self.ask_for_code(window, cx);
+        self.typing_keyed = self
+            .typing
+            .as_ref()
+            .is_some_and(|(field, _)| field.read(cx).focus.is_focused(window));
         selection::blocks(self, cx, |cx| self.card(cx)).child(selection::events(cx))
     }
 }
@@ -2147,6 +2178,8 @@ impl Dialog {
                         "The sign-in started and may still be running."
                     } else if self.note.is_some() {
                         "The sign-in didn't start."
+                    } else if self.leaving {
+                        "Cancelling the sign-in…"
                     } else {
                         "Starting the sign-in…"
                     },
@@ -2158,12 +2191,19 @@ impl Dialog {
                         .then(|| line(self, cx, self.name.clone())),
                 )
                 .children(self.note.clone().map(|text| warning(self, cx, text)))
-                .child(buttons().when(!self.busy, |el| {
-                    el.child(
-                        ui::button("sign-in-close", "Close", Button::Quiet)
-                            .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
-                    )
-                })),
+                .child(
+                    buttons().children(
+                        match (self.busy, self.agent.is_none()) {
+                            (false, _) => Some("Close"),
+                            (true, true) if !self.leaving => Some("Cancel"),
+                            _ => None,
+                        }
+                        .map(|label| {
+                            ui::button("sign-in-close", label, Button::Quiet)
+                                .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx)))
+                        }),
+                    ),
+                ),
             Stage::Shared(account) => {
                 let agent = self.agent.as_deref().unwrap_or_default();
                 card.child(title(
@@ -2198,9 +2238,16 @@ impl Dialog {
             }
             Stage::Users(users) => self.users_stage(card, users, cx),
         };
-        // Over the whole pane, so nothing behind the dialog takes a click.
-        div()
+        let place = div()
             .id("sign-in-cover")
+            .flex()
+            .items_start()
+            .justify_center();
+        if self.alone {
+            return place.w_full().scrolls_when(false).child(card);
+        }
+        // Over the whole pane, so nothing behind the dialog takes a click.
+        place
             .occlude()
             .absolute()
             .inset_0()
@@ -2208,9 +2255,6 @@ impl Dialog {
             .pt(px(t.space.s24))
             .pb(px(t.space.s24))
             .px(px(t.space.s16))
-            .flex()
-            .items_start()
-            .justify_center()
             .child(card)
     }
 }
@@ -2241,15 +2285,10 @@ impl Dialog {
         if let Some(why) = self.blocked() {
             let card = card.children(self.note.clone().map(|text| warning(self, cx, text)));
             return card.child(warning(self, cx, why)).child(
-                buttons()
-                    .child(
-                        ui::button("sign-in-cancel", "Cancel", Button::Quiet)
-                            .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
-                    )
-                    .child(
-                        ui::button("sign-in-continue", "Continue in browser", Button::Primary)
-                            .opacity(c.pane_dim),
-                    ),
+                buttons().child(
+                    ui::button("sign-in-cancel", "Cancel", Button::Quiet)
+                        .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
+                ),
             );
         }
         if !self.read {
@@ -2311,6 +2350,10 @@ impl Dialog {
             card = card.child(list);
         }
         let can = self.can_continue();
+        let any = self
+            .choices
+            .iter()
+            .any(|choice| choice.unavailable.is_none());
         card.children(runtime.map(|runtime| {
             line(
                 self,
@@ -2328,15 +2371,20 @@ impl Dialog {
                     ui::button("sign-in-cancel", "Cancel", Button::Quiet)
                         .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
                 )
-                .child(
-                    ui::button("sign-in-continue", "Continue in browser", Button::Primary)
-                        .when(!can, |el| el.opacity(c.pane_dim))
-                        .when(can, |el| {
-                            el.on_click(
-                                cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)),
-                            )
-                        }),
-                ),
+                // Not where no CLI listed can be signed in to: each row says why.
+                .children((!self.read || any).then(|| {
+                    ui::button_if(
+                        can,
+                        "sign-in-continue",
+                        "Continue in browser",
+                        Button::Primary,
+                    )
+                    .debug_selector(|| "sign-in-continue".into())
+                    .when(!can, |el| el.opacity(c.pane_dim))
+                    .when(can, |el| {
+                        el.on_click(cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)))
+                    })
+                })),
         )
     }
 
@@ -2419,7 +2467,7 @@ impl Dialog {
                 .child(ui::icon(
                     if picked { "circle-check" } else { "circle" },
                     t.size.icon,
-                    if picked { c.accent } else { c.muted },
+                    if picked { c.accent_text } else { c.muted },
                 ))
                 .child(
                     div()
@@ -2531,6 +2579,7 @@ impl Dialog {
             for agent in &self.agents {
                 let ticked = users.chosen.contains(&agent.registration_id);
                 let id = agent.registration_id.clone();
+                let name = id.clone();
                 agents = agents.child(
                     div()
                         .id(SharedString::from(format!("sign-in-user-{id}")))
@@ -2539,16 +2588,19 @@ impl Dialog {
                         .gap(px(t.space.s8))
                         .py(px(t.space.s2))
                         .cursor_pointer()
-                        .on_click(
-                            cx.listener(move |dialog, _, _, cx| dialog.tick_agent(id.clone(), cx)),
-                        )
-                        .child(ui::icon(
-                            if ticked { "check" } else { "square" },
-                            t.size.icon,
-                            if ticked { c.accent } else { c.muted },
-                        ))
+                        .on_click(cx.listener(move |dialog, event, _, cx| {
+                            if !dialog.selection.borrow().dragged(event) {
+                                dialog.tick_agent(id.clone(), cx);
+                            }
+                        }))
+                        .child(if ticked {
+                            ui::tick(t.size.icon)
+                        } else {
+                            ui::icon("square", t.size.icon, c.muted)
+                        })
                         .child(
-                            ui::mono_with(selection::text(self, &agent.name, cx))
+                            ui::mono_with(selection::row_text(self, &agent.name, cx))
+                                .debug_selector(move || format!("sign-in-user-name-{name}"))
                                 .text_color(c.text),
                         ),
                 );
@@ -2754,37 +2806,52 @@ impl Dialog {
                                         })),
                                 )
                                 .child(
-                                    ui::button("sign-in-send-picked", "Send code", Button::Primary)
-                                        .when(self.busy, |el| el.opacity(c.pane_dim))
-                                        .when(!self.busy, |el| {
-                                            el.on_click(cx.listener(move |dialog, _, _, cx| {
-                                                dialog.send_code(send.clone(), cx)
-                                            }))
-                                        }),
+                                    ui::button_if(
+                                        !self.busy,
+                                        "sign-in-send-picked",
+                                        "Send code",
+                                        Button::Primary,
+                                    )
+                                    .when(self.busy, |el| el.opacity(c.pane_dim))
+                                    .when(!self.busy, |el| {
+                                        el.on_click(cx.listener(move |dialog, _, _, cx| {
+                                            dialog.send_code(send.clone(), cx)
+                                        }))
+                                    }),
                                 ),
                         ),
                 );
             } else if let Some((field, _)) = &self.typing {
                 let field = field.clone();
+                let hint = match self.action().and_then(|action| action.code_format) {
+                    Some(CodeFormat::CodeOrCallbackUrl) => "Code or address from the page",
+                    _ => "Code from the page",
+                };
                 card = card.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(t.space.s8))
                         .child(
-                            div()
-                                .flex_1()
-                                .child(ui::field_frame(true).child(field.clone())),
+                            div().flex_1().min_w_0().child(
+                                ui::field_frame(self.typing_keyed)
+                                    .child(super::super::connections::hinted(&field, hint, cx)),
+                            ),
                         )
                         .child(
-                            ui::button("sign-in-send-typed", "Send code", Button::Primary)
-                                .when(self.busy, |el| el.opacity(c.pane_dim))
-                                .when(!self.busy, |el| {
-                                    el.on_click(cx.listener(move |dialog, _, _, cx| {
-                                        let code = field.read(cx).value().trim().to_owned();
-                                        dialog.send_code(code, cx)
-                                    }))
-                                }),
+                            ui::button_if(
+                                !self.busy,
+                                "sign-in-send-typed",
+                                "Send code",
+                                Button::Primary,
+                            )
+                            .when(self.busy, |el| el.opacity(c.pane_dim))
+                            .when(!self.busy, |el| {
+                                el.on_click(cx.listener(move |dialog, _, _, cx| {
+                                    let code = field.read(cx).value().trim().to_owned();
+                                    dialog.send_code(code, cx)
+                                }))
+                            }),
                         ),
                 );
             } else {
@@ -2826,6 +2893,7 @@ impl Dialog {
         .when(!ended, |el| {
             el.child(
                 ui::link(div().id("sign-in-cancel-running"))
+                    .debug_selector(|| "sign-in-cancel-running".into())
                     .text_color(c.attention_text)
                     .child(if self.cancelling {
                         "Cancelling…"

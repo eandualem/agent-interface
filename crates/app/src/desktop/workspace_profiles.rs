@@ -825,13 +825,23 @@ impl Browser {
                 Some(cx.observe_global::<agent_status::Sources>(|browser, cx| {
                     browser.follow_restarts(cx);
                     browser.follow_agent_stop();
-                    // A changed roster already redraws every window; a hidden
-                    // window draws its closed tabs when it shows.
-                    if browser.close_finished_swarm_tabs(cx) && !browser.window_hidden {
+                    let moved = browser.follow_moved_agents(cx);
+                    let closed = browser.close_finished_swarm_tabs(cx);
+                    let changed = browser.drawn_rosters != browser.roster_revisions();
+                    // A hidden window draws them when it shows.
+                    if (changed || moved || closed) && !browser.window_hidden {
                         cx.notify();
                     }
                 }));
         }
+    }
+
+    /// The roster of each workspace here, by its source, and its revision.
+    pub(super) fn roster_revisions(&self) -> HashMap<String, (u64, u64)> {
+        self.workspace_rosters
+            .iter()
+            .map(|(id, (_, agents))| (id.clone(), (agents.source_id(), agents.revision())))
+            .collect()
     }
 
     /// A delayed retry may only reset the unavailable workspace it displayed.
@@ -1025,7 +1035,8 @@ impl Browser {
         let Some(layout) = &self.layout else {
             return;
         };
-        // Its own profile answers again: connect it instead.
+        // Its own profile answers again: it goes on with the connection just
+        // verified, or with the one it has if that is no other.
         let chosen = &selected.item().profile_id;
         if previous == Some(chosen.as_str()) {
             match layout
@@ -1034,7 +1045,11 @@ impl Browser {
                 .iter()
                 .find(|space| space.id == id && space.profile_id.as_deref() == previous)
             {
-                Some(space) => self.workspace_profiles.retry(space),
+                Some(space) => {
+                    self.workspace_profiles.remember_name(selected.item());
+                    let connection = selected.connection().clone();
+                    self.workspace_profiles.bind(space, connection);
+                }
                 None => self.save_notice = Some(CHANGED.into()),
             }
             return;

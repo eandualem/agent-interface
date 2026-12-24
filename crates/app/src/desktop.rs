@@ -26,6 +26,7 @@ mod components;
 mod connections;
 mod design;
 mod earlier_folders;
+mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
 mod icons;
@@ -47,6 +48,7 @@ mod profile_management;
 mod profile_picker;
 mod profile_shells;
 mod quick;
+pub(crate) mod reads;
 mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
@@ -56,6 +58,7 @@ mod settings_profiles;
 mod settings_window;
 mod shortcuts;
 mod sidebar;
+mod silence;
 mod site_requests;
 mod split_resize;
 mod status;
@@ -87,6 +90,8 @@ pub(crate) mod tests;
 
 pub use launch::run;
 use launch::{browser_window, configure_menu, edit_key, open_browser_with_status, window_options};
+#[doc(hidden)]
+pub use views::videos::trial::{Look, Setup, Step, run as videos_trial};
 
 const APP_ID: &str = "io.github.eandualem.agent-interface";
 
@@ -560,6 +565,8 @@ struct Browser {
         String,
     )>,
     roster_updates: Option<gpui::Subscription>,
+    /// The rosters this window was last drawn with.
+    drawn_rosters: HashMap<String, (u64, u64)>,
     jump: Option<jump::Jump>,
     /// A navigation panel drag: where it started and the width then.
     sidebar_drag: Option<(gpui::Pixels, gpui::Pixels, Option<u32>)>,
@@ -664,8 +671,9 @@ struct Browser {
     pending_save: Option<(Document, Layout)>,
     /// Workspace panes whose feed changed in this window and is not saved yet.
     unsaved_feeds: std::collections::HashSet<String>,
-    /// Whether the save under way is only `unsaved_feeds`.
-    feeds_saving: bool,
+    /// Whether the save under way is one the person did not ask for; see
+    /// [`Browser::save_in_background`].
+    background_saving: bool,
     pending_creation: Option<layout_edit::Creation>,
     creation_from: Option<Selection>,
     /// Agents folded in the navigation panel; every other agent lists its

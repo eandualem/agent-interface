@@ -657,10 +657,11 @@ pub(super) fn persist_note_metadata(
         .or_else(|| waiting.revisions.get(decision_id).copied())
         .unwrap_or(0);
     let option_id = pick.and_then(|p| p.option.clone());
-    if let Some(new_gen) = drafts::save_draft_if_gen(
+    if let Some(new_gen) = drafts::save_draft_if_state(
         &profile_id,
         &key,
         expected_gen,
+        true,
         DraftData::DecisionNote {
             note,
             wording_revision,
@@ -1312,7 +1313,7 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         refused_reason: None,
         payload: outgoing_payload.clone(),
     };
-    if let Err(why) = drafts::mark_outgoing(&profile_id, &DraftKey::DecisionBatch, outgoing, None) {
+    if let Err(why) = drafts::mark_outgoing(&profile_id, &DraftKey::DecisionBatch, outgoing) {
         pane.reports.waiting.failure = Some(why.into());
         cx.notify();
         return;

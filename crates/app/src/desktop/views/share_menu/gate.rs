@@ -154,7 +154,7 @@ impl ShareMenu {
             return None;
         }
         let (t, c) = (tokens(), colors());
-        let (title, plan) = pro::copy::welcome(status, false);
+        let (title, plan) = pro::copy::welcome(status);
         let noun = self.shown.as_ref().map_or("Document", Shown::title);
         let line = format!(
             "{plan} To share this {noun}, connect the other person\u{2019}s profile first."

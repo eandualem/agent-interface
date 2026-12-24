@@ -7,8 +7,8 @@
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
     InteractiveElement, Interactivity, IntoElement, LayoutId, ListState, ParentElement, Pixels,
-    ScrollHandle, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas,
-    fill, point, px, size,
+    Point, ScrollHandle, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    canvas, fill, point, px, size,
 };
 
 use crate::desktop::design::{colors, tokens};
@@ -22,6 +22,16 @@ pub struct Scrolls {
     /// Whether it scrolls now: what overflows an area that does not has no
     /// thumb.
     on: bool,
+    measured: Option<std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>>,
+}
+
+impl Scrolls {
+    /// Record this box's outer bounds during prepaint, before scrolling
+    /// shifts its children.
+    pub fn measure(mut self, into: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>) -> Self {
+        self.measured = Some(into);
+        self
+    }
 }
 
 /// An element with an id that can become a scrolling area.
@@ -41,6 +51,7 @@ impl Scrolling for Inner {
             inner: self.overflow_x_scroll(),
             handle: None,
             on: true,
+            measured: None,
         }
     }
     fn scrolls_when(self, on: bool) -> Scrolls {
@@ -48,6 +59,7 @@ impl Scrolling for Inner {
             inner: if on { self.overflow_y_scroll() } else { self },
             handle: None,
             on,
+            measured: None,
         }
     }
 }
@@ -135,6 +147,9 @@ impl Element for Scrolls {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        if let Some(into) = &self.measured {
+            into.set(Some(bounds));
+        }
         self.inner
             .prepaint(id, inspector, bounds, state, window, cx)
     }
@@ -153,17 +168,28 @@ impl Element for Scrolls {
         if self.on
             && let Some(handle) = &self.handle
         {
-            let (at, most) = (handle.offset(), handle.max_offset());
-            let width = px(tokens().size.scroll_thumb);
-            if let Some((start, length)) = thumb(bounds.size.height, -at.y, most.y) {
-                let origin = point(bounds.right() - width, bounds.top() + start);
-                draw(Bounds::new(origin, size(width, length)), window);
-            }
-            if let Some((start, length)) = thumb(bounds.size.width, -at.x, most.x) {
-                let origin = point(bounds.left() + start, bounds.bottom() - width);
-                draw(Bounds::new(origin, size(length, width)), window);
-            }
+            let at = handle.offset();
+            paint_thumbs(bounds, point(-at.x, -at.y), handle.max_offset(), window);
         }
+    }
+}
+
+/// The thumbs of an area scrolled `at` of `most`, down and sideways, for one
+/// that keeps its own place. To be called after what is in it is painted.
+pub fn paint_thumbs(
+    bounds: Bounds<Pixels>,
+    at: Point<Pixels>,
+    most: Point<Pixels>,
+    window: &mut Window,
+) {
+    let width = px(tokens().size.scroll_thumb);
+    if let Some((start, length)) = thumb(bounds.size.height, at.y, most.y) {
+        let origin = point(bounds.right() - width, bounds.top() + start);
+        draw(Bounds::new(origin, size(width, length)), window);
+    }
+    if let Some((start, length)) = thumb(bounds.size.width, at.x, most.x) {
+        let origin = point(bounds.left() + start, bounds.bottom() - width);
+        draw(Bounds::new(origin, size(length, width)), window);
     }
 }
 
@@ -207,11 +233,16 @@ pub fn edge_thumb(handle: ScrollHandle) -> impl IntoElement {
     .inset_0()
 }
 
+/// Whether an area that can be scrolled this far has a thumb.
+pub fn has_thumb(most: Pixels) -> bool {
+    // Less than a pixel over is rounding, not something to scroll to.
+    most >= px(1.0)
+}
+
 /// Where the thumb starts and how long it is, in an area `shown` long,
 /// scrolled `at` of `most`; none while everything fits.
 fn thumb(shown: Pixels, at: Pixels, most: Pixels) -> Option<(Pixels, Pixels)> {
-    // Less than a pixel over is rounding, not something to scroll to.
-    if most < px(1.0) || shown <= px(0.0) {
+    if !has_thumb(most) || shown <= px(0.0) {
         return None;
     }
     let length = (shown * (shown / (shown + most)))

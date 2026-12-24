@@ -15,6 +15,9 @@ use gpui::{
 };
 use toml::{Table, Value};
 
+mod pages;
+pub(super) use pages::{lift, quick_colors};
+
 const SOURCE: &str = include_str!("../../assets/design/tokens.toml");
 
 /// A token that is missing or malformed, by its dotted path.
@@ -160,7 +163,10 @@ group!(
         focus_halo: Rgba = color, attention: Rgba = color,
         attention_text: Rgba = color, on_attention: Rgba = color,
         attention_soft: Rgba = color, ok: Rgba = color, info: Rgba = color,
-        violet: Rgba = color, green: Rgba = color, code: Rgba = color, shadow: Rgba = color,
+        violet: Rgba = color, green: Rgba = color, code: Rgba = color,
+        code_string: Rgba = color, code_number: Rgba = color, added_wash: Rgba = color,
+        added_strong: Rgba = color, removed_wash: Rgba = color, removed_strong: Rgba = color,
+        shadow: Rgba = color,
         mark_from: Rgba = color, mark_to: Rgba = color, mark_edge: Rgba = color,
         mark_glyph: Rgba = color, mark_eye: Rgba = color, mark_glow: Rgba = color,
         pane_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number, thumb: f32 = number,
@@ -194,7 +200,7 @@ group!(
         page_title: TextStyle = style, workspace: TextStyle = style,
         row: TextStyle = style, row_selected: TextStyle = style,
         status: TextStyle = style, meta: TextStyle = style, label: TextStyle = style,
-        clock: TextStyle = style,
+        clock: TextStyle = style, code: TextStyle = style,
         key: TextStyle = style, mark: TextStyle = style, empty_title: TextStyle = style,
         body: TextStyle = style,
         figure: TextStyle = style, group_title: TextStyle = style, doc_title: TextStyle = style,
@@ -307,16 +313,17 @@ group!(
         grouped_width: f32 = number,
         group_row: f32 = number, reader_width: f32 = number, quick_prose: f32 = number,
         card_row: f32 = number, version_when: f32 = number,
-        list_width: f32 = number, list_side: f32 = number, list_slim: f32 = number, list_slim_search: f32 = number,
+        list_width: f32 = number, list_side: f32 = number, list_slim: f32 = number, list_two_tags: f32 = number, list_slim_search: f32 = number,
         list_menu: f32 = number, list_card_height: f32 = number,
-        list_cover: f32 = number, list_slim_card: f32 = number, list_slim_pair: f32 = number, list_slim_bare: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
+        list_cover: f32 = number, list_video_words: f32 = number, list_slim_card: f32 = number, list_slim_pair: f32 = number, list_slim_bare: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
         list_group: f32 = number, list_row: f32 = number, list_who: f32 = number, list_when: f32 = number, list_empty: f32 = number,
         list_head: f32 = number, list_search: f32 = number,
         list_note: f32 = number, list_dialog: f32 = number, list_tip: f32 = number, share_note: f32 = number,
         conversation_avatar: f32 = number,
         conversation_chip: f32 = number, thread_day: f32 = number, thread_new: f32 = number, thread_new_rule: f32 = number, thread_new_at: f32 = number, thread_least: f32 = number,
         latest_away: f32 = number, latest_button: f32 = number,
-        conversation_width: f32 = number, conversation_wide: f32 = number, conversation_slim: f32 = number,
+        conversation_width: f32 = number, conversation_page_min: f32 = number,
+        conversation_wide: f32 = number, conversation_slim: f32 = number,
         conversation_slim_pane: f32 = number, conversation_header: f32 = number,
         writing_most: f32 = number, send_button: f32 = number, scroll_thumb: f32 = number, anchor: f32 = number, message_action: f32 = number,
         chooser_height: f32 = number, keep_owners: f32 = number,
@@ -340,6 +347,10 @@ group!(
         tab_mark_width: f32 = number, tab_mark_height: f32 = number,
         tab_cell_gap: f32 = number, tab_cell_least: f32 = number,
         table_column: f32 = number,
+        code_row: f32 = number, code_fold: f32 = number, code_next: f32 = number,
+        code_gutter: f32 = number,
+        code_bar: f32 = number, code_past: f32 = number, code_foot: f32 = number,
+        code_foot_whole: f32 = number, code_foot_share: f32 = number,
         interaction_rail: f32 = number,
         interaction_rail_compact: f32 = number,
         interaction_compact: f32 = number,
@@ -380,6 +391,9 @@ pub struct Design {
     pub name: String,
     /// Whether the theme is light, for web views and window captions.
     pub light: bool,
+    /// Whether a theme file set any of its colours. None set Dark's and
+    /// Light's own, which are the measure for the others.
+    pub own_colors: bool,
     pub colors: Colors,
     pub terminal: Terminal,
     pub font: Fonts,
@@ -410,6 +424,7 @@ impl Design {
         Ok(Self {
             name: name.to_owned(),
             light,
+            own_colors: false,
             colors: Colors::read(group("color")?, "color")?,
             terminal: Terminal::read(group("terminal")?, "terminal")?,
             font: Fonts::read(group("font")?, "font")?,
@@ -734,87 +749,6 @@ impl Element for Scoped {
     }
 }
 
-/// `top` laid over `under` by `amount`, from none at 0 to all of it at 1.
-fn over(under: Rgba, top: Rgba, amount: f32) -> Rgba {
-    Rgba {
-        r: under.r + (top.r - under.r) * amount,
-        g: under.g + (top.g - under.g) * amount,
-        b: under.b + (top.b - under.b) * amount,
-        a: 1.0,
-    }
-}
-
-const BLACK: Rgba = Rgba {
-    r: 0.0,
-    g: 0.0,
-    b: 0.0,
-    a: 1.0,
-};
-
-/// A dark theme's colours for a lifted view: its page a step lighter than
-/// the window, with darker wells, lighter rows and white rules laid over it.
-/// A light theme's lifted views keep its colours.
-fn lift(design: &Design) -> Colors {
-    let c = &design.colors;
-    if design.light {
-        return c.clone();
-    }
-    let white = Rgba {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 1.0,
-    };
-    let page = over(c.chrome, c.text, 0.03);
-    let well = over(page, BLACK, 0.2);
-    Colors {
-        surface: page,
-        panel: well,
-        field: well,
-        hover: over(page, c.text, 0.045),
-        selected: over(page, c.text, 0.1),
-        line: over(page, white, 0.08),
-        line_strong: over(page, white, 0.12),
-        // A step lighter, so muted text keeps 4.5:1 on the lifted ground.
-        muted: over(c.muted, c.text, 0.1),
-        ..c.clone()
-    }
-}
-
-/// A theme's colours for a quick view, as the boards draw one. A dark
-/// theme's page is a step lighter than the window, with darker wells, rules
-/// a step toward its muted text and rows lighter still; a light theme keeps
-/// its page, with wells a step toward the window and rules a step toward its
-/// strong lines.
-fn quick_colors(design: &Design) -> Colors {
-    let c = &design.colors;
-    if design.light {
-        let rule = over(c.surface, c.line_strong, 0.72);
-        return Colors {
-            panel: over(c.surface, c.chrome, 0.42),
-            line: rule,
-            line_strong: rule,
-            ..c.clone()
-        };
-    }
-    let page = over(c.chrome, c.text, 0.01);
-    let well = over(page, BLACK, 0.13);
-    // Wells are edged as rules are.
-    let rule = over(page, c.muted, 0.17);
-    Colors {
-        surface: page,
-        panel: well,
-        field: well,
-        hover: over(page, c.text, 0.045),
-        selected: over(page, c.text, 0.1),
-        line: rule,
-        line_strong: rule,
-        // A step lighter, so muted text keeps 4.5:1 on the quick page.
-        muted: over(c.muted, c.text, 0.1),
-        ..c.clone()
-    }
-}
-
 /// The current theme's terminal defaults.
 pub fn terminal() -> &'static Terminal {
     &tokens().terminal
@@ -903,6 +837,18 @@ pub fn hex(text: &str) -> Option<Rgba> {
     })
 }
 
+/// `colour` with each channel rounded to the byte it is written in, so that
+/// what is measured of it, such as its contrast, holds for what is drawn.
+pub fn byte_exact(colour: Rgba) -> Rgba {
+    let part = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+    Rgba {
+        r: part(colour.r),
+        g: part(colour.g),
+        b: part(colour.b),
+        a: colour.a,
+    }
+}
+
 /// A colour as `#rrggbb`, with `aa` added when it is not opaque.
 pub fn to_hex(colour: Rgba) -> String {
     let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -923,45 +869,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lifted_view_in_the_dark_theme_takes_the_designed_lifted_page() {
-        let dark = builtin(false);
-        let lifted = lift(dark);
-        // The design's #2f3035, to within a step of one channel.
-        let designed = Rgba {
-            r: 47.0 / 255.0,
-            g: 48.0 / 255.0,
-            b: 53.0 / 255.0,
-            a: 1.0,
-        };
-        let near = |one: f32, two: f32| (one - two).abs() <= 1.5 / 255.0;
-        let s = lifted.surface;
-        assert!(
-            near(s.r, designed.r) && near(s.g, designed.g) && near(s.b, designed.b),
-            "{}",
-            to_hex(s)
-        );
-        // Its wells sit below its page, as fields and cards in it.
-        assert!(lifted.field.r < lifted.surface.r);
-        assert_eq!(lift(builtin(true)), builtin(true).colors);
-    }
-
-    #[test]
     fn a_theme_whose_bar_menus_are_shorter_than_a_row_is_refused() {
         let mut design = builtin(false).clone();
         assert!(design.clone().check().is_ok());
         design.size.bar_menu_max = design.size.row - 6.0;
         let refused = design.check().unwrap_err();
         assert_eq!(refused.path, "size.bar_menu_max");
-    }
-
-    #[test]
-    fn a_quick_view_in_the_dark_theme_takes_the_boards_page() {
-        let quick = quick_colors(builtin(false));
-        assert_eq!(to_hex(quick.surface), "#2b2c30");
-        assert_eq!(to_hex(quick.panel), "#25262a");
-        // A light theme keeps its page, with its wells below it.
-        let light = quick_colors(builtin(true));
-        assert_eq!(light.surface, builtin(true).colors.surface);
-        assert!(light.panel.r < light.surface.r);
     }
 }

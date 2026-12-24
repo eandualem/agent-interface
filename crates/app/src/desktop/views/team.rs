@@ -1,7 +1,9 @@
-//! Team: who works where. Agents grouped by lead, tag, swarm or machine, with
-//! their states; ⌥-click opens an agent's card beside this pane.
+//! Team: who works where. Agents grouped by lead, tag or machine, with their
+//! states; ⌥-click opens an agent's card beside this pane. The agents of
+//! swarms are not here: they come and go with their work, and stand in the
+//! sidebar under the agent that started them and in Activity.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use agent_interface_model::View;
 use agent_interface_roster::views::{Member, Team};
@@ -39,15 +41,10 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         &[
             ("Lead", Grouping::Lead),
             ("Tag", Grouping::Tag),
-            ("Swarm", Grouping::Swarm),
             ("Machine", Grouping::Machine),
         ]
     } else {
-        &[
-            ("Lead", Grouping::Lead),
-            ("Tag", Grouping::Tag),
-            ("Swarm", Grouping::Swarm),
-        ]
+        &[("Lead", Grouping::Lead), ("Tag", Grouping::Tag)]
     };
     for &(label, choice) in choices {
         grouping = grouping.child(
@@ -70,7 +67,6 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
     let column = match active_grouping {
         Grouping::Lead => leads(pane, team, cx),
         Grouping::Tag => by_tag(pane, team, cx),
-        Grouping::Swarm => swarms(pane, team, cx),
         Grouping::Machine => by_machine(pane, team, cx),
     };
     let notice = pane.team_notice.as_ref().map(|message| {
@@ -222,47 +218,7 @@ fn by_tag(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div
     column
 }
 
-fn swarms(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let mut column = div();
-    if team.swarms.is_empty() {
-        column = column.child(ui::group_note("No swarm is running."));
-    }
-    let mut in_swarm: HashSet<&str> = HashSet::new();
-    for swarm in &team.swarms {
-        let swarm_members: HashSet<&str> = swarm.members.iter().map(String::as_str).collect();
-        in_swarm.extend(swarm_members.iter().copied());
-        let members: Vec<&Member> = team
-            .members
-            .iter()
-            .filter(|member| swarm_members.contains(member.name.as_str()))
-            .collect();
-        let note = [
-            (!swarm.repo.is_empty()).then(|| swarm.repo.clone()),
-            swarm.issue.map(|n| format!("issue #{n}")),
-            Some(plural(members.len())),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        column = column
-            .child(ui::group_title(swarm.name.clone(), note))
-            .child(card(pane, &members, &swarm.name, None, cx));
-    }
-    let outside: Vec<&Member> = team
-        .members
-        .iter()
-        .filter(|member| !in_swarm.contains(member.name.as_str()))
-        .collect();
-    if !outside.is_empty() {
-        column = column
-            .child(ui::group_title("Not in a swarm", plural(outside.len())))
-            .child(card(pane, &outside, "", None, cx));
-    }
-    column
-}
-
-/// Group all configured agents by their full machine ID, showing each machine's
+/// Group the agents by their full machine ID, showing each machine's
 /// live reachability (`online`, `offline · last seen …`, `not in profile`, or
 /// `status unknown`), with local agents first and `machine: null` separately.
 fn by_machine(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div {
@@ -440,7 +396,7 @@ fn agent_row(
         })
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
-        ui::button(format!("{id}-resume"), "Resume", ui::Button::Quiet)
+        ui::button_if(!busy, format!("{id}-resume"), "Resume", ui::Button::Quiet)
             .when(busy, |el| el.opacity(0.4))
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
@@ -517,7 +473,7 @@ fn agent_row(
                 if can_act {
                     let entry = |suffix: &str, label: &'static str| {
                         let id = format!("{id}-{suffix}");
-                        ui::menu_item(id.clone(), None, label, None)
+                        ui::menu_item_if(!busy, id.clone(), None, label, None)
                             .debug_selector(move || id)
                             .when(busy, |el| el.opacity(0.4))
                     };
@@ -531,7 +487,17 @@ fn agent_row(
                             TeamAgentAction::Start { resume: false },
                         ))
                     } else {
-                        let menu = menu.child(item("restart", "Restart", TeamAgentAction::Restart));
+                        let menu = menu
+                            .child(item(
+                                "restart",
+                                ui::RESTART_NEW,
+                                TeamAgentAction::Restart { resume: false },
+                            ))
+                            .child(item(
+                                "restart-resume",
+                                ui::RESTART_RESUME,
+                                TeamAgentAction::Restart { resume: true },
+                            ));
                         if stopping {
                             menu.child(
                                 item("stop-confirm", "Stop agent", TeamAgentAction::Stop)
@@ -676,7 +642,6 @@ mod tests {
                 "runtime": "claude",
                 "dir": "/repo/coordinator",
                 "tags": ["web", "review"],
-                "swarm": "alpha",
                 "machine": { "id": "m-1", "name": "macbook" },
                 "online": true,
                 "state": "idle"
@@ -687,7 +652,6 @@ mod tests {
                 "runtime": "codex",
                 "dir": "/repo/worker",
                 "tags": ["web"],
-                "swarm": "alpha",
                 "machine": { "id": "m-2", "name": "linux-box" },
                 "online": false,
                 "state": "offline"
@@ -706,7 +670,6 @@ mod tests {
             View::of(ViewKind::Team),
             move |core| {
                 core.route("GET", "/api/agents", FakeReply::ok(agents_payload()));
-                core.route("GET", "/api/swarms", FakeReply::ok(json!({ "items": [] })));
                 setup(core);
             },
             cx,
@@ -863,7 +826,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn team_restart_action_posts_restart_body_with_restarting_notice(
+    fn a_running_agents_menu_restarts_it_with_a_new_session_or_its_own(
         cx: &mut gpui::TestAppContext,
     ) {
         let mut harness = open_team(
@@ -878,18 +841,22 @@ mod tests {
             cx,
         );
 
-        let since = harness.core.requests().len();
-        harness.update(|pane, _, cx| {
-            pane.run_team_action("coord".into(), None, TeamAgentAction::Restart, cx);
-        });
-        let req = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
-        assert_eq!(req.json(), json!({ "resume": false, "start": true }));
-        harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
-        harness.draw();
-        assert_eq!(
-            harness.read(|pane, _| pane.team_notice.clone()),
-            Some("Restarting coord…".into())
-        );
+        for (entry, resume) in [
+            ("team--coord-restart", false),
+            ("team--coord-restart-resume", true),
+        ] {
+            let since = harness.core.requests().len();
+            harness.click("team--coord-more");
+            harness.click(entry);
+            let req = harness.drive_until_request(since, "POST", "/api/agents/coord/restart");
+            assert_eq!(req.json(), json!({ "resume": resume, "start": true }));
+            harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
+            harness.draw();
+            assert_eq!(
+                harness.read(|pane, _| pane.team_notice.clone()),
+                Some("Restarting coord…".into())
+            );
+        }
         harness.finish();
     }
 }

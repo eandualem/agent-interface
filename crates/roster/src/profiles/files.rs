@@ -4,6 +4,9 @@ use super::{AddError, Connection, Error, added, check_response, local};
 use crate::views::encode;
 use std::time::Duration;
 
+/// The bytes of a file, which each try shares.
+pub type Bytes = hyper::body::Bytes;
+
 /// Maximum raw file size the receiving service accepts.
 pub const LIMIT: usize = 32 * 1024 * 1024;
 
@@ -14,20 +17,45 @@ struct Dropped {
     media_type: String,
 }
 
+/// Why a file did not get there.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NotDropped {
+    /// What to tell the person.
+    pub reason: AddError,
+    /// The exchange was lost or the service busy: the same bytes may go once
+    /// more under the same request ID.
+    pub again: bool,
+}
+
+impl From<AddError> for NotDropped {
+    fn from(reason: AddError) -> Self {
+        Self {
+            reason,
+            again: false,
+        }
+    }
+}
+
+impl From<Error> for NotDropped {
+    fn from(error: Error) -> Self {
+        AddError::from(error).into()
+    }
+}
+
 impl Connection {
-    /// Keep the same body and request ID for one retry of a lost or busy
-    /// exchange. Never retry for a terminal that has since closed.
+    /// Send a file to the agent that has the name `agent` when it arrives. The
+    /// caller knows whether that is still the one it is for, so it decides
+    /// before each try.
     pub fn drop_file(
         &self,
         agent: &str,
         name: &str,
-        bytes: Vec<u8>,
+        bytes: Bytes,
         media_type: &str,
         request_id: &str,
-        live: impl Fn() -> bool,
-    ) -> Result<String, AddError> {
+    ) -> Result<String, NotDropped> {
         if bytes.len() > LIMIT {
-            return Err(AddError::Refused("The file exceeds 32 MiB.".into()));
+            return Err(AddError::Refused("The file exceeds 32 MiB.".into()).into());
         }
         if !crate::valid_agent(agent)
             || name.is_empty()
@@ -37,40 +65,32 @@ impl Connection {
             return Err(Error::Invalid.into());
         }
         let path = format!("/api/agents/{agent}/files?name={}", encode(name));
-        let body = hyper::body::Bytes::from(bytes);
-        let send = || {
-            if !live() {
-                return Err(Error::Unavailable);
-            }
-            let response = local::profile_upload(
-                self.socket.to_str().ok_or(Error::Invalid)?,
-                &path,
-                &self.identity.profile_id,
-                body.clone(),
-                Some(request_id),
-                media_type,
-                crate::RESPONSE_LIMIT,
-                Duration::from_secs(95),
-            )
-            .map_err(|_| Error::Unavailable)?;
-            check_response(response, crate::RESPONSE_LIMIT)
-        };
-        let response = match send() {
-            Err(Error::Unavailable)
-            | Ok(local::Response {
-                status: 503 | 504, ..
-            }) => {
-                std::thread::sleep(Duration::from_millis(250));
-                send()?
-            }
-            result => result?,
-        };
-        added(&response)?;
+        let size = bytes.len();
+        let response = local::profile_upload(
+            self.socket.to_str().ok_or(Error::Invalid)?,
+            &path,
+            &self.identity.profile_id,
+            bytes,
+            Some(request_id),
+            media_type,
+            crate::RESPONSE_LIMIT,
+            Duration::from_secs(95),
+        )
+        .map_err(|_| Error::Unavailable)
+        .and_then(|response| check_response(response, crate::RESPONSE_LIMIT))
+        .map_err(|error| NotDropped {
+            again: error == Error::Unavailable,
+            reason: error.into(),
+        })?;
+        added(&response).map_err(|reason| NotDropped {
+            reason,
+            again: matches!(response.status, 503 | 504),
+        })?;
         if response.status != 201 {
             return Err(Error::Invalid.into());
         }
         let file: Dropped = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
-        if file.bytes != body.len()
+        if file.bytes != size
             || file.media_type.is_empty()
             || !file.path.starts_with('/')
             || file.path.chars().any(char::is_control)

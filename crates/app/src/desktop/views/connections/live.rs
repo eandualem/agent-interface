@@ -237,12 +237,12 @@ impl Change {
                 let at = rules::clock(&share.submitted_at);
                 match self {
                     Self::Share(_, ShareAction::Delete) => {
-                        format!("Deleting the {what} {name} shared at {at}")
+                        format!("Deleting the {what} {name} shared ({at})")
                     }
                     Self::KeepAs(..) => {
-                        format!("Keeping the {what} {name} shared at {at} as your own")
+                        format!("Keeping the {what} {name} shared ({at}) as your own")
                     }
-                    _ => format!("Decision on the {what} {name} shared at {at}"),
+                    _ => format!("Decision on the {what} {name} shared ({at})"),
                 }
             }
             Self::Review(m, _) => {
@@ -254,12 +254,12 @@ impl Change {
                         |p| known_as(p.name(), &p.connection.peer_id),
                     );
                 format!(
-                    "Decision on the {} message {} {name}",
-                    rules::clock(&m.submitted_at),
+                    "Decision on the message {} {name} ({})",
                     match m.direction {
                         Direction::Incoming => "from",
                         Direction::Outgoing => "to",
-                    }
+                    },
+                    rules::clock(&m.submitted_at)
                 )
             }
         }
@@ -805,10 +805,10 @@ impl Pane {
         if self.preview.is_some() {
             return Some(ui::tag("Preview", ui::Tone::Quiet));
         }
-        let at = self.live.read_at.as_deref()?;
+        let at = rules::clock(self.live.read_at.as_deref()?);
         self.live.snapshot.as_ref()?;
         if self.live.stream_ok {
-            return Some(ui::live_read_note(at));
+            return Some(ui::live_read_note(&at));
         }
         let (t, c) = (tokens(), colors());
         Some(
@@ -1092,7 +1092,7 @@ impl Pane {
                             }
                             live.selected = snapshot.selection.clone();
                             live.snapshot = Some(snapshot);
-                            live.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                            live.read_at = Some(chrono::Local::now().to_rfc3339());
                             live.status = None;
                         }
                         Err(e) => live.status = Some(failure(e)),
@@ -1458,7 +1458,13 @@ impl Pane {
             return Some((blocked, false));
         }
         let error = pending.error.clone()?;
-        Some((error, self.live.stream_ok && !self.live.sending))
+        Some((error, self.can_send_again()))
+    }
+
+    /// Whether a change whose reply was lost can go again now. It holds back
+    /// every other change, but not itself.
+    pub(super) fn can_send_again(&self) -> bool {
+        self.live.stream_ok && !self.live.sending
     }
 
     pub(super) fn send_live(&mut self, cx: &mut Context<Self>) {
@@ -1546,7 +1552,7 @@ impl Pane {
                     message_id: message.message_id.clone(),
                     note: note.clone(),
                 };
-                if let Err(why) = drafts::mark_outgoing(&profile_id, &draft_key, outgoing, None) {
+                if let Err(why) = drafts::mark_outgoing(&profile_id, &draft_key, outgoing) {
                     if was_uncertain {
                         if let Some(pending) = &mut self.live.retry {
                             pending.error = Some(why.into());
@@ -2524,6 +2530,26 @@ mod tests {
                 let c = pane.connections.as_ref().unwrap().read(cx);
                 !c.live.sending && c.live.retry.as_ref().is_some_and(|r| r.error.is_some())
             });
+            // Its Try again can be used, so it is drawn at full strength.
+            harness.draw();
+            let at = harness.visual.debug_bounds("connect-retry").unwrap();
+            let fills = harness.update(|_, window, _| {
+                let at = at.center().scale(window.scale_factor());
+                let accent = gpui::Hsla::from(colors().accent);
+                let quads = window.painted_quads();
+                let under = quads.iter().filter(|quad| quad.bounds.contains(&at));
+                under
+                    .filter_map(|quad| quad.background.as_solid())
+                    .filter(|fill| {
+                        gpui::Hsla {
+                            a: accent.a,
+                            ..*fill
+                        } == accent
+                    })
+                    .map(|fill| fill.a)
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(fills, [1.0], "Try again is dimmed");
             // Another menu closes the popover; the lost request must not
             // then hold every action back unseen.
             let shown = harness.update(|pane, window, cx| {
@@ -3511,7 +3537,6 @@ mod tests {
                         note_edit_gen: None,
                     },
                 },
-                None,
             )
             .unwrap();
             crate::desktop::drafts::reload_profile_for_test(&profile_id);

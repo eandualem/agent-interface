@@ -97,6 +97,12 @@ impl Pool {
         self.capabilities.sign_in && (local || self.capabilities.remote_sign_in == Some(true))
     }
 
+    /// Whether no agent can start in this CLI on the machine, sandboxed or
+    /// not. One without an account can: it signs in in its terminal.
+    pub fn cannot_start(&self) -> bool {
+        self.capabilities.managed_modes.is_empty()
+    }
+
     /// Whether an existing account of this CLI can be renewed from the app.
     pub fn can_renew(&self, local: bool) -> bool {
         self.can_sign_in(local) && self.capabilities.renew.supported

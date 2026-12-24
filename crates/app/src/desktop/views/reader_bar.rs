@@ -35,6 +35,12 @@ struct Measured {
     /// The menu open from the bar, by its ID, and where its button ends in
     /// the window.
     button: Cell<Option<(&'static str, f32)>>,
+    /// The outer rectangle of the bar menu prepainted this frame, taken when
+    /// the document page paints to cut it out of the page.
+    menu: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// The outer rectangle of an open covering conversation prepainted this
+    /// frame, united with `menu` when the document page paints to cut it out.
+    chat: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
 }
 
 impl Room {
@@ -61,6 +67,26 @@ impl Room {
     pub(super) fn across(&self) -> Option<f32> {
         let (left, right) = self.0.across.get();
         (right > left).then_some(right - left)
+    }
+
+    /// Slot holding the open bar menu's outer rectangle for the current frame.
+    pub(super) fn menu(&self) -> Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> {
+        self.0.menu.clone()
+    }
+
+    /// Slot holding an open covering conversation's outer rectangle for the
+    /// current frame.
+    pub(super) fn chat(&self) -> Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> {
+        self.0.chat.clone()
+    }
+
+    /// Records the outer bounds of a non-scrolling, borderless bar popover
+    /// during prepaint so the page under it cuts that rectangle out.
+    pub(super) fn measure_menu(&self) -> impl IntoElement + use<> {
+        let menu = self.0.menu.clone();
+        canvas(move |bounds, _, _| menu.set(Some(bounds)), |_, (), _, _| {})
+            .absolute()
+            .inset_0()
     }
 
     /// A point at the top right of the menu `id`, `shift` right of its
@@ -208,14 +234,14 @@ pub(super) fn frame(
         .into_any_element()
 }
 
-/// Back to the list the document or sheet was opened from: its arrow and
-/// name, then a rule; its arrow alone when `narrow`.
+/// Back to the list the document, sheet, or repository was opened from: its
+/// arrow and name, then a rule; its arrow alone when `narrow`.
 fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    let list = if pane.shown == Shown::Sheets {
-        "Sheets"
-    } else {
-        "Documents"
+    let list = match pane.shown {
+        Shown::Sheets => "Sheets",
+        Shown::Code => "Code",
+        Shown::Records | Shown::Plans | Shown::Interactions | Shown::Reviews => "Documents",
     };
     let button = div()
         .id("reader-back")
@@ -239,15 +265,24 @@ fn back(pane: &ViewPane, narrow: bool, cx: &mut Context<ViewPane>) -> gpui::Div 
         .hover(|el| el.bg(ui::wash(false)))
         .debug_selector(|| "reader-back".into())
         .child(ui::icon("chevron-left", t.size.icon + 1.0, c.muted))
-        .on_click(cx.listener(|pane, _, window, cx| {
-            if pane.shown == Shown::Sheets {
+        .on_click(cx.listener(|pane, _, window, cx| match pane.shown {
+            Shown::Sheets => {
                 if let Some(sheets) = pane.sheets.clone() {
                     sheets.update(cx, |s, cx| {
                         s.focus(window, cx);
                         s.back(cx);
                     });
                 }
-            } else {
+            }
+            Shown::Code => {
+                if let Some(code) = pane.code.clone() {
+                    code.update(cx, |c, cx| {
+                        c.focus(window, cx);
+                        c.back(cx);
+                    });
+                }
+            }
+            Shown::Records | Shown::Plans | Shown::Interactions | Shown::Reviews => {
                 pane.leave_reader(cx);
             }
         }));
@@ -459,7 +494,9 @@ pub(super) fn bar_menu(
                 .child(room.watch(id, shift - t.size.hairline - inset)),
         )
         .id(id)
+        .debug_selector(move || id.into())
         .scrolls_y()
+        .measure(room.menu())
         .occlude()
 }
 
@@ -504,7 +541,7 @@ pub(super) fn version_row(
                 .text_color(c.muted)
                 .child(writer),
         )
-        .children(shown.then(|| ui::icon("check", t.size.icon - 1.0, c.accent)))
+        .children(shown.then(|| ui::tick(t.size.icon - 1.0)))
 }
 
 /// A quiet line at the foot of a bar menu: one that reads more, or says it

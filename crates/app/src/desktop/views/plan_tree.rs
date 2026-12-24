@@ -348,10 +348,14 @@ fn status(plan: &Plan, agents: &LiveAgents) -> Option<std::rc::Rc<Status>> {
         .then(|| agents.get(name))
 }
 
-/// The plans in the groups they are drawn in, each in the fleet's order.
+/// The plans in the groups they are drawn in, each in the fleet's order. A
+/// swarm's agents are in none: they last as long as one task.
 pub(super) fn groups<'a>(fleet: &'a Fleet, agents: &LiveAgents) -> Vec<(Group, Vec<&'a Plan>)> {
     let mut groups: Vec<(Group, Vec<&Plan>)> = Group::ALL.map(|group| (group, Vec::new())).into();
     for plan in &fleet.plans {
+        if agents.is_swarm_agent(&plan.author_id) {
+            continue;
+        }
         let group = plan_words::group(plan, status(plan, agents).as_deref());
         if let Some((_, plans)) = groups.iter_mut().find(|(of, _)| *of == group) {
             plans.push(plan);
@@ -759,7 +763,8 @@ fn action(
     }
     let under_way = tree.pane.team_actions_in_flight.contains(&name);
     Some(
-        ui::button(
+        ui::button_if(
+            !under_way,
             format!("plans-resume-{}", plan.author_id),
             if under_way { "Resuming…" } else { "Resume" },
             ui::Button::Quiet,
@@ -1423,7 +1428,11 @@ fn links(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_roster::views::agent_plans::{Closed, NodeState};
+    use agent_interface_roster::{
+        Snapshot,
+        profiles::Identity,
+        views::agent_plans::{Closed, NodeState},
+    };
     use serde_json::json;
 
     fn node(id: &str, state: NodeState, shown_as: Shown, work: Option<Vec<Node>>) -> Node {
@@ -1453,6 +1462,45 @@ mod tests {
                 older: None,
             },
         }
+    }
+
+    #[test]
+    fn a_plan_is_left_out_while_the_roster_calls_its_agent_a_swarms() {
+        let fleet = Fleet {
+            plans: vec![
+                plan("keeper", vec![], vec![]),
+                plan("helper", vec![], vec![]),
+            ],
+        };
+        let shown = |snapshot: Snapshot| -> Vec<String> {
+            let identity = Identity {
+                profile_id: "profile".into(),
+                installation_id: "installation".into(),
+                lifecycle_id: "lifecycle".into(),
+            };
+            let agents = LiveAgents::for_identity(identity, snapshot);
+            let keys = keyable(&fleet, None, None, &Unfolded::default(), &agents);
+            keys.into_iter().map(|(author, _)| author).collect()
+        };
+        let roster = |role: &str| {
+            let mut snapshot = Snapshot::default();
+            let items = json!({ "items": [
+                { "name": "keeper", "registration_id": "keeper", "state": "idle" },
+                { "name": "helper", "registration_id": "helper", "state": "idle",
+                  "role": role, "tags": ["swarm:fix"] },
+            ] });
+            snapshot.update(items.to_string().as_bytes());
+            snapshot
+        };
+        // Nothing is hidden before the roster says what an agent is.
+        assert_eq!(shown(Snapshot::default()), ["keeper", "helper"]);
+        assert_eq!(shown(roster("swarm_member")), ["keeper"]);
+        // A roster that cannot be read now does not bring it back.
+        let mut failed = roster("swarm_member");
+        failed.unavailable();
+        assert_eq!(shown(failed), ["keeper"]);
+        // Kept by a person since, it has its plan here again.
+        assert_eq!(shown(roster("main")), ["keeper", "helper"]);
     }
 
     #[test]

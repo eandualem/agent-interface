@@ -427,6 +427,7 @@ mod tests {
                 rows,
             }],
             screens: HashMap::new(),
+            last_screen: false,
             appearance: Appearance {
                 font_family: "Menlo".into(),
                 font_size: 13.0,
@@ -447,7 +448,9 @@ mod tests {
             selection: None,
             requested: None,
             contributes_size: false,
+            asked_back: None,
             hold_size: false,
+            ended: false,
             clear_foot: px(0.),
             text_rows: None,
             lifted: px(0.),

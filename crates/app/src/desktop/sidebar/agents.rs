@@ -424,70 +424,55 @@ impl Browser {
             let here = cx.entity_id();
             let peek_name = name.to_owned();
             let tag = machine.map(|machine| {
-                let offline = machine.presence.attention();
-                // The full "last seen" text is the tag's tooltip.
-                let tip = offline.then(|| SharedString::from(machine.presence.label()));
+                // Whole, and when it was last seen, however little shows.
+                let tip = format!("{} · {}", machine.name, machine.presence.label());
+                let tip = SharedString::from(tip);
                 div()
                     .id(SharedString::from(format!("machine-{id}")))
+                    .debug_selector(|| format!("machine-{id}"))
                     .flex()
                     .min_w_0()
-                    .overflow_hidden()
-                    .when(offline && runs.is_some(), |tag| {
-                        tag.flex_shrink_0().max_w_full()
-                    })
-                    .child(ui::machine_tag(&machine.name, offline))
-                    .when_some(tip, |tag, tip| {
-                        tag.tooltip(move |_, cx| {
-                            let tip = tip.clone();
-                            cx.new(|_| ui::Tip::new(tip)).into()
-                        })
+                    .pl(px(t.space.s10))
+                    .child(ui::machine_tag(&machine.name, machine.presence.attention()))
+                    .tooltip(move |_, cx| {
+                        let tip = tip.clone();
+                        cx.new(|_| ui::Tip::new(tip)).into()
                     })
             });
-            // Beside the name, what gives way before it does; drawn only when
-            // there is something to show. An agent waiting on its runs says so
-            // in place of their counts.
-            let glance = ui::glance_counts(&counts, runs.filter(|_| waiting.is_none()));
-            let glance = match waiting {
-                Some(count) => Some(
+            // The name takes what its machine leaves, and never less than two
+            // fifths of the place, or all it needs when that is less: `w` caps
+            // its least width, its words. Only past that does the machine
+            // shorten. Not `overflow_hidden`, which would allow it no width.
+            let named = div()
+                .flex_auto()
+                .min_w_0()
+                .h(px(t.size.row))
+                .flex()
+                .items_center()
+                .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s6))
-                        .child(
-                            ui::text(
-                                div().whitespace_nowrap().text_color(c.accent_text),
-                                &t.text.meta,
-                            )
-                            .child(if count == 1 {
-                                "waiting on 1 run".to_owned()
-                            } else {
-                                format!("waiting on {count} runs")
-                            }),
-                        )
-                        .children(glance),
-                ),
-                None => glance,
-            };
-            // Its space from the name is inside it, so once the name has
-            // squeezed it to nothing it costs the name nothing.
-            let beside = (tag.is_some() || glance.is_some()).then(|| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .pl(px(t.space.s10))
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .children(tag)
-                            .children(glance),
-                    )
+                        .flex_1()
+                        .w(gpui::relative(0.4))
+                        .text_ellipsis()
+                        .text_color(if calm { c.muted } else { c.text })
+                        .child(label.to_owned()),
+                )
+                .children(tag);
+            // An agent waiting on its runs says so in place of their counts.
+            let waits = waiting.map(|count| {
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .pl(px(t.space.s10))
+                        .whitespace_nowrap()
+                        .text_color(c.accent_text),
+                    &t.text.meta,
+                )
+                .child(if count == 1 {
+                    "waiting on 1 run".to_owned()
+                } else {
+                    format!("waiting on {count} runs")
+                })
             });
             // On hover the row's options cover the end of what is left of the
             // chevron, so they reserve no width.
@@ -554,23 +539,24 @@ impl Browser {
                     }),
                 )
                 .child(symbol)
-                // The name and what is beside it share one place with no gap
-                // between them; the name takes the room it needs.
+                // One line that wraps what does not fit onto a second, hidden
+                // line: the counts go first, whole, the last before the others,
+                // while the name and its machine still have all their room.
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .h(px(t.size.row))
+                        .overflow_hidden()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .text_color(if calm { c.muted } else { c.text })
-                                .child(label.to_owned()),
-                        )
-                        .children(beside),
+                        .child(named)
+                        .children(waits)
+                        .children(ui::glance_items(
+                            &counts,
+                            runs.filter(|_| waiting.is_none()),
+                        )),
                 )
                 .children(chevron)
                 .child(options)

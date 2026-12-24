@@ -9,14 +9,20 @@
 mod access;
 mod core_terminals;
 mod input_and_resize;
+mod moved_agents;
 #[cfg(target_os = "macos")]
-mod pictures;
+pub(in crate::desktop) mod pictures;
+mod reconnecting;
+mod roster_redraw;
+mod silent_machine;
 mod standalone;
 mod waiting_and_profiles;
 mod workspace_views;
 
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
+    rc::Rc,
     thread,
     time::{Duration, Instant},
 };
@@ -34,6 +40,7 @@ use super::{
     settings, settings_window, shortcuts,
     tests::{FakeCore, FakeReply, RecordedRequest},
 };
+use crate::view::Disconnected;
 
 pub(super) const SCENARIO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -307,6 +314,29 @@ pub(super) fn wait_until<V: gpui::Render + 'static>(
         );
         thread::yield_now();
     }
+}
+
+/// Let `end` end the session shown in `pane`, and wait until the pane has acted
+/// on that. It is heard rather than looked for, as the pane may try again, and
+/// show another session, before anybody looks.
+#[track_caller]
+pub(super) fn end_session(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+    end: impl FnOnce(),
+) {
+    let ended = Rc::new(Cell::new(false));
+    let heard = ended.clone();
+    let _listening = window
+        .update(vcx, |browser, _, cx| {
+            let view = browser.terminals[pane].read(cx).terminal_view();
+            let view = view.expect("the pane shows a session");
+            cx.subscribe(&view, move |_, _, _: &Disconnected, _| heard.set(true))
+        })
+        .unwrap();
+    end();
+    wait_until(vcx, window, |_, _| ended.get());
 }
 
 pub(super) fn wait_for_browser_loaded(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {

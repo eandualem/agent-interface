@@ -14,10 +14,13 @@ use super::{
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        super::tests::count_draw(cx.entity_id());
         // The cards laid out below note themselves again; a closed pane's
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
+        self.drawn_rosters = self.roster_revisions();
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
         self.settle_peek(cx);
@@ -112,6 +115,7 @@ impl Render for Browser {
         // Before anything drawn below asks whether a quick view is open or
         // what the status row counts.
         self.sync_quick(cx);
+        self.retarget_moved_panes(cx);
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);
@@ -402,6 +406,11 @@ impl Render for Browser {
                     window,
                     move |browser, terminal, _: &terminal::Connected, window, cx| {
                         let id = terminal.read(cx).target.leaf.id.clone();
+                        // A view that took the place of the one with the keys
+                        // has them, and types once it has a screen.
+                        if terminal.read(cx).has_focus(window, cx) {
+                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx));
+                        }
                         // Under Settings, a quick view with the keys, or active
                         // onboarding it waits: closing them focuses it.
                         let onboarding_active = browser
@@ -520,9 +529,7 @@ impl Render for Browser {
                     Some(_) => Some(false),
                     None => roster.and_then(|r| r.registered(&attachment.session)),
                 };
-                let stopped = roster.is_some_and(|r| {
-                    r.get(&attachment.session).state == components::AgentState::Offline
-                });
+                let stopped = roster.is_some_and(|r| r.stopped(&attachment.session));
                 Some((stopped.then(|| attachment.session.clone()), registered))
             });
             if let Some(terminal) = self.terminals.get(&leaf.id) {
@@ -758,6 +765,14 @@ impl Render for Browser {
                                     if !drawn {
                                         return;
                                     }
+                                    // A press on a shown page closes any open
+                                    // reader bar menu, whose outside-press
+                                    // listener never sees native webview clicks.
+                                    for (view, _) in browser.views.values() {
+                                        view.update(cx, |pane, cx| {
+                                            pane.close_bar_menu(cx);
+                                        });
+                                    }
                                     // A press on a page beside Settings is a
                                     // press beside it: it closes Settings, or,
                                     // kept open, Settings keeps the keyboard.
@@ -921,7 +936,7 @@ impl Render for Browser {
         for (view, _) in self.views.values() {
             let pane = view.read(cx);
             pane.cut_web(lifted);
-            if pane.occlude_web(occluded, cx) {
+            if pane.occlude_web(occluded) {
                 shown.push(view.clone());
             }
         }
@@ -1916,6 +1931,21 @@ mod tests {
                 browser.terminals[&pane_id].read(cx).is_shown()
             })
             .unwrap();
+        // The flow knows whether it shows: a sign-in in it stops looking at
+        // the clipboard behind another workspace.
+        let shown = harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                let flow = browser.profile_flow.as_ref().unwrap().0.clone();
+                assert!(flow.read(cx).shown.get());
+                flow.update(cx, |flow, _| flow.home = Some("another workspace".into()));
+                cx.notify();
+                flow.read(cx).shown.clone()
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        assert!(!shown.get());
         harness.close(&mut vcx);
 
         assert!(

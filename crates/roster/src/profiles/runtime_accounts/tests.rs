@@ -302,6 +302,28 @@ fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
     }
 }
 
+#[test]
+fn an_agent_can_start_in_a_cli_with_any_launch_mode_and_without_an_account() {
+    let snapshot: Snapshot = read("runtime-accounts");
+    let pools: Vec<_> = snapshot
+        .runtimes
+        .iter()
+        .map(|pool| {
+            let none = pool.items.is_empty();
+            (pool.runtime.as_str(), none, pool.cannot_start())
+        })
+        .collect();
+    assert_eq!(
+        pools,
+        [
+            ("antigravity", true, true),
+            ("claude", false, false),
+            ("codex", false, false),
+            ("opencode", true, false),
+        ]
+    );
+}
+
 /// Core's own sign-ins: a new account's and a renewal's each go to their
 /// route, and say what they did once signed in.
 #[test]

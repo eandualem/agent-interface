@@ -18,6 +18,8 @@ use agent_interface_roster::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, BorrowAppContext, Global, Task};
 
+use super::silence::{Silence, Silences};
+
 /// How an agent is doing, as Agent Interface Core reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentState {
@@ -190,6 +192,8 @@ struct Current {
     active: Option<Rc<HashMap<String, AgentState>>>,
     unknown: Rc<Status>,
     unavailable: Rc<Status>,
+    /// Why nothing is known of some of the agents.
+    silences: Silences,
     /// Background runs from the profile's book.
     runs: Runs,
     /// Active runs by the name of the agent that started them.
@@ -238,6 +242,7 @@ impl Default for Current {
             active: None,
             unknown: Rc::new(Status::new(AgentState::Unknown)),
             unavailable: Rc::new(Status::new(AgentState::Unavailable)),
+            silences: Silences::default(),
             runs: Runs::default(),
             activity: HashMap::new(),
             background: None,
@@ -447,6 +452,43 @@ fn build_status(value: &str, details: Option<&agent_interface_roster::AgentDetai
     status
 }
 
+/// One agent running on this machine, with its working folder and whether
+/// it is currently working.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LocalAgent {
+    /// Its name; a swarm's agent goes by the agent that started the swarm,
+    /// and by none when that is not known.
+    pub name: String,
+    pub folder: std::path::PathBuf,
+    pub working: bool,
+    /// Whether a swarm brought it.
+    pub swarm: bool,
+}
+
+/// The agent `name` works for: itself, or for a swarm's agent the first
+/// standing one above it. None when the roster does not say.
+fn works_for<'a>(snapshot: &'a Snapshot, name: &'a str) -> Option<&'a str> {
+    let mut at = name;
+    // No more steps than agents, so one placed under itself ends too.
+    for _ in 0..snapshot.details.len() {
+        let agent = snapshot.details.get(at)?;
+        if !agent.swarm_agent {
+            return Some(at);
+        }
+        at = agent.superior.as_deref()?;
+    }
+    None
+}
+
+/// Whether `details` describes an agent that runs on `local` (the connected
+/// machine, or no named machine).
+fn runs_on_machine(details: &agent_interface_roster::AgentDetails, local: &str) -> bool {
+    details
+        .machine
+        .as_ref()
+        .is_none_or(|machine| machine.id == local)
+}
+
 /// Clones share the same current observation, including across native windows.
 #[derive(Clone, Default)]
 pub(super) struct LiveAgents(Rc<Source>);
@@ -529,6 +571,17 @@ impl LiveAgents {
         })
     }
 
+    /// Why nothing is known of the agent `name`, which its state does not say:
+    /// the home may list one as stopped that runs.
+    pub fn silence(&self, name: &str) -> Option<Silence> {
+        self.0.current.borrow().silences.get(name).cloned()
+    }
+
+    /// Whether the agent `name` is known to have stopped.
+    pub fn stopped(&self, name: &str) -> bool {
+        self.get(name).state == AgentState::Offline && self.silence(name).is_none()
+    }
+
     /// The hosting machine from the current profile observation.
     pub fn machine(&self, name: &str) -> Option<agent_interface_roster::Machine> {
         let current = self.0.current.borrow();
@@ -541,6 +594,17 @@ impl LiveAgents {
         let current = self.0.current.borrow();
         let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
         snapshot.details.get(name)?.registration_id.clone()
+    }
+
+    /// Whether the agent registered as `registration` is a swarm's, by the
+    /// newest roster read. A later failed read does not change what it is.
+    pub fn is_swarm_agent(&self, registration: &str) -> bool {
+        let current = self.0.current.borrow();
+        current.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.details.values().any(|details| {
+                details.swarm_agent && details.registration_id.as_deref() == Some(registration)
+            })
+        })
     }
 
     /// Whether the agent's clean browser is recorded open: none while no
@@ -590,12 +654,7 @@ impl LiveAgents {
             .as_ref()
             .filter(|s| s.error.is_none())
             .and_then(|snapshot| snapshot.details.get(name))
-            .is_some_and(|details| {
-                details
-                    .machine
-                    .as_ref()
-                    .is_none_or(|machine| machine.id == local)
-            })
+            .is_some_and(|details| runs_on_machine(details, local))
     }
 
     /// The profile this roster is read from.
@@ -692,6 +751,44 @@ impl LiveAgents {
             .filter(|dir| !dir.is_empty())
             .map(std::path::PathBuf::from)
             .collect()
+    }
+
+    /// Agents of the newest successful observation that run on this machine
+    /// (matching [`Self::runs_here`]) and have a folder, with whether each is
+    /// working. Returns `None` before any roster read has succeeded (or on an
+    /// unbound source); a later failed read retains the last good roster so
+    /// repositories do not vanish while Core restarts.
+    pub fn local_agents(&self) -> Option<Vec<LocalAgent>> {
+        let local = self
+            .0
+            .origin
+            .as_ref()
+            .map(|origin| origin.installation_id.as_str())?;
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref()?;
+        snapshot.observed_at?;
+        let fresh = snapshot.error.is_none();
+        Some(
+            snapshot
+                .details
+                .iter()
+                .filter(|(_, details)| runs_on_machine(details, local))
+                .filter_map(|(name, details)| {
+                    let dir = details.dir.as_deref().filter(|dir| !dir.is_empty())?;
+                    let working = fresh
+                        && current
+                            .statuses
+                            .get(name)
+                            .is_some_and(|status| status.state.working() && !status.stale);
+                    Some(LocalAgent {
+                        name: works_for(snapshot, name).unwrap_or_default().to_owned(),
+                        folder: std::path::PathBuf::from(dir),
+                        working,
+                        swarm: details.swarm_agent,
+                    })
+                })
+                .collect(),
+        )
     }
 
     pub fn active(&self) -> Option<Rc<HashMap<String, AgentState>>> {
@@ -805,6 +902,7 @@ impl LiveAgents {
     /// A missed read is not yet an outage: the last roster stays shown while
     /// the worker retries, so a slow provider does not flicker.
     pub fn update(&self, mut snapshot: Snapshot) -> bool {
+        let missed = snapshot.error.is_some();
         if snapshot
             .observed_at
             .is_some_and(|read| read.elapsed() < TOLERANCE)
@@ -813,7 +911,12 @@ impl LiveAgents {
             // than the one shown when an unread success was replaced.
             snapshot.error = None;
         }
-        self.replace(snapshot)
+        let changed = self.replace(snapshot);
+        if missed {
+            // After the roster it kept, which is older than the failure.
+            self.0.current.borrow_mut().silences.missed();
+        }
+        changed
     }
 
     fn replace(&self, snapshot: Snapshot) -> bool {
@@ -851,8 +954,15 @@ impl LiveAgents {
                 .label()
             })
             .collect();
+        let local = self.0.origin.as_ref();
+        let local = local.map(|origin| origin.installation_id.as_str());
         let mut guard = self.0.current.borrow_mut();
         let current = &mut *guard;
+        // Neither where a state comes from nor a heartbeat is drawn, but both
+        // may change what is known of an agent.
+        let silences_changed = current
+            .silences
+            .read(&snapshot, local, now.timestamp() as f64);
         let swarms_changed = current
             .snapshot
             .as_ref()
@@ -1004,7 +1114,7 @@ impl LiveAgents {
                 }
             }
         }
-        let any_change = changed || tick_changed;
+        let any_change = changed || tick_changed || silences_changed;
         if any_change {
             current.revision = current.revision.wrapping_add(1);
         }
@@ -1048,6 +1158,8 @@ fn drawn_details_alike(
 ) -> bool {
     let agent_interface_roster::AgentDetails {
         registration_id: a_registration_id,
+        swarm_agent: a_swarm_agent,
+        superior: a_superior,
         machine: a_machine,
         online: a_online,
         runtime: a_runtime,
@@ -1071,6 +1183,8 @@ fn drawn_details_alike(
     } = a;
     let agent_interface_roster::AgentDetails {
         registration_id: b_registration_id,
+        swarm_agent: b_swarm_agent,
+        superior: b_superior,
         machine: b_machine,
         online: b_online,
         runtime: b_runtime,
@@ -1093,6 +1207,8 @@ fn drawn_details_alike(
         browser: b_browser,
     } = b;
     if !(a_registration_id == b_registration_id
+        && a_swarm_agent == b_swarm_agent
+        && a_superior == b_superior
         && a_machine == b_machine
         && a_online == b_online
         && a_runtime == b_runtime
@@ -1212,11 +1328,7 @@ impl Sources {
 /// Whether each open navigation window is visible. Only those windows show
 /// the roster.
 #[derive(Default)]
-struct Windows {
-    visible: HashMap<gpui::WindowId, bool>,
-    /// A roster changed while none was visible; the next to show redraws.
-    missed: bool,
-}
+struct Windows(HashMap<gpui::WindowId, bool>);
 impl Global for Windows {}
 
 /// Whether the rosters are shown: while any navigation window is visible,
@@ -1227,24 +1339,19 @@ fn shown<K>(windows: &HashMap<K, bool>) -> bool {
 
 fn rosters_shown(cx: &App) -> bool {
     cx.try_global::<Windows>()
-        .is_none_or(|windows| shown(&windows.visible))
+        .is_none_or(|windows| shown(&windows.0))
 }
 
 /// Note whether a navigation window is visible, or `None` once it closed,
 /// and pace every profile's roster to match: slowed while none is visible,
-/// read at once when one is. Redraws the windows only for a roster change
-/// none was visible to draw.
+/// read at once when one is.
 pub(super) fn window_shown(window: gpui::WindowId, visible: Option<bool>, cx: &mut App) {
-    let windows = cx.default_global::<Windows>();
+    let windows = &mut cx.default_global::<Windows>().0;
     match visible {
-        Some(visible) => windows.visible.insert(window, visible),
-        None => windows.visible.remove(&window),
+        Some(visible) => windows.insert(window, visible),
+        None => windows.remove(&window),
     };
-    let redraw = visible == Some(true) && std::mem::take(&mut windows.missed);
-    let closed = windows.visible.is_empty();
-    if redraw {
-        cx.refresh_windows();
-    }
+    let closed = windows.is_empty();
     // The last window closing leaves the pace as it was; the rosters go
     // with it, and a new first window sets it again.
     if closed {
@@ -1313,6 +1420,15 @@ impl LiveAgents {
         }));
         agents.replace(snapshot);
         agents
+    }
+
+    /// Take the newest read in once more, as if it had come `later`.
+    #[cfg(test)]
+    pub(super) fn read_again_after(&self, later: std::time::Duration) {
+        let snapshot = self.0.current.borrow().snapshot.clone();
+        let mut snapshot = snapshot.expect("a roster");
+        snapshot.observed_at = snapshot.observed_at.map(|at| at + later);
+        self.update(snapshot);
     }
 
     #[cfg(test)]
@@ -1417,17 +1533,13 @@ pub(super) fn start_bound(connection: Connection, cx: &mut App) -> Option<LiveAg
                 let Some(source) = source.upgrade() else {
                     return;
                 };
-                if let Some(changed) = LiveAgents(source).take_update() {
-                    // Notify even on unchanged status: each window's observer
-                    // tries its pending swarm-tab closures again, which may
-                    // have waited for a save or edit to finish.
+                if LiveAgents(source).take_update().is_some() {
+                    // Each window and view redraws for a change in a roster it
+                    // shows, a hidden one when it shows again. Notify even on
+                    // unchanged status: each window's observer tries its
+                    // pending swarm-tab closures again, which may have waited
+                    // for a save or edit to finish.
                     cx.update_global::<Sources, _>(|_, _| {});
-                    // While no window is visible, the change is drawn when one shows.
-                    if changed && rosters_shown(cx) {
-                        cx.refresh_windows();
-                    } else if changed {
-                        cx.default_global::<Windows>().missed = true;
-                    }
                 }
             });
         }
@@ -1630,5 +1742,162 @@ mod tests {
             br#"{"items":[{"name":"worker","state":"busy","state_source":"stale","evidence":["hook 9s ago"]}]}"#,
         );
         assert!(agents.update(snapshot));
+    }
+
+    #[test]
+    fn a_heartbeat_changes_the_roster_only_once_it_proves_that_an_agent_stopped() {
+        let agents = LiveAgents::default();
+        let start = std::time::Instant::now();
+        let read = |minute: u8| {
+            let mut snapshot = Snapshot::default();
+            snapshot.update(
+                br#"{"items":[{"name":"worker","state":"offline","state_source":"default",
+                     "machine":{"id":"b","name":"laptop"}}]}"#,
+            );
+            let machines = format!(
+                r#"{{"machines":[{{"id":"b","name":"laptop","home":false,"state":"online","last_seen":"2026-11-22T12:{minute:02}:00Z"}}]}}"#
+            );
+            snapshot.update_machines(Some(machines.as_bytes()));
+            let after = std::time::Duration::from_secs(60 * u64::from(minute));
+            snapshot.observed_at = Some(start + after);
+            snapshot
+        };
+        assert!(agents.update(read(1)));
+        assert!(!agents.update(read(2)), "a heartbeat");
+        assert!(!agents.stopped("worker"));
+        assert!(agents.update(read(4)), "nothing else came");
+        assert!(agents.stopped("worker"));
+
+        let mut missed = read(4);
+        missed.unavailable();
+        assert!(!agents.update(missed));
+        assert!(agents.stopped("worker"));
+    }
+
+    #[test]
+    fn a_swarms_agents_work_under_the_name_of_the_one_that_started_it() {
+        let mut snapshot = Snapshot::default();
+        snapshot.update(
+            br#"{"items":[
+                {"name":"lead","state":"idle","dir":"/work/atlas","role":"main","superior":"boss"},
+                {"name":"fix-coordinator","state":"idle","dir":"/work/fix","role":"swarm_coordinator","tags":["swarm:fix"],"superior":"lead"},
+                {"name":"fix-coder","state":"busy","dir":"/work/fix","role":"swarm_member","tags":["swarm:fix"],"superior":"fix-coordinator"},
+                {"name":"lost-coder","state":"busy","dir":"/work/lost","role":"swarm_member","tags":["swarm:lost"],"superior":"gone"},
+                {"name":"round-a","state":"idle","dir":"/work/round","role":"swarm_member","tags":["swarm:round"],"superior":"round-b"},
+                {"name":"round-b","state":"idle","dir":"/work/round","role":"swarm_member","tags":["swarm:round"],"superior":"round-a"}
+            ]}"#,
+        );
+        let agents = LiveAgents::for_identity(origin("a", "1"), snapshot);
+        let listed: Vec<_> = agents
+            .local_agents()
+            .unwrap()
+            .into_iter()
+            .map(|agent| (agent.name, agent.folder, agent.working, agent.swarm))
+            .collect();
+        let row = |name: &str, folder: &str, working: bool, swarm: bool| {
+            let folder = std::path::PathBuf::from(folder);
+            (name.to_owned(), folder, working, swarm)
+        };
+        assert_eq!(
+            listed,
+            [
+                row("lead", "/work/fix", true, true),
+                row("lead", "/work/fix", false, true),
+                row("lead", "/work/atlas", false, false),
+                // Who started these is not known, so they have no name.
+                row("", "/work/lost", true, true),
+                row("", "/work/round", false, true),
+                row("", "/work/round", false, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn local_agents_lists_here_with_folder_and_working_state() {
+        let mut snapshot = Snapshot::default();
+        snapshot.update(
+            br#"{"items":[
+                {"name":"alpha","state":"busy","dir":"/work/alpha","machine":{"id":"installation","name":"here"}},
+                {"name":"beta","state":"idle","dir":"/work/beta"},
+                {"name":"gamma","state":"starting","dir":"/work/gamma","machine":{"id":"installation","name":"here"}},
+                {"name":"remote","state":"busy","dir":"/work/remote","machine":{"id":"other","name":"there"}},
+                {"name":"no-dir","state":"busy","machine":{"id":"installation","name":"here"}},
+                {"name":"empty-dir","state":"busy","dir":"","machine":{"id":"installation","name":"here"}}
+            ]}"#,
+        );
+        let agents = LiveAgents::for_identity(origin("a", "1"), snapshot.clone());
+        assert_eq!(
+            agents.local_agents(),
+            Some(vec![
+                LocalAgent {
+                    name: "alpha".into(),
+                    folder: std::path::PathBuf::from("/work/alpha"),
+                    working: true,
+                    swarm: false,
+                },
+                LocalAgent {
+                    name: "beta".into(),
+                    folder: std::path::PathBuf::from("/work/beta"),
+                    working: false,
+                    swarm: false,
+                },
+                LocalAgent {
+                    name: "gamma".into(),
+                    folder: std::path::PathBuf::from("/work/gamma"),
+                    working: true,
+                    swarm: false,
+                },
+            ])
+        );
+        // folders() remains unchanged for Documents and includes remote folders.
+        let remote_dir = std::path::PathBuf::from("/work/remote");
+        assert!(agents.folders().contains(&remote_dir));
+
+        // A later failed read retains the last good roster's agents and folders
+        // (with working cleared while unavailable), instead of shrinking to empty.
+        let mut failed = snapshot;
+        failed.unavailable();
+        let failed_agents = LiveAgents::for_identity(origin("a", "1"), failed);
+        assert_eq!(
+            failed_agents.local_agents(),
+            Some(vec![
+                LocalAgent {
+                    name: "alpha".into(),
+                    folder: std::path::PathBuf::from("/work/alpha"),
+                    working: false,
+                    swarm: false,
+                },
+                LocalAgent {
+                    name: "beta".into(),
+                    folder: std::path::PathBuf::from("/work/beta"),
+                    working: false,
+                    swarm: false,
+                },
+                LocalAgent {
+                    name: "gamma".into(),
+                    folder: std::path::PathBuf::from("/work/gamma"),
+                    working: false,
+                    swarm: false,
+                },
+            ])
+        );
+
+        // Before any successful read (never observed, or failed first read),
+        // local_agents returns None rather than an empty list.
+        let mut unread_failed = Snapshot::default();
+        unread_failed.unavailable();
+        assert_eq!(
+            LiveAgents::for_identity(origin("a", "1"), unread_failed).local_agents(),
+            None
+        );
+        assert_eq!(LiveAgents::default().local_agents(), None);
+
+        // A successful empty roster returns Some(empty), distinct from None.
+        let mut empty_snapshot = Snapshot::default();
+        empty_snapshot.update(br#"{"items":[]}"#);
+        assert_eq!(
+            LiveAgents::for_identity(origin("a", "1"), empty_snapshot).local_agents(),
+            Some(Vec::new())
+        );
     }
 }

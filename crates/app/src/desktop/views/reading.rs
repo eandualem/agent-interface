@@ -67,7 +67,7 @@ pub(super) fn look() -> Reading {
 /// A diff's added and removed lines: each one's fill, and a colour for its
 /// sign that reads on that fill at 4.5:1, darkened or lightened if needed.
 fn diff_colours(c: &crate::desktop::design::Colors) -> [(Rgba, Rgba); 2] {
-    use crate::desktop::themes::vscode::contrast;
+    use crate::desktop::{design::byte_exact, reads::contrast};
     let readable = |ink: Rgba, fill: Rgba| {
         // Black or white, whichever reads better, reads at 4.5:1 or more on
         // any fill.
@@ -94,17 +94,6 @@ fn diff_colours(c: &crate::desktop::design::Colors) -> [(Rgba, Rgba); 2] {
         (add, readable(c.ok, add)),
         (remove, readable(c.attention_text, remove)),
     ]
-}
-
-/// `color` with each channel rounded to the byte `hex` writes.
-fn byte_exact(color: Rgba) -> Rgba {
-    let part = |value: f32| (value.clamp(0., 1.) * 255.).round() / 255.;
-    Rgba {
-        r: part(color.r),
-        g: part(color.g),
-        b: part(color.b),
-        a: color.a,
-    }
 }
 
 /// `color` as CSS.

@@ -1,7 +1,7 @@
 //! The Pro card: one card wherever Pro is reached for, inline, in a popover
 //! or as a setup screen's body. It holds what the person was doing, starts
 //! the browser sign-in right there, and shows the session's every state.
-use super::{Load, Phase, Session, Step, copy, phase, session, start_label};
+use super::{Load, Phase, Session, Step, copy, phase, renew_label, session, start_label};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -435,10 +435,10 @@ pub(in crate::desktop) fn sign_in(
 /// 06: signed in, the held action runs.
 fn resuming(status: &Status, gate: &Gate) -> Div {
     let c = colors();
-    let (title, welcome) = copy::welcome(status, false);
+    let (title, welcome) = copy::welcome(status);
     frame(Tone::Pro)
         .child(head("sparkles", c.accent, title))
-        .child(line(welcome))
+        .children((!welcome.is_empty()).then(|| line(welcome)))
         .children(gate.resuming.clone().map(|text| {
             row()
                 .child(ui::spinner("pro-card-resuming", c.accent))
@@ -449,7 +449,7 @@ fn resuming(status: &Status, gate: &Gate) -> Div {
 /// 07: signed in, the held action one click away.
 fn ready(status: &Status, gate: &Gate, actions: &Actions) -> Div {
     let c = colors();
-    let (title, welcome) = copy::welcome(status, false);
+    let (title, welcome) = copy::welcome(status);
     let (sentence, label) = gate
         .ready
         .clone()
@@ -584,7 +584,10 @@ fn ended(status: &Status, gate: &Gate, actions: &Actions) -> Div {
         .child(line(body))
         .child(
             row()
-                .child(primary("pro-card-start", "Renew Pro").on_click(start(gate)))
+                .children(
+                    renew_label(status)
+                        .map(|label| primary("pro-card-start", label).on_click(start(gate))),
+                )
                 .child(other),
         )
 }

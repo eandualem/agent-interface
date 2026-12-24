@@ -11,7 +11,7 @@ use std::time::Instant;
 use serde_json::Value;
 use tungstenite::Message;
 
-use super::{ANSWER, Connected, Found, IDLE, Over, first_page, found, local};
+use super::{ANSWER, Connected, Found, IDLE, Line, Over, first_page, found, local, sizes};
 
 /// The port and path of a browser endpoint on this machine's loopback, with
 /// a token that can lead nowhere else, such as Chrome's hyphenated browser
@@ -46,9 +46,10 @@ fn connect(endpoint: &str, hint: Option<&str>, strict: bool) -> Option<Result<Co
     let (port, path) = parse(endpoint)?;
     let stream = local(port)?;
     stream.set_nodelay(true).ok()?;
+    let url = format!("ws://127.0.0.1:{port}{path}");
     let (mut socket, _) =
-        tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), stream).ok()?;
-    socket.get_ref().set_read_timeout(Some(IDLE)).ok()?;
+        tungstenite::client::client_with_config(url, Line::new(stream), Some(sizes())).ok()?;
+    socket.get_ref().stream.set_read_timeout(Some(IDLE)).ok()?;
     let until = Instant::now() + ANSWER;
     let mut ask = |id: u64, method: &str, params: Value| {
         let message = serde_json::json!({"id": id, "method": method, "params": params});
@@ -225,8 +226,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_page_named_strictly_is_never_swapped_for_another() {
+    /// The endpoint of a browser with the pages A and B and a worker, which
+    /// sends `event` once a client has attached.
+    fn browser(event: &'static str) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -246,10 +248,34 @@ mod tests {
                     };
                     let answer = serde_json::json!({"id": asked["id"], "result": result});
                     let _ = socket.send(Message::text(answer.to_string()));
+                    if asked["method"] == "Target.attachToTarget" && !event.is_empty() {
+                        let _ = socket.send(Message::text(event));
+                    }
                 }
             }
         });
-        let endpoint = format!("ws://127.0.0.1:{port}/devtools/browser/test");
+        format!("ws://127.0.0.1:{port}/devtools/browser/test")
+    }
+
+    #[test]
+    fn a_frame_larger_than_16_mib_arrives() {
+        let large = "x".repeat((16 << 20) + 1).leak();
+        let Found::Connected(mut connected) = attach(&browser(large), None, false) else {
+            panic!("the fake browser is reachable");
+        };
+        let until = Instant::now() + std::time::Duration::from_secs(10);
+        let came = loop {
+            match connected.socket.read() {
+                Err(tungstenite::Error::Io(_)) if Instant::now() < until => {}
+                came => break came.unwrap(),
+            }
+        };
+        assert_eq!(came.len(), large.len());
+    }
+
+    #[test]
+    fn a_page_named_strictly_is_never_swapped_for_another() {
+        let endpoint = browser("");
         let target = |hint, strict| match attach(&endpoint, hint, strict) {
             Found::Connected(connected) => Some(connected.target),
             Found::Gone => None,

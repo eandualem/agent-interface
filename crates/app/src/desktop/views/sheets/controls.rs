@@ -191,10 +191,12 @@ impl Sheets {
                     title: record.title.clone(),
                     who: who(record).to_owned(),
                     author: record.author_id.clone(),
+                    others: Vec::new(),
                     at: agent_interface_roster::views::epoch_seconds(&record.updated_at)
                         .filter(|at| at.is_finite())
                         .unwrap_or(0.0),
                     tag: (!seen_revision).then_some(if known { "updated" } else { "new" }),
+                    active: false,
                     pinned,
                     archived,
                     rows: Some(rows),

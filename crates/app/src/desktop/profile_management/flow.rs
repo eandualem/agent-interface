@@ -160,6 +160,9 @@ pub(in crate::desktop) struct Flow {
     setup: Option<(Entity<setup::Pane>, Subscription)>,
     ticket: Ticket,
     pub focus: FocusHandle,
+    /// Whether the window shows it now, as whoever draws it says: New profile
+    /// stays behind while another workspace is open.
+    pub(in crate::desktop) shown: std::rc::Rc<std::cell::Cell<bool>>,
     /// This is the person's first profile, made as the app is set up.
     first: bool,
     /// First run's setup, which makes or keeps the first profile.
@@ -291,6 +294,7 @@ impl Flow {
             setup: None,
             ticket: Ticket::default(),
             focus: cx.focus_handle(),
+            shown: std::rc::Rc::new(std::cell::Cell::new(true)),
             first: false,
             first_run_setup: None,
             adopted: None,
@@ -836,10 +840,12 @@ impl Flow {
     ) {
         let client = self.client.clone();
         let (first, connection) = (self.first, self.connection.clone());
+        let shown = self.shown.clone();
         let skip = "Skip for now";
         let form = cx.new(|cx| {
             let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
+            form.shown = shown;
             form
         });
         window.focus(&form.read(cx).name_focus(cx), cx);
@@ -959,6 +965,8 @@ impl Flow {
         let opening = gated && self.opening(cx);
         let note = gated.then(|| self.pro_note(cx));
         let keep = gated.then(|| self.pro_keep(cx));
+        // Not twice: after Pro ended the button itself can say "Sign in".
+        let sign_in = !self.first && gated && !opening && self.pro_label(cx) != "Sign in";
         let label = match (&self.busy, &self.stalled) {
             _ if opening => "Opening browser\u{2026}".to_owned(),
             _ if gated => self.pro_label(cx).to_owned(),
@@ -1227,7 +1235,7 @@ impl Flow {
                     .pt(px(t.space.s10))
                     .child(meta(error, c.attention_text).w_full().text_center())
             }))
-            .when(!self.first && gated && !opening, |el| {
+            .when(sign_in, |el| {
                 el.child(
                     div().flex().justify_center().pt(px(t.space.s12)).child(
                         ui::text_action("profile-flow-sign-in", "Sign in")
@@ -1385,7 +1393,7 @@ fn computer_identity() -> (String, String) {
     let path = onboarding::probe::login_path();
     // Apple's /usr/bin/git without the developer tools would open their
     // installer here; first run offers it instead.
-    if !crate::code_figures::git::runs_on(path.as_ref()) {
+    if !agent_interface_code::git::runs_on(path.as_ref()) {
         return Default::default();
     }
     let read = |key| global_value(git(&path), key).unwrap_or_default();
@@ -1443,7 +1451,7 @@ fn fill_computer_identity(typed: (String, String)) {
     let path = onboarding::probe::login_path();
     // Apple's /usr/bin/git without the developer tools would open their
     // installer instead.
-    if !crate::code_figures::git::runs_on(path.as_ref()) {
+    if !agent_interface_code::git::runs_on(path.as_ref()) {
         tracing::warn!(
             event = "computer_git_identity_failed",
             "Git identity not set: Git is not installed"
@@ -1657,7 +1665,7 @@ fn make(
                                 "This profile needs a workspace root: type a full folder path for its work, then try again."
                             }
                             Some(lifecycle::OTHER_ROOT_REQUIRED) => {
-                                "Another profile on this computer has no workspace root, which each needs before the computer takes another. Open it in Settings \u{203a} Profiles and set one under Terminals, then try again."
+                                "Another profile on this computer has no folder of its own yet, which each needs before the computer takes another. Open it in Settings \u{203a} Profiles and set one under Folder for this profile\u{2019}s work, then try again."
                             }
                             Some(lifecycle::ROOT_INVALID) => {
                                 "That folder can\u{2019}t be the workspace root: it may overlap another profile\u{2019}s folder. Type another, then try again."

@@ -4,19 +4,20 @@
 mod development;
 #[cfg(debug_assertions)]
 mod extras;
+#[cfg(debug_assertions)]
+mod swarms;
 
 use super::*;
 use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
     wait_until,
 };
+use agent_interface_roster::profiles::access::{Access, RepositoryAccess};
 use gpui::{Keystroke, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 const AGENTS_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/access/fixtures/agents.json");
-const SWARMS_FIXTURE: &str =
-    include_str!("../../../../../roster/src/profiles/access/fixtures/swarms.json");
 const ROLE_COORDINATOR_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/access/fixtures/agent-role-coordinator.json");
 const BROWSERS_FIXTURE: &str =
@@ -83,6 +84,20 @@ fn browser_detail_for(id: &str, name: &str, state: &str, opens_at: &str) -> Valu
     detail
 }
 
+/// Core's refusal of `path`, a folder outside the Dedicated Workspace Root.
+fn outside_root(path: &str) -> FakeReply {
+    FakeReply::refused(403, "outside_workspace_root", &outside_root_message(path))
+}
+
+fn outside_root_message(path: &str) -> String {
+    format!(
+        "path '{path}' is outside the profile's Dedicated Workspace Root '/home/user/work'; set \
+         external_read_only=true for an owner read-only grant"
+    )
+}
+
+const OUTSIDE: &str = "That file or folder is not inside the profile's Dedicated Workspace Root.";
+
 struct AccessHarness {
     agents_json: Value,
     worker_access: Value,
@@ -120,7 +135,6 @@ impl AccessHarness {
         let reviewer_access = agent_access_from_fixture(&agents_json, "reviewer");
 
         core.route("GET", "/api/agents", FakeReply::ok(&agents_json));
-        core.route("GET", "/api/swarms", FakeReply::raw(200, SWARMS_FIXTURE));
         core.route("GET", "/api/browsers", FakeReply::raw(200, browsers_body));
         core.route(
             "GET",
@@ -200,6 +214,17 @@ impl AccessHarness {
         draw_window(&mut self.visual);
     }
 
+    /// Wait until the pane neither reads nor sends.
+    fn settle(&mut self) {
+        wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
+            !pane.reading
+                && !pane.again
+                && pane.sending.is_none()
+                && pane.records_reading.is_empty()
+        });
+        draw_window(&mut self.visual);
+    }
+
     /// Open the chosen agent's row `fold`, so its controls are drawn.
     fn open_fold(&mut self, fold: agents::Fold) {
         self.window
@@ -212,7 +237,15 @@ impl AccessHarness {
     }
 
     fn open_browsers_on_youtube(cx: &mut gpui::TestAppContext, label: &str) -> Self {
-        let mut harness = Self::open(cx, label, BROWSERS_FIXTURE);
+        Self::open_on_youtube_with(cx, label, |_| {})
+    }
+
+    fn open_on_youtube_with(
+        cx: &mut gpui::TestAppContext,
+        label: &str,
+        mutate_agents: impl FnOnce(&mut Value),
+    ) -> Self {
+        let mut harness = Self::open_with(cx, label, BROWSERS_FIXTURE, mutate_agents);
         let instagram =
             browser_detail_for("instagram", "Instagram", "in_use", "https://instagram.com/");
         harness
@@ -373,38 +406,6 @@ fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) 
     assert_eq!(selected(&mut h).as_deref(), Some("worker"));
     bulk(&mut h);
     assert_eq!(selected(&mut h).as_deref(), Some("reviewer"));
-
-    h.finish();
-}
-
-#[gpui::test]
-fn a_read_keeps_a_swarm_closed_over_the_chosen_agent(cx: &mut gpui::TestAppContext) {
-    let mut h = AccessHarness::open_with(cx, "closed-swarm", r#"{"items":[]}"#, |agents| {
-        let mut member = agents["items"][0].clone();
-        member["name"] = json!("research-coder");
-        member["role"] = json!("swarm_member");
-        agents["items"].as_array_mut().unwrap().push(member);
-    });
-    // Its swarm opened, the member chosen, then the swarm closed again.
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            pane.open_swarms.insert("research".into());
-            pane.select_agent("research-coder".into(), window, cx);
-            pane.open_swarms.clear();
-        })
-        .unwrap();
-    h.window
-        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
-        .unwrap();
-    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        !pane.reading
-    });
-    h.window
-        .read_with(&h.visual, |pane, _| {
-            assert_eq!(pane.selected.as_deref(), Some("research-coder"));
-            assert!(pane.open_swarms.is_empty());
-        })
-        .unwrap();
 
     h.finish();
 }
@@ -958,7 +959,11 @@ fn cancelling_add_form_with_escape_discards_saved_folder_draft(cx: &mut gpui::Te
     h.window
         .read_with(&h.visual, |pane, _| {
             assert!(pane.adding.is_none());
-            assert!(!pane.add_drafts.contains_key(&("worker".into(), false)));
+            assert!(
+                !pane
+                    .add_drafts
+                    .contains_key(&("worker".into(), Slot::Folder))
+            );
         })
         .unwrap();
 
@@ -1059,7 +1064,11 @@ fn successful_grant_add_closes_form_with_updated_grants(cx: &mut gpui::TestAppCo
     h.window
         .read_with(&h.visual, |pane, cx| {
             assert!(pane.add_field.read(cx).value().is_empty());
-            assert!(!pane.add_drafts.contains_key(&("worker".into(), true)));
+            assert!(
+                !pane
+                    .add_drafts
+                    .contains_key(&("worker".into(), Slot::Repository))
+            );
             assert!(pane.add_error.is_none());
             assert!(pane.notice.is_none());
             let worker = pane
@@ -1248,6 +1257,69 @@ fn revoking_a_grant_surfaces_pending_revocation_notice(cx: &mut gpui::TestAppCon
         })
         .unwrap();
 
+    h.finish();
+}
+
+/// A swarm's agent is not managed here, but a browser it was given is the
+/// person's to take back.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_swarms_agent_is_not_listed_and_its_browser_can_still_be_taken_away(
+    cx: &mut gpui::TestAppContext,
+) {
+    let grant = "019c0000000070008000000000000021";
+    let mut h = AccessHarness::open_on_youtube_with(cx, "swarm-browser", |agents| {
+        // The agent the browser's own record says may use it.
+        let mut member = agents["items"][1].clone();
+        member["name"] = json!("poster");
+        member["registration_id"] = json!("abcdef1234567890abcdef1234567891");
+        member["role"] = json!("swarm_member");
+        member["tags"] = json!(["swarm:research"]);
+        member["execution_access"]["grants"] = json!([{
+            "id": grant,
+            "grant": {
+                "kind": "browser",
+                "machine": "5f2c9e0d1b7a4e38",
+                "machine_name": "laptop",
+                "browser": "youtube"
+            },
+            "status": "active_in_launch",
+            "agent_machine": "5f2c9e0d1b7a4e38",
+            "agent_machine_name": "laptop",
+            "granted_at": "2026-11-21T09:05:00Z",
+            "granted_by": null,
+            "status_detail": null
+        }]);
+        agents["items"].as_array_mut().unwrap().push(member);
+    });
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            let model = pane.model.as_ref().unwrap();
+            assert!(model.agent("poster").is_some());
+            let listing = pane.listing(model, cx);
+            let rows: Vec<_> = listing.rows().map(|agent| agent.name.as_str()).collect();
+            assert_eq!(rows, ["worker", "reviewer"]);
+            assert!(browsers::offered(model).is_empty());
+        })
+        .unwrap();
+
+    h.visual.simulate_resize(gpui::size(px(1000.0), px(2400.0)));
+    draw_window(&mut h.visual);
+    let remove = h
+        .visual
+        .debug_bounds("access-browser-grant-poster-remove")
+        .expect("the browser can be taken from it");
+    let cursor = h.core.request_cursor();
+    h.visual
+        .simulate_click(remove.center(), gpui::Modifiers::none());
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &format!("/api/agents/poster/grants/{grant}"),
+        TEST_TIMEOUT,
+    );
     h.finish();
 }
 
@@ -1677,6 +1749,56 @@ fn bulk_edit_reports_partial_outcomes_without_closing_form(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn only_a_form_that_offers_external_names_it_for_a_folder_outside_the_root(
+    cx: &mut gpui::TestAppContext,
+) {
+    const PATH: &str = "/srv/handbook";
+    let mut h = AccessHarness::open(cx, "outside-root", r#"{"items":[]}"#);
+    h.core
+        .enqueue("POST", "/api/agents/worker/grant", outside_root(PATH));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+            pane.set_add_field(PATH, cx);
+            assert!(pane.submit_add(cx));
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.add_error, Some(format!("{OUTSIDE}{WITH_EXTERNAL}")));
+        })
+        .unwrap();
+
+    // A bulk edit offers Read and Write alone.
+    let error = json!({"code": "outside_workspace_root", "message": outside_root_message(PATH)});
+    h.core.enqueue(
+        "POST",
+        "/api/access/bulk",
+        FakeReply::ok(json!({"results": [{"agent": "worker", "ok": false, "error": error}]})),
+    );
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_bulk(window, cx);
+            pane.select_agent("worker".into(), window, cx);
+            let bulk = pane.bulk.as_mut().unwrap();
+            bulk.kind = bulk::Kind::Folder;
+            bulk.target
+                .update(cx, |field, cx| field.set_value(PATH, cx));
+            pane.apply_bulk(cx);
+        })
+        .unwrap();
+    h.settle();
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let refused = pane.bulk.as_ref().unwrap().results[0].error.clone();
+            assert_eq!(refused_words(refused.unwrap()), OUTSIDE);
+        })
+        .unwrap();
+    h.finish();
+}
+
+#[gpui::test]
 fn bulk_edit_says_how_it_went_for_agents_the_reply_has_no_single_row_for(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -2069,6 +2191,28 @@ fn refused_browser_user_grant_stays_inline_on_open_browser(cx: &mut gpui::TestAp
         })
         .unwrap();
 
+    h.finish();
+}
+
+/// While the overview is not fresh every agent is held: the menu then shows
+/// only items that can't be chosen.
+#[gpui::test]
+fn the_menu_of_who_may_give_browsers_opens_with_held_agents(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-givers-held");
+    h.settle();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.model.as_mut().unwrap().overview_fresh = false;
+            pane.menu = Some(Menu::BrowserGiver);
+            cx.notify();
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-may-give-worker")
+            .is_some()
+    );
     h.finish();
 }
 
@@ -3882,6 +4026,48 @@ const SIGNING_IN_FIXTURE: &str =
 const REQUESTS_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/browsers/fixtures/browser-requests.json");
 const DEFAULT_ID: &str = "signed-in-browser";
+
+/// A check of days ago must not read like one of today.
+#[test]
+fn an_old_check_of_the_sign_ins_says_its_day() {
+    let mut detail: Detail = serde_json::from_str(SIGNING_IN_FIXTURE).unwrap();
+    let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap();
+    let said = |detail: &Detail, now: &str| browsers::checked(&detail.browser, &at(now));
+    assert_eq!(
+        said(&detail, "2026-11-27T23:59:00Z"),
+        "session checked 10:11"
+    );
+    assert_eq!(
+        said(&detail, "2026-11-28T00:01:00Z"),
+        "session checked yesterday 10:11"
+    );
+    assert_eq!(
+        said(&detail, "2026-12-23T19:20:00Z"),
+        "session checked 27 Nov 10:11"
+    );
+
+    detail.browser.checked_at = None;
+    assert_eq!(
+        said(&detail, "2026-11-27T12:00:00Z"),
+        "check the session now"
+    );
+}
+
+/// A view left open over midnight says the day of a check from then on.
+#[test]
+fn a_check_says_its_day_after_midnight_without_a_new_read() {
+    let mut detail: Detail = serde_json::from_str(SIGNING_IN_FIXTURE).unwrap();
+    // The sessions say their own day.
+    detail.recent.clear();
+    let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap();
+    let browsing = browsers::Browsing {
+        detail: Some(detail),
+        ..Default::default()
+    };
+    let drawn = |now: &str| age_digest(None, &browsing, &at(now));
+    assert_eq!(drawn("2026-11-27T12:00:00Z"), drawn("2026-11-27T23:59:00Z"));
+    assert_ne!(drawn("2026-11-27T23:59:00Z"), drawn("2026-11-28T00:01:00Z"));
+}
 const DEFAULT_PATH: &str = "/api/browsers/signed-in-browser";
 
 impl AccessHarness {

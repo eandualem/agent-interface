@@ -256,7 +256,7 @@ impl Pane {
         match &browser.holder {
             Some(holder) => {
                 let since = model::time(&holder.since, &now)
-                    .map(|at| format!(" · since {}", at.format("%H:%M")))
+                    .map(|at| format!(" · since {}", moment(&at, &now)))
                     .unwrap_or_default();
                 let waiting = match browser.waiting {
                     Some(n) if n > 0 => format!(" · {n} waiting"),
@@ -347,7 +347,8 @@ impl Pane {
                     let (id, since) = (id.clone(), holder.since.clone());
                     head = head.child(
                         self.busy(
-                            small(ui::button(
+                            small(ui::button_if(
+                                self.sending.is_none(),
                                 SharedString::from(format!("access-browser-take-back-{id}")),
                                 "Take it back",
                                 Button::Secondary,
@@ -376,7 +377,8 @@ impl Pane {
                 if browser.state != State::SigningIn {
                     head = head.child(
                         self.busy(
-                            small(ui::button(
+                            small(ui::button_if(
+                                self.sending.is_none(),
                                 SharedString::from(format!("access-browser-window-{id}")),
                                 "Open it yourself",
                                 Button::Secondary,
@@ -477,9 +479,15 @@ impl Pane {
                         )
                         .child(
                             self.busy(
-                                ui::button("access-browser-delete-it", "Remove", Button::Danger)
-                                    .h(px(t.size.chip + t.space.s4))
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                ui::button_if(
+                                    self.sending.is_none(),
+                                    "access-browser-delete-it",
+                                    "Remove",
+                                    Button::Danger,
+                                )
+                                .h(px(t.size.chip + t.space.s4))
+                                .on_click(cx.listener(
+                                    move |pane, _, _, cx| {
                                         if pane.sending.is_some() {
                                             return;
                                         }
@@ -497,7 +505,8 @@ impl Pane {
                                             )),
                                             cx,
                                         );
-                                    })),
+                                    },
+                                )),
                             ),
                         ),
                 )
@@ -542,8 +551,11 @@ impl Pane {
                     .child(agent_name(&given.agent))
                     .child(meta(format!("{by}{at}{uses}")).flex_1().min_w_0())
                     .children(revoked.map(|id| {
+                        let remove = format!("{key}-remove");
+                        let ready = self.sending.is_none();
                         self.busy(
-                            ui::icon_button(SharedString::from(format!("{key}-remove")), "x")
+                            ui::icon_button_if(ready, SharedString::from(remove.clone()), "x")
+                                .debug_selector(move || remove)
                                 .on_click(cx.listener({
                                     let key = key.clone();
                                     move |pane, _, _, cx| {
@@ -566,17 +578,15 @@ impl Pane {
         // Only an agent whose record this version writes is given it.
         let choosable =
             |agent: &&Agent| agent.access.writable() && !given.contains(agent.name.as_str());
-        let has_choices = model.overview.agents.iter().any(|agent| choosable(&agent));
+        let has_choices = model.listed().any(|agent| choosable(&agent));
         let browser_id = browser.id.clone();
         lines = lines.child(self.with_menu(
             Menu::BrowserUser,
-            add_line("access-browser-give", "Let an agent use it"),
+            add_line(has_choices, "access-browser-give", "Let an agent use it"),
             has_choices,
             |cx| {
                 model
-                    .overview
-                    .agents
-                    .iter()
+                    .listed()
                     .filter(choosable)
                     .map(|agent| {
                         let grant = browser_grant(browser);
@@ -637,6 +647,7 @@ impl Pane {
         let retry_browser = browser_id.to_owned();
         let dismiss_browser = browser_id.to_owned();
         let retry_key = format!("{prefix}{retry_agent}");
+        let ready = self.sending.is_none();
         div()
             .flex()
             .items_start()
@@ -646,7 +657,7 @@ impl Pane {
             .when_some(retry, |el, change| {
                 el.child(
                     self.busy(
-                        ui::text_action(format!("{prefix}retry"), "Retry")
+                        ui::text_action_if(ready, format!("{prefix}retry"), "Retry")
                             .text_color(c.accent_text)
                             .on_click(cx.listener(move |pane, _, _, cx| {
                                 if pane.sending.is_some() {
@@ -684,13 +695,14 @@ impl Pane {
         };
         for giver in &detail.givers {
             let key = format!("access-browser-giver-{}", giver.agent);
+            let ready = self.sending.is_none();
             let agent = giver.agent.clone();
             let trailing: AnyElement = match held(model.agent(&giver.agent)) {
                 Some(why) => meta(why.into()).into_any_element(),
                 None => self
                     .busy(
-                        ui::icon_button(SharedString::from(format!("{key}-remove")), "x").on_click(
-                            cx.listener({
+                        ui::icon_button_if(ready, SharedString::from(format!("{key}-remove")), "x")
+                            .on_click(cx.listener({
                                 let key = key.clone();
                                 move |pane, _, _, cx| {
                                     pane.send(
@@ -703,8 +715,7 @@ impl Pane {
                                         cx,
                                     );
                                 }
-                            }),
-                        ),
+                            })),
                     )
                     .into_any_element(),
             };
@@ -728,12 +739,11 @@ impl Pane {
         let givers: std::collections::HashSet<&str> =
             detail.givers.iter().map(|g| g.agent.as_str()).collect();
         let has_choices = model
-            .overview
-            .agents
-            .iter()
+            .listed()
             .any(|agent| !givers.contains(agent.name.as_str()));
         let browser_id = browser.id.clone();
         let add_row = add_line(
+            has_choices,
             "access-browser-add-giver",
             "Let an agent give named browsers out",
         )
@@ -747,23 +757,22 @@ impl Pane {
             has_choices,
             |cx| {
                 model
-                    .overview
-                    .agents
-                    .iter()
+                    .listed()
                     .filter(|agent| !givers.contains(agent.name.as_str()))
                     .map(|agent| {
                         let name = agent.name.clone();
                         if let Some(why) = held(Some(agent)) {
-                            return ui::menu_item(
-                                SharedString::from(format!("access-browser-may-give-{name}")),
+                            let id = format!("access-browser-may-give-{name}");
+                            return ui::menu_item_if(
+                                false,
+                                id.clone(),
                                 None,
                                 name,
                                 Some(why.to_owned()),
                             )
+                            .debug_selector(move || id)
                             .font_family(t.font.mono.clone())
-                            .opacity(colors().pane_dim)
-                            .cursor_default()
-                            .hover(|el| el);
+                            .opacity(colors().pane_dim);
                         }
                         let browser_id = browser_id.clone();
                         ui::menu_item(
@@ -814,28 +823,20 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let browser = &detail.browser;
         let id = browser.id.clone();
-        let checked = browser
-            .checked_at
-            .as_deref()
-            .and_then(|at| model::time(at, now))
-            .map_or_else(
-                || "check the session now".to_owned(),
-                |at| format!("session checked {}", at.format("%H:%M")),
-            );
+        let checked = checked(browser, now);
         // A check closes a sign-in window first, so none is offered while
         // the browser is signing in.
         let check = |checked: String| {
             let id = id.clone();
             self.busy(
-                ui::text_action("access-browser-check", checked).on_click(cx.listener(
-                    move |pane, _, _, cx| {
+                ui::text_action_if(self.sending.is_none(), "access-browser-check", checked)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.send(
                             "access-browser-check".into(),
                             Change::Browser(BrowserChange::Check(id.clone())),
                             cx,
                         );
-                    },
-                )),
+                    })),
             )
         };
         let mut lines = div().flex().flex_col();
@@ -856,12 +857,12 @@ impl Pane {
         if detail.signed_in_to.is_empty() {
             lines = lines.child(
                 item()
-                    .child(ui::icon("x", t.size.icon, c.attention_text))
-                    .child(div().flex_1().child("Not signed in to any site"))
+                    .child(div().flex_1().child("No sign-in found"))
                     .when(browser.state != State::SigningIn, |el| {
                         el.child(check(checked))
                     }),
             );
+            lines = lines.child(note_line(CHECK_IS_PARTIAL.into()));
         }
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
             lines = lines.child(note_line(note));
@@ -871,6 +872,7 @@ impl Pane {
             let id = browser.id.clone();
             lines = lines.child(
                 self.busy(add_line(
+                    self.sending.is_none(),
                     "access-browser-sign-in",
                     "Sign in to another site",
                 ))
@@ -1084,9 +1086,7 @@ impl Pane {
         head = head.children(machine.map(ui::machine_chip));
         if made && !new.renaming {
             head = head.child(if saving {
-                ui::text_action("access-browser-rename", "Rename")
-                    .opacity(c.pane_dim)
-                    .cursor_default()
+                ui::text_action_if(false, "access-browser-rename", "Rename").opacity(c.pane_dim)
             } else {
                 ui::text_action("access-browser-rename", "Rename").on_click(cx.listener(
                     |pane, _, window, cx| {
@@ -1114,7 +1114,8 @@ impl Pane {
                 .child("Its Chrome opens in its own window")
                 .child(
                     self.busy(
-                        small(ui::button(
+                        small(ui::button_if(
+                            self.sending.is_none(),
                             "access-browser-show",
                             "Show the window",
                             Button::Secondary,
@@ -1211,7 +1212,7 @@ impl Pane {
             let found = detail
                 .and_then(|d| d.browser.checked_at.as_deref())
                 .and_then(|at| model::time(at, &now))
-                .map(|at| format!("found {}", at.format("%H:%M")));
+                .map(|at| format!("found {}", moment(&at, &now)));
             let mut signed = div().flex().flex_col();
             for (at, site) in detail
                 .into_iter()
@@ -1230,7 +1231,9 @@ impl Pane {
                 );
             }
             if detail.is_none_or(|d| d.signed_in_to.is_empty()) {
-                signed = signed.child(item().child("Not signed in to any site yet."));
+                signed = signed
+                    .child(item().child("No sign-in found yet."))
+                    .child(note_line(CHECK_IS_PARTIAL.into()));
             }
             signed = signed.children(
                 detail
@@ -1273,9 +1276,7 @@ impl Pane {
                 // While the browser is being made there is nothing yet to
                 // cancel.
                 .child(if creating {
-                    ui::text_action("access-browser-cancel", "Cancel")
-                        .opacity(c.pane_dim)
-                        .cursor_default()
+                    ui::text_action_if(false, "access-browser-cancel", "Cancel").opacity(c.pane_dim)
                 } else {
                     ui::text_action(
                         "access-browser-cancel",
@@ -1336,7 +1337,7 @@ impl Pane {
             new.offered.iter().map(String::as_str).collect();
         let other =
             |agent: &&Agent| agent.access.writable() && !offered.contains(agent.name.as_str());
-        let has_others = model.overview.agents.iter().any(|agent| other(&agent));
+        let has_others = model.listed().any(|agent| other(&agent));
         chips.child(
             self.with_menu(
                 Menu::BrowserAnother,
@@ -1362,9 +1363,7 @@ impl Pane {
                 has_others && !saving,
                 |cx| {
                     model
-                        .overview
-                        .agents
-                        .iter()
+                        .listed()
                         .filter(other)
                         .map(|agent| {
                             let name = agent.name.clone();
@@ -1439,10 +1438,11 @@ impl Pane {
 }
 
 /// What a card's head says of a browser nobody is using: how many agents
-/// may use it, or that it is signing in or signed out, which warns.
+/// may use it, that it is signing in, or that the last check found no
+/// sign-in, which warns.
 fn state_label(browser: &Browser, detail: Option<&Detail>) -> (String, bool) {
     match browser.state {
-        State::SignedOut => ("signed out".into(), true),
+        State::SignedOut => ("no sign-in found".into(), true),
         State::SigningIn if !unsaved(browser, detail) => {
             ("you are signing in to a site".into(), false)
         }
@@ -1510,6 +1510,26 @@ pub(in crate::desktop::views::access) fn last_used(
         1 => "last used yesterday".into(),
         _ => format!("last used {}", ended.format("%-d %b")),
     }
+}
+
+/// Core reads a sign-in from the cookies of the sites it knows, so finding
+/// none is no proof that there is none.
+const CHECK_IS_PARTIAL: &str =
+    "The check knows only some sites, so it can miss one you are signed in to.";
+
+/// The last check of a browser's sign-ins, and the button for a new one.
+pub(in crate::desktop::views::access) fn checked(
+    browser: &Browser,
+    now: &DateTime<FixedOffset>,
+) -> String {
+    browser
+        .checked_at
+        .as_deref()
+        .and_then(|at| model::time(at, now))
+        .map_or_else(
+            || "check the session now".to_owned(),
+            |at| format!("session checked {}", moment(&at, now)),
+        )
 }
 
 /// When a session began: "today 10:12", "yesterday", or its date.
@@ -1746,14 +1766,26 @@ pub(super) fn agent_name(agent: &str) -> Div {
         .font_weight(t.text.row_selected.weight())
 }
 
-/// A part's last line, which adds to it.
-pub(super) fn add_line(id: impl Into<gpui::ElementId>, label: &'static str) -> Stateful<Div> {
+/// A part's last line, which adds to it; `ready` as in [`ui::button_if`].
+pub(super) fn add_line(
+    ready: bool,
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     item()
         .id(id)
         .text_color(c.text_2)
-        .cursor_pointer()
-        .hover(|el| el.text_color(colors().text))
+        .when(ready, |el| el.cursor_pointer())
+        .when(!ready, |el| el.cursor_default())
+        // Always registered, so the hover stays tracked.
+        .hover(|el| {
+            if ready {
+                el.text_color(colors().text)
+            } else {
+                el
+            }
+        })
         .child(
             div()
                 .w(px(t.space.s20))

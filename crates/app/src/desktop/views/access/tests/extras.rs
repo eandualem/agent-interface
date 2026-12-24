@@ -89,16 +89,6 @@ fn agents_on(h: &AccessHarness, state: Option<MachineState>) -> LiveAgents {
 }
 
 impl AccessHarness {
-    pub(super) fn settle(&mut self) {
-        wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
-            !pane.reading
-                && !pane.again
-                && pane.sending.is_none()
-                && pane.records_reading.is_empty()
-        });
-        draw_window(&mut self.visual);
-    }
-
     /// Wait until the pane has taken every event sent before this: it reads
     /// the reviewer's record for one sent after them.
     fn events_settled(&mut self) {

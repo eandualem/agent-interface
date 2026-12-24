@@ -1,6 +1,6 @@
 //! Shared native selection for rendered documents and their source text.
 
-use std::{cell::RefCell, ops::Range};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
     Bounds, ClipboardItem, Context, HighlightStyle, Pixels, Point, StyledText, TextLayout, canvas,
@@ -30,11 +30,29 @@ struct Position {
     byte: usize,
 }
 
-struct Part {
+/// What one block of selectable text says.
+pub(super) struct Words {
     text: String,
     /// All clickable labels; only links marked `copy_url` expand on copy.
     links: Vec<Link>,
+}
+
+impl Words {
+    /// `text` without links, as [`row_text`] shows it: for a list too long
+    /// to draw every row to learn its [`words`].
+    pub(super) fn plain(text: &str) -> Rc<Self> {
+        Rc::new(Self {
+            text: text.to_owned(),
+            links: Vec::new(),
+        })
+    }
+}
+
+struct Part {
+    words: Rc<Words>,
     layout: TextLayout,
+    /// Where it was painted; none for text out of sight, which is selected
+    /// only by what is around it.
     bounds: Option<Bounds<Pixels>>,
 }
 
@@ -51,6 +69,18 @@ pub(super) struct Selection {
     /// A link pressed and not yet released; it opens on release unless the
     /// press became a selection.
     pressed_link: Option<String>,
+    /// The text of a long list, counted by [`Self::hold`].
+    long: Option<Long>,
+}
+
+/// The text of a long list among the parts.
+struct Long {
+    first: usize,
+    count: usize,
+    /// Which text it is: another number, other text.
+    made: u64,
+    /// Those drawn since it was last held.
+    drawn: Vec<usize>,
 }
 
 impl Selection {
@@ -70,7 +100,30 @@ impl Selection {
     /// The selectable text last drawn, in order.
     #[cfg(test)]
     pub(super) fn texts(&self) -> Vec<String> {
-        self.parts.iter().map(|part| part.text.clone()).collect()
+        self.parts
+            .iter()
+            .map(|part| part.words.text.clone())
+            .collect()
+    }
+
+    /// Where the text at `part` was painted, if it was.
+    #[cfg(test)]
+    pub(super) fn painted_at(&self, part: usize) -> Option<Bounds<Pixels>> {
+        self.parts.get(part)?.bounds
+    }
+
+    /// How many of its texts were painted.
+    #[cfg(test)]
+    pub(super) fn painted(&self) -> usize {
+        self.parts
+            .iter()
+            .filter(|part| part.bounds.is_some())
+            .count()
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected(&self) -> String {
+        self.selected_text()
     }
 
     pub(super) fn has_selection(&self) -> bool {
@@ -97,23 +150,111 @@ impl Selection {
     }
 
     fn register(&mut self, text: &str, links: &[Link]) -> usize {
+        let words = self
+            .parts
+            .get(self.next)
+            .map(|part| &part.words)
+            .filter(|words| words.text == text && words.links == links)
+            .map_or_else(
+                || {
+                    Rc::new(Words {
+                        text: text.into(),
+                        links: links.to_vec(),
+                    })
+                },
+                Rc::clone,
+            );
+        self.add(&words)
+    }
+
+    /// The next part, not painted yet. Other words than it had clear the
+    /// selection.
+    fn add(&mut self, words: &Rc<Words>) -> usize {
         let index = self.next;
-        self.next += 1;
-        if self.parts.get(index).is_none_or(|part| part.text != text) {
+        if !self.put(words) {
             self.clear();
         }
-        let part = Part {
-            text: text.into(),
-            links: links.to_vec(),
-            layout: TextLayout::default(),
-            bounds: None,
-        };
-        if index < self.parts.len() {
-            self.parts[index] = part;
-        } else {
-            self.parts.push(part);
-        }
         index
+    }
+
+    /// Take `words` as the next part, not painted yet. Whether it had them.
+    fn put(&mut self, words: &Rc<Words>) -> bool {
+        let index = self.next;
+        self.next += 1;
+        if let Some(long) = &mut self.long
+            && (long.first..long.first + long.count).contains(&index)
+        {
+            long.drawn.push(index);
+        }
+        let known = self
+            .parts
+            .get(index)
+            .is_some_and(|part| Rc::ptr_eq(&part.words, words) || part.words.text == words.text);
+        match self.parts.get_mut(index) {
+            Some(part) => {
+                part.words = Rc::clone(words);
+                part.bounds = None;
+            }
+            None => self.parts.push(Part {
+                words: Rc::clone(words),
+                layout: TextLayout::default(),
+                bounds: None,
+            }),
+        }
+        known
+    }
+
+    /// Count text among the parts that may be drawn later, by a list that
+    /// draws only the rows in sight. Returns the place of its first part,
+    /// where [`Self::resume`] starts when it is drawn.
+    pub(super) fn reserve(&mut self, words: &[Rc<Words>]) -> usize {
+        let first = self.next;
+        for words in words {
+            self.add(words);
+        }
+        first
+    }
+
+    /// [`Self::reserve`] for a list too long to go through at every draw: it
+    /// takes the time of what was drawn, while `words` only grew at their end
+    /// since the last draw. With other words `made` must be another number.
+    /// A selection within the words it had stays when more come after them.
+    pub(super) fn hold(&mut self, words: &[Rc<Words>], made: u64) -> usize {
+        let first = self.next;
+        let kept = self.long.take().filter(|long| {
+            long.made == made
+                && long.first == first
+                && long.count <= words.len()
+                && first + long.count <= self.parts.len()
+        });
+        let (known, mut drawn) = match kept {
+            Some(long) => (long.count, long.drawn),
+            None => (0, Vec::new()),
+        };
+        for index in drawn.drain(..) {
+            self.parts[index].bounds = None;
+        }
+        self.next = first + known;
+        let mut same = true;
+        for words in &words[known..] {
+            same &= self.put(words);
+        }
+        let selected = self.anchor.max(self.cursor);
+        if !same && selected.is_some_and(|last| last.part >= first + known) {
+            self.clear();
+        }
+        self.long = Some(Long {
+            first,
+            count: words.len(),
+            made,
+            drawn,
+        });
+        first
+    }
+
+    /// Before drawing text counted by [`Self::reserve`] or [`Self::hold`].
+    pub(super) fn resume(&mut self, first: usize) {
+        self.next = first;
     }
 
     fn range(&self, index: usize) -> Range<usize> {
@@ -124,7 +265,7 @@ impl Selection {
         if index < start.part || index > end.part {
             return 0..0;
         }
-        let length = self.parts[index].text.len();
+        let length = self.parts[index].words.text.len();
         let start = if index == start.part { start.byte } else { 0 };
         let end = if index == end.part { end.byte } else { length };
         start.min(length)..end.min(length)
@@ -136,7 +277,7 @@ impl Selection {
             .enumerate()
             .filter_map(|(index, part)| {
                 let range = self.range(index);
-                (!range.is_empty()).then(|| copied(part, range))
+                (!range.is_empty()).then(|| copied(&part.words, range))
             })
             .collect::<Vec<_>>()
             .join("\n\n")
@@ -145,6 +286,7 @@ impl Selection {
     /// The link at `position`, if a label is there.
     fn link_at(&self, position: Position) -> Option<String> {
         self.parts[position.part]
+            .words
             .links
             .iter()
             .find(|link| link.range.contains(&position.byte))
@@ -160,10 +302,11 @@ impl Selection {
             .index_for_position(point)
             .unwrap_or_else(|byte| byte);
         let byte = part
+            .words
             .text
             .grapheme_indices(true)
             .map(|(i, _)| i)
-            .chain(std::iter::once(part.text.len()))
+            .chain(std::iter::once(part.words.text.len()))
             .take_while(|i| *i <= byte)
             .last()
             .unwrap_or(0);
@@ -182,11 +325,11 @@ impl Selection {
                 ..position
             });
             self.cursor = Some(Position {
-                byte: self.parts[position.part].text.len(),
+                byte: self.parts[position.part].words.text.len(),
                 ..position
             });
         } else if clicks == 2 {
-            let text = &self.parts[position.part].text;
+            let text = &self.parts[position.part].words.text;
             if let Some((start, word)) = text
                 .split_word_bound_indices()
                 .find(|(start, word)| (*start..*start + word.len()).contains(&position.byte))
@@ -286,7 +429,7 @@ impl Selection {
         self.anchor = Some(Position { part: 0, byte: 0 });
         self.cursor = Some(Position {
             part: last,
-            byte: self.parts[last].text.len(),
+            byte: self.parts[last].words.text.len(),
         });
     }
 
@@ -300,14 +443,14 @@ impl Selection {
 }
 
 /// The selected text, expanding abbreviated addresses and retaining authored labels.
-fn copied(part: &Part, range: Range<usize>) -> String {
+fn copied(words: &Words, range: Range<usize>) -> String {
     let mut text = String::new();
     let mut at = range.start;
     for Link {
         range: label,
         url,
         copy_url,
-    } in &part.links
+    } in &words.links
     {
         if !copy_url {
             continue;
@@ -316,15 +459,24 @@ fn copied(part: &Part, range: Range<usize>) -> String {
             continue;
         }
         if label.start > at {
-            text.push_str(&part.text[at..label.start]);
+            text.push_str(&words.text[at..label.start]);
         }
         text.push_str(url);
         at = label.end.min(range.end).max(at);
     }
     if at < range.end {
-        text.push_str(&part.text[at..range.end]);
+        text.push_str(&words.text[at..range.end]);
     }
     text
+}
+
+/// The selectable text `draw` draws, in order, without counting it among the
+/// view's own.
+pub(super) fn words<V: Selectable, E>(view: &V, draw: impl FnOnce() -> E) -> Rc<[Rc<Words>]> {
+    let kept = view.selection().take();
+    drop(draw());
+    let drawn = view.selection().replace(kept);
+    drawn.parts.into_iter().map(|part| part.words).collect()
 }
 
 /// Render again if a change later in the view invalidated earlier highlights.
@@ -444,8 +596,9 @@ fn block<V: Selectable>(
                     });
                 },
             )
+            // Over the text: with no edge given, it would lie below it.
             .absolute()
-            .size_full(),
+            .inset_0(),
         )
 }
 
@@ -655,6 +808,24 @@ mod tests {
         sel.register("Hello docs and label", &links);
         assert!(sel.finish());
         assert!(sel.selected_text().is_empty());
+
+        // A long list that grew at its end keeps it; one of other text does not.
+        let mut words = vec![Words::plain("One"), Words::plain("Two")];
+        let mut long = Selection::default();
+        for (made, more, selected) in [(1, "Three", "One\n\nTwo"), (2, "Four", "")] {
+            long.begin();
+            long.hold(&words, 1);
+            long.finish();
+            long.select_all();
+            words.push(Words::plain(more));
+            if made == 2 {
+                words[0] = Words::plain("Another");
+            }
+            long.begin();
+            long.hold(&words, made);
+            assert_eq!(long.finish(), selected.is_empty());
+            assert_eq!(long.selected_text(), selected);
+        }
 
         // select_all spans every registered part.
         sel.begin();

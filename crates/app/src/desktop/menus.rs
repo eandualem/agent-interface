@@ -118,7 +118,8 @@ impl Browser {
             }
         }
         // A pinned tab is not closed; unpin it first.
-        let close = ui::menu_item(
+        let close = ui::menu_item_if(
+            !pinned,
             "tab-action-close",
             Some(ui::icon(
                 "x",
@@ -129,7 +130,7 @@ impl Browser {
             key(Command::CloseTab),
         );
         menu = menu.child(ui::menu_rule()).child(if pinned {
-            close.text_color(colors().faint).cursor_default()
+            close.text_color(colors().faint)
         } else {
             close.on_click(cx.listener(move |browser, _, window, cx| {
                 browser.tab_action(&ticket, TabAction::Close, window, cx)
@@ -193,10 +194,10 @@ impl Browser {
             } else {
                 c.muted
             };
-            let item = ui::menu_item(id, mark(icon_name, color), label, None)
+            let item = ui::menu_item_if(!agent.in_flight, id, mark(icon_name, color), label, None)
                 .debug_selector(move || id.into());
             if agent.in_flight {
-                menu.child(item.text_color(c.faint).cursor_default())
+                menu.child(item.text_color(c.faint))
             } else {
                 let ticket = ticket.clone();
                 menu.child(
@@ -243,7 +244,7 @@ impl Browser {
                 menu,
                 "agent-action-restart",
                 "refresh-cw",
-                "Restart",
+                ui::RESTART_NEW,
                 false,
                 AgentAction::Restart { resume: false },
             );
@@ -251,7 +252,7 @@ impl Browser {
                 menu,
                 "agent-action-restart-resume",
                 "refresh-cw",
-                "Restart (resume)",
+                ui::RESTART_RESUME,
                 false,
                 AgentAction::Restart { resume: true },
             );
@@ -281,11 +282,17 @@ impl Browser {
                 } else {
                     c.attention_text
                 };
-                let stop = ui::menu_item("agent-action-stop", mark("square", color), "Stop", None)
-                    .debug_selector(|| "agent-action-stop".into())
-                    .text_color(color);
+                let stop = ui::menu_item_if(
+                    !agent.in_flight,
+                    "agent-action-stop",
+                    mark("square", color),
+                    "Stop",
+                    None,
+                )
+                .debug_selector(|| "agent-action-stop".into())
+                .text_color(color);
                 menu = menu.child(if agent.in_flight {
-                    stop.cursor_default()
+                    stop
                 } else {
                     stop.on_click(ask(true))
                 });
@@ -320,7 +327,7 @@ impl Browser {
             });
             // Its icon in the slot; the current one checked before its key.
             let glyph = icons::workspace(space.symbol.as_deref(), space.icon.as_deref());
-            let check = ui::icon("check", t.size.menu_icon, c.accent);
+            let check = ui::tick(t.size.menu_icon);
             menu = menu.child(
                 named_item(
                     SharedString::from(format!("workspace-{id}")),
@@ -370,15 +377,24 @@ impl Browser {
         let icon_origin = origin.clone();
         let profile_origin = origin.clone();
         // A workspace without a profile, or whose profile does not answer,
-        // can be given one while Agent Interface Core is there.
+        // can be given one while Agent Interface Core is there. A service that
+        // moved leaves the binding as it was: it is found again by choosing
+        // the same profile.
+        let silent = || {
+            let agents = self.active_agents();
+            agents.is_some_and(|agents| agents.not_answering())
+        };
         let profile = (!matches!(self.profile_client, Some(Err(_))))
             .then(|| match space.profile_id {
                 None => Some("Choose profile…"),
-                Some(_) => self.profile_failure().map(|_| "Change profile…"),
+                Some(_) => {
+                    (self.profile_failure().is_some() || silent()).then_some("Change profile…")
+                }
             })
             .flatten();
         let mark = |name: &str, color| Some(ui::icon(name, t.size.icon, color));
-        let delete = ui::menu_item(
+        let delete = ui::menu_item_if(
+            blocked.is_none(),
             "delete-workspace",
             mark(
                 "x",
@@ -394,7 +410,6 @@ impl Browser {
         let delete = match blocked {
             Some(reason) => delete
                 .text_color(c.faint)
-                .cursor_default()
                 .child(ui::text(div().text_color(c.muted), &t.text.meta).child(reason)),
             None => delete.text_color(c.attention_text).on_click(cx.listener(
                 move |browser, _, window, cx| {
@@ -444,14 +459,14 @@ impl Browser {
             )
             .when_some(profile, |menu, label| {
                 menu.child(
-                    ui::menu_item("change-profile", mark("users", c.muted), label, None).on_click(
-                        cx.listener(move |browser, _, _, cx| {
+                    ui::menu_item("change-profile", mark("users", c.muted), label, None)
+                        .debug_selector(|| "change-profile".into())
+                        .on_click(cx.listener(move |browser, _, _, cx| {
                             if !browser.workspace_menu_is_current(&profile_ticket) {
                                 return;
                             }
                             browser.request_profile_change(profile_origin.as_ref(), cx)
-                        }),
-                    ),
+                        })),
                 )
             })
             .child(delete)
@@ -506,7 +521,7 @@ impl Browser {
                     .rounded(px(t.radius.row))
                     .cursor_pointer()
                     .when(chosen, |el| el.bg(c.accent_soft))
-                    .when(!chosen, |el| el.hover(|el| el.bg(colors().selected)))
+                    .when(!chosen, |el| el.hover(|el| el.bg(ui::wash(true))))
                     .child(ui::icon(
                         name,
                         t.size.icon_large,

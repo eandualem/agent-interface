@@ -54,13 +54,15 @@ allow-wildcard-paths = true
 # Each crate may be used only by the crates listed in
 # its `wrappers`; any other project crate that depends on it fails the check.
 deny = [
-    { crate = "agent-interface-native-fs", wrappers = ["agent-interface-app"], reason = "only app requires descriptor-based native filesystem checks and child signal-mask resets" },
+    { crate = "agent-interface-native-fs", wrappers = ["agent-interface-app", "agent-interface-code-text"], reason = "app requires descriptor-based native filesystem checks and child signal-mask resets, and code-text keeps a file's access list on macOS; both forbid unsafe code" },
     { crate = "agent-interface-webview-host", wrappers = ["agent-interface-app"], reason = "only app embeds document views in native windows" },
     { crate = "agent-interface-model", wrappers = ["agent-interface-store", "agent-interface-app", "agent-interface-bench"], reason = "only store and app depend on the model; the benchmark harness builds stress-test libraries with it" },
     { crate = "agent-interface-store", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app wires storage; the benchmark harness writes stress-test libraries through it, so they pass the app's own checks" },
     { crate = "agent-interface-tmux", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app connects tmux to the other crates; the benchmark harness measures the same path" },
     { crate = "agent-interface-term", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app connects the terminal engine to the other crates; the benchmark harness measures the same path" },
+    { crate = "agent-interface-code-text", wrappers = ["agent-interface-app"], reason = "only app shows the text of working files" },
     { crate = "agent-interface-roster", wrappers = ["agent-interface-app"], reason = "only app maps roster data into the model" },
+    { crate = "agent-interface-code", wrappers = ["agent-interface-app"], reason = "only app reads local Git repositories and worktrees for Code and code figures" },
     { crate = "agent-interface-core-release", wrappers = ["agent-interface-install"], reason = "only the installer's commands verify Agent Interface Core releases" },
     { crate = "agent-interface-install", wrappers = ["agent-interface-app"], reason = "only app dispatches the installer's Agent Interface Core commands" },
     { crate = "agent-interface-test-support", wrappers = [

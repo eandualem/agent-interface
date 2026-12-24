@@ -205,6 +205,15 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                         pane.show_sheets(window, cx);
                     }
                 })),
+        )
+        .child(
+            tab("reports-Code", "Code", pane.shown == Shown::Code)
+                .debug_selector(|| "reports-Code".into())
+                .on_click(cx.listener(|pane, _, window, cx| {
+                    if pane.shown != Shown::Code {
+                        pane.show_code(window, cx);
+                    }
+                })),
         );
     div()
         .flex()
@@ -255,7 +264,7 @@ fn tab(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::
 
 /// How far the bar reaches across its pane.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Reach {
+pub(super) enum Reach {
     /// The pane's two edges at the lists' margins, over a list or an opened
     /// document or sheet.
     Column,
@@ -268,7 +277,7 @@ enum Reach {
 /// leave button and the last control stand at the lists' margins, or the
 /// leave button's glyph on the second row's own margins when what is open
 /// fills the pane. A quick view's bar is its header, led by its name: `quick`.
-fn bar_frame(row: gpui::Div, reach: Reach, quick: Option<&'static str>) -> gpui::Div {
+pub(super) fn bar_frame(row: gpui::Div, reach: Reach, quick: Option<&'static str>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     if let Some(title) = quick {
         return ui::quick_header(title).child(

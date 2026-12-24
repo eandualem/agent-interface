@@ -1,18 +1,24 @@
 //! Rendering, resize handle, thread, composer, and overlay drawing for a conversation.
 
 use crate::desktop::components::Scrolling as _;
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use agent_interface_roster::conversations::{self as stored, Author, Body, Kind};
-use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Pixels, SharedString, Window, div, prelude::*, px};
 
 use super::super::{
     clock::{Local, epoch},
     markdown, selection,
 };
 use super::{
-    BodyKey, Conversation, Delivery, Redelivery, Via, at_latest, images, should_defer_mark_read,
+    BodyKey, Conversation, Delivery, Message, Redelivery, Via, images, should_defer_mark_read,
     stored_spinner_id,
+    thread::{Down, Key, Row, scroll_row_to},
 };
 use crate::desktop::{
     components as ui,
@@ -59,6 +65,7 @@ impl Conversation {
         let entity = cx.entity().downgrade();
         let handle = div()
             .id("conversation-resize")
+            .debug_selector(|| "conversation-resize".into())
             .absolute()
             .top_0()
             .bottom_0()
@@ -365,6 +372,8 @@ impl Conversation {
     pub(super) fn own_body(
         &self,
         key: BodyKey,
+        row_key: Key,
+        row_top: Rc<Cell<Option<Pixels>>>,
         group: &SharedString,
         text: &str,
         cx: &mut Context<Self>,
@@ -375,6 +384,7 @@ impl Conversation {
         };
         let open = self.expanded.contains(group);
         let expand_key = group.clone();
+        let selector = format!("{group}-expand");
         let blocks = if open {
             self.blocks(key, text)
         } else {
@@ -388,7 +398,8 @@ impl Conversation {
             .child(self.render_blocks(&blocks, true, cx))
             .child(ui::text(
                 div()
-                    .id(SharedString::from(format!("{group}-expand")))
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
                     .flex_shrink_0()
                     .self_start()
                     .mt(px(t.space.s2))
@@ -400,7 +411,15 @@ impl Conversation {
                     .focus_visible(|el| el.underline().text_color(colors().text))
                     .child(if open { "Show less" } else { "Show more" })
                     .on_click(cx.listener(move |conversation, _, _, cx| {
-                        if !conversation.expanded.remove(&expand_key) {
+                        let folding = conversation.expanded.contains(&expand_key);
+                        if let Some(top) = row_top.get() {
+                            let down = top - conversation.thread.list.viewport_bounds().top();
+                            let down = if folding { down.max(px(0.0)) } else { down };
+                            conversation.thread.put(row_key.clone(), Down::By(down));
+                        }
+                        if folding {
+                            conversation.expanded.remove(&expand_key);
+                        } else {
                             conversation.expanded.insert(expand_key.clone());
                         }
                         cx.notify();
@@ -411,9 +430,7 @@ impl Conversation {
 
     /// Whether a message sent from here is drawn after Core's entries.
     fn has_local(&self) -> bool {
-        self.messages
-            .iter()
-            .any(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored))
+        self.messages.iter().any(Message::is_shown)
     }
 
     /// Whether the thread has anything to show.
@@ -432,316 +449,449 @@ impl Conversation {
             || self.has_local()
     }
 
-    /// The New line where the unread begin. The first drawn after the panel
-    /// opens scrolls the thread, from its foot, until no more than
-    /// `thread_new_at` of the thread's height is above the line, so the
-    /// unread start in sight with what they answer above them.
-    fn new_line(&self) -> gpui::Div {
-        let (pending, scroll) = (Rc::clone(&self.reveal_new), self.scroll.clone());
-        ui::thread_divider("New", true).relative().child(
-            gpui::canvas(
-                move |line, window, _| {
-                    if !pending.replace(false) {
-                        return;
-                    }
-                    let thread = scroll.bounds();
-                    let below = line.top()
-                        - thread.top()
-                        - thread.size.height * tokens().size.thread_new_at;
-                    let offset = scroll.offset();
-                    let y = (offset.y - below).min(px(0.));
-                    if y > offset.y {
-                        scroll.set_offset(gpui::point(offset.x, y));
-                        // The thread placed its children for this frame
-                        // already; the next one draws them moved.
-                        window.request_animation_frame();
-                    }
-                },
-                |_, (), _, _| (),
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-    }
-
-    /// Core's entries in order, with the "new" divider and day dividers.
-    pub(super) fn entries(
-        &self,
-        now: Local,
-        day: &mut Option<Local>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let (t, c) = (tokens(), colors());
-        let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) else {
-            return Vec::new();
-        };
-        let entries: Vec<&stored::Entry> = stored
-            .earlier
-            .iter()
-            .chain(stored.page.iter().flat_map(|page| &page.entries))
-            .collect();
-        let unseen = |entry: &stored::Entry| {
-            stored.divider.is_some_and(|divider| entry.id > divider)
-                && !matches!(entry.author, Author::Owner)
-        };
-        let mut first_new = entries.iter().position(|entry| unseen(entry));
-        let reply = |entry: &stored::Entry| {
-            !matches!(entry.author, Author::Owner) && matches!(entry.body, Body::Message { .. })
-        };
-        // The latest reply keeps its time and actions in view, and so does
-        // the person's own message when the thread ends with it.
-        let latest = entries.iter().rposition(|entry| reply(entry));
-        let last_own = entries.len().checked_sub(1).filter(|&at| {
-            !self.has_local()
-                && matches!(entries[at].author, Author::Owner)
-                && matches!(entries[at].body, Body::Message { .. })
-        });
-        // What each revision changed, drawn under the reply that made it;
-        // its Published line then names only the revision.
-        let changes: HashMap<&str, &[stored::Changed]> = entries
-            .iter()
-            .filter_map(|entry| match &entry.body {
-                Body::Revision { revision } if !revision.changed.is_empty() => {
-                    Some((revision.revision_id.as_str(), revision.changed.as_slice()))
-                }
-                _ => None,
-            })
-            .collect();
-        let made = |entry: &stored::Entry| match &entry.body {
-            Body::Message {
-                resulting_revision_id: Some(revision),
-                ..
-            } if !matches!(entry.author, Author::Owner) => changes
-                .get_key_value(revision.as_str())
-                .map(|(&revision, &changed)| (revision, changed)),
-            _ => None,
-        };
-        let shown_with_reply: std::collections::HashSet<&str> = entries
-            .iter()
-            .filter_map(|entry| made(entry).map(|(revision, _)| revision))
-            .collect();
-        let agent = self.agent();
-        let mut out = Vec::new();
-        if stored.earlier_cursor.is_some() {
-            out.push(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .justify_center()
-                    .py(px(t.space.s4))
-                    .child(
-                        ui::text(
-                            div()
-                                .id("conversation-earlier")
-                                .flex()
-                                .items_center()
-                                .h(px(t.size.conversation_chip))
-                                .px(px(t.space.s12))
-                                .rounded_full()
-                                .border(px(t.size.hairline))
-                                .border_color(c.line_strong)
-                                .text_color(c.text_2)
-                                .cursor_pointer()
-                                .hover(|el| el.bg(colors().selected)),
-                            &t.text.meta,
-                        )
-                        .child("Earlier messages")
-                        .on_click(
-                            cx.listener(|conversation, _, _, cx| conversation.load_earlier(cx)),
-                        ),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let mut seen_agent_reply = false;
-        let mut seen_stored_ids: HashMap<u64, usize> = HashMap::new();
-        for (at, entry) in entries.iter().enumerate() {
-            let local = epoch(&entry.created_at).and_then(Local::at);
-            if let Some(local) = local
+    /// The thread's rows: Core's entries in order, with the New line where
+    /// the unread begin and day dividers, then what was sent from here, then
+    /// the agent at work, or waiting for the person.
+    fn rows(&self, cx: &mut Context<Self>) -> Vec<Row> {
+        let now = Local::now();
+        let mut day: Option<Local> = None;
+        // Named here, not as a row is drawn: the clock that redraws the chat
+        // when a day's name changes has been set by then.
+        let mut date = |rows: &mut Vec<Row>, time: Option<Local>| {
+            if let Some(local) = time
                 && day.is_none_or(|day| !day.same_day(&local))
             {
-                out.push(ui::chat_day(local.day_name(&now)).into_any_element());
-                *day = Some(local);
+                rows.push(Row {
+                    label: local.day_name(&now).into(),
+                    ..Row::new(Key::Day(local.day()))
+                });
+                day = Some(local);
             }
-            if first_new == Some(at) {
-                first_new = None;
-                out.push(self.new_line().into_any_element());
-            }
-            let time = local.map(|local| local.time()).unwrap_or_default();
-            let label = entry
-                .anchor
-                .as_ref()
-                .and_then(|anchor| anchor.label.clone());
-            out.push(match &entry.body {
-                Body::Message {
-                    text,
-                    delivery,
-                    attachments,
-                    ..
-                } => {
-                    let id = entry.id;
-                    let occurrence = {
-                        let count = seen_stored_ids.entry(id).or_insert(0);
-                        let current = *count;
-                        *count += 1;
-                        current
-                    };
-                    let group = SharedString::from(format!("conversation-entry-{id}"));
-                    if matches!(entry.author, Author::Owner) {
-                        let failed = *delivery == Some(stored::Delivery::Failed);
-                        let redelivery = stored.redelivery.get(&id);
-                        let meta = if failed
-                            && matches!(
-                                redelivery,
-                                Some(Redelivery::Asking | Redelivery::Queued(_))
-                            ) {
-                            ui::message_meta()
-                                .child(ui::sending_spinner(stored_spinner_id(id, occurrence)))
-                                .child("Sending…")
-                        } else if failed {
-                            ui::message_meta()
-                                .text_color(c.attention_text)
-                                .child(match redelivery {
-                                    Some(Redelivery::Unconfirmed {
-                                        refusal: Some(why), ..
-                                    }) => format!("Retry not confirmed: {why}"),
-                                    Some(Redelivery::Unconfirmed { .. }) => {
-                                        "Agent Interface Core did not confirm the retry.".to_owned()
-                                    }
-                                    Some(Redelivery::Note(why)) => format!("Not sent: {why}"),
-                                    _ => "Not sent".to_owned(),
-                                })
-                                .child(
-                                    ui::link(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "conversation-redeliver-{id}"
-                                            )))
-                                            .underline()
-                                            .child("Retry")
-                                            .on_click(cx.listener(
-                                                move |conversation, _, _, cx| {
-                                                    conversation.redeliver(id, cx)
-                                                },
-                                            )),
-                                    )
-                                    .text_color(c.attention_text),
-                                )
-                        } else {
-                            self.actions(
-                                &group,
-                                time,
-                                text,
-                                Some(*delivery == Some(stored::Delivery::Delivered)),
-                                last_own == Some(at),
-                                cx,
-                            )
-                        };
-                        let pictures = self.thumbnails(
-                            &group,
-                            attachments.iter().map(|attachment| {
-                                (
-                                    self.shown_images.get(&attachment.attachment_id),
-                                    images::Original::Stored(attachment.attachment_id.clone()),
-                                )
-                            }),
-                            false,
-                            cx,
-                        );
-                        let body = self.own_body(BodyKey::Stored(id), &group, text, cx);
-                        let body = div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(t.space.s6))
-                            .min_w_0()
-                            .children(pictures)
-                            .child(body);
-                        let reference = Self::reference(
-                            format!("conversation-entry-{id}-show-{occurrence}"),
-                            label,
-                            entry.anchor.as_ref(),
-                            cx,
-                        );
-                        ui::message_sent(group, reference, body, failed, meta).into_any_element()
-                    } else {
-                        let who = match &entry.author {
-                            Author::Agent { name, .. } => name.as_str(),
-                            _ => "Agent Interface Core",
-                        };
-                        let meta = self
-                            .actions(&group, time, text, None, latest == Some(at), cx)
-                            .children(label.map(ui::anchor));
-                        let chips = made(entry).map(|(revision, changed)| {
-                            ui::message_changes(changed.iter().enumerate().map(|(index, place)| {
-                                let anchor = stored::Anchor {
-                                    revision_id: Some(revision.to_owned()),
-                                    sheet: Some(place.sheet.clone()),
-                                    label: Some(place.label.clone()),
-                                };
-                                ui::changed_chip(
-                                    format!("conversation-entry-{id}-changed-{occurrence}-{index}"),
-                                    place.label.clone(),
-                                )
-                                .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        cx.emit(super::ConversationEvent::Show(anchor.clone()))
-                                    },
-                                ))
-                            }))
-                        });
-                        ui::message_reply(
-                            group,
-                            (who != agent).then_some(who),
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(self.body(BodyKey::Stored(id), text, false, cx))
-                                .children(chips),
-                            meta,
-                        )
-                        .into_any_element()
-                    }
-                }
-                Body::Revision { revision } => {
-                    let changed: Vec<&str> = revision
-                        .changed
-                        .iter()
-                        .map(|cell| cell.label.as_str())
-                        .collect();
-                    // A document names its revisions by ID everywhere else
-                    // (toolbar, composer, anchors); Core's label is an ordinal.
-                    let mut subject = if stored.kind == Kind::Document {
-                        format!("rev #{}", revision.revision_id)
-                    } else {
-                        revision.label.clone()
-                    };
-                    if !changed.is_empty()
-                        && !shown_with_reply.contains(revision.revision_id.as_str())
-                    {
-                        subject.push_str(&format!(" · {}", changed.join(", ")));
-                    }
-                    ui::thread_pill(ui::thread_event(
-                        ui::icon("history", t.size.icon - 2.0, c.muted),
-                        "Published",
-                        subject,
-                        time,
-                    ))
-                    .into_any_element()
-                }
+        };
+        let mut out = Vec::new();
+        if let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) {
+            let entries: Vec<&stored::Entry> = stored.entries().collect();
+            let unseen = |entry: &stored::Entry| {
+                stored.divider.is_some_and(|divider| entry.id > divider)
+                    && !matches!(entry.author, Author::Owner)
+            };
+            let first_new = entries.iter().position(|entry| unseen(entry));
+            let reply = |entry: &stored::Entry| {
+                !matches!(entry.author, Author::Owner) && matches!(entry.body, Body::Message { .. })
+            };
+            // The latest reply keeps its time and actions in view, and so does
+            // the person's own message when the thread ends with it.
+            let latest = entries.iter().rposition(|entry| reply(entry));
+            let last_own = entries.len().checked_sub(1).filter(|&at| {
+                !self.has_local()
+                    && matches!(entries[at].author, Author::Owner)
+                    && matches!(entries[at].body, Body::Message { .. })
             });
-            if stored.kind == Kind::Interaction
-                && !seen_agent_reply
-                && matches!(&entry.author, Author::Agent { .. })
-                && matches!(&entry.body, Body::Message { .. })
-            {
-                seen_agent_reply = true;
-                out.push(ui::interaction_after_note().into_any_element());
+            // What each revision changed is drawn under the reply that made
+            // it; its Published line then names only the revision.
+            let changes: HashMap<&str, (usize, usize)> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(at, entry)| match &entry.body {
+                    Body::Revision { revision } if !revision.changed.is_empty() => {
+                        Some((revision.revision_id.as_str(), (at, revision.changed.len())))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let made = |entry: &stored::Entry| match &entry.body {
+                Body::Message {
+                    resulting_revision_id: Some(revision),
+                    ..
+                } if !matches!(entry.author, Author::Owner) => {
+                    changes.get_key_value(revision.as_str())
+                }
+                _ => None,
+            };
+            let told: HashSet<&str> = entries
+                .iter()
+                .filter_map(|entry| made(entry).map(|(&revision, _)| revision))
+                .collect();
+            let agent = self.agent();
+            if stored.earlier_cursor.is_some() {
+                out.push(Row::new(Key::Earlier));
+            }
+            let mut seen_agent_reply = false;
+            let mut seen_ids: HashMap<u64, usize> = HashMap::new();
+            for (at, entry) in entries.iter().enumerate() {
+                let time = epoch(&entry.created_at).and_then(Local::at);
+                date(&mut out, time);
+                if first_new == Some(at) {
+                    out.push(Row::new(Key::New));
+                }
+                let occurrence = seen_ids.entry(entry.id).or_insert(0);
+                let key = Key::Stored(entry.id, *occurrence);
+                *occurrence += 1;
+                let row = Row {
+                    at,
+                    time,
+                    ..Row::new(key)
+                };
+                let labelled = entry.anchor.as_ref().is_some_and(|a| a.label.is_some());
+                out.push(match (&entry.body, &entry.author) {
+                    (
+                        Body::Message {
+                            text,
+                            delivery,
+                            attachments,
+                            ..
+                        },
+                        Author::Owner,
+                    ) => {
+                        let redelivery = stored.redelivery.get(&entry.id);
+                        let why = redelivery.and_then(|redelivery| match redelivery {
+                            Redelivery::Unconfirmed { refusal, .. } => refusal.as_deref(),
+                            Redelivery::Note(why) => Some(why.as_str()),
+                            _ => None,
+                        });
+                        Row {
+                            latest: last_own == Some(at),
+                            words: self.words(BodyKey::Stored(entry.id), text, true, cx),
+                            look: look(&(
+                                *delivery == Some(stored::Delivery::Failed),
+                                redelivery.map(std::mem::discriminant),
+                                why,
+                                attachments.len(),
+                                labelled,
+                            )),
+                            ..row
+                        }
+                    }
+                    (Body::Message { text, .. }, author) => {
+                        let made = made(entry).map(|(_, &made)| made);
+                        let named = matches!(author, Author::Agent { name, .. } if *name == agent);
+                        Row {
+                            latest: latest == Some(at),
+                            revision: made.map(|(at, _)| at),
+                            words: self.words(BodyKey::Stored(entry.id), text, false, cx),
+                            look: look(&(made.map(|(_, places)| places), named, labelled)),
+                            ..row
+                        }
+                    }
+                    (Body::Revision { revision }, _) => Row {
+                        told: told.contains(revision.revision_id.as_str()),
+                        ..row
+                    },
+                });
+                if stored.kind == Kind::Interaction
+                    && !seen_agent_reply
+                    && matches!(&entry.author, Author::Agent { .. })
+                    && matches!(&entry.body, Body::Message { .. })
+                {
+                    seen_agent_reply = true;
+                    out.push(Row::new(Key::AfterNote));
+                }
             }
         }
+        let last = self.messages.iter().rposition(Message::is_shown);
+        let (retryable, editable) = (!self.sending_images(cx), self.takes_edit(cx));
+        for (index, message) in self.messages.iter().enumerate() {
+            if !message.is_shown() {
+                continue;
+            }
+            let time = Local::at(message.at);
+            date(&mut out, time);
+            let why = match &message.delivery {
+                Delivery::NotSent(why) | Delivery::Unconfirmed(why) => Some(why.as_str()),
+                _ => None,
+            };
+            out.push(Row {
+                time,
+                latest: last == Some(index),
+                words: self.words(BodyKey::Local(index), &message.text, true, cx),
+                look: look(&(
+                    std::mem::discriminant(&message.delivery),
+                    why,
+                    message.images.len(),
+                    message.anchor.is_some(),
+                    // What a message not delivered offers, which may wrap.
+                    why.map(|_| {
+                        (
+                            retryable,
+                            editable,
+                            self.not_sent_origin_mismatch(message),
+                            self.replay_block(message),
+                        )
+                    }),
+                )),
+                ..Row::new(Key::Local(index))
+            });
+        }
+        if self.status().is_some() {
+            out.push(Row::new(Key::Live));
+        }
+        let mut selection = self.selection.borrow_mut();
+        for row in &mut out {
+            row.part = selection.reserve(&row.words);
+        }
         out
+    }
+
+    /// Draw a row of the thread, in the thread's own margins.
+    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens();
+        let Some(row) = self.thread.rows.get(index) else {
+            return div().into_any_element();
+        };
+        self.selection.borrow_mut().resume(row.part);
+        let (top, drawn) = match row.key {
+            Key::Earlier => (None, Some(Self::earlier_button(cx))),
+            Key::Day(_) => (None, Some(ui::chat_day(row.label.clone()))),
+            Key::New => (None, Some(ui::thread_divider("New", true))),
+            Key::Stored(id, occurrence) => {
+                let top = Rc::new(Cell::new(None));
+                let drawn = self.stored_row(row, id, occurrence, Rc::clone(&top), cx);
+                (Some(top), drawn)
+            }
+            Key::AfterNote => (None, Some(ui::interaction_after_note())),
+            Key::Local(message) => {
+                let top = Rc::new(Cell::new(None));
+                let drawn = self.local_row(row, message, Rc::clone(&top), cx);
+                (Some(top), drawn)
+            }
+            Key::Live => (
+                None,
+                self.status().map(|status| {
+                    ui::thread_live(
+                        ui::agent_symbol(status.state),
+                        &self.agent(),
+                        ui::agent_status_text(&status),
+                    )
+                }),
+            ),
+        };
+        div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .pl(px(t.space.s20))
+            .pr(px(t.space.s10))
+            .when(index == 0, |el| el.pt(px(t.space.s4)))
+            .when(index + 1 == self.thread.rows.len(), |el| {
+                el.pb(px(t.space.s10))
+            })
+            .children(top.map(|top| {
+                gpui::canvas(
+                    move |bounds, _, _| top.set(Some(bounds.top())),
+                    |_, (), _, _| (),
+                )
+                .absolute()
+                .inset_0()
+            }))
+            .children(drawn)
+            .into_any_element()
+    }
+
+    fn earlier_button(cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        div()
+            .flex()
+            .flex_shrink_0()
+            .justify_center()
+            .py(px(t.space.s4))
+            .child(
+                ui::text(
+                    div()
+                        .id("conversation-earlier")
+                        .flex()
+                        .items_center()
+                        .h(px(t.size.conversation_chip))
+                        .px(px(t.space.s12))
+                        .rounded_full()
+                        .border(px(t.size.hairline))
+                        .border_color(c.line_strong)
+                        .text_color(c.text_2)
+                        .cursor_pointer()
+                        .hover(|el| el.bg(colors().selected)),
+                    &t.text.meta,
+                )
+                .child("Earlier messages")
+                .on_click(cx.listener(|conversation, _, _, cx| conversation.load_earlier(cx))),
+            )
+    }
+
+    /// An entry of Core's: a message, or a revision that was published.
+    fn stored_row(
+        &self,
+        row: &Row,
+        id: u64,
+        occurrence: usize,
+        row_top: Rc<Cell<Option<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let stored = self.stored.as_ref()?;
+        let entry = stored.entry_at(row.at)?;
+        let time = row.time.map(|local| local.time()).unwrap_or_default();
+        let label = entry
+            .anchor
+            .as_ref()
+            .and_then(|anchor| anchor.label.clone());
+        let group = BodyKey::Stored(id).group();
+        Some(match &entry.body {
+            Body::Message {
+                text,
+                delivery,
+                attachments,
+                ..
+            } => {
+                if matches!(entry.author, Author::Owner) {
+                    let failed = *delivery == Some(stored::Delivery::Failed);
+                    let redelivery = stored.redelivery.get(&id);
+                    let meta = if failed
+                        && matches!(redelivery, Some(Redelivery::Asking | Redelivery::Queued(_)))
+                    {
+                        ui::message_meta()
+                            .child(ui::sending_spinner(stored_spinner_id(id, occurrence)))
+                            .child("Sending…")
+                    } else if failed {
+                        ui::message_meta()
+                            .text_color(c.attention_text)
+                            .child(match redelivery {
+                                Some(Redelivery::Unconfirmed {
+                                    refusal: Some(why), ..
+                                }) => format!("Retry not confirmed: {why}"),
+                                Some(Redelivery::Unconfirmed { .. }) => {
+                                    "Agent Interface Core did not confirm the retry.".to_owned()
+                                }
+                                Some(Redelivery::Note(why)) => format!("Not sent: {why}"),
+                                _ => "Not sent".to_owned(),
+                            })
+                            .child(
+                                ui::link(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "conversation-redeliver-{id}"
+                                        )))
+                                        .underline()
+                                        .child("Retry")
+                                        .on_click(cx.listener(move |conversation, _, _, cx| {
+                                            conversation.redeliver(id, cx)
+                                        })),
+                                )
+                                .text_color(c.attention_text),
+                            )
+                    } else {
+                        self.actions(
+                            &group,
+                            time,
+                            text,
+                            Some(*delivery == Some(stored::Delivery::Delivered)),
+                            row.latest,
+                            cx,
+                        )
+                    };
+                    let pictures = self.thumbnails(
+                        &group,
+                        attachments.iter().map(|attachment| {
+                            (
+                                self.shown_images.get(&attachment.attachment_id),
+                                images::Original::Stored(attachment.attachment_id.clone()),
+                            )
+                        }),
+                        false,
+                        cx,
+                    );
+                    let body = self.own_body(
+                        BodyKey::Stored(id),
+                        Key::Stored(id, occurrence),
+                        row_top,
+                        &group,
+                        text,
+                        cx,
+                    );
+                    let body = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s6))
+                        .min_w_0()
+                        .children(pictures)
+                        .child(body);
+                    let reference = Self::reference(
+                        format!("conversation-entry-{id}-show-{occurrence}"),
+                        label,
+                        entry.anchor.as_ref(),
+                        cx,
+                    );
+                    ui::message_sent(group, reference, body, failed, meta)
+                } else {
+                    let agent = self.agent();
+                    let made = row
+                        .revision
+                        .and_then(|at| match &stored.entry_at(at)?.body {
+                            Body::Revision { revision } => {
+                                Some((revision.revision_id.as_str(), &revision.changed))
+                            }
+                            _ => None,
+                        });
+                    let who = match &entry.author {
+                        Author::Agent { name, .. } => name.as_str(),
+                        _ => "Agent Interface Core",
+                    };
+                    let meta = self
+                        .actions(&group, time, text, None, row.latest, cx)
+                        .children(label.map(ui::anchor));
+                    let chips = made.map(|(revision, changed)| {
+                        ui::message_changes(changed.iter().enumerate().map(|(index, place)| {
+                            let anchor = stored::Anchor {
+                                revision_id: Some(revision.to_owned()),
+                                sheet: Some(place.sheet.clone()),
+                                label: Some(place.label.clone()),
+                            };
+                            ui::changed_chip(
+                                format!("conversation-entry-{id}-changed-{occurrence}-{index}"),
+                                place.label.clone(),
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(super::ConversationEvent::Show(anchor.clone()))
+                                },
+                            ))
+                        }))
+                    });
+                    ui::message_reply(
+                        group,
+                        (who != agent).then_some(who),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(self.body(BodyKey::Stored(id), text, false, cx))
+                            .children(chips),
+                        meta,
+                    )
+                }
+            }
+            Body::Revision { revision } => {
+                let changed: Vec<&str> = revision
+                    .changed
+                    .iter()
+                    .map(|cell| cell.label.as_str())
+                    .collect();
+                // A document names its revisions by ID everywhere else
+                // (toolbar, composer, anchors); Core's label is an ordinal.
+                let mut subject = if stored.kind == Kind::Document {
+                    format!("rev #{}", revision.revision_id)
+                } else {
+                    revision.label.clone()
+                };
+                if !changed.is_empty() && !row.told {
+                    subject.push_str(&format!(" · {}", changed.join(", ")));
+                }
+                ui::thread_pill(ui::thread_event(
+                    ui::icon("history", t.size.icon - 2.0, c.muted),
+                    "Published",
+                    subject,
+                    time,
+                ))
+            }
+        })
     }
 
     /// A message's text as Markdown, selectable like a reader's: the person's
@@ -757,7 +907,7 @@ impl Conversation {
         self.render_blocks(&blocks, own, cx)
     }
 
-    fn render_blocks(
+    pub(super) fn render_blocks(
         &self,
         blocks: &[markdown::Block],
         own: bool,
@@ -787,10 +937,170 @@ impl Conversation {
             .filter(|_| self.has_thread())
     }
 
-    pub(super) fn thread(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Whether the message box is free to take back a message to edit.
+    fn takes_edit(&self, cx: &App) -> bool {
+        !self.blocked
+            && self.draft(cx).is_empty()
+            && self.draft_images.is_empty()
+            && self.loading_images == 0
+    }
+
+    /// A message sent from here.
+    fn local_row(
+        &self,
+        row: &Row,
+        index: usize,
+        row_top: Rc<Cell<Option<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let (t, c) = (tokens(), colors());
-        let now = Local::now();
-        let mut day: Option<Local> = None;
+        let message = self.messages.get(index)?;
+        // A retry waits, like Send, while an earlier message's images go up.
+        let retryable = !self.sending_images(cx);
+        let time = row.time.map(|local| local.time()).unwrap_or_default();
+        let group = BodyKey::Local(index).group();
+        let action = |id: &str, label: &'static str| {
+            ui::link(
+                div()
+                    .id(SharedString::from(format!("conversation-{id}-{index}")))
+                    .underline()
+                    .child(label),
+            )
+        };
+        let meta = match &message.delivery {
+            Delivery::Moved | Delivery::Stored => return None,
+            Delivery::Sending => ui::message_meta()
+                .child(ui::sending_spinner(SharedString::from(format!(
+                    "sending-local-{}",
+                    message.request_id
+                ))))
+                .child("Sending…"),
+            Delivery::Sent => {
+                self.actions(&group, time, &message.text, Some(false), row.latest, cx)
+            }
+            Delivery::NotSent(reason) => {
+                let origin_mismatch = self.not_sent_origin_mismatch(message);
+                let note = if origin_mismatch {
+                    format!(
+                        "Not sent: {reason} Written on a different installation or profile lifecycle — use Edit to send here, or Discard."
+                    )
+                } else {
+                    format!("Not sent: {reason}")
+                };
+                ui::message_meta()
+                    .text_color(c.attention_text)
+                    .child(SharedString::from(note))
+                    .when(
+                        message.via != Some(Via::Owner)
+                            && retryable
+                            && !origin_mismatch
+                            && message.dropped_images.is_empty(),
+                        |meta| {
+                            meta.child(
+                                action("retry", "Retry")
+                                    .text_color(c.attention_text)
+                                    .on_click(cx.listener(move |conversation, _, _, cx| {
+                                        conversation.retry(index, cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .when(self.takes_edit(cx), |meta| {
+                        meta.child(
+                            action("edit", "Edit")
+                                .text_color(c.attention_text)
+                                .on_click(cx.listener(move |conversation, _, window, cx| {
+                                    conversation.edit(index, window, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        action("discard-not-sent", "Discard")
+                            .text_color(c.attention_text)
+                            .on_click(cx.listener(move |conversation, _, _, cx| {
+                                conversation.discard_not_sent(index, cx)
+                            })),
+                    )
+            }
+            Delivery::Unconfirmed(reason) => {
+                let blocked = self.replay_block(message);
+                let note = match &blocked {
+                    Some(why) => why.clone(),
+                    None => format!("May have been sent: {reason}"),
+                };
+                ui::message_meta()
+                    .child(SharedString::from(note))
+                    .when(blocked.is_none() && retryable, |meta| {
+                        meta.child(action("retry", "Retry the same request").on_click(
+                            cx.listener(move |conversation, _, _, cx| {
+                                conversation.retry(index, cx)
+                            }),
+                        ))
+                    })
+                    .when(self.takes_edit(cx), |meta| {
+                        meta.child(
+                            action("edit-uncertain", "Edit as new").on_click(cx.listener(
+                                move |conversation, _, window, cx| {
+                                    conversation.edit_uncertain(index, window, cx)
+                                },
+                            )),
+                        )
+                    })
+                    .child(action("discard-uncertain", "Discard").on_click(cx.listener(
+                        move |conversation, _, _, cx| conversation.discard_uncertain(index, cx),
+                    )))
+            }
+        };
+        let shown: Vec<(images::Shown, images::Original)> = message
+            .images
+            .iter()
+            .map(|picked| {
+                (
+                    images::Shown::Ready(picked.thumbnail.clone()),
+                    images::Original::Bytes(picked.bytes.clone()),
+                )
+            })
+            .collect();
+        let pictures = self.thumbnails(
+            &group,
+            shown
+                .iter()
+                .map(|(shown, original)| (Some(shown), original.clone())),
+            false,
+            cx,
+        );
+        let body = self.own_body(
+            BodyKey::Local(index),
+            Key::Local(index),
+            row_top,
+            &group,
+            &message.text,
+            cx,
+        );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .min_w_0()
+            .children(pictures)
+            .child(body);
+        let reference = Self::reference(
+            format!("conversation-local-{index}-show"),
+            message.anchor.clone(),
+            message.stored_anchor.as_ref(),
+            cx,
+        );
+        Some(ui::message_sent(
+            group,
+            reference,
+            body,
+            matches!(message.delivery, Delivery::NotSent(_)),
+            meta,
+        ))
+    }
+
+    pub(super) fn thread(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
         if !self.has_thread() {
             // Before the first message the thread is empty, or says why Core
             // could not be read.
@@ -814,212 +1124,17 @@ impl Conversation {
                 }))
                 .into_any_element();
         }
-        let entries = self.entries(now, &mut day, cx);
-        // The handle still describes the previous frame here. Preserve an
-        // older reading position, or follow the bottom through the new layout.
-        if self.scroll.bounds().size.height <= px(0.)
-            || at_latest(
-                self.scroll.bounds().size.height,
-                self.scroll.offset().y,
-                self.scroll.max_offset().y,
-            )
-        {
-            self.scroll.scroll_to_bottom();
+        // Read from the frame before, as its place at the foot is.
+        let away = self.thread.below() > px(t.size.latest_away);
+        let rows = self.rows(cx);
+        // The first thread drawn with a New line opens with no more than
+        // `thread_new_at` of its height above it, so the unread start in
+        // sight with what they answer above them.
+        if self.reveal_new && rows.iter().any(|row| row.key == Key::New) {
+            self.reveal_new = false;
+            self.thread.put(Key::New, Down::Share(t.size.thread_new_at));
         }
-        let mut thread = div()
-            .id("conversation-thread")
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .scrolls_y()
-            .track_scroll(&self.scroll)
-            .flex()
-            .flex_col()
-            .pt(px(t.space.s4))
-            .pr(px(t.space.s10))
-            .pb(px(t.space.s10))
-            .pl(px(t.space.s20))
-            // A short thread rests on the message box, as a chat does.
-            .child(div().flex_1())
-            .children(entries);
-        // A retry waits, like Send, while an earlier message's images go up.
-        let retryable = !self.sending_images(cx);
-        let last = self
-            .messages
-            .iter()
-            .rposition(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored));
-        for (index, message) in self.messages.iter().enumerate() {
-            if matches!(message.delivery, Delivery::Moved | Delivery::Stored) {
-                continue;
-            }
-            let local = Local::at(message.at);
-            if let Some(local) = local
-                && day.is_none_or(|day| !day.same_day(&local))
-            {
-                thread = thread.child(ui::chat_day(local.day_name(&now)));
-                day = Some(local);
-            }
-            let time = local.map(|local| local.time()).unwrap_or_default();
-            let group = SharedString::from(format!("conversation-local-{index}"));
-            let action = |id: &str, label: &'static str| {
-                ui::link(
-                    div()
-                        .id(SharedString::from(format!("conversation-{id}-{index}")))
-                        .underline()
-                        .child(label),
-                )
-            };
-            let meta = match &message.delivery {
-                Delivery::Moved | Delivery::Stored => continue,
-                Delivery::Sending => ui::message_meta()
-                    .child(ui::sending_spinner(SharedString::from(format!(
-                        "sending-local-{}",
-                        message.request_id
-                    ))))
-                    .child("Sending…"),
-                Delivery::Sent => self.actions(
-                    &group,
-                    time,
-                    &message.text,
-                    Some(false),
-                    last == Some(index),
-                    cx,
-                ),
-                Delivery::NotSent(reason) => {
-                    let origin_mismatch = self.not_sent_origin_mismatch(message);
-                    let note = if origin_mismatch {
-                        format!(
-                            "Not sent: {reason} Written on a different installation or profile lifecycle — use Edit to send here, or Discard."
-                        )
-                    } else {
-                        format!("Not sent: {reason}")
-                    };
-                    ui::message_meta()
-                        .text_color(c.attention_text)
-                        .child(SharedString::from(note))
-                        .when(
-                            message.via != Some(Via::Owner)
-                                && retryable
-                                && !origin_mismatch
-                                && message.dropped_images.is_empty(),
-                            |meta| {
-                                meta.child(
-                                    action("retry", "Retry")
-                                        .text_color(c.attention_text)
-                                        .on_click(cx.listener(move |conversation, _, _, cx| {
-                                            conversation.retry(index, cx)
-                                        })),
-                                )
-                            },
-                        )
-                        .when(
-                            !self.blocked
-                                && self.draft(cx).is_empty()
-                                && self.draft_images.is_empty()
-                                && self.loading_images == 0,
-                            |meta| {
-                                meta.child(
-                                    action("edit", "Edit")
-                                        .text_color(c.attention_text)
-                                        .on_click(cx.listener(
-                                            move |conversation, _, window, cx| {
-                                                conversation.edit(index, window, cx)
-                                            },
-                                        )),
-                                )
-                            },
-                        )
-                        .child(
-                            action("discard-not-sent", "Discard")
-                                .text_color(c.attention_text)
-                                .on_click(cx.listener(move |conversation, _, _, cx| {
-                                    conversation.discard_not_sent(index, cx)
-                                })),
-                        )
-                }
-                Delivery::Unconfirmed(reason) => {
-                    let blocked = self.replay_block(message);
-                    let note = match &blocked {
-                        Some(why) => why.clone(),
-                        None => format!("May have been sent: {reason}"),
-                    };
-                    ui::message_meta()
-                        .child(SharedString::from(note))
-                        .when(blocked.is_none() && retryable, |meta| {
-                            meta.child(action("retry", "Retry the same request").on_click(
-                                cx.listener(move |conversation, _, _, cx| {
-                                    conversation.retry(index, cx)
-                                }),
-                            ))
-                        })
-                        .when(
-                            !self.blocked
-                                && self.draft(cx).is_empty()
-                                && self.draft_images.is_empty()
-                                && self.loading_images == 0,
-                            |meta| {
-                                meta.child(action("edit-uncertain", "Edit as new").on_click(
-                                    cx.listener(move |conversation, _, window, cx| {
-                                        conversation.edit_uncertain(index, window, cx)
-                                    }),
-                                ))
-                            },
-                        )
-                        .child(action("discard-uncertain", "Discard").on_click(cx.listener(
-                            move |conversation, _, _, cx| conversation.discard_uncertain(index, cx),
-                        )))
-                }
-            };
-            let shown: Vec<(images::Shown, images::Original)> = message
-                .images
-                .iter()
-                .map(|picked| {
-                    (
-                        images::Shown::Ready(picked.thumbnail.clone()),
-                        images::Original::Bytes(picked.bytes.clone()),
-                    )
-                })
-                .collect();
-            let pictures = self.thumbnails(
-                &group,
-                shown
-                    .iter()
-                    .map(|(shown, original)| (Some(shown), original.clone())),
-                false,
-                cx,
-            );
-            let body = self.own_body(BodyKey::Local(index), &group, &message.text, cx);
-            let body = div()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s6))
-                .min_w_0()
-                .children(pictures)
-                .child(body);
-            let reference = Self::reference(
-                format!("conversation-local-{index}-show"),
-                message.anchor.clone(),
-                message.stored_anchor.as_ref(),
-                cx,
-            );
-            thread = thread.child(ui::message_sent(
-                group,
-                reference,
-                body,
-                matches!(message.delivery, Delivery::NotSent(_)),
-                meta,
-            ));
-        }
-        // The agent at work, or waiting for the person, under the newest.
-        if let Some(status) = self.status() {
-            thread = thread.child(ui::thread_live(
-                ui::agent_symbol(status.state),
-                &self.agent(),
-                ui::agent_status_text(&status),
-            ));
-        }
-        let scroll = self.scroll.clone();
-        let entity = cx.entity().downgrade();
+        self.thread.set(rows);
         let last = self.stored.as_ref().and_then(|stored| {
             let painted_last = stored.last()?;
             let due = should_defer_mark_read(
@@ -1035,14 +1150,51 @@ impl Conversation {
             );
             due.then_some(painted_last)
         });
-        // Read from the frame before, as the scroll above is.
-        let away = self.scroll.offset().y + self.scroll.max_offset().y > px(t.size.latest_away);
-        div()
+        let entity = cx.entity().downgrade();
+        let drawing = entity.clone();
+        let draw = move |row: usize, cx: &mut App| {
+            drawing
+                .update(cx, |conversation, cx| conversation.row(row, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        };
+        let (placing, placed, place_draw) =
+            (entity.clone(), self.thread.list.clone(), draw.clone());
+        let thread = div()
+            .id("conversation-thread")
+            .debug_selector(|| "conversation-thread".into())
             .relative()
             .w_full()
             .flex_1()
-            // A message box grown past the room keeps some of the thread.
-            .min_h(px(t.size.thread_least))
+            .min_h_0()
+            // Before the list, which then lays its rows out in their place.
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        let place = placing.update(cx, |conversation, _| {
+                            conversation.thread.take_place(bounds.size.height)
+                        });
+                        if let Ok(Some(place)) = place {
+                            scroll_row_to(&placed, place, bounds, window, cx, place_draw);
+                        }
+                    },
+                    |_, (), _, _| (),
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                gpui::list(self.thread.list.clone(), move |row, _, cx| draw(row, cx)).size_full(),
+            )
+            .child(ui::list_thumb(self.thread.list.clone()));
+        div()
+            .relative()
+            .w_full()
+            .flex_grow(1.)
+            // A message box grown past the room keeps some of the thread,
+            // giving way only once the box is down to one line.
+            .flex_basis(px(t.size.thread_least))
+            .min_h_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .child(thread)
@@ -1053,7 +1205,7 @@ impl Conversation {
                         .role(gpui::accesskit::Role::Button)
                         .aria_label("The latest")
                         .on_click(cx.listener(|conversation, _, _, cx| {
-                            conversation.scroll.scroll_to_bottom();
+                            conversation.thread.list.scroll_to_end();
                             cx.notify();
                         })),
                 ))
@@ -1061,16 +1213,19 @@ impl Conversation {
             .child(
                 gpui::canvas(
                     |_, _, _| (),
-                    move |_, (), _, cx| {
+                    move |_, (), window, cx| {
                         // Paint runs after layout has applied scrolling. The
                         // captured ID belongs to this frame, not a future poll.
-                        if let Some(last) = last
-                            && at_latest(
-                                scroll.bounds().size.height,
-                                scroll.offset().y,
-                                scroll.max_offset().y,
-                            )
-                        {
+                        let Ok((at_foot, anew)) = entity.update(cx, |conversation, _| {
+                            let at_foot = conversation.thread.at_foot();
+                            (at_foot, conversation.thread.guess_anew())
+                        }) else {
+                            return;
+                        };
+                        if anew {
+                            window.request_animation_frame();
+                        }
+                        if let Some(last) = last.filter(|_| at_foot) {
                             let entity = entity.clone();
                             cx.defer(move |cx| {
                                 let _ = entity.update(cx, |conversation, cx| {
@@ -1087,6 +1242,13 @@ impl Conversation {
             )
             .into_any_element()
     }
+}
+
+/// What sets a row's height besides its text, in one number.
+fn look(parts: &impl std::hash::Hash) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    parts.hash(&mut hasher);
+    std::hash::Hasher::finish(&hasher)
 }
 
 impl Render for Conversation {
@@ -1211,14 +1373,23 @@ impl Conversation {
             true,
             cx,
         );
+        let above_min = px(if pictures.is_some() || chooser.is_some() {
+            t.size.icon_button
+        } else {
+            0.0
+        });
         let above = (chooser.is_some() || reference.is_some() || pictures.is_some()).then(|| {
             div()
+                .id("conversation-above")
+                .debug_selector(|| "conversation-above".into())
+                .min_h(above_min)
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
                 .children(chooser)
                 .children(reference.map(|reference| div().flex().child(reference)))
                 .children(pictures)
+                .scrolls_y()
         });
         let placeholder = if self.unchosen() {
             "Choose who to ask".to_owned()
@@ -1283,11 +1454,13 @@ impl Conversation {
         // Once the message wraps, the field spans the box until it is
         // emptied: wider, it may fit one line again, and must not flip back.
         self.tall = !self.draft(cx).is_empty() && (self.tall || self.field.read(cx).wraps());
+        let line = self.field.read(cx).line_height();
         let composer = ui::composer(
             above,
+            above_min,
             div()
                 .relative()
-                .min_h_0()
+                .min_h(line)
                 .flex()
                 .flex_col()
                 .text_size(t.text.doc_body.size())
@@ -1311,24 +1484,29 @@ impl Conversation {
                     .on_click(cx.listener(|conversation, _, _, cx| conversation.choose_images(cx)))
             }),
             ui::send_button("conversation-send", can_send)
+                .debug_selector(|| "conversation-send".into())
                 .role(gpui::accesskit::Role::Button)
                 .aria_label("Send")
                 .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
             self.tall,
             focused,
             self.blocked,
+            line,
         );
         let viewer = self.viewer(window, cx);
-        // Bounded by the card, so the thread inside it scrolls.
+        // Natural basis is header + thread_least + alert; explicit min_h keeps
+        // the header whole while letting thread yield after the composer hits
+        // its minimum height.
         let said = div()
             .w_full()
-            .flex_1()
-            .min_h_0()
+            .flex_grow(1.)
+            .min_h(px(t.size.conversation_header))
             .flex()
             .flex_col()
             .child(ui::conversation_header(
                 header,
                 ui::icon_button("conversation-close", "chevron-down")
+                    .debug_selector(|| "conversation-close".into())
                     .role(gpui::accesskit::Role::Button)
                     .aria_label("Put the chat away")
                     .on_click(
@@ -1340,7 +1518,8 @@ impl Conversation {
         let card = ui::conversation_card()
             .child(self.reading(said, cx))
             .child(composer);
-        Self::takes_drops(ui::conversation_panel(self.pane.get()), cx)
+        let covering = !self.fills && self.covers();
+        Self::takes_drops(ui::conversation_panel(self.pane.get(), self.page_min()), cx)
             .when(self.fills, |panel| {
                 panel
                     .flex_1()
@@ -1348,11 +1527,31 @@ impl Conversation {
                     .max_w(gpui::relative(1.))
                     .pl(px(t.space.s8))
             })
+            .when(covering, |panel| {
+                panel
+                    .w_full()
+                    .min_w(px(0.))
+                    .max_w(gpui::relative(1.))
+                    .pl(px(t.space.s10))
+                    .bg(colors().surface)
+                    .occlude()
+            })
+            .children(
+                self.cover
+                    .as_ref()
+                    .filter(|_| covering)
+                    .cloned()
+                    .map(|slot| {
+                        gpui::canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, (), _, _| ())
+                            .absolute()
+                            .inset_0()
+                    }),
+            )
             .child(card)
             .children(viewer)
             // Last, so the edge is above the thread where they overlap.
             .children(
-                (!self.fills)
+                (!self.fills && !covering)
                     .then(|| self.resize_handle(cx))
                     .into_iter()
                     .flatten(),

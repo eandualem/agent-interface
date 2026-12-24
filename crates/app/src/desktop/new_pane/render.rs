@@ -137,9 +137,17 @@ impl NewPane {
                             ui::icon("file-text", t.size.icon, c.muted).into_any_element(),
                             shelf_line(self.documents_count.as_deref(), &self.documents),
                         ),
-                        _ => (
+                        Section::Sheets => (
                             ui::icon("sheet", t.size.icon, c.muted).into_any_element(),
                             shelf_line(self.sheets_count.as_deref(), &self.sheets),
+                        ),
+                        Section::Code => (
+                            ui::icon("code", t.size.icon, c.muted).into_any_element(),
+                            SharedString::default(),
+                        ),
+                        _ => (
+                            ui::icon("file-text", t.size.icon, c.muted).into_any_element(),
+                            SharedString::default(),
                         ),
                     };
                     let row = entry_row(
@@ -301,7 +309,7 @@ impl Render for NewPane {
                             .text_color(c.muted),
                         &t.text.body,
                     )
-                    .child(format!("{name} has no tabs")),
+                    .child(format!("Choose what to open first in {name}")),
                 )
             })
             .child(self.listing(cx))
@@ -620,7 +628,7 @@ impl NewPane {
                     key,
                 )
                 .children(tag(machine))
-                .children(ui::glance_counts(counts, None))
+                .children(ui::glance_counts(counts))
                 .when(*children, |row| row.child(slot))
                 .into_any_element()
             }

@@ -148,8 +148,12 @@ def write_library(root, model):
 
 
 def run_command(env, *args, check=True, ocr_timeout=60):
-    """Run an X11 or OCR helper command with bounded tesseract concurrency."""
-    reading = args[0] == "tesseract"
+    """Run an X11 or picture helper command.
+
+    The ones that work on a picture get one thread, since many are far slower
+    on a busy machine, and `ocr_timeout`.
+    """
+    reading = args[0] in ("convert", "tesseract")
     command_env = {**env, "OMP_THREAD_LIMIT": "1"} if reading else env
     return subprocess.run(
         args,

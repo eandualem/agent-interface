@@ -465,9 +465,7 @@ pub(in crate::desktop) fn pane_choice(id: SharedString, choice: &PaneChoice) -> 
     let figure = choice
         .left
         .map(|left| format!("{}%", (left * 100.0).round()));
-    let check = choice
-        .on
-        .then(|| ui::icon("check", t.size.icon, c.accent_text));
+    let check = choice.on.then(|| ui::tick(t.size.icon));
     let again = choice.again.clone();
     div()
         .id(id)
@@ -725,8 +723,8 @@ impl Pane {
                     .px(px(t.space.s10))
                     .rounded(px(t.radius.menu_item))
                     .cursor_pointer()
-                    .when(selected, |el| el.bg(c.selected))
-                    .hover(|el| el.bg(colors().selected))
+                    .when(selected, |el| el.bg(ui::wash(true)))
+                    .hover(|el| el.bg(ui::wash(true)))
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         pane.popup = None;
                         cx.notify();
@@ -791,8 +789,10 @@ impl Pane {
                     .any(|pool| pool.capabilities.quota && !pool.items.is_empty())
             });
         if reads {
-            let refreshing = self.shown().reading || self.shown().asking;
-            let button = ui::icon_button("account-refresh", "refresh-cw")
+            let asking = self.shown().asking;
+            let refreshing = self.shown().reading || asking;
+            // While it only reads, a press still asks the providers.
+            let button = ui::icon_button_if(!asking, "account-refresh", "refresh-cw")
                 .debug_selector(|| "account-refresh".into())
                 .when(refreshing, |el| el.opacity(c.pane_dim))
                 .on_click(cx.listener(|pane, _, _, cx| pane.refresh(cx)));
@@ -813,15 +813,21 @@ impl Pane {
             // included.
             let writable = self.chosen != self.local() || self.writable(&self.chosen);
             actions.push(
-                ui::icon_label_button("usage-add-account", "plus", "Add account", Button::Quiet)
-                    .debug_selector(|| "accounts-add".into())
-                    .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
-                    .when(writable, |el| {
-                        el.on_click(
-                            cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
-                        )
-                    })
-                    .into_any_element(),
+                ui::icon_label_button_if(
+                    writable,
+                    "usage-add-account",
+                    "plus",
+                    "Add account",
+                    Button::Quiet,
+                )
+                .debug_selector(|| "accounts-add".into())
+                .when(!writable, |el| el.opacity(c.pane_dim))
+                .when(writable, |el| {
+                    el.on_click(
+                        cx.listener(|pane, _, window, cx| pane.add_account(None, window, cx)),
+                    )
+                })
+                .into_any_element(),
             );
         }
         actions
@@ -1390,9 +1396,9 @@ impl Pane {
         let signed_out = account.quota.state == QuotaState::SignedOut;
         let renewable = snapshot.renewable(&account.runtime, snapshot.machine == self.local());
         let item = |id: &'static str, label: &'static str| {
-            ui::menu_item(id, None, label, None)
+            ui::menu_item_if(writable, id, None, label, None)
                 .debug_selector(move || id.into())
-                .when(!writable, |el| el.opacity(c.pane_dim).cursor_default())
+                .when(!writable, |el| el.opacity(c.pane_dim))
         };
         let mut menu = self.popup_menu(Popup::Account(account.id.clone()), cx);
         if pool.default_account_id.as_deref() != Some(account.id.as_str()) && !signed_out {
@@ -2584,7 +2590,7 @@ impl Pane {
 /// A choice in an agent's menu, checked when it is the one in force. Its
 /// label wraps, so distinguishing suffixes stay visible on narrow displays.
 fn menu_choice(id: String, checked: bool, label: String) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     div()
         .id(SharedString::from(id.clone()))
         .debug_selector(move || id)
@@ -2599,12 +2605,12 @@ fn menu_choice(id: String, checked: bool, label: String) -> Stateful<Div> {
         .py(px(t.space.s4))
         .rounded(px(t.radius.menu_item))
         .cursor_pointer()
-        .hover(|el| el.bg(colors().selected))
+        .hover(|el| el.bg(ui::wash(true)))
         .child(
             div()
                 .w(px(t.size.icon))
                 .flex_shrink_0()
-                .children(checked.then(|| ui::icon("check", t.size.icon, c.accent))),
+                .children(checked.then(|| ui::tick(t.size.icon))),
         )
         .child(div().flex_1().min_w_0().child(label))
 }

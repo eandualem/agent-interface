@@ -248,7 +248,7 @@ pub(super) fn first_agent(
     profile_id: &str,
     name: &str,
 ) -> profiles::setup::Prepared {
-    use profiles::setup::{Agent, Brief, Prepared};
+    use profiles::setup::{Agent, Brief, Mode, Prepared};
     let entry = json!({
         "state": "serving", "protocol_version": 2, "core_version": "0.2.0",
         "profile_id": profile_id, "display_name": "Work",
@@ -268,6 +268,7 @@ pub(super) fn first_agent(
             template: "orchestrator-v1".into(),
         },
         orchestrator: false,
+        mode: Mode::Sandboxed,
     };
     Prepared::first_agent(request_id, &profile, agent, true).unwrap()
 }

@@ -73,6 +73,7 @@ capabilities. It opens no network listener and runs no daemon of its own.
 | Agent Interface Core | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
 | HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. These restrictions belong to the embedded document capability, not to your terminal sessions. **Save as a file** writes a document's HTML where you choose; a browser that opens that file runs it without these restrictions. |
 | Agent browsers | The browser pane shows a live Chrome screencast over a loopback DevTools connection. Keyboard, pointer and text input in the pane goes to the actual page. The HTML document restrictions above do not apply. |
+| Working files | The Code view reads files below the worktree's folder only. It follows no link on the way to them, opens nothing inside `.git` and reads them without Git, which could run a repository's own filters. It does not save files yet. The code that will do so follows the same rules. It replaces a file only if that still holds the text that was shown, never lets more people read it than before, keeps its owner, group, mode, attributes and access list, and refuses if it cannot. |
 | Links | Clicking an app-provided report or document link can open an `http` or `https` URL in your browser. |
 | Setup | Setup installs only what you choose to install. For Git and tmux it runs Apple's command line tools installer or Homebrew on macOS, and on Linux the distribution's package manager behind the desktop's password prompt. For an agent tool it runs that tool's official installation script in a shell under your account. |
 
@@ -137,6 +138,15 @@ capabilities. It opens no network listener and runs no daemon of its own.
     Core 0.5.2 adds none. Tools can use existing access, including the private
     home and temporary folder. This setting grants no approval to run outside
     the sandbox.
+  - **What an agent's swarms begin with.** Members of a swarm take over nothing
+    from the agent that starts it. The root owner can set, on that agent, the
+    Development access, folders to read and repositories (**Read** or **Read +
+    issues**) that each member of its later swarms begins with. Whoever can make
+    that agent start a swarm can put these to use, so give what any of its
+    swarms may have. Core refuses anything wider, and a later change takes
+    nothing from a swarm already running. Interface replaces the setting only at
+    the revision it read it at, so a change made elsewhere is refused and shown
+    rather than overwritten, and sends a grant it can't read back unchanged.
   - **Commands outside the sandbox.** Only the root owner can authorize Core to run
     commands for an agent using the target machine's sign-ins. The agent
     receives the output. A tool can also execute code from an agent-writable

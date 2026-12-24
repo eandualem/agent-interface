@@ -36,6 +36,23 @@ the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
+When the tool you choose has no account in the profile yet, the button signs
+in first, such as **Sign in to Claude Code**: finish on the provider's page in
+your browser, and the button then starts the agent. Where the app can't sign
+in for you, the agent starts and asks in its terminal. When no agent can start
+in a tool on this computer, for example because it is too old, the step says
+why under the tools. Put that right, then choose **Check again**.
+
+The agent starts in a sandbox. If this computer can't make one, the step says
+so and no agent is added. **How to fix it** lists the commands to run in a
+terminal, and **Details** shows Agent Interface Core's reason. Fix it, then
+choose **Try again**.
+
+With an Agent Interface Core that supports it, the step then also offers
+**Run without a sandbox**. Such an agent runs as you: it can reach every file
+and sign-in you can, and only its tool's own permission settings limit it. The
+switch is off until you turn it on, and it counts for that one start.
+
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
@@ -55,7 +72,7 @@ in native panes too; see [Agents on other machines](#agents-on-other-machines).
 
 A **workspace** is a collection of tabs. A **tab** contains one or more
 **panes**. Each pane holds a terminal session or a native view such as an
-agent's card, Connections, or Documents and Sheets.
+agent's card, Connections, or Documents, Sheets and Code.
 A session is the running work shown inside a terminal pane; closing its pane
 does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
@@ -81,12 +98,13 @@ copied files or image data into its terminal. Agent Interface Core gives that
 agent a private, read-only copy of each file, up to 32 MiB per file. Wait
 for the quoted paths to appear before sending your message. The terminal
 names any files it could not transfer and inserts only successful paths.
+If the connection is lost meanwhile, it inserts none and says so.
 Copies expire when the agent’s current launch ends. A watch-only terminal
 cannot receive files. Plain terminals and local unsandboxed agents continue
 to use local paths. If the app can’t confirm the agent’s destination,
 check the profile and machine, then drop or paste again.
 
-Keys follow the destination pane's application cursor and extended-key modes. Large text pastes and dropped notes stream in chunks, with one paste over 4 MiB queued or in flight per terminal view at a time; ordinary keys typed afterward wait in order behind an in-flight paste, and excess input when the queue is full is reported visibly.
+Keys follow the destination pane's application cursor and extended-key modes. Large text pastes and dropped notes stream in chunks, with one paste over 4 MiB queued or in flight per terminal view at a time; ordinary keys typed afterward wait in order behind an in-flight paste, and excess input when the queue is full is reported visibly; a scroll is only dropped.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the layout. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;
@@ -156,6 +174,9 @@ and a clock counts queued runs. A ring with pause bars means the agent waits on
 its own runs between turns, and its row says how many. Under an agent, a running
 script shows a prompt with a blinking cursor and a running review a pulsing dot. If the panel is too narrow for a count, hover
 over the state symbol to read both counts. Offline rows and agents with no runs show neither count.
+An agent on another machine has that machine's name beside its own. In a narrow panel
+the agent's name shortens before the machine's: hover over the row for the whole
+name, and over the machine for its whole name and when it was last seen.
 What an agent started sits under it: its reviews, running or queued, its
 other runs that Agent Interface Core keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member
@@ -308,6 +329,8 @@ the terminal text size (9 to 24 pt), whether panes show headers (**Always**, **O
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
 `~/.config/agent-interface/settings.toml` when that variable is unset.
+With the app open twice, each copy saves only what you changed in it; the other
+one shows the change when it is started again.
 Settings reopens on the page you last used while the app keeps running, and the
 main window opens at its last size, maximized if it was maximized when it closed.
 
@@ -316,14 +339,17 @@ application menu) to create a profile, or open a profile to manage it. Every
 profile after a computer's first keeps its work in a folder of its own: type
 its full path under **Workspace root**. Agent Interface Core says when one is
 needed, when the folder can't be used, or when another profile on the computer
-still lacks one, which you set on that profile's page under **Terminals**. A
-profile's page shows its **Connection identity** (when supported), **CLI accounts**
-(**Open Usage** for accounts or **Assign accounts** for agents), **Open shell**, **Terminals** (the profile's workspace
-root on this machine: **Set a root** or **Change** takes a folder, **Check** asks
+still lacks one, which you set on that profile's page under **Folder for this
+profile's work**. A profile's page begins with its **Machines**, where **Get a join
+code** adds another computer, and ends with **Connect with another profile**, its
+ID for connection requests (when supported), which is not a join code. Between them it shows **CLI accounts**
+(**Open Usage** for accounts or **Assign accounts** for agents), **Open shell**, **Folder for this profile's work** (the profile's workspace
+root on each of its machines, this one and any other that is connected; machines
+of the same name also show the start of their IDs, here and under **Machines**: **Set the folder** or **Change** takes a folder, **Check** asks
 Agent Interface Core whether the folder exists or can be made, which other
 profile's root it overlaps, and which agents, grants and settings it would
 leave outside, each with a choice of **Forget**, **Keep read-only** or
-**Leave out** as Core offers them, and **Set root** appears once each has an
+**Leave out** as Core offers them, and **Set folder** appears once each has an
 answer; typing another folder and checking again is always a way out. While
 no machine of the profile must have a root, **Use Flexible** takes the profile
 back to having none, once you confirm it. A Dedicated profile's new terminals
@@ -505,12 +531,15 @@ the preview can’t tell you, or the app doesn’t recognize the source.
 
 Other quick views in the status row show the rest of a profile's state:
 **Team** groups agents by lead (a card for each agent others answer to,
-with those agents beneath it), tag, swarm or (on multi-machine profiles)
-machine. A row shows an agent's state, name and CLI; hover over its name for
+with those agents beneath it), tag or (on multi-machine profiles) machine.
+A swarm's agents come and go with its work, so they are not listed here: find
+them in the navigation panel under the agent that started the swarm, and in
+**Activity**. A row shows an agent's state, name and CLI; hover over its name for
 its state in words, what it waits on, its tags, machine and folder. A stopped
 agent's row offers **Resume**, and the menu at a row's end holds **Open its
-card**, **Start a new session** for a stopped agent, and **Restart** and
-**Stop** for a running one. After **Stop**, there and on an agent's card,
+card**, **Start a new session** for a stopped agent, and **Restart (new
+session)**, **Restart (resume)**, which goes on with its conversation where that
+can be resumed, and **Stop** for a running one. After **Stop**, there and on an agent's card,
 choose **Stop agent** to confirm, or **Keep** to leave it running.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
@@ -673,8 +702,8 @@ the agent runs on now (or starts on next when stopped). If Core
 cannot verify the current account, the tooltip says so. **Restart now**, in
 the same menu when available, starts a fresh session. Leave the agent running
 to keep its current session. While a change to the agent's mode also waits for a restart,
-**Restart now** isn't offered: choose **Restart** in the agent's own menu to
-apply both, or undo the mode change.
+**Restart now** isn't offered: choose **Restart (new session)** in the agent's own
+menu to apply both, or undo the mode change.
 
 Only use **Add account** for a new login: the button in the header, or the
 **+** beside a CLI's name on **Accounts**, which starts with that CLI already
@@ -754,7 +783,7 @@ revision, rereading only if there is one or its last read failed; the Sheets lis
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
-Documents or Sheets, when you open the library again.
+Documents, Sheets or Code, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -959,9 +988,33 @@ Attached sessions reconnect automatically when the saved session returns on its
 source server. A pane tries at once, then less often after each failure, until it
 waits 30 seconds between tries while shown or two minutes while hidden; a try
 never starts an agent or creates a session on its own. A pane showing an agent on
-another machine retries in the same way after a dropped connection, and while
-its agent restarts. When the pane shows a stopped
-Agent Interface Core agent, a card over its last output says how long ago it stopped.
+another machine retries in the same way after a dropped connection, after its
+access ended, and while its agent restarts, and opens again once Agent Interface
+Core lists its agent running. Meanwhile it keeps its last screen, and shows
+**Reconnecting…** at its top right once that takes more than a moment. When the
+agent's machine is out of reach, it says that there, and when the machine was last
+seen. **No report from its machine yet** means that Agent Interface Core has
+restarted and that machine has not reported the agent since, which can take a
+minute or so. In both cases nobody knows
+whether the agent runs, so the pane does not call it stopped.
+If Agent Interface Core refuses the access, or fails
+five times in a row to open the terminal, the pane shows the reason and waits for
+**Open again**. On a machine that is not the profile's home, it does so whenever
+its access ended, also in a new pane or window for the same agent, and no terminal
+of another machine opens before the home answers. When Agent Interface Core moves an
+agent to another machine, its open panes follow it there, and back, and show its
+last screen until then. What you type while a pane has no session is not sent, and
+the pane says so. After a dropped connection to an agent on another machine, the last
+screen stays until the new one has arrived, and what you type once the pane is
+connected again is sent then. If you typed before that, it takes nothing until the
+new screen is there, so that no half of a line is sent. What has waited 15 seconds
+for the new screen is not sent either, and the pane says so.
+The lines above the screen stay as well, without what
+went by meanwhile, and if you had scrolled up, you go on reading where you were.
+If another agent has been registered under the name
+since, the pane says that instead of trying, and **Open again** opens that agent.
+When the pane shows a stopped Agent Interface Core agent, a card over its last
+output says how long ago it stopped.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
 agent's saved runtime and model. **Start new** starts a new conversation in the
 agent's own CLI; when its machine can start it in others too, it opens a menu of
@@ -994,7 +1047,11 @@ remove its tab, open another library, or close its native window. The source’s
 session-lifetime policy still applies to an explicit detach. Connections preserve
 the session environment. A displayed
 terminal sizes its session to the pane under tmux's `window-size` option; text
-scales to fit when the shared grid is larger. An agent tile reflows at its own width like any other. Hiding or closing an agent tile releases its size and lets tmux use other attached clients or the session’s default dimensions, at least 80 columns, so its prompt stays usable in the background.
+scales to fit when the shared grid is larger. With one session open in two places,
+as on two computers, it has the size of the pane used last: click in the other one,
+type in it or bring its window to the front, and the session takes that pane's size. The last output of an ended session
+stays readable in a smaller pane: it scales down a little, then its lines are cut
+at the pane's edge until the pane is wider again. An agent tile reflows at its own width like any other. Hiding or closing an agent tile releases its size and lets tmux use other attached clients or the session’s default dimensions, at least 80 columns, so its prompt stays usable in the background.
 
 ### What a clean session starts with
 
@@ -1071,7 +1128,7 @@ profile, the tag says so, and pointing at it shows when the machine was last
 seen. An offline agent on another machine is listed, like one on this
 machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
-or use its **⋯** button, for **Open remote terminal**, **Restart**,
+or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
 **Resume** and **Start new** when it is offline. The Team view can group
 agents by **Machine**, and Jump shows each agent's state and machine.
@@ -1091,23 +1148,28 @@ without the old machine's CLI history. The old session may still be running.
 
 A remote agent's pane is drawn natively like any other terminal. It shows
 **Remote terminal · Watch only** or **Remote terminal · Can type**, depending on
-what the profile allows. In a watch-only pane, dragging selects text and the
-wheel scrolls its history, even when the agent's program uses the mouse. While it connects the pane shows **Connecting…**; after
-a failure it shows the reason with **Open again** and **Detach**.
+what the profile allows, and only **Remote terminal** while it has no session.
+In a watch-only pane, dragging selects text and the
+wheel scrolls its history, even when the agent's program uses the mouse. While it
+first connects the pane shows **Connecting…**. When it cannot open, it shows the
+reason with **Open again** and **Detach**.
 
 ### Join a profile from this machine
 
-To add this machine to a profile another machine is home to, first open that
-profile for joining on one of its machines: in **Settings → Profiles**, choose
-the profile, then **Open for joining** under **Machines**. It stays open for 15
-minutes. Then, on this machine, choose **Settings → Profiles → Join a profile**.
-It lists the profiles open for joining on the local network; **Look again**
-searches again.
+To add this machine to a profile another machine is home to, get a join code
+first: on a machine of the profile, open **Settings → Profiles**, choose the
+profile, then **Get a join code** under **Machines**, and copy the code. It works
+once, for 15 minutes, from any network. Then, on this machine, choose
+**Settings → Profiles → Join a profile**, paste the code and choose **Join**. The
+code approves the join, so there is nothing to compare or approve.
 
-Choose the profile. This machine then shows its fingerprint, which starts with
-`SHA256:`, and waits for approval. On a machine of the profile, check that the
-request shows the same fingerprint before approving it. Nothing joins until it
-is approved there.
+Each machine keeps a profile's work in a folder of its own, and the profile's
+agents work inside it. The page suggests one in `agent-interface` in your home
+folder, named after the profile; type another or pick one with **Choose…**.
+
+Once this machine has joined, **Open** with the profile's name shows the profile's
+workspace, and makes one if there is none yet: choose there which of its agents, or
+which terminal or view, to open first.
 
 The page follows the join and says how it ended: joined, not approved, lapsed,
 cancelled, or why it couldn't join. **Cancel**, or leaving the page with
@@ -1117,13 +1179,12 @@ join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
-the join goes on once you are signed in. Each machine keeps a profile's work in
-a folder of its own: type its full path before joining, or leave it empty and,
-when Agent Interface Core asks for one, type it then and choose **Join with this
-folder**. To join with a code from the command line, run
-`agent-interface profile join CODE --root DIR`. When a profile lacks a workspace
-root on a machine, the page names the profile and the machine; set one there
-under **Terminals**, then choose **Check again**. Opening a profile for joining,
+the join goes on once you are signed in. When Agent Interface Core refuses the
+folder, as one that overlaps another profile's, choose another and then **Join
+with this folder**. To join with a code from the command line, run
+`agent-interface profile join CODE --root DIR`. When a profile lacks a folder on
+one of its machines, the page names the profile and the machine; set one there
+under **Folder for this profile's work**, then choose **Check again**. Opening a profile for joining,
 or getting a join code, names the machines of the profile that still lack one.
 A join code you used is kept.
 
@@ -1144,12 +1205,10 @@ the owner and the profile's agents, and only the owner or an agent with the
 Machines capability may answer them. If it refuses this app the list, Waiting
 on You says so instead.
 
-On another network, use a join code instead. On a machine of the profile,
-choose **Get a join code** under **Machines** and copy the code; it works once,
-for 15 minutes, and also opens the profile for joining on that machine's
-network for as long. On this machine, choose **Join with a code** on the **Join
-a profile** page, enter the code and choose **Join**. The code approves the
-join, so there is no fingerprint to compare. The **Machines** section also lists
+A server without a screen can ask to join over SSH instead: choose **Open for
+joining** under **Machines**, which lasts 15 minutes, start the join on the server
+and approve it here once the fingerprints match. A join code needs no approval.
+The **Machines** section also lists
 the profile's machines, which is home, whether each is online and each
 machine's Agent Interface Core version when reported;
 **Refresh** reads them again.
@@ -1262,10 +1321,10 @@ tab. An empty pane's chooser also lists each agent's browser under that
 agent; choosing one opens the view in that pane. The view's header
 names the agent and the page, by its title or else its site. Below it, the
 page fills the pane as a live picture: all of it, as large as the pane holds
-it, from the pane's top left corner. The agent's browser takes the pane's
-size, the way a terminal does, so the agent works on the page exactly as you
-see it: a tall pane gives it a tall page, and a narrow pane gives it the
-site's narrow layout. Closing the view leaves the agent's browser at that
+it, at the pane's top and centred across it. The agent's browser takes the
+pane's size, the way a terminal does, so the agent works on the page exactly
+as you see it: a tall pane gives it a tall page, and a narrow pane gives it
+the site's narrow layout. Closing the view leaves the agent's browser at that
 size. If the agent sets its own page size, it keeps it until you resize or
 choose the pane again.
 
@@ -1317,7 +1376,9 @@ chose from a row while it is open, since every pane of one browser shows
 the same page. The view's header
 says since when the browser has been open. You can watch and use the page as
 above, but the view doesn't resize it and has no **Open in Chrome**; when the
-pane is smaller than the page, the whole page is scaled down to fit.
+pane is smaller than the page, the whole page is scaled down to fit. A larger
+pane doesn't enlarge a page that is already sharp on a Retina display; it
+leaves space beside it.
 
 A page you chose stays the page you watch: if it closes, the view says
 **This page was closed.** rather than showing another page. A page behind the
@@ -1488,26 +1549,26 @@ to. Open it from **Access** in the status row or from Jump (type `access` or
 between **Agents**, **Browsers** and **GitHub**.
 
 The agent list, under a find field, shows one line per agent, grouped
-under **ORCHESTRATOR**, **COORDINATORS**, **SWARMS**, **MAIN AGENTS** and
-**REVIEWERS** (configured agents without a role,
-with an unrecognized role, or swarm agents with neither a usable swarm tag nor
-a matching swarm membership entry appear under **MAIN AGENTS**
-so none are hidden). A swarm is one line; click it to list its members under
-it. A shield marks an agent that runs unsandboxed now or from its next start;
-hover it to see which. Under **MAIN AGENTS**, agents
-that are running come first, so none of them is folded away under **N
-more**. Finding by name opens the swarms with members that match; when nothing
-matches, the list says **Nothing by that name.** A filter that leaves out the
+under **ORCHESTRATOR**, **COORDINATORS**, **MAIN AGENTS** and
+**REVIEWERS** (configured agents without a role or with an unrecognized one
+appear under **MAIN AGENTS**). A swarm's agents are neither listed nor offered
+in a menu here, as they are gone when its work is done; a browser one of them
+was given can still be taken away under **Browsers**. A shield marks an agent
+that runs unsandboxed now or from its next start; hover it to see which. Under
+**MAIN AGENTS**, agents that are running come first, so none of them is folded away under **N
+more**. When no name matches what you type, the list says
+**Nothing by that name.** A filter that leaves out the
 open agent opens the first agent the list shows, or none; a filter chosen
-during a bulk edit does so when you click **Done**. An open agent folded away
-in a closed swarm or under **N more** is shown again. When the quick view is
+during a bulk edit does so when you click **Done**. An open agent is never
+folded away under **N more**. When the quick view is
 narrow, the list and the chosen agent take turns: choose one to open it, and
 **Agents** or Escape returns to the list. Choose an agent to see its access
-on two cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
+on cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 **Sandbox**; **CAN REACH** holds **GitHub**, **Folders**, **Browsers**,
 **Docker and SSH**, **Approved commands**, **Development tools** and **CLI
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
-when it holds grants this version can't change). Each row says what it holds,
+when it holds grants this version can't change). **ITS SWARMS** holds **New
+swarms**, when Agent Interface Core offers it. Each row says what it holds,
 with a note beside it: **Folders** names the first folder with its level and how
 many more there are, a folder whose grant doesn't hold yet first, **Browsers**
 the first browser with its sites. A note is
@@ -1583,6 +1644,8 @@ The **Sandbox** row and the **CAN REACH** card show the agent's own access.
 - **CLI extras** are things an agent's CLI brings along by itself: **Hosted
   connectors**, **Account-synced skills**, **Built-in skills** and **Plugin
   tools**. See [Allow or limit CLI extras](#allow-or-limit-cli-extras).
+- **New swarms** sets what the swarms this agent starts begin with. See
+  [Give an agent's swarms tools and folders](#give-an-agents-swarms-tools-and-folders).
 
 Under **Approved commands**, **Recent runs** shows the newest runs first.
 Choose **Show older** to read further back. An exit code of zero means success.
@@ -1673,8 +1736,9 @@ how many agents may use it, with **Open it yourself**.
 Only one agent drives a browser at a time. Click a card to open it in place,
 closing the one open before; click it again to close it. An open card shows
 **Signed in** (its sites, when its session was checked, and **Sign in to
-another site**), **Agents** (who may use it, acting as you on its sites,
-with **Let an agent use it**),
+another site**; the check knows only some sites, so the browser can be signed
+in to one that isn't listed), **Agents** (who may use it, acting as you on its
+sites, with **Let an agent use it**),
 **Given out by** (the agents with the profile-wide **Named browsers**
 capability, with **Let an agent give named browsers out**), **Limits**
 (**Keep agents on these sites**, and **Stop before the last button**, which
@@ -1691,6 +1755,34 @@ want to.
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
 and deletes that Chrome, and a browser left signing in offers **Finish signing
 in** on its card later.
+
+### Give an agent's swarms tools and folders
+
+The members of a swarm start with no tools and no folders beyond their own
+work, whatever the agent that starts them has. If an agent's swarms always need
+the same ones, set it once on that agent: in **Access → Agents**, choose it and
+open **New swarms**. A swarm and its members have no setting of their own here.
+
+- **Development tools** lets each member read and run the installed developer
+  tools, as the switch of that name does for one agent.
+- **Add a folder** gives a folder to read. Choose **External, read-only** for one
+  outside the profile's Dedicated Workspace Root.
+- **Add a repository** gives **Read**, or **Read + issues** to write issues and
+  comments too. No swarm starts with more than that.
+
+A change reaches only the swarms the agent starts after it. The agent itself
+gets nothing by it, and swarms already running keep what they have. Only the
+profile owner can change it. When Agent Interface Core refuses a change, the row
+says why, shows what is still saved and keeps what you typed. If the agent's
+access changed elsewhere first, nothing is overwritten: the row shows the
+setting as it is now, and you can make your change again.
+
+Core checks every grant again on each change. One it no longer accepts, such as
+a folder on a machine that left the profile or outside a Dedicated Workspace
+Root that changed since, holds up all other changes, even removing a second one
+like it. **Remove all** then clears the list at once and
+leaves **Development tools** as it is. A grant that this version can't read is
+listed, and stays unless you choose **Remove all**.
 
 ### Allow or limit CLI extras
 
@@ -1978,9 +2070,11 @@ shows the plan and asks Agent Interface Core to sign in.
 **Settings → Pro** shows the plan (Free, Pro Trial, Pro or Owner), what it
 allows next to what Pro adds, when it ends and the account's email. On Free it
 offers **Start free trial**, or **Claim your free month** while the Founding
-Member offer is open, and **Sign in** for an account that already has Pro; in
-Pro's last days and after it ends the button reads **Keep Pro** or **Renew
-Pro**. The website opens in your browser, and the app waits while you finish
+Member offer is open, and **Sign in** for an account that already has Pro. Once
+Pro can be bought, the button reads **Keep Pro** during a trial and in Pro's
+last days, and **Renew Pro** after it ends; until then there is none while Pro
+is on, and **Sign in** after it ends. A Founding Member's plan says until when
+it is free. The website opens in your browser, and the app waits while you finish
 there, then shows your plan. **Open browser again** reopens the website, and
 **Cancel** stops signing in. If the browser can't hand the sign-in back, the
 website shows a one-time code: choose **Paste a one-time code**, paste it and
@@ -1995,24 +2089,26 @@ profile** in the profile picker and Settings → Profiles, a profile's
 **Machines**, and **Share with a profile** in a Document's or Sheet's
 **Share** menu. Reaching one without Pro opens a Pro card in that place, not a
 refusal: it says what Pro adds, with the same start button, **Sign in** and
-**Not now**. What you were doing is held while you sign in, such as a
+**Not now**. After Pro ended it says so, with **Renew Pro** or **Sign in** as
+above and **Plan details**. What you were doing is held while you sign in, such as a
 connection request, a new profile's name, a join code or the Document to
 share, and goes on by itself once Pro is on. Signing in carries on if you
 close the card; the place you left then waits for one click to go on.
 
 In Pro's last 7 days a banner in each workspace window says when it ends, with
-**Keep Pro** and **Plan details**. **Keep Pro** signs in right in the banner,
-which says "Pro continues" for a few seconds once it's done; **×** hides the
-banner until the days left change. When Pro ends while the app is open, or on
-the day it ends, the banner says so, with **Renew Pro** and **See what's
-locked**, which opens Settings → Profiles. When Pro comes back, it says how
-many profiles are unlocked. In a narrow window the banner keeps a shorter
-sentence and its button.
+**Plan details** and, once Pro can be bought, **Keep Pro**. That signs in right
+in the banner, which says "Pro continues" for a few seconds once it's done;
+**×** hides the banner until the days left change. When Pro ends while the app
+is open, or on the day it ends, the banner says so, with **Renew Pro** or
+**Sign in**, and **See what's locked**, which opens Settings → Profiles. When
+Pro comes back, it says how many profiles are unlocked. In a narrow window the
+banner keeps a shorter sentence and one button; in the last days that is **Plan
+details** while Pro can't be bought.
 
 When Pro ends, your main profile, the machine's first, stays fully usable.
 Other profiles are locked and their sign-ins are signed out: they show as
-**Locked** in Settings → Profiles, under a **Renew Pro** card, and in the
-profile picker, where choosing one opens its card with **Renew Pro** and an
+**Locked** in Settings → Profiles, under a card with **Renew Pro** or **Sign
+in**, and in the profile picker, where choosing one opens the same card with an
 action that uses your main profile instead. Machine links stop, and Connections
 stop. Nothing is deleted, and renewing unlocks them.
 
@@ -2263,8 +2359,11 @@ you retry, edit or discard it, and the next message waits for that.
 When Agent Interface Core knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
 revisions, in order, with a **New** line before what arrived since you last
-looked; it opens scrolled to that line, with what came before it above. It is read every five seconds while open, and every 25 seconds while
-closed, when **Chat** counts what is new. **Earlier messages** loads older
+looked; it opens scrolled to that line, with what came before it above. A new
+message shows as soon as Agent Interface Core reports it. With an Agent Interface
+Core that does not report changes, the thread is read every five seconds while
+open, and every 25 seconds while closed. While it is closed, **Chat** counts what
+is new. **Earlier messages** loads older
 ones. In a stored conversation, retrying an unconfirmed message with **Retry
 the same request** is safe (it is stored once, waiting while any earlier
 message's images finish uploading); for unconfirmed one-way feedback, the app
@@ -2331,6 +2430,16 @@ image`, never full paths or image bytes) are saved locally so a restored draft
 can name which images were dropped and need to be attached again. A plaintext
 password or secret pasted into a chat or note field is treated as ordinary text
 and stays saved in your local draft until you send or clear it.
+
+In a discussion, pressing Send takes your message out of the field at once,
+also in other panes on the same item, and keeps it on this computer until it is
+sent. If the app quits before that, or you close the pane while the message
+still waits for Agent Interface Core to answer, it comes back marked
+**Not sent** and never goes out on its own: use **Retry**, **Edit** or
+**Discard**. If it had pictures there is no Retry: use Edit and attach them
+again. A message already on its way, with its pictures, is still sent after you
+close the pane. If it is refused then, every open pane on the item says so, and
+one that was sent again from another pane goes from all of them.
 
 If a send's outcome was not confirmed, it survives closing the pane or
 restarting the app under its original request ID marked **May have been sent**,
@@ -2446,7 +2555,9 @@ are disabled. Native terminal rendering is unchanged.
 
 Documents follow the app’s active light or dark theme. The reader supplies text,
 surface, link and control colours. Translucent backgrounds keep their opacity
-when the theme changes, including over photos and charts. Authored layout, images, SVG and canvas remain
+when the theme changes, including over photos and charts. Coloured text that would be hard to read on its
+background is made lighter or darker until it reads. Pictures and code blocks stay within the page's width, and
+code and table cells get some space around their text unless the document sets its own. Authored layout, images, SVG and canvas remain
 intact; graphics should provide readable contrast in both themes. Stored HTML is unchanged. For themed graphics and standalone exports,
 consume these host CSS variables with fallback colours:
 `--ai-background`, `--ai-surface`, `--ai-text`, `--ai-muted`, `--ai-accent` and
@@ -2513,7 +2624,8 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
-reads them every 20 seconds while it is shown.
+reads them every 20 seconds while it is shown. A swarm works on one task of the
+agent that started it, so its agents have no plan here.
 
 Agents are grouped by how they are, each group on its own card:
 
@@ -2562,7 +2674,8 @@ then closes the agent, then the view.
 
 To see what one agent is on without opening Plans, rest the pointer on its
 name in the panel or in its pane's header. A card shows its direction, work
-and step, how much of each is done, and what follows.
+and step, how much of each is done, and what follows. For a swarm's agent it
+shows what the agent is for and how it is, and nothing of a plan.
 
 ## Interactions
 
@@ -2753,3 +2866,76 @@ workbook features, while CSV/TSV save one tab as values only. Read any
 warnings it reports. This is not a claim of full
 Excel or Google Sheets compatibility. Cell editing, workbook creation and import
 are managed by agents, with no editing controls in this view.
+
+## Code
+
+Choose **code** under **VIEWS** in an empty pane, or switch to **Code** in the
+workspace bar beside Documents and Sheets, to see the Git repositories checked
+out for this profile's local agents and your open workspace panes.
+
+Repositories that share one Git directory appear once across all their
+worktrees, grouped by the day they were last worked on (the newer of the latest
+commit and changed files on disk). Each row shows the repository name, up to
+two worktrees currently being changed (those with changes from their base
+worked on within the last 14 days) with their `+` and `−` line counts (only the
+newest one in a pane narrower than 1,100 points), the newest commit subject (or
+any read error in place), the local agents
+working there, and when it last changed. A swarm's work counts for the agent that
+started the swarm, under that agent's name, and its worktree is not among the two:
+find it under **Worktrees** once the repository is open. Use the left column (or the bar's
+search and choices menu in a narrow pane) to search by repository, worktree,
+agent or commit subject, filter to **All repositories**, **Being changed** (marked
+with a dot whenever any worktree is being changed), or a single agent under
+**Agents** (which shows the working symbol in place of the time while that
+agent is running). Press `/` to focus search, up and down arrows to move
+through the list, and Escape to close an open menu or leave the view.
+
+The last-known list is kept in `code.json` beside your settings so reopening
+Code draws right away before Git runs; a worktree is marked as being changed
+once its changes have been read, never with zeros in the meantime. Code checks
+again when shown or woken,
+and when an agent's folder changes—never on a background timer. A terminal that
+moves to another folder is seen the next time Code is shown. A second pane
+joins a scan that is already running when it brings no new folders (with new
+folders, a new scan replaces it); once a scan finishes, unchanged repositories
+start no Git and a worktree is read again only when its last read is older than
+30 seconds, while a repository with new commits, branches or worktrees is read
+again at once.
+
+Click a repository row (or press **Enter** on the selected row) to open its
+last opened worktree in this pane, or the worktree with the newest work. A
+swarm's worktree opens this way only if it was the last one open or the
+repository has no other. Click a worktree tag to open that worktree directly.
+Repositories with no readable worktrees stay plain. Inside an open repository,
+the top bar shows **Code** to return to the list (along with **Escape**), the
+repository name, and the active worktree. The files column switches between
+**Changed** (flat list of modified, added, deleted and renamed files with `+`
+and `−` counts; dimmed when a worktree has no changes) and **All files** (folder
+tree with change dots and `M`/`A`/`D`/`R` badges). When a repository has more
+than one worktree, **Worktrees** appears at the foot of the column (up to five
+rows visible before scrolling) so you can switch between worktrees while each
+remembers its mode, file, line, and open folders.
+
+Beside the files column, Code shows the chosen file, read-only and in colour,
+with its changes marked. Under **Changed** you see only what changed and a few
+lines around it, with the lines taken out. Click a row that stands for hidden
+lines to open it. **All files** shows the whole file. **F7** and **Shift+F7**
+go to the next change and the one before, and past the last or the first one to
+the next changed file or the one before. Under **Changed** they also lead on from
+a file whose changes were taken back while you read it, and a row below the last
+change names the next file; click it to go there. After a click on a file the
+keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
+scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
+on Linux) select all of it and copy. Code
+keeps your place across refreshes and worktree switches, and refreshes quietly
+when new changes arrive or you click the open file again. On Linux it follows the
+open worktree by itself: while an agent writes, the open file, its marks, the
+changed files with their counts and the tree under **All files** stay up to date.
+The rows you look at in the files column stay where they are when files come and
+go above them; at the very top of the column you see new ones come in.
+Empty, deleted,
+missing, binary, oversized, submodule, and symlinked files, and those that are
+not UTF-8 text, show a clear notice instead of a blank page (Code never follows symlinks
+and never writes to your repositories). Returning to the list keeps your
+search, filter, sort order, and scroll position, and switching to another
+section and back keeps the repository open.

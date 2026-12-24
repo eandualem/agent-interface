@@ -42,6 +42,9 @@ fn attention(text: SharedString) -> gpui::Div {
 }
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((sign_in, _)) = &self.signing_in {
+            return sign_in.clone().into_any_element();
+        }
         if self.guide {
             return self.guide_body(window, cx).into_any_element();
         }
@@ -311,7 +314,8 @@ impl Form {
                 };
                 let label =
                     crate::desktop::agent_groups::machine_display_name(&machine.name, &machine.id);
-                let segment = ui::segment(
+                let segment = ui::segment_if(
+                    open,
                     SharedString::from(format!("machine-{}", machine.id)),
                     label.clone(),
                     chosen,
@@ -327,7 +331,7 @@ impl Form {
                         }
                     }))
                 } else {
-                    segment.opacity(0.5).cursor_default()
+                    segment.opacity(0.5)
                 });
                 if !open {
                     offline.push(unavailable(
@@ -620,7 +624,9 @@ impl Form {
         let failure = self
             .start
             .as_ref()
+            .filter(|_| self.sandbox_refused(cx).is_none())
             .and_then(|(pane, _)| pane.read(cx).failure());
+        let refused = self.shown_refusal(cx);
         let typed = self.name.read(cx).value().to_owned();
         let name = agent_name(&typed);
         let valid = agent_interface_roster::valid_agent(&name);
@@ -673,8 +679,13 @@ impl Form {
                         .copied()
                         .unwrap_or(runtime.authentication)
                         == Authentication::Authenticated;
-                    let (state, attention, installing, action) =
-                        guide_card(runtime, signed_in, self.installing.get(&runtime.id));
+                    let needs = self.needs(&runtime.id);
+                    let (state, attention, installing, action) = guide_card(
+                        runtime,
+                        signed_in,
+                        needs.as_ref(),
+                        self.installing.get(&runtime.id),
+                    );
                     if !runtime.available && action.is_none() && !installing {
                         continue;
                     }
@@ -719,7 +730,19 @@ impl Form {
                 }
             }
         };
-        body = body.child(div().flex().flex_col().child(label("Runs in")).child(cards));
+        let needed = self.needed();
+        let why = match &needed {
+            Some(Needs::Other(why)) => Some(note(why.clone().into(), true).pt(px(t.space.s6))),
+            _ => None,
+        };
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .child(label("Runs in"))
+                .child(cards)
+                .children(why),
+        );
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
             && *pending > 0
@@ -759,7 +782,11 @@ impl Form {
         if let State::Ready { catalog, .. } = &self.state
             && !busy
             && guide_tools(catalog).any(|runtime| {
-                !runtime.available && probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id)
+                if runtime.available {
+                    matches!(self.needs(&runtime.id), Some(Needs::Other(_)))
+                } else {
+                    probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id)
+                }
             })
         {
             body = body.child(div().flex().justify_end().child(
@@ -832,13 +859,28 @@ impl Form {
         }
         // Start, and what it is doing.
         let tool = self.runtime().is_some();
-        let ready = self.can_start(cx);
-        let again = failure.as_ref().map(|_| {
-            self.start
-                .as_ref()
-                .and_then(|(pane, _)| pane.read(cx).again_label())
-        });
-        let start = start_label(busy, again, tool, valid, &name);
+        let sign_in = self.sign_in_first(cx);
+        let ready = if sign_in.is_some() {
+            self.connection.is_some() && !self.accounts_due
+        } else {
+            self.can_start(cx)
+        };
+        let again = if refused.is_some() {
+            Some(Some("Try again"))
+        } else {
+            failure.as_ref().map(|_| {
+                self.start
+                    .as_ref()
+                    .and_then(|(pane, _)| pane.read(cx).again_label())
+            })
+        };
+        let start = if let Some((_, tool)) = &sign_in {
+            Some(format!("Sign in to {tool}"))
+        } else if self.mode(cx) == Mode::Unsandboxed {
+            Some(format!("Start {name} without a sandbox"))
+        } else {
+            start_label(busy, again, tool, valid, &name)
+        };
         let status = self
             .start
             .as_ref()
@@ -865,9 +907,9 @@ impl Form {
             .flex_col()
             .children(start.map(|start| {
                 ui::setup_button("setup-choice-submit", start, ready, busy).on_click(cx.listener(
-                    move |form, _, _, cx| {
+                    move |form, _, window, cx| {
                         if ready {
-                            form.submit(&expected, cx)
+                            form.go_on(&expected, window, cx)
                         }
                     },
                 ))
@@ -877,6 +919,7 @@ impl Form {
                     .pt(px(t.space.s10))
                     .child(note(status.into(), false).w_full().text_center())
             }))
+            .children(refused.map(|reason| self.sandbox_help(&name, reason, cx)))
             .children(problem.map(|problem| {
                 div()
                     .pt(px(t.space.s10))
@@ -910,7 +953,7 @@ impl Form {
                     let repository = form.repository.read(cx).focus.is_focused(window);
                     match event.keystroke.key.as_str() {
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
-                        "enter" if !brief => form.submit(&expected, cx),
+                        "enter" if !brief => form.go_on(&expected, window, cx),
                         // Up and down move between the tools that can run.
                         key @ ("up" | "down") if !brief && !repository && !form.busy(cx) => {
                             form.step_tool(if key == "up" { -1 } else { 1 }, cx)
@@ -925,6 +968,122 @@ impl Form {
                 ui::SetupStep::Orchestrator,
                 skip,
             )))
+    }
+
+    /// Under Try again: that this computer can't sandbox the agent, then how
+    /// to fix it and setup's own `reason`, each opened in place. Where Core
+    /// takes it, the switch to go without one comes last.
+    fn sandbox_help(&self, name: &str, reason: String, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let toggle = |id: &'static str, label: &'static str, help: Help, cx: &mut Context<Self>| {
+            let open = self.help == Some(help);
+            ui::text_action(id, label)
+                .child(ui::icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    t.size.icon - t.space.s2,
+                    c.muted,
+                ))
+                .on_click(cx.listener(move |form, _, _, cx| {
+                    form.help = (!open).then_some(help);
+                    form.copied = None;
+                    cx.notify();
+                }))
+        };
+        let opened = || {
+            ui::text(
+                div()
+                    .mt(px(t.space.s6))
+                    .px(px(t.space.s10))
+                    .py(px(t.space.s8))
+                    .rounded(px(t.radius.row))
+                    .bg(c.field)
+                    .border(px(t.size.hairline))
+                    .border_color(c.line)
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+        };
+        let actions = div()
+            .pt(px(t.space.s6))
+            .flex()
+            .justify_center()
+            .gap(px(t.space.s12))
+            .child(toggle("sandbox-fix", "How to fix it", Help::Fix, cx))
+            .when(!reason.is_empty(), |el| {
+                el.child(toggle("sandbox-details", "Details", Help::Details, cx))
+            });
+        let panel =
+            self.help.map(|help| match help {
+                Help::Details => opened().font_family(t.font.mono.clone()).child(reason),
+                Help::Fix => opened().flex().flex_col().gap(px(t.space.s10)).children(
+                    SANDBOX_FIX.iter().map(|&(when, command)| {
+                        let copied = self.copied == Some(command);
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(
+                                div().flex_1().min_w_0().child(when).child(
+                                    div()
+                                        .text_color(c.code)
+                                        .font_family(t.font.mono.clone())
+                                        .child(command),
+                                ),
+                            )
+                            .child(
+                                ui::text_action(command, if copied { "Copied" } else { "Copy" })
+                                    .on_click(cx.listener(move |form, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            command.into(),
+                                        ));
+                                        form.copied = Some(command);
+                                        cx.notify();
+                                    })),
+                            )
+                    }),
+                ),
+            });
+        let expected = self.ticket.0.clone();
+        let without = self.offers_unsandboxed(cx).then(|| {
+            div()
+                .mt(px(t.space.s12))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s12))
+                .child(
+                    ui::text(div().flex_1().min_w_0(), &t.text.meta)
+                        .child(div().text_color(c.text).child("Run without a sandbox"))
+                        .child(div().text_color(c.muted).child(UNSANDBOXED)),
+                )
+                .child(
+                    ui::switch("without-sandbox", self.without_sandbox).on_click(cx.listener(
+                        move |form, _, _, cx| {
+                            if form.finished || !form.ticket.accepts(&expected) {
+                                return;
+                            }
+                            form.switch_sandbox(cx);
+                        },
+                    )),
+                )
+        });
+        div()
+            .pt(px(t.space.s10))
+            .flex()
+            .flex_col()
+            .child(
+                attention(
+                    format!("This computer can't sandbox {name}, so it didn't start.").into(),
+                )
+                .w_full()
+                .text_center(),
+            )
+            .child(actions)
+            .children(panel)
+            .children(without)
     }
 
     /// Folder, instructions, model, greeting and orchestrator, in one group: what setup
@@ -1100,6 +1259,9 @@ impl Form {
         group
     }
 }
+
+/// What running the first agent without a sandbox allows, under its switch.
+const UNSANDBOXED: &str = "It can reach every file and sign-in you can. Only its tool\u{2019}s own permission settings limit it.";
 
 /// The Start button's words, or none: after a start stopped, `again` is
 /// the button its saved request offers, none while it is open with
