@@ -544,6 +544,18 @@
       solid(document.body, 'backgroundColor') ??
       solid(document.documentElement, 'backgroundColor') ??
       (text > 0.6 ? black : white);
+    // A body whose own text could not be read on it, as a dark one that names no
+    // text colour, says nothing about the document's text. The text in the middle
+    // and what it is read against do then.
+    const parts = contrast(fill, ink ?? black) < 3 ? texts() : [];
+    const middle = parts[parts.length >> 1];
+    const words = solid(middle, 'color');
+    const under = words && behind(middle, new Map([[document.documentElement, fill]]));
+    if (under && contrast(under, words) >= 3) {
+      const from = oklch(under).l;
+      page = { from, span: oklch(words).l - from, sheet: 0 };
+      return;
+    }
     const from = oklch(fill).l;
     // Text too close to its page says nothing about which end is which.
     page = Math.abs(text - from) < 0.2
