@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Shoot what a new member of an agent's swarms gets, at the end of its Swarm
 access, under Xvfb: before it is asked for, while Core tries the tools, three
-answers, the last of them once the setting has changed, and in a narrow pane.
-Each picture has the whole card in sight.
+answers, the last of them once the setting has changed, in a narrow pane, and
+where a line of it has the least room. All but that one have the whole card in
+sight.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 preflight.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -26,6 +27,7 @@ from linux_smoke import DEFAULT_MACHINE, prepare_profile_env, send_json, start_u
 from window import READINGS, open_window, window_manager
 
 NARROW = 900  # a window that leaves Access too narrow for the list beside the agent
+LITTLE = 1020  # one that leaves it just wide enough, so a line of the answer has the least room
 TOP = 100  # the title of Access pulled up as far as it goes stands above this: the panes begin near 50
 SIDEBAR = 280  # what is left of it is the navigation panel's
 # Access is lifted over the panes, centred beside the navigation panel. All in it
@@ -215,6 +217,11 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             see(ui, "there", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=from_y)
             see(ui, "Swarm", min_x=edge, max_x=edge + 200)
             ui.shot("7-narrow", rest=False)
+
+            ui.resize(LITTLE, H)
+            edge, _ = title(max_y=TOP)
+            see(ui, "again", "there", "Internet", down=edge + LIST + 14, min_x=edge + LIST)
+            ui.shot("8-little-room", rest=False)
             print("done")
     finally:
         server.shutdown()
