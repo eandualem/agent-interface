@@ -260,7 +260,8 @@ pub(super) struct Pane {
     pub(super) active_add_gen: u64,
     /// Last explicit cancel generation, by agent and form.
     add_cancelled_gen: HashMap<(String, Slot), u64>,
-    /// The control whose change is under way; one change at a time.
+    /// The control whose change to an agent is under way; one at a time.
+    /// The orders to the browsers wait in `browsing`.
     sending: Option<String>,
     switching: Option<Switching>,
     placing: Option<Placing>,
@@ -360,7 +361,7 @@ impl Pane {
 
     #[cfg(test)]
     pub(super) fn is_sending(&self) -> bool {
-        self.sending.is_some()
+        self.sending.is_some() || !self.browsing.orders.is_empty()
     }
 
     #[cfg(test)]

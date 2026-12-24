@@ -1268,9 +1268,22 @@ top card until it is saved or discarded. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
-which the card shows (unless a newer read is already shown) with a notice,
-naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. **Take it back** ends the hold it
+which the card shows (unless a newer read is already shown) with a line that
+the switch was not made. A stale refusal it can't read
+leaves those limits waiting for a fresh read. Orders to the browsers, their
+sign-ins and the site requests (`views/access/browsers/orders.rs`) don't share
+the lock of the changes to agents. Agent Interface Core gives the browsers of
+one machine one order at a time, and can take minutes for one, so the pane keeps
+at most one for each machine, by the key that `Pane::machine_of` alone works out.
+Orders to two machines, and a change to an agent, run side by side. The machine's
+other browsers rest meanwhile and say **Waits for** the one it is about. An order
+carries what its answer settles: the change and the draft it was sent from. Its
+answer opens a card only if the person opened none since the press, and never
+touches the notice on top, which belongs to the agents' changes. A refusal, or a
+take-back that the machine has not confirmed, stands in the form it was sent from
+while that is drawn, else on the browser's card or the request's line, until the
+next order there. That a machine is busy with another client's order is a refusal
+like any other: Core's words are shown and nothing is sent again. **Take it back** ends the hold it
 was pressed on (`DELETE /api/browsers/{id}/hold`), which has to be listed still.
 With `browser_release_expected_holder_v1` in the profile's capabilities it
 carries that hold's start as Core gave it (`expected_holder_since`), so Core

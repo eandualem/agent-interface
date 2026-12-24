@@ -1,9 +1,11 @@
 //! The person's orders to the named browsers, their sign-ins and the agents'
-//! site requests: how each is sent to Core, and what its answer settles.
+//! site requests: what waits for one under way, how each is sent to Core, and
+//! what its answer settles.
 
 use super::super::refusal;
 use super::*;
-use agent_interface_roster::profiles::access::Failure;
+use crate::desktop::views::selection;
+use agent_interface_roster::profiles::{Connection, access::Failure};
 
 /// A change to a named browser, by its ID.
 #[derive(Clone, Debug)]
@@ -17,317 +19,279 @@ pub(in crate::desktop::views::access) enum BrowserChange {
     /// End the hold begun at this time, as Core gave it.
     TakeBack(String, String),
     Delete(String),
-    /// Open a browser's Chrome for the owner to sign in to a site.
-    SignIn(SignInTo),
-    /// Done: approve the sign-in's site, by the sign-in's ID.
-    Complete(String, Complete),
-    /// Cancel the sign-in, by its ID.
-    CancelSignIn(String),
+    /// Open its machine's signed-in browser for the owner to sign in for an
+    /// agent's request, by the request's ID.
+    SignIn(String),
+    /// Open the browser, or [`THIS_MACHINE`]'s default before it is made, for
+    /// the owner to sign in to a site.
+    AddSite(String, SignInTo),
+    /// Done: approve the sign-in's site.
+    Complete(SignIn, Complete),
+    CancelSignIn(SignIn),
     /// Who may use one of its sites, as a change to the sites' revision.
     Site(String, Site, Option<u64>),
     /// Decline an agent's site request, by its ID.
     Decline(String),
 }
 
+/// What an order is about, where the person reads why it was refused.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::desktop::views::access) enum About {
+    /// A browser, by its ID, or [`THIS_MACHINE`]'s default before it is made.
+    Browser(String),
+    /// An agent's site request, by its ID.
+    Request(String),
+    /// The browser of the new browser sheet before it is made.
+    New,
+}
+
+impl About {
+    /// The ID it goes by in selectors.
+    fn id(&self) -> &str {
+        match self {
+            Self::Browser(id) | Self::Request(id) => id,
+            Self::New => "new",
+        }
+    }
+}
+
+impl BrowserChange {
+    fn about(&self) -> About {
+        match self {
+            Self::Create(_) => About::New,
+            Self::SignIn(id) | Self::Decline(id) => About::Request(id.clone()),
+            Self::Complete(sign_in, _) | Self::CancelSignIn(sign_in) => {
+                About::Browser(sign_in.browser.clone())
+            }
+            Self::Show(id)
+            | Self::Save(id, _)
+            | Self::Check(id)
+            | Self::Policies(id, ..)
+            | Self::TakeBack(id, _)
+            | Self::Delete(id)
+            | Self::AddSite(id, _)
+            | Self::Site(id, ..) => About::Browser(id.clone()),
+        }
+    }
+}
+
+/// An order Core has not answered yet, with what its answer settles.
+pub(in crate::desktop::views::access) struct Order {
+    pub change: BrowserChange,
+    /// The draft it was sent from: the new browser sheet's or, for a site
+    /// added, that of its line.
+    pub draft: Option<u64>,
+    /// [`Browsing::opened`] at the press.
+    pub opened: u64,
+}
+
 /// What Core returned for a change to a browser.
 enum Answer {
     /// A browser as Core returned it.
     Browser(Box<Detail>),
-    /// A browser taken back or deleted, by its ID and whether it was
-    /// deleted, and whether its machine confirmed it.
-    Released(String, bool, bool),
     /// A change whose reply carries nothing: what it changed is read again.
     Settled,
+    /// The hold is over, but its machine has not confirmed that the holder's
+    /// Chrome stopped.
+    Unconfirmed,
+}
+
+/// Ask Core for `change`. Runs on an I/O worker.
+fn send(connection: &Connection, change: BrowserChange) -> Result<Answer, Failure> {
+    let browser = |detail: Detail| Answer::Browser(Box::new(detail));
+    match change {
+        BrowserChange::Create(create) => connection.create_browser(&create).map(browser),
+        BrowserChange::Show(id) => connection.show_browser(&id).map(browser),
+        BrowserChange::Save(id, save) => connection.save_browser(&id, &save).map(browser),
+        BrowserChange::Check(id) => connection.check_browser(&id).map(browser),
+        BrowserChange::Policies(id, policies, revision) => connection
+            .set_browser_policies(&id, &policies, revision)
+            .map(browser),
+        BrowserChange::TakeBack(id, since) => {
+            let confirmed = connection.take_back_browser(&id, &since)?;
+            Ok(if confirmed {
+                Answer::Settled
+            } else {
+                Answer::Unconfirmed
+            })
+        }
+        BrowserChange::Delete(id) => connection.delete_browser(&id).map(|()| Answer::Settled),
+        BrowserChange::SignIn(request_id) => connection
+            .sign_in_browser(&SignInTo::Request { request_id })
+            .map(browser),
+        BrowserChange::AddSite(_, to) => connection.sign_in_browser(&to).map(browser),
+        BrowserChange::Complete(sign_in, complete) => connection
+            .complete_sign_in(&sign_in.id, &complete)
+            .map(browser),
+        BrowserChange::CancelSignIn(sign_in) => connection
+            .cancel_sign_in(&sign_in.id)
+            .map(|()| Answer::Settled),
+        BrowserChange::Site(id, site, revision) => connection
+            .set_browser_site(&id, &site, revision)
+            .map(browser),
+        BrowserChange::Decline(id) => connection
+            .decline_browser_request(&id)
+            .map(|()| Answer::Settled),
+    }
+}
+
+impl Browsing {
+    /// Whether a change that `is` the one asked about is under way.
+    pub(super) fn ordered(&self, is: impl Fn(&BrowserChange) -> bool) -> bool {
+        self.orders.values().any(|order| is(&order.change))
+    }
+
+    /// Whether the new browser sheet is still the one `order` was sent from.
+    fn is_sheet_of(&self, order: &Order) -> bool {
+        !matches!(order.change, BrowserChange::AddSite(..))
+            && order.draft.is_some()
+            && self.new.as_ref().map(|new| new.draft_id) == order.draft
+    }
 }
 
 impl Pane {
-    /// Send `change` to Core from the control `key`, unless another
-    /// change is under way, then show what Core returned and read again.
+    /// The machine, by ID, that carries out an order about `about`: the one
+    /// key of the orders under way, as Core gives the browsers of one machine
+    /// one order at a time, and those of two machines theirs side by side.
+    fn machine_of(&self, about: &About) -> String {
+        let model = self.model.as_ref();
+        let machine = match about {
+            About::Browser(id) if id != THIS_MACHINE => {
+                let listed = model.into_iter().flat_map(|m| &m.browsers.items);
+                let shown = self.browsing.detail.iter().map(|d| &d.browser);
+                let mut known = listed.chain(shown);
+                known.find(|b| &b.id == id).map(|b| &b.machine)
+            }
+            About::Request(id) => {
+                let mut asked = model.into_iter().flat_map(|m| m.requests.iter().flatten());
+                asked.find(|r| &r.id == id).map(|r| &r.machine)
+            }
+            About::Browser(_) | About::New => Some(&self.connection.identity().installation_id),
+        };
+        machine.cloned().unwrap_or_default()
+    }
+
+    /// Whether an order about `about` would be sent now.
+    pub(super) fn is_free(&self, about: &About) -> bool {
+        !self.browsing.orders.contains_key(&self.machine_of(about))
+    }
+
+    /// Whether an order to the browser `id` would be sent now.
+    pub(super) fn browser_free(&self, id: &str) -> bool {
+        self.is_free(&About::Browser(id.to_owned()))
+    }
+
+    /// The listed browser that `order` is about, once it is known: that of a
+    /// request once it shows the sign-in for it, and this machine's default
+    /// once it is made.
+    fn browser_of(&self, order: &Order) -> Option<&Browser> {
+        let mut items = self.model.as_ref()?.browsers.items.iter();
+        match order.change.about() {
+            About::Browser(id) if id == THIS_MACHINE => {
+                items.find(|b| b.is_default && self.on_this_machine(Some(&b.machine)))
+            }
+            About::Browser(id) => items.find(|b| b.id == id),
+            About::Request(id) => {
+                let detail = self.browsing.detail.as_ref()?;
+                let request = detail.sign_in.as_ref()?.request_id.as_ref();
+                items.find(|b| request == Some(&id) && b.id == detail.browser.id)
+            }
+            About::New => None,
+        }
+    }
+
+    /// The words where the controls of `about` rest for another browser on
+    /// its machine: its name or, before that is known, the site signed in to.
+    fn waits_for(&self, about: &About) -> Option<String> {
+        let order = self.browsing.orders.get(&self.machine_of(about))?;
+        let browser = self.browser_of(order);
+        let its_own = order.change.about() == *about
+            || matches!(about, About::Browser(id) if browser.is_some_and(|b| &b.id == id));
+        if its_own {
+            return None;
+        }
+        let name = match (browser, &order.change) {
+            (Some(browser), _) => browser.name.clone(),
+            (None, BrowserChange::Create(create)) => create.name.clone(),
+            (None, BrowserChange::AddSite(_, SignInTo::Site { url, .. })) => {
+                host(url).split('/').next().unwrap_or_default().to_owned()
+            }
+            (None, BrowserChange::SignIn(id) | BrowserChange::Decline(id)) => {
+                let mut asked = self.model.iter().flat_map(|m| m.requests.iter().flatten());
+                asked
+                    .find(|r| &r.id == id)
+                    .map(|r| r.host.clone())
+                    .unwrap_or_default()
+            }
+            (None, _) => String::new(),
+        };
+        Some(if name.is_empty() {
+            "Waits for another browser".to_owned()
+        } else {
+            format!("Waits for {name}")
+        })
+    }
+
+    /// Says where the controls of `about` rest what they wait for, unless
+    /// that is its own order, which says so itself.
+    pub(super) fn waits(&self, about: &About) -> Option<Div> {
+        let words = self.waits_for(about)?;
+        let selector = format!("access-waits-{}-{words}", about.id());
+        Some(
+            meta(words)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .debug_selector(move || selector),
+        )
+    }
+
+    /// What the last order about `about` came to, if it was refused or not
+    /// confirmed, until the next one.
+    pub(super) fn refused_line(&self, about: &About, cx: &Context<Self>) -> Option<Div> {
+        let words = self.browsing.refused.get(about)?;
+        let selector = format!("access-refused-{}", about.id());
+        Some(
+            super::super::inline_error(selection::text(self, words, cx))
+                .debug_selector(move || selector),
+        )
+    }
+
+    /// Send `change` to Core, from the `draft` it was made in, if any, unless
+    /// its machine is carrying out another; then show what Core returned and
+    /// read again.
     pub(in crate::desktop::views::access) fn order(
         &mut self,
-        key: String,
         change: BrowserChange,
+        draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        if self.sending.is_some() {
+        let about = change.about();
+        let machine = self.machine_of(&about);
+        if self.browsing.orders.contains_key(&machine) {
             return;
         }
-        self.sending = Some(key);
         // A Watch being read would close Access over the change, and its
         // answer may be of what the change ends.
         self.browsing.watch_asked += 1;
-        self.notice = None;
-        self.swarm_error = None;
+        self.browsing.refused.remove(&about);
         self.menu = None;
-        self.revoking = None;
-        // The browser whose policies the change sets.
-        let policies_for = match &change {
-            BrowserChange::Policies(id, ..) => Some(id.clone()),
-            _ => None,
+        let order = Order {
+            change: change.clone(),
+            draft,
+            opened: self.browsing.opened,
         };
+        self.browsing.orders.insert(machine.clone(), order);
         let connection = self.connection.clone();
-        let sent = cx.background_executor().spawn(async move {
-            match change {
-                BrowserChange::Create(create) => connection
-                    .create_browser(&create)
-                    .map(|detail| Answer::Browser(Box::new(detail))),
-                BrowserChange::Show(id) => connection
-                    .show_browser(&id)
-                    .map(|detail| Answer::Browser(Box::new(detail))),
-                BrowserChange::Save(id, save) => connection
-                    .save_browser(&id, &save)
-                    .map(|detail| Answer::Browser(Box::new(detail))),
-                BrowserChange::Check(id) => connection
-                    .check_browser(&id)
-                    .map(|detail| Answer::Browser(Box::new(detail))),
-                BrowserChange::Policies(id, policies, revision) => connection
-                    .set_browser_policies(&id, &policies, revision)
-                    .map(|detail| Answer::Browser(Box::new(detail))),
-                BrowserChange::TakeBack(id, since) => connection
-                    .take_back_browser(&id, &since)
-                    .map(|confirmed| Answer::Released(id, false, confirmed)),
-                BrowserChange::Delete(id) => connection
-                    .delete_browser(&id)
-                    .map(|()| Answer::Released(id, true, true)),
-                BrowserChange::SignIn(to) => connection
-                    .sign_in_browser(&to)
-                    .map(|detail| Answer::Browser(Box::new(detail))),
-                BrowserChange::Complete(id, complete) => connection
-                    .complete_sign_in(&id, &complete)
-                    .map(|detail| Answer::Browser(Box::new(detail))),
-                BrowserChange::CancelSignIn(id) => {
-                    connection.cancel_sign_in(&id).map(|()| Answer::Settled)
-                }
-                BrowserChange::Site(id, site, revision) => connection
-                    .set_browser_site(&id, &site, revision)
-                    .map(|detail| Answer::Browser(Box::new(detail))),
-                BrowserChange::Decline(id) => connection
-                    .decline_browser_request(&id)
-                    .map(|()| Answer::Settled),
-            }
-        });
+        let sent = cx
+            .background_executor()
+            .spawn(async move { send(&connection, change) });
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {
-                let key = pane.sending.take().unwrap_or_default();
-                let pending_draft = matches!(
-                    key.as_str(),
-                    "access-browser-create"
-                        | "access-browser-save"
-                        | "access-browser-cancel"
-                        | "access-browser-window"
-                )
-                .then(|| pane.browsing.pending_browser_draft.take())
-                .flatten()
-                .or_else(|| {
-                    (key == "access-browser-add-site")
-                        .then(|| pane.browsing.pending_site_draft.take())
-                        .flatten()
-                });
-                // A browser cancelled that is gone already is as good as
-                // deleted.
-                let result = match result {
-                    Err(Failure::Refused(refused))
-                        if key == "access-browser-cancel" && refused.code == "not_found" =>
-                    {
-                        let gone = pane
-                            .browsing
-                            .new
-                            .as_ref()
-                            .filter(|new| Some(new.draft_id) == pending_draft)
-                            .and_then(|new| new.id.clone());
-                        Ok(Answer::Released(gone.unwrap_or_default(), true, true))
-                    }
-                    other => other,
-                };
-                // Every change settled, made or not, outdates reads started
-                // before it.
-                pane.writes += 1;
-                let mut stale_policies = None;
-                // Done and Cancel settle the card of their own sign-in only.
-                let done_id = matches!(
-                    key.as_str(),
-                    "access-browser-done" | "access-browser-cancel-sign-in"
-                )
-                .then(|| pane.browsing.pending_done.take())
-                .flatten();
-                let done_request = done_id
-                    .is_some()
-                    .then(|| pane.browsing.pending_done_request.take())
-                    .flatten();
-                let deleted_id = (key == "access-browser-delete")
-                    .then(|| pane.browsing.pending_browser_delete.take())
-                    .flatten();
-                // A take-back that was refused, or whose reply was lost, is
-                // sent no longer: the list says whether its hold still
-                // stands, and that hold can be watched again.
-                if key == "access-browser-take-back" && !matches!(result, Ok(Answer::Released(..)))
-                {
-                    pane.browsing.pending_take_back = None;
-                }
-                // Done or Cancel ended its request, as Core confirmed, even
-                // if the next read of the requests fails.
-                if matches!(result, Ok(Answer::Browser(_) | Answer::Settled))
-                    && let Some(request) = &done_request
-                    && let Some(requests) = pane.model.as_mut().and_then(|m| m.requests.as_mut())
-                {
-                    requests.retain(|r| &r.id != request);
-                }
-                // A browser's reply is shown in the browsers view itself.
-                let mut released = None;
-                let unsettled = match result {
-                    Ok(Answer::Browser(detail)) => {
-                        if let Some(id) = &done_id {
-                            pane.browsing.done.remove(id);
-                        }
-                        pane.browsed(&key, *detail, pending_draft, cx);
-                        None
-                    }
-                    Ok(Answer::Released(id, deleted, confirmed)) => {
-                        released = pane.released(&id, deleted, confirmed, pending_draft, cx);
-                        None
-                    }
-                    Ok(Answer::Settled) => {
-                        if let Some(id) = &done_id {
-                            pane.browsing.done.remove(id);
-                        }
-                        // Ended as Core confirmed, even if the next read fails.
-                        if key == "access-browser-cancel-sign-in"
-                            && let Some(detail) = &mut pane.browsing.detail
-                            && detail.sign_in.as_ref().map(|s| &s.id) == done_id.as_ref()
-                        {
-                            detail.sign_in = None;
-                            // Its state after the sign-in is unknown until the
-                            // next read; left as signing in, a saved browser
-                            // would read as unsaved, whose Discard deletes it.
-                            let id = detail.browser.id.clone();
-                            detail.browser.state = State::Unknown;
-                            if let Some(model) = pane.model.as_mut() {
-                                for browser in &mut model.browsers.items {
-                                    if browser.id == id && browser.state == State::SigningIn {
-                                        browser.state = State::Unknown;
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(id) = key.strip_prefix("access-request-decline-")
-                            && let Some(requests) =
-                                pane.model.as_mut().and_then(|m| m.requests.as_mut())
-                        {
-                            requests.retain(|r| r.id != id);
-                        }
-                        None
-                    }
-                    // Done refused, such as a sign-in Core can't confirm
-                    // yet: its card stays, saying why.
-                    Err(failure)
-                        if key == "access-browser-done"
-                            && done_id
-                                .as_ref()
-                                .is_some_and(|id| pane.browsing.done.contains_key(id)) =>
-                    {
-                        if let Some(done) = done_id
-                            .as_ref()
-                            .and_then(|id| pane.browsing.done.get_mut(id))
-                        {
-                            done.error = Some(refusal(failure));
-                        }
-                        None
-                    }
-                    Err(failure)
-                        if key == "access-browser-add-site"
-                            && pane.browsing.adding_site.is_some()
-                            && pending_draft == Some(pane.browsing.site_draft) =>
-                    {
-                        if let Some((_, error)) = &mut pane.browsing.adding_site {
-                            *error = Some(refusal(failure));
-                        }
-                        None
-                    }
-                    // Changed elsewhere since: no site is changed again
-                    // before the read that follows shows them as they are.
-                    Err(Failure::StaleSites) => {
-                        pane.browsing.detail_fresh = false;
-                        Some(Failure::StaleSites)
-                    }
-                    // Changed elsewhere since: shown as they are now, and
-                    // the person decides again.
-                    Err(Failure::StalePolicies(current)) => {
-                        let id = policies_for.clone().unwrap_or_default();
-                        let shown = pane.browsing.policies_now(&id, current.as_deref())
-                            && pane.shown == Shown::Browsers
-                            && pane.browsing.is_open(&id);
-                        // By its name, with its ID when another shares it.
-                        let items = pane.model.as_ref().map(|m| &m.browsers.items[..]);
-                        let name = match items.and_then(|items| items.iter().find(|b| b.id == id)) {
-                            Some(b)
-                                if items.is_some_and(|items| {
-                                    items.iter().any(|o| o.id != b.id && o.name == b.name)
-                                }) =>
-                            {
-                                format!("{} ({id})", b.name)
-                            }
-                            Some(b) => b.name.clone(),
-                            None => id,
-                        };
-                        stale_policies = Some(format!(
-                            "The limits of {name} changed elsewhere, so the switch was not made.{}",
-                            if shown {
-                                " They are shown as they are now."
-                            } else {
-                                ""
-                            }
-                        ));
-                        None
-                    }
-                    Err(failure) if key == "access-browser-delete" => {
-                        let message = refusal(failure.clone());
-                        if let Some(deleted_id) = deleted_id {
-                            if let Some(slot) = pane.browsing.deleting.get_mut(&deleted_id) {
-                                *slot = Some(message.clone());
-                            }
-                            let inline = pane.shown == Shown::Browsers
-                                && pane.browsing.is_open(&deleted_id)
-                                && pane.browsing.deleting.contains_key(&deleted_id);
-                            (!inline).then_some(failure)
-                        } else {
-                            Some(failure)
-                        }
-                    }
-                    Err(failure)
-                        if matches!(
-                            key.as_str(),
-                            "access-browser-create"
-                                | "access-browser-save"
-                                | "access-browser-cancel"
-                                | "access-browser-window"
-                        ) && pending_draft.is_some()
-                            && pane.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft =>
-                    {
-                        if let Some(new) = &mut pane.browsing.new {
-                            new.error = Some(refusal(failure));
-                        }
-                        None
-                    }
-                    Err(failure) => Some(failure),
-                };
-                pane.notice = match unsettled {
-                    Some(failure) => Some(Notice {
-                        text: refusal(failure),
-                        refused: true,
-                    }),
-                    None => released,
-                }
-                .or(stale_policies.map(|text| Notice {
-                    text,
-                    refused: true,
-                }));
-                pane.revocation_notice_agent = None;
-                pane.sync_restart_selected();
-                pane.read_missing_settings(cx);
-                pane.read(cx);
-                if pane.visible.get() {
-                    cx.notify();
+                if let Some(order) = pane.browsing.orders.remove(&machine) {
+                    pane.settle_order(&order, result, cx);
                 }
             });
         })
@@ -335,12 +299,151 @@ impl Pane {
         cx.notify();
     }
 
-    /// Show a browser Core returned for the change `key`.
+    /// Show what Core answered to `order`, and read again.
+    fn settle_order(
+        &mut self,
+        order: &Order,
+        result: Result<Answer, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        // Every change settled, made or not, outdates reads started before
+        // it.
+        self.writes += 1;
+        // A new browser discarded that is gone already is as good as deleted.
+        let discards = matches!(order.change, BrowserChange::Delete(_)) && order.draft.is_some();
+        match result {
+            Ok(answer) => self.carried_out(order, answer, cx),
+            Err(Failure::Refused(refused)) if discards && refused.code == "not_found" => {
+                self.carried_out(order, Answer::Settled, cx);
+            }
+            Err(failure) => self.refused(order, failure),
+        }
+        self.read(cx);
+        if self.visible.get() {
+            cx.notify();
+        }
+    }
+
+    /// Settle `order`, which Core carried out.
+    fn carried_out(&mut self, order: &Order, answer: Answer, cx: &mut Context<Self>) {
+        match &order.change {
+            BrowserChange::TakeBack(id, since) => {
+                self.browsing.taking_back.insert(id.clone(), since.clone());
+                // The holder is gone from the list before its Chrome stops.
+                if matches!(answer, Answer::Unconfirmed) {
+                    let name = self.browser_of(order).map_or(id, |b| &b.name);
+                    let words = format!(
+                        "The hold on {name} is over, but its machine hasn't confirmed that its \
+                         Chrome stopped. Agent Interface Core keeps trying."
+                    );
+                    self.browsing.refused.insert(order.change.about(), words);
+                }
+            }
+            BrowserChange::Delete(id) => self.deleted(id, order, cx),
+            BrowserChange::Decline(id) => self.request_ended(id),
+            BrowserChange::Complete(sign_in, _) | BrowserChange::CancelSignIn(sign_in) => {
+                self.browsing.done.remove(&sign_in.id);
+                if let Some(request) = &sign_in.request_id {
+                    self.request_ended(request);
+                }
+            }
+            _ => {}
+        }
+        if let BrowserChange::CancelSignIn(sign_in) = &order.change {
+            self.sign_in_cancelled(&sign_in.id);
+        }
+        if let Answer::Browser(detail) = answer {
+            self.browsed(order, *detail, cx);
+        }
+    }
+
+    /// Leave out the request `id`, ended as Core confirmed, even if the next
+    /// read of the requests fails.
+    fn request_ended(&mut self, id: &str) {
+        if let Some(requests) = self.model.as_mut().and_then(|m| m.requests.as_mut()) {
+            requests.retain(|r| r.id != id);
+        }
+    }
+
+    /// Show the sign-in `id` as ended, as Core confirmed, even if the next
+    /// read fails.
+    fn sign_in_cancelled(&mut self, id: &str) {
+        let Some(detail) = &mut self.browsing.detail else {
+            return;
+        };
+        if detail.sign_in.as_ref().is_none_or(|s| s.id != id) {
+            return;
+        }
+        detail.sign_in = None;
+        // Its state after the sign-in is unknown until the next read; left as
+        // signing in, a saved browser would read as unsaved, whose Discard
+        // deletes it.
+        detail.browser.state = State::Unknown;
+        if let Some(model) = self.model.as_mut() {
+            for browser in &mut model.browsers.items {
+                if browser.id == detail.browser.id && browser.state == State::SigningIn {
+                    browser.state = State::Unknown;
+                }
+            }
+        }
+    }
+
+    /// Say why Core refused `order`: in the form it was sent from while that
+    /// is drawn, else at the browser or request it is about.
+    fn refused(&mut self, order: &Order, failure: Failure) {
+        let words = match (&order.change, failure) {
+            // Changed elsewhere since: shown as they are now, and the person
+            // decides again.
+            (BrowserChange::Policies(id, ..), Failure::StalePolicies(now)) => {
+                let shown = self.browsing.policies_now(id, now.as_deref());
+                format!(
+                    "The limits changed elsewhere, so the switch was not made.{}",
+                    if shown {
+                        " They are shown as they are now."
+                    } else {
+                        ""
+                    }
+                )
+            }
+            // Changed elsewhere since: none of its sites is changed again
+            // before the read that follows shows them as they are.
+            (BrowserChange::Site(id, ..), Failure::StaleSites) => {
+                self.browsing.forget_detail(id);
+                refusal(Failure::StaleSites)
+            }
+            (_, failure) => refusal(failure),
+        };
+        let about = order.change.about();
+        let browsing = &mut self.browsing;
+        let open = matches!(&about, About::Browser(id) if browsing.is_open(id));
+        let line = order.draft == Some(browsing.site_draft)
+            && matches!(&browsing.adding_site, Some((id, _)) if id == THIS_MACHINE || browsing.is_open(id));
+        let sheet = browsing.is_sheet_of(order);
+        let form = match &order.change {
+            BrowserChange::AddSite(..) if line => {
+                browsing.adding_site.as_mut().map(|(_, error)| error)
+            }
+            BrowserChange::Complete(sign_in, _) if open => {
+                let done = browsing.done.get_mut(&sign_in.id);
+                done.map(|done| &mut done.error)
+            }
+            BrowserChange::Delete(id) if open => browsing.deleting.get_mut(id),
+            _ if sheet => browsing.new.as_mut().map(|new| &mut new.error),
+            _ => None,
+        };
+        match form {
+            Some(error) => *error = Some(words),
+            None => {
+                browsing.refused.insert(about, words);
+            }
+        }
+    }
+
+    /// Show the browser Core returned for `order`.
     pub(in crate::desktop::views::access) fn browsed(
         &mut self,
-        key: &str,
+        order: &Order,
         mut detail: Detail,
-        pending_draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
         let id = detail.browser.id.clone();
@@ -349,7 +452,7 @@ impl Pane {
         // hold it was read in: an endpoint is its hold's alone. Saving closes
         // the sign-in window's Chrome.
         if detail.devtools.is_none()
-            && key != "access-browser-save"
+            && !matches!(order.change, BrowserChange::Save(..))
             && let Some(read) = self.browsing.detail.as_ref().filter(|d| d.browser.id == id)
             && detail.holder.as_ref().is_none_or(|now| {
                 let before = read.holder.as_ref();
@@ -375,32 +478,32 @@ impl Pane {
                 open.state = RequestState::SigningIn;
             }
         }
-        // A sign-in begun shows its card in its browser's, opened.
-        if key.starts_with(SIGN_IN_REQUEST) || key == "access-browser-add-site" {
-            if key == "access-browser-add-site" && pending_draft == Some(self.browsing.site_draft) {
-                self.browsing.adding_site = None;
-                self.site_field.update(cx, |field, cx| field.clear(cx));
-            }
-            if self.browsing.new.is_none() {
-                self.browsing.choose(Some(id.clone()));
-                self.browsing.closed = false;
-            }
+        let adding = matches!(order.change, BrowserChange::AddSite(..));
+        if adding && order.draft == Some(self.browsing.site_draft) {
+            self.browsing.adding_site = None;
+            self.site_field.update(cx, |field, cx| field.clear(cx));
         }
-        let same_draft = pending_draft.is_some()
-            && key != "access-browser-add-site"
-            && self.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft;
-        if same_draft {
-            match (key, &mut self.browsing.new) {
-                ("access-browser-create", Some(new)) => {
+        // A sign-in begun shows its card in its browser's, opened, unless
+        // the person opened another meanwhile.
+        if (adding || matches!(order.change, BrowserChange::SignIn(_)))
+            && self.browsing.new.is_none()
+            && order.opened == self.browsing.opened
+        {
+            self.browsing.choose(Some(id.clone()));
+            self.browsing.closed = false;
+        }
+        if self.browsing.is_sheet_of(order) {
+            match (&order.change, &mut self.browsing.new) {
+                (BrowserChange::Create(_), Some(new)) => {
                     new.id = Some(id.clone());
                     new.renaming = false;
                     new.error = None;
                     self.browsing.choose(Some(id));
                 }
-                ("access-browser-window", Some(new)) => {
+                (BrowserChange::Show(_), Some(new)) => {
                     new.error = None;
                 }
-                ("access-browser-save", Some(_)) => {
+                (BrowserChange::Save(..), Some(_)) => {
                     self.browsing.new = None;
                     self.name_field.update(cx, |field, cx| field.clear(cx));
                     self.opens_field.update(cx, |field, cx| field.clear(cx));
@@ -414,40 +517,8 @@ impl Pane {
         self.browsing.read(Some(detail));
     }
 
-    /// A browser was taken back or, when `deleted`, deleted; `confirmed`
-    /// unless the holder's Chrome is not known to have stopped yet, when
-    /// the notice saying so is returned.
-    fn released(
-        &mut self,
-        id: &str,
-        deleted: bool,
-        confirmed: bool,
-        pending_draft: Option<u64>,
-        cx: &mut Context<Self>,
-    ) -> Option<Notice> {
-        if !deleted {
-            if let Some((taken, since)) = self.browsing.pending_take_back.take()
-                && taken == id
-            {
-                self.browsing.taking_back.insert(taken, since);
-            }
-            // The holder is gone from the list before its Chrome stops.
-            if confirmed {
-                return None;
-            }
-            let name = self
-                .model
-                .as_ref()
-                .and_then(|m| m.browsers.items.iter().find(|b| b.id == id))
-                .map_or_else(|| id.to_owned(), |b| b.name.clone());
-            return Some(Notice {
-                text: format!(
-                    "The hold on {name} is over, but its machine hasn't confirmed that its \
-                     Chrome stopped. Agent Interface Core keeps trying."
-                ),
-                refused: true,
-            });
-        }
+    /// Leave out the browser `id`, which `order` deleted.
+    fn deleted(&mut self, id: &str, order: &Order, cx: &mut Context<Self>) {
         if let Some(model) = self.model.as_mut() {
             model.remove_browser(id);
         }
@@ -455,9 +526,8 @@ impl Pane {
         self.browsing.deleting.remove(id);
         self.browsing.user_add_error.remove(id);
         self.browsing.giver_add_error.remove(id);
-        let same_draft = pending_draft.is_some()
-            && self.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft;
-        if same_draft && self.browsing.new.as_ref().and_then(|new| new.id.as_deref()) == Some(id) {
+        self.browsing.refused.remove(&About::Browser(id.to_owned()));
+        if self.browsing.is_sheet_of(order) {
             self.browsing.new = None;
             self.name_field.update(cx, |field, cx| field.clear(cx));
             self.opens_field.update(cx, |field, cx| field.clear(cx));
@@ -466,6 +536,5 @@ impl Pane {
             self.browsing.choose(None);
         }
         self.keep_browser();
-        None
     }
 }

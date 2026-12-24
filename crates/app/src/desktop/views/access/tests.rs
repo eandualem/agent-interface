@@ -5,6 +5,8 @@ mod development;
 #[cfg(debug_assertions)]
 mod extras;
 #[cfg(debug_assertions)]
+mod orders;
+#[cfg(debug_assertions)]
 mod swarms;
 
 use super::browsers::BrowserChange;
@@ -222,10 +224,7 @@ impl AccessHarness {
     /// Wait until the pane neither reads nor sends.
     fn settle(&mut self) {
         wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
-            !pane.reading
-                && !pane.again
-                && pane.sending.is_none()
-                && pane.records_reading.is_empty()
+            !pane.reading && !pane.again && !pane.is_sending() && pane.records_reading.is_empty()
         });
         draw_window(&mut self.visual);
     }
@@ -2221,6 +2220,21 @@ fn the_menu_of_who_may_give_browsers_opens_with_held_agents(cx: &mut gpui::TestA
     h.finish();
 }
 
+/// Why the last order to the browser `id` was refused, as its card says it.
+fn refused<'a>(pane: &'a Pane, id: &str) -> Option<&'a str> {
+    let about = browsers::About::Browser(id.to_owned());
+    pane.browsing.refused.get(&about).map(String::as_str)
+}
+
+/// `change` as it stands when Core answers it.
+fn answered(change: BrowserChange) -> browsers::Order {
+    browsers::Order {
+        change,
+        draft: None,
+        opened: 0,
+    }
+}
+
 #[gpui::test]
 fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
     cx: &mut gpui::TestAppContext,
@@ -2255,11 +2269,7 @@ fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.order(
-                "access-browser-check".into(),
-                BrowserChange::Check("youtube".into()),
-                cx,
-            );
+            pane.order(BrowserChange::Check("youtube".into()), None, cx);
         })
         .unwrap();
 
@@ -2317,7 +2327,11 @@ fn a_changes_reply_keeps_no_endpoint_of_an_earlier_hold(cx: &mut gpui::TestAppCo
         let detail = serde_json::from_value(reply.clone()).unwrap();
         h.window
             .update(&mut h.visual, |pane, _, cx| {
-                pane.browsed("access-browser-check", detail, None, cx);
+                pane.browsed(
+                    &answered(BrowserChange::Check("youtube".into())),
+                    detail,
+                    cx,
+                );
             })
             .unwrap();
     };
@@ -2345,12 +2359,7 @@ fn refused_browser_delete_keeps_inline_confirmation_error(cx: &mut gpui::TestApp
     h.window
         .update(&mut h.visual, |pane, _, cx| {
             pane.browsing.deleting.insert("youtube".into(), None);
-            pane.browsing.pending_browser_delete = Some("youtube".into());
-            pane.order(
-                "access-browser-delete".into(),
-                BrowserChange::Delete("youtube".into()),
-                cx,
-            );
+            pane.order(BrowserChange::Delete("youtube".into()), None, cx);
         })
         .unwrap();
 
@@ -2391,7 +2400,7 @@ fn refused_browser_delete_keeps_inline_confirmation_error(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
-fn a_closed_cards_delete_refusal_is_a_notice(cx: &mut gpui::TestAppContext) {
+fn a_folded_cards_delete_refusal_stands_on_it(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-del-closed");
 
     h.core.enqueue(
@@ -2404,12 +2413,7 @@ fn a_closed_cards_delete_refusal_is_a_notice(cx: &mut gpui::TestAppContext) {
     h.window
         .update(&mut h.visual, |pane, _, cx| {
             pane.browsing.deleting.insert("youtube".into(), None);
-            pane.browsing.pending_browser_delete = Some("youtube".into());
-            pane.order(
-                "access-browser-delete".into(),
-                BrowserChange::Delete("youtube".into()),
-                cx,
-            );
+            pane.order(BrowserChange::Delete("youtube".into()), None, cx);
             pane.toggle_browser("youtube", cx);
             assert!(!pane.browsing.confirming());
         })
@@ -2423,13 +2427,15 @@ fn a_closed_cards_delete_refusal_is_a_notice(cx: &mut gpui::TestAppContext) {
         TEST_TIMEOUT,
     );
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none()
+        !pane.is_sending()
     });
     draw_window(&mut h.visual);
 
     h.window
         .update(&mut h.visual, |pane, window, cx| {
-            assert!(pane.notice.as_ref().is_some_and(|notice| notice.refused));
+            let said = refused(pane, "youtube").expect("said on its card");
+            assert!(said.contains("can't be reached"), "{said}");
+            assert!(pane.notice.is_none());
             assert!(pane.key(&Keystroke::parse("escape").unwrap(), window, cx));
             assert!(pane.shown == Shown::Agents);
         })
@@ -2456,12 +2462,7 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
     h.window
         .update(&mut h.visual, |pane, _, cx| {
             pane.browsing.deleting.insert("youtube".into(), None);
-            pane.browsing.pending_browser_delete = Some("youtube".into());
-            pane.order(
-                "access-browser-delete".into(),
-                BrowserChange::Delete("youtube".into()),
-                cx,
-            );
+            pane.order(BrowserChange::Delete("youtube".into()), None, cx);
         })
         .unwrap();
 
@@ -2589,8 +2590,8 @@ fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::
     h.window
         .update(&mut h.visual, |pane, _, cx| {
             pane.order(
-                "access-browser-take-back".into(),
                 BrowserChange::TakeBack("youtube".into(), "2026-11-27T10:12:00Z".into()),
+                None,
                 cx,
             );
         })
@@ -2610,8 +2611,8 @@ fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::
 
     h.window
         .read_with(&h.visual, |pane, _| {
-            let notice = pane.notice.as_ref().expect("pending notice kept");
-            assert!(notice.text.contains("hasn't confirmed"), "{}", notice.text);
+            let said = refused(pane, "youtube").expect("said on its card");
+            assert!(said.contains("hasn't confirmed"), "{said}");
         })
         .unwrap();
 
@@ -2643,23 +2644,11 @@ fn a_browsers_limits_name_their_revision_and_a_change_elsewhere_is_shown(
             let mut policies = detail.policies.clone();
             policies.keep_on_sites = !policies.keep_on_sites;
             pane.browsing.detail_fresh = false;
-            pane.set_policies(
-                "access-browser-keep",
-                "youtube".into(),
-                policies.clone(),
-                revision,
-                cx,
-            );
-            assert!(pane.sending.is_none(), "a stale read sent its limits");
+            pane.set_policies("youtube".into(), policies.clone(), revision, cx);
+            assert!(!pane.is_sending(), "a stale read sent its limits");
             pane.browsing.detail_fresh = true;
-            pane.set_policies(
-                "access-browser-keep",
-                "youtube".into(),
-                policies,
-                revision,
-                cx,
-            );
-            assert_eq!(pane.sending.as_deref(), Some("access-browser-keep"));
+            pane.set_policies("youtube".into(), policies, revision, cx);
+            assert!(pane.is_sending());
         })
         .unwrap();
     let put = drive_until_request(
@@ -2673,13 +2662,13 @@ fn a_browsers_limits_name_their_revision_and_a_change_elsewhere_is_shown(
     assert_eq!(put.json()["expected_revision"], json!(3));
     assert_eq!(put.json()["keep_on_sites"], json!(false));
     wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
-        pane.sending.is_none() && pane.notice.is_some()
+        !pane.is_sending() && refused(pane, "youtube").is_some()
     });
     draw_window(&mut h.visual);
     h.window
         .read_with(&h.visual, |pane, _| {
-            let notice = pane.notice.as_ref().unwrap();
-            assert!(notice.text.contains("changed elsewhere"), "{}", notice.text);
+            let said = refused(pane, "youtube").unwrap();
+            assert!(said.contains("changed elsewhere"), "{said}");
             let detail = pane.browsing.detail.as_ref().unwrap();
             assert!(detail.policies.keep_on_sites);
             assert_eq!(detail.policies_revision, Some(4));
@@ -4268,7 +4257,7 @@ impl AccessHarness {
 
     fn settled(&mut self) {
         wait_until(&mut self.visual, self.window, TEST_TIMEOUT, |pane, _| {
-            pane.sending.is_none()
+            !pane.is_sending()
         });
         draw_window(&mut self.visual);
     }
@@ -4509,8 +4498,7 @@ fn taking_back_a_hold_that_is_over_ends_no_other(cx: &mut gpui::TestAppContext) 
                 .holder
                 .as_ref();
             assert_eq!(holder.map(|holder| holder.since.as_str()), Some(next));
-            let notice = pane.notice.as_ref().expect("Core's reason");
-            assert!(notice.refused && notice.text.contains(REFUSED));
+            assert_eq!(refused(pane, "instagram"), Some(REFUSED));
         })
         .unwrap();
     h.finish();
@@ -4553,7 +4541,7 @@ fn done_ends_the_persons_own_use_of_a_browser(cx: &mut gpui::TestAppContext) {
     h.window
         .update(&mut h.visual, |pane, _, cx| {
             pane.take_back(DEFAULT_ID, since, cx);
-            assert!(pane.sending.is_none());
+            assert!(!pane.is_sending());
 
             let browser = &mut pane.model.as_mut().unwrap().browsers.items[0];
             let holder = browser.holder.as_mut().unwrap();
@@ -4561,7 +4549,7 @@ fn done_ends_the_persons_own_use_of_a_browser(cx: &mut gpui::TestAppContext) {
             holder.since = "2026-11-27T10:20:00Z".into();
             pane.keep_browser();
             pane.take_back(DEFAULT_ID, since, cx);
-            assert!(pane.sending.is_none());
+            assert!(!pane.is_sending());
         })
         .unwrap();
     h.finish();
@@ -4688,7 +4676,7 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
                 .push("worker".into());
             let detail = pane.browsing.detail.clone().unwrap();
             pane.complete(detail.sign_in.as_ref().unwrap(), false, cx);
-            assert!(pane.sending.is_none());
+            assert!(!pane.is_sending());
             let done = &pane.browsing.done[sign_in];
             assert_eq!(done.agents, ["worker"]);
             assert!(done.error.as_deref().unwrap().contains("fresh read"));
@@ -4935,7 +4923,7 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
             };
             // Drawn from sites since changed: nothing is sent.
             pane.set_site(DEFAULT_ID, removed.clone(), 1, cx);
-            assert!(pane.sending.is_none());
+            assert!(!pane.is_sending());
             pane.set_site(DEFAULT_ID, removed, 2, cx);
         })
         .unwrap();
@@ -4948,7 +4936,7 @@ fn removing_a_sites_access_names_its_revision_and_a_stale_one_waits_for_a_read(
     h.window
         .read_with(&h.visual, |pane, _| {
             assert!(!pane.browsing.detail_fresh);
-            assert!(pane.notice.as_ref().is_some_and(|n| n.refused));
+            assert!(refused(pane, DEFAULT_ID).is_some());
         })
         .unwrap();
 
@@ -7230,7 +7218,8 @@ fn a_watch_opens_nothing_of_a_hold_taken_back_or_seen_ended(cx: &mut gpui::TestA
         .update(&mut h.visual, |pane, _, cx| {
             pane.watch_browser("instagram", &since, cx);
             pane.pushed(pushed, cx);
-            pane.browsed("access-browser-site", older, None, cx);
+            let change = BrowserChange::Check("instagram".into());
+            pane.browsed(&answered(change), older, cx);
             assert!(holds(pane));
         })
         .unwrap();

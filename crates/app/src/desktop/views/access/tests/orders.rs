@@ -1,0 +1,272 @@
+//! What waits while Core carries out an order to a browser, and where its
+//! answer is said.
+use super::*;
+
+/// Instagram and YouTube in use on one machine and Facebook on another, with
+/// the first one's card open.
+fn open_in_use(cx: &mut gpui::TestAppContext, label: &str) -> AccessHarness {
+    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    for at in [1, 2] {
+        list["items"][at]["holder"] = list["items"][0]["holder"].clone();
+        list["items"][at]["state"] = json!("in_use");
+    }
+    list["items"][2]["machine"] = json!("8d41b7");
+    list["items"][2]["machine_name"] = json!("desk");
+    let mut h = AccessHarness::open(cx, label, &list.to_string());
+    for listed in list["items"].as_array().unwrap() {
+        let id = listed["id"].as_str().unwrap();
+        let mut detail = browser_detail_for(id, "", "in_use", "");
+        detail["browser"] = listed.clone();
+        h.core.route(
+            "GET",
+            &format!("/api/browsers/{id}"),
+            FakeReply::ok(&detail),
+        );
+    }
+    h.core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::raw(200, REQUESTS_FIXTURE),
+    );
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.settle();
+    h
+}
+
+/// Press `selector` and draw what that shows without running what it sends,
+/// so that Core has not answered yet.
+fn press(h: &mut AccessHarness, selector: &'static str) {
+    let position = h.visual.debug_bounds(selector).expect(selector).center();
+    h.visual.update(|window, cx| {
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        let down = gpui::MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        let up = gpui::MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        window.refresh();
+    });
+}
+
+/// The changes Core received since `cursor`, by path.
+fn sent(h: &AccessHarness, cursor: usize) -> Vec<String> {
+    let requests = h.core.requests();
+    let changes = requests[cursor..].iter().filter(|r| r.method != "GET");
+    let mut paths: Vec<String> = changes.map(|r| r.path.clone()).collect();
+    paths.sort();
+    paths
+}
+
+/// The selectable texts drawn within `selector`.
+fn words_in(h: &mut AccessHarness, selector: &'static str) -> Vec<String> {
+    let Some(within) = h.visual.debug_bounds(selector) else {
+        return Vec::new();
+    };
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let selection = pane.selection.borrow();
+            let texts = selection.texts().into_iter().enumerate();
+            texts
+                .filter(|(part, _)| {
+                    let at = selection.painted_at(*part);
+                    at.is_some_and(|at| within.contains(&at.center()))
+                })
+                .map(|(_, text)| text)
+                .collect()
+        })
+        .unwrap()
+}
+
+/// Core gives the browsers of one machine one order at a time and can take
+/// minutes for it. Only they wait meanwhile, and say for which.
+#[gpui::test]
+fn only_the_browsers_of_one_machine_wait_for_each_other(cx: &mut gpui::TestAppContext) {
+    let mut h = open_in_use(cx, "orders-by-machine");
+    for id in ["instagram", "youtube", "facebook"] {
+        h.core.route(
+            "DELETE",
+            &format!("/api/browsers/{id}/hold"),
+            FakeReply::ok(json!({"revocation": "confirmed"})),
+        );
+    }
+    let cursor = h.core.request_cursor();
+    press(&mut h, "access-browser-take-back-instagram");
+    press(&mut h, "access-browser-take-back-youtube");
+    let waits = [
+        "access-waits-instagram-Waits for Instagram",
+        "access-waits-youtube-Waits for Instagram",
+        "access-waits-facebook-Waits for Instagram",
+    ]
+    .map(|words| h.drawn(words));
+    press(&mut h, "access-browser-take-back-facebook");
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.send(
+                "access-capability-docker".into(),
+                Change::Capability("worker".into(), Capability::Docker, true),
+                cx,
+            );
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(
+        (waits, sent(&h, cursor)),
+        (
+            [false, true, false],
+            [
+                "/api/agents/worker/capabilities/docker",
+                "/api/browsers/facebook/hold",
+                "/api/browsers/instagram/hold",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        )
+    );
+    h.finish();
+}
+
+/// Whichever answer comes first, each refusal is said at its own browser, its
+/// card open or folded, and what an agent's change left to say stays.
+#[gpui::test(iterations = 6)]
+fn each_refusal_is_said_at_its_own_browser(cx: &mut gpui::TestAppContext) {
+    const REVOKING: &str = "Revocation pending.";
+    const FIRST: &str = "Instagram is still opening.";
+    const SECOND: &str = "Facebook is still opening.";
+    let mut h = open_in_use(cx, "orders-refused");
+    for (id, words) in [("instagram", FIRST), ("facebook", SECOND)] {
+        h.core.enqueue(
+            "DELETE",
+            &format!("/api/browsers/{id}/hold"),
+            FakeReply::refused(409, "conflict", words),
+        );
+    }
+    h.window
+        .update(&mut h.visual, |pane, _, _| {
+            pane.notice = Some(Notice {
+                text: REVOKING.into(),
+                refused: false,
+            });
+            pane.revocation_notice_agent = Some("reviewer".into());
+        })
+        .unwrap();
+    press(&mut h, "access-browser-take-back-instagram");
+    press(&mut h, "access-browser-take-back-facebook");
+    h.settle();
+    let said = [
+        "access-refused-instagram",
+        "access-refused-facebook",
+        "access-notice",
+    ]
+    .map(|at| words_in(&mut h, at));
+    assert_eq!(said, [[FIRST], [SECOND], [REVOKING]]);
+    h.finish();
+}
+
+/// Another computer can keep the machine at work. Core's words are said at the
+/// browser as they are, what was pressed can be pressed again at once, and
+/// nothing is sent again by itself.
+#[gpui::test]
+fn a_machine_busy_elsewhere_is_said_at_the_browser(cx: &mut gpui::TestAppContext) {
+    const BUSY: &str =
+        "the browsers of its machine are busy with another request: try again shortly";
+    const SAID: &str = "access-refused-instagram";
+    const HOLD: &str = "/api/browsers/instagram/hold";
+    const LIMITS: &str = "/api/browsers/instagram/policies";
+    let mut h = open_in_use(cx, "orders-machine-busy");
+    for (method, path) in [("DELETE", HOLD), ("PUT", LIMITS)] {
+        let busy = FakeReply::refused(503, "unavailable", BUSY);
+        h.core.route(method, path, busy);
+    }
+    let cursor = h.core.request_cursor();
+    h.click(TAKE_BACK);
+    h.settle();
+    assert_eq!(words_in(&mut h, SAID), [BUSY]);
+    assert!(h.drawn(TAKE_BACK), "it can be pressed again");
+    assert_eq!(sent(&h, cursor), [HOLD]);
+
+    let stops = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let detail = pane.browsing.detail.as_ref().unwrap();
+                detail.policies.stop_before_last_button
+            })
+            .unwrap()
+    };
+    let before = stops(&h);
+    h.click("access-browser-stop");
+    h.settle();
+    assert_eq!(words_in(&mut h, SAID), [BUSY]);
+    assert_eq!(stops(&h), before);
+    assert_eq!(sent(&h, cursor), [HOLD, LIMITS]);
+    h.finish();
+}
+
+/// Core can list a sign-in before it answers its start. Done waits for that
+/// answer, which would else bring the ended sign-in back.
+#[gpui::test]
+fn done_waits_until_its_sign_ins_start_is_answered(cx: &mut gpui::TestAppContext) {
+    const START: &str = "/api/browser-sign-ins";
+    let mut h = AccessHarness::open_default_browser(cx, "orders-done-early", SIGNING_IN_FIXTURE);
+    h.core
+        .enqueue("POST", START, FakeReply::raw(201, SIGNING_IN_FIXTURE));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            let detail = pane.browsing.detail.clone().unwrap();
+            let sign_in = detail.sign_in.unwrap();
+            pane.sign_in_request(sign_in.request_id.as_deref().unwrap(), cx);
+            pane.complete(&sign_in, true, cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(sent(&h, cursor), [START]);
+    h.finish();
+}
+
+/// A sign-in can open minutes after its press. Its card opens over none that
+/// the person opened since.
+#[gpui::test]
+fn a_late_answer_closes_no_card_opened_since(cx: &mut gpui::TestAppContext) {
+    let mut h = open_in_use(cx, "orders-late-answer");
+    let begun = browser_detail_for(
+        "facebook",
+        "Facebook",
+        "signing_in",
+        "https://facebook.com/",
+    );
+    h.core.enqueue(
+        "POST",
+        "/api/browser-sign-ins",
+        FakeReply::json(201, &begun),
+    );
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.sign_in_request("019a7c105c407a108b203c40d5e60001", cx);
+            pane.toggle_browser("youtube", cx);
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(sent(&h, cursor), ["/api/browser-sign-ins"]);
+    let open = h
+        .window
+        .read_with(&h.visual, |pane, _| pane.browsing.chosen.clone())
+        .unwrap();
+    assert_eq!(open.as_deref(), Some("youtube"));
+    h.finish();
+}

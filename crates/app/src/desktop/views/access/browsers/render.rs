@@ -113,8 +113,13 @@ impl Pane {
             .detail
             .as_ref()
             .filter(|d| d.browser.id == browser.id);
+        let about = About::Browser(browser.id.clone());
         let mut card = card_frame(format!("access-browser-card-{}", browser.id))
-            .child(self.browser_head(browser, open, detail, cx));
+            .child(self.browser_head(browser, open, detail, cx))
+            .children(
+                self.refused_line(&about, cx)
+                    .map(|line| line.px(px(t.space.s16)).pb(px(t.space.s10))),
+            );
         if !open {
             return card;
         }
@@ -254,6 +259,8 @@ impl Pane {
             &t.text.meta,
         )
         .child(name);
+        let about = About::Browser(browser.id.clone());
+        let (free, waits) = (self.is_free(&about), self.waits(&about));
         match &browser.holder {
             Some(holder) => {
                 let since = model::time(&holder.since, &now)
@@ -322,6 +329,7 @@ impl Pane {
                     let selector = format!("access-browser-unwatched-{id}");
                     div().debug_selector(move || selector).child(why)
                 }));
+                head = head.children(waits);
                 let taking_back = self.browsing.is_taking_back(&browser.id, &holder.since);
                 if here && !taking_back && (holder.agent.is_some() || endpoint) {
                     let (id, since) = (id.clone(), holder.since.clone());
@@ -350,7 +358,7 @@ impl Pane {
                     let selector = format!("access-browser-take-back-{id}");
                     head = head.child(
                         small(ui::button_if(
-                            self.sending.is_none(),
+                            free,
                             // The hold's, not the browser's: a press begun on
                             // one is never let go on the next.
                             SharedString::from(format!("{selector}-{since}")),
@@ -383,10 +391,11 @@ impl Pane {
                 if let Some(n) = browser.waiting.filter(|n| *n > 0) {
                     head = head.child(format!("{n} waiting"));
                 }
+                head = head.children(waits);
                 if !signing_in(browser, detail) {
                     head = head.child(
                         small(ui::icon_label_button_if(
-                            self.sending.is_none(),
+                            free,
                             SharedString::from(format!("access-browser-window-{id}")),
                             "arrow-up-right",
                             "Open it yourself",
@@ -410,7 +419,8 @@ impl Pane {
         if unsaved(browser, detail) && toggles {
             let browser = browser.clone();
             head = head.child(
-                small(ui::button(
+                small(ui::button_if(
+                    free,
                     SharedString::from(format!("access-browser-resume-{id}")),
                     "Finish signing in",
                     Button::Secondary,
@@ -441,15 +451,7 @@ impl Pane {
 
     /// Open the browser `id`'s window for the person to use themselves.
     fn open_yourself(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.sending.is_some() {
-            return;
-        }
-        self.browsing.pending_browser_draft = None;
-        self.order(
-            "access-browser-window".into(),
-            BrowserChange::Show(id.to_owned()),
-            cx,
-        );
+        self.order(BrowserChange::Show(id.to_owned()), None, cx);
     }
 
     /// "Remove <name> and its sign-ins?" with Keep, the default, and
@@ -492,7 +494,7 @@ impl Pane {
                         )
                         .child(
                             ui::button_if(
-                                self.sending.is_none(),
+                                self.browser_free(&browser.id),
                                 "access-browser-delete-it",
                                 "Remove",
                                 Button::Danger,
@@ -500,18 +502,13 @@ impl Pane {
                             .debug_selector(|| "access-browser-delete-it".into())
                             .h(px(t.size.chip + t.space.s4))
                             .on_click(ui::fresh_click(cx.listener(move |pane, _, _, cx| {
-                                if pane.sending.is_some() {
+                                if !pane.browser_free(&delete_id) {
                                     return;
                                 }
                                 if let Some(err) = pane.browsing.deleting.get_mut(&delete_id) {
                                     *err = None;
                                 }
-                                pane.browsing.pending_browser_delete = Some(delete_id.clone());
-                                pane.order(
-                                    "access-browser-delete".into(),
-                                    BrowserChange::Delete(delete_id.clone()),
-                                    cx,
-                                );
+                                pane.order(BrowserChange::Delete(delete_id.clone()), None, cx);
                             }))),
                         ),
                 )
@@ -830,19 +827,18 @@ impl Pane {
         let browser = &detail.browser;
         let id = browser.id.clone();
         let checked = checked(browser, now);
+        let free = self.browser_free(&id);
         // A check closes a sign-in window first, so none is offered while
         // the browser is signing in.
         let check = |checked: String| {
             let id = id.clone();
-            self.busy(
-                ui::text_action_if(self.sending.is_none(), "access-browser-check", checked)
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.order(
-                            "access-browser-check".into(),
-                            BrowserChange::Check(id.clone()),
-                            cx,
-                        );
-                    })),
+            resting_unless(
+                free,
+                ui::text_action_if(free, "access-browser-check", checked).on_click(cx.listener(
+                    move |pane, _, _, cx| {
+                        pane.order(BrowserChange::Check(id.clone()), None, cx);
+                    },
+                )),
             )
         };
         let mut lines = div().flex().flex_col();
@@ -878,11 +874,14 @@ impl Pane {
         if listed.holder.is_none() && !signing_in(listed, Some(detail)) {
             let id = browser.id.clone();
             lines = lines.child(
-                self.busy(add_line(
-                    self.sending.is_none(),
-                    "access-browser-sign-in",
-                    "Open it to sign in to another site",
-                ))
+                resting_unless(
+                    free,
+                    add_line(
+                        free,
+                        "access-browser-sign-in",
+                        "Open it to sign in to another site",
+                    ),
+                )
                 .debug_selector(|| "access-browser-sign-in".into())
                 .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
             );
@@ -913,6 +912,7 @@ impl Pane {
         let id = &detail.browser.id;
         let revision = detail.policies_revision;
         let fresh = self.browsing.detail_fresh;
+        let free = self.browser_free(id);
         let switch = |key: &'static str, on: bool, changed: Policies| {
             if !fresh {
                 return ui::switch(key, on)
@@ -920,10 +920,13 @@ impl Pane {
                     .opacity(colors().pane_dim);
             }
             let id = id.clone();
-            self.busy(
-                ui::switch(key, on).on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.set_policies(key, id.clone(), changed.clone(), revision, cx);
-                })),
+            resting_unless(
+                free,
+                ui::switch(key, on)
+                    .debug_selector(move || key.into())
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.set_policies(id.clone(), changed.clone(), revision, cx);
+                    })),
             )
         };
         part(
@@ -1035,8 +1038,12 @@ impl Pane {
         let (name, opens) = self.new_name(detail, cx);
         let made = new.id.is_some();
         let naming = !made || new.renaming;
-        let creating = self.sending.as_deref() == Some("access-browser-create");
-        let saving = self.sending.as_deref() == Some("access-browser-save");
+        let about = new.id.clone().map_or(About::New, About::Browser);
+        let free = self.is_free(&about);
+        let creating = self
+            .browsing
+            .ordered(|change| matches!(change, BrowserChange::Create(_)));
+        let saving = self.browsing.is_saving();
         let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
         // A browser made elsewhere names its machine; the title names this
         // one, where a new browser is made.
@@ -1091,14 +1098,16 @@ impl Pane {
                     .text_color(c.text_2),
                 ),
         );
-        head = head.children(machine.map(ui::machine_chip));
+        head = head
+            .children(machine.map(ui::machine_chip))
+            .children(self.waits(&about));
         if made && !new.renaming {
             head = head.child(if saving {
                 ui::text_action_if(false, "access-browser-rename", "Rename").opacity(c.pane_dim)
             } else {
                 ui::text_action("access-browser-rename", "Rename").on_click(cx.listener(
                     |pane, _, window, cx| {
-                        if pane.sending.as_deref() == Some("access-browser-save") {
+                        if pane.browsing.is_saving() {
                             return;
                         }
                         let kept = (
@@ -1122,13 +1131,13 @@ impl Pane {
                 .child("Its Chrome opens in its own window")
                 .child(
                     small(ui::button_if(
-                        self.sending.is_none(),
+                        free,
                         "access-browser-show",
                         "Show the window",
                         Button::Secondary,
                     ))
                     .on_click(cx.listener(move |pane, _, _, cx| {
-                        if pane.sending.is_some() {
+                        if !pane.browser_free(&browser_id) {
                             return;
                         }
                         let mut draft_id = None;
@@ -1136,12 +1145,7 @@ impl Pane {
                             new.error = None;
                             draft_id = Some(new.draft_id);
                         }
-                        pane.browsing.pending_browser_draft = draft_id;
-                        pane.order(
-                            "access-browser-window".into(),
-                            BrowserChange::Show(browser_id.clone()),
-                            cx,
-                        );
+                        pane.order(BrowserChange::Show(browser_id.clone()), draft_id, cx);
                     })),
                 );
         }
@@ -1179,7 +1183,8 @@ impl Pane {
                     el.child(if creating {
                         ui::busy_button("access-browser-create", "Opening")
                     } else {
-                        small(ui::button(
+                        small(ui::button_if(
+                            free,
                             "access-browser-create",
                             "Open it",
                             Button::Secondary,
@@ -1284,18 +1289,23 @@ impl Pane {
                 .child(if creating {
                     ui::text_action_if(false, "access-browser-cancel", "Cancel").opacity(c.pane_dim)
                 } else {
-                    ui::text_action(
+                    // Nothing is made yet that Cancel would have to end.
+                    let ready = free || !made;
+                    let action = ui::text_action_if(
+                        ready,
                         "access-browser-cancel",
                         if made { "Discard" } else { "Cancel" },
                     )
                     .when(made, |el| el.text_color(c.attention_text))
-                    .on_click(cx.listener(|pane, _, window, cx| pane.cancel_new(window, cx)))
+                    .on_click(cx.listener(|pane, _, window, cx| pane.cancel_new(window, cx)));
+                    resting_unless(ready, action)
                 })
                 .when(made, |el| {
                     el.child(if saving {
                         ui::busy_button("access-browser-save", "Saving")
                     } else {
-                        small(ui::button(
+                        small(ui::button_if(
+                            free,
                             "access-browser-save",
                             "Save browser",
                             Button::Primary,
@@ -1310,7 +1320,7 @@ impl Pane {
     /// another agent from a menu.
     fn new_chips(&self, new: &NewBrowser, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
-        let saving = self.sending.as_deref() == Some("access-browser-save");
+        let saving = self.browsing.is_saving();
         let mut chips = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
         for agent in &new.offered {
             let on = new.chosen.contains(agent);
@@ -1324,7 +1334,7 @@ impl Pane {
                 chip.opacity(c.pane_dim).cursor_default()
             } else {
                 chip.on_click(cx.listener(move |pane, _, _, cx| {
-                    if pane.sending.as_deref() == Some("access-browser-save") {
+                    if pane.browsing.is_saving() {
                         return;
                     }
                     if let Some(new) = &mut pane.browsing.new {
@@ -1383,7 +1393,7 @@ impl Pane {
                             .on_click(cx.listener(
                                 move |pane, _, _, cx| {
                                     pane.menu = None;
-                                    if pane.sending.as_deref() == Some("access-browser-save") {
+                                    if pane.browsing.is_saving() {
                                         cx.notify();
                                         return;
                                     }
@@ -1406,7 +1416,7 @@ impl Pane {
     /// A new browser's limit: keeping agents on its sites, saved with it.
     fn new_limits(&self, new: &NewBrowser, detail: Option<&Detail>, cx: &mut Context<Self>) -> Div {
         let c = colors();
-        let saving = self.sending.as_deref() == Some("access-browser-save");
+        let saving = self.browsing.is_saving();
         let sites = match detail {
             Some(detail) if !detail.policies.sites.is_empty() => detail.policies.sites.join(" · "),
             Some(detail) => detail.browser.signed_in_to.join(" · "),
@@ -1417,7 +1427,7 @@ impl Pane {
             switch.opacity(c.pane_dim).cursor_default()
         } else {
             switch.on_click(cx.listener(|pane, _, _, cx| {
-                if pane.sending.as_deref() == Some("access-browser-save") {
+                if pane.browsing.is_saving() {
                     return;
                 }
                 if let Some(new) = &mut pane.browsing.new {
