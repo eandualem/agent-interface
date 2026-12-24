@@ -7,6 +7,7 @@ use super::{
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
+    site_requests::moment,
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::{
@@ -24,7 +25,7 @@ mod render;
 mod sites;
 
 #[cfg(test)]
-pub(super) use render::why_unwatched;
+pub(super) use render::{checked, why_unwatched};
 pub(super) use render::{last_used, letter_mark, row_note, sites, when};
 
 /// The browsers view's own state.

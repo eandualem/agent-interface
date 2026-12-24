@@ -30,8 +30,8 @@ impl Pane {
             } else {
                 format!("asks to use {}", request.host)
             };
-            let at = model::time(&request.created_at, &now)
-                .map(|at| format!(" · {}", at.format("%H:%M")))
+            let at = crate::desktop::site_requests::asked(request, &now)
+                .map(|at| format!(" · {at}"))
                 .unwrap_or_default();
             let decline_key = format!("access-request-decline-{}", request.id);
             // Grows with a host that wraps.
@@ -647,7 +647,7 @@ impl Pane {
         let mut lines = div().flex().flex_col();
         for (at, Waiter { agent, since }) in detail.waiters.iter().enumerate() {
             let since = model::time(since, now)
-                .map(|at| format!("waiting since {}", at.format("%H:%M")))
+                .map(|at| format!("waiting since {}", moment(&at, now)))
                 .unwrap_or_default();
             lines = lines.child(
                 item()

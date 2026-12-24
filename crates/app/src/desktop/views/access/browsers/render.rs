@@ -256,7 +256,7 @@ impl Pane {
         match &browser.holder {
             Some(holder) => {
                 let since = model::time(&holder.since, &now)
-                    .map(|at| format!(" · since {}", at.format("%H:%M")))
+                    .map(|at| format!(" · since {}", moment(&at, &now)))
                     .unwrap_or_default();
                 let waiting = match browser.waiting {
                     Some(n) if n > 0 => format!(" · {n} waiting"),
@@ -823,14 +823,7 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let browser = &detail.browser;
         let id = browser.id.clone();
-        let checked = browser
-            .checked_at
-            .as_deref()
-            .and_then(|at| model::time(at, now))
-            .map_or_else(
-                || "check the session now".to_owned(),
-                |at| format!("session checked {}", at.format("%H:%M")),
-            );
+        let checked = checked(browser, now);
         // A check closes a sign-in window first, so none is offered while
         // the browser is signing in.
         let check = |checked: String| {
@@ -864,12 +857,12 @@ impl Pane {
         if detail.signed_in_to.is_empty() {
             lines = lines.child(
                 item()
-                    .child(ui::icon("x", t.size.icon, c.attention_text))
-                    .child(div().flex_1().child("Not signed in to any site"))
+                    .child(div().flex_1().child("No sign-in found"))
                     .when(browser.state != State::SigningIn, |el| {
                         el.child(check(checked))
                     }),
             );
+            lines = lines.child(note_line(CHECK_IS_PARTIAL.into()));
         }
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
             lines = lines.child(note_line(note));
@@ -1219,7 +1212,7 @@ impl Pane {
             let found = detail
                 .and_then(|d| d.browser.checked_at.as_deref())
                 .and_then(|at| model::time(at, &now))
-                .map(|at| format!("found {}", at.format("%H:%M")));
+                .map(|at| format!("found {}", moment(&at, &now)));
             let mut signed = div().flex().flex_col();
             for (at, site) in detail
                 .into_iter()
@@ -1238,7 +1231,9 @@ impl Pane {
                 );
             }
             if detail.is_none_or(|d| d.signed_in_to.is_empty()) {
-                signed = signed.child(item().child("Not signed in to any site yet."));
+                signed = signed
+                    .child(item().child("No sign-in found yet."))
+                    .child(note_line(CHECK_IS_PARTIAL.into()));
             }
             signed = signed.children(
                 detail
@@ -1443,10 +1438,11 @@ impl Pane {
 }
 
 /// What a card's head says of a browser nobody is using: how many agents
-/// may use it, or that it is signing in or signed out, which warns.
+/// may use it, that it is signing in, or that the last check found no
+/// sign-in, which warns.
 fn state_label(browser: &Browser, detail: Option<&Detail>) -> (String, bool) {
     match browser.state {
-        State::SignedOut => ("signed out".into(), true),
+        State::SignedOut => ("no sign-in found".into(), true),
         State::SigningIn if !unsaved(browser, detail) => {
             ("you are signing in to a site".into(), false)
         }
@@ -1514,6 +1510,26 @@ pub(in crate::desktop::views::access) fn last_used(
         1 => "last used yesterday".into(),
         _ => format!("last used {}", ended.format("%-d %b")),
     }
+}
+
+/// Core reads a sign-in from the cookies of the sites it knows, so finding
+/// none is no proof that there is none.
+const CHECK_IS_PARTIAL: &str =
+    "The check knows only some sites, so it can miss one you are signed in to.";
+
+/// The last check of a browser's sign-ins, and the button for a new one.
+pub(in crate::desktop::views::access) fn checked(
+    browser: &Browser,
+    now: &DateTime<FixedOffset>,
+) -> String {
+    browser
+        .checked_at
+        .as_deref()
+        .and_then(|at| model::time(at, now))
+        .map_or_else(
+            || "check the session now".to_owned(),
+            |at| format!("session checked {}", moment(&at, now)),
+        )
 }
 
 /// When a session began: "today 10:12", "yesterday", or its date.
