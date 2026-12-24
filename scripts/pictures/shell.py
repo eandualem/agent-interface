@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Shoot the window, its tabs and agents panel, its popovers, and stopped
-agents' panes (boards 01, 17 and 18) under Xvfb.
+"""Shoot the window, its tabs and agents panel, its popovers, a new tab, and
+stopped agents' panes (boards 01, 17 and 18) under Xvfb.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
          python3 shell.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -438,6 +438,11 @@ exit 2
                 ui.command("xdotool", "type", "no-such-session")
                 if ui.wait("matches", min_x=PANEL):
                     ui.shot("01-attach-no-match")
+                close_popover()
+                # A new tab's list, the pointer on the row between documents and code.
+                ui.key("ctrl+shift+t")
+                if ui.hover("sheets", min_x=PANEL):
+                    ui.shot("01-new-tab-hover", rest=False)
                 close_popover()
             for k, (w, h) in enumerate(((1100, 800), (760, 700)), 1):
                 ui.resize(w, h)
