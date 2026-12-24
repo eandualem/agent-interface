@@ -15,6 +15,7 @@ mod moved_agents;
 pub(in crate::desktop) mod pictures;
 mod reconnecting;
 mod roster_redraw;
+mod setup_in_front;
 mod silent_machine;
 mod standalone;
 mod waiting_and_profiles;

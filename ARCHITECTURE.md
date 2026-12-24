@@ -5835,9 +5835,13 @@ be, and Start stays. Its Start saves and sends setup's `first_agent` request; Ad
 agent uses the service's own start instead. Setup is
 complete once setup says the CLI runs (`agent_ready`), whatever its terminal
 shows: its pane opens then, so a sign-in happens in its terminal and focus lands
-there. A CLI that exits right away is a failed setup, worded by its code under
-the button; recovery of its saved request stays under Earlier setups and in the
-profile's Settings page.
+there. It opens in the window setup runs in (for Settings, the one under it),
+which does not come to the front for it: the person may be in another window or
+program by now. If only another window shows the library that setup belongs to,
+it opens there, and that window comes forward while the person is still in
+Settings (`show_in_browser`). A CLI that exits right away is a failed setup,
+worded by its code under the button; recovery of its saved request stays under
+Earlier setups and in the profile's Settings page.
 
 Native profile management exposes saved first-agent setup separately from the
 current runtime catalog. It opens a private setup journal from the already
