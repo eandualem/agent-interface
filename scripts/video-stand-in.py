@@ -135,10 +135,12 @@ def video(folder, place, name, *about):
 
 
 def document(folder, place, name, *about):
-    """A Document's record and page, with the clip in it."""
+    """A Document's record and page, with the clip in it and the first one as a card."""
     data = base64.b64encode((folder / f"{name}.mp4").read_bytes()).decode()
     html = (f"<h1>{about[0]}</h1><p>The page holds this video itself.</p>"
             f'<video controls style="width:100%" src="data:video/mp4;base64,{data}"></video>'
+            f'<figure data-agent-interface-video="1" data-video="{hexid(CLIPS[0][0])}">'
+            "<figcaption>This one opens in the app.</figcaption></figure>"
             + "<p>A paragraph under it, so that the page scrolls.</p>" * 40)
     page = html.encode()
     return dict(published(place, name, *about), document_id=hexid("document"), content_bytes=len(page),

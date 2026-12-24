@@ -4,10 +4,11 @@ mod media;
 mod more;
 mod outline;
 mod versions;
+mod video;
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -17,11 +18,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_interface_roster::views::{
-    DocumentBody, DocumentHead, DocumentMetadata, DocumentRevision, DocumentVersion, ReportContent,
-    ReportItem, ReportQuery, content,
+use agent_interface_roster::{
+    videos::{Client, Record, Source},
+    views::{
+        DocumentBody, DocumentHead, DocumentMetadata, DocumentRevision, DocumentVersion,
+        ReportContent, ReportItem, ReportQuery, content,
+    },
 };
-use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Task, Window, div, prelude::*, px};
 
 use super::{
     ViewEvent, ViewPane,
@@ -170,6 +174,10 @@ struct Figures {
     prepared: Arc<crate::code_figures::Prepared>,
     /// Candidate local folders for Git pointers (empty for peer shares).
     folders: Vec<PathBuf>,
+    /// Where the videos it names are read (none for peer shares).
+    videos: Option<Arc<dyn Source>>,
+    /// The videos that the cards on the page of `generation` open, by figure.
+    cards: HashMap<usize, Arc<Record>>,
     /// Active WebView page generation this lazy state is bound to.
     generation: Option<u64>,
     /// Per-figure attempt flags for `generation` (at most one attempt each).
@@ -197,11 +205,17 @@ struct Figures {
 }
 
 impl Figures {
-    fn new(prepared: Arc<crate::code_figures::Prepared>, folders: Vec<PathBuf>) -> Self {
+    fn new(
+        prepared: Arc<crate::code_figures::Prepared>,
+        folders: Vec<PathBuf>,
+        videos: Option<Arc<dyn Source>>,
+    ) -> Self {
         let len = prepared.count();
         Self {
             prepared,
             folders,
+            videos,
+            cards: HashMap::new(),
             generation: None,
             attempted: vec![false; len],
             retired: 0,
@@ -220,6 +234,7 @@ impl Figures {
     fn bind_generation(&mut self, generation: u64) {
         self.stop_all();
         self.generation = Some(generation);
+        self.cards.clear();
         self.attempted.fill(false);
         self.retired = 0;
         self.terminal = false;
@@ -258,6 +273,22 @@ impl Figures {
             && self.has_unresolved()
     }
 
+    /// The video that the page of `generation` asks for with `word`: only one
+    /// whose card it has, and only while it is the page shown.
+    fn asked(
+        &self,
+        word: &str,
+        generation: u64,
+        surface_generation: u64,
+        live: bool,
+    ) -> Option<Arc<Record>> {
+        let shown = live && generation == surface_generation;
+        let card = self.prepared.opens(word)?;
+        (shown && self.generation == Some(generation))
+            .then(|| self.cards.get(&card).cloned())
+            .flatten()
+    }
+
     fn initial_wait_pending(&self, generation: u64) -> bool {
         self.generation == Some(generation)
             && self.has_unresolved()
@@ -274,11 +305,13 @@ impl Figures {
         let (work_tx, work_rx) = std::sync::mpsc::channel::<FigureJob>();
         let prepared = Arc::clone(&self.prepared);
         let folders = self.folders.clone();
+        let videos = self.videos.clone();
         let worker_cancel = Arc::clone(&cancel);
         std::thread::Builder::new()
             .name("document figures".into())
             .spawn(move || {
-                let mut resolver = crate::code_figures::Resolver::new(prepared, folders);
+                let mut resolver =
+                    crate::code_figures::Resolver::new(Arc::clone(&prepared), folders);
                 while let Ok((id, reply_tx)) = work_rx.recv() {
                     if worker_cancel.load(Ordering::Relaxed) {
                         break;
@@ -287,7 +320,10 @@ impl Figures {
                         Instant::now() + FIGURE_WAIT,
                         Arc::clone(&worker_cancel),
                     );
-                    let rendered = resolver.resolve(id, &until);
+                    let rendered = match prepared.video(id) {
+                        Some((id, caption)) => video::card(id, caption, videos.as_deref(), &until),
+                        None => resolver.resolve(id, &until),
+                    };
                     if worker_cancel.load(Ordering::Relaxed) {
                         break;
                     }
@@ -920,8 +956,13 @@ async fn apply_one_figure(
             ApplyStart::Stop
         }
         GenerationGate::Active => {
-            let script = match &pane.documents.figures {
-                Some(figures) => figures.prepared.apply_script(id, &rendered),
+            let script = match &mut pane.documents.figures {
+                Some(figures) => {
+                    if let crate::code_figures::Rendered::Video { record, .. } = &rendered {
+                        figures.cards.insert(id, Arc::clone(record));
+                    }
+                    figures.prepared.apply_script(id, &rendered)
+                }
                 None => return ApplyStart::Stop,
             };
             // Drop `surface.borrow()` before any mutable `pane` access.
@@ -974,6 +1015,46 @@ async fn apply_one_figure(
         }
     })
     .unwrap_or(ApplyOutcome::Stop)
+}
+
+/// Whether the pane shows its loaded Document, with no menu and no video over it.
+fn on_top(pane: &ViewPane, cx: &gpui::App) -> bool {
+    let documents = &pane.documents;
+    let loaded = documents.loaded.as_ref().map(|metadata| metadata.id);
+    let menu = documents.menu_open()
+        || pane.menu_open(cx)
+        || pane.share.as_ref().is_some_and(|s| s.read(cx).is_open());
+    pane.visible.get()
+        && pane.shown == super::Shown::Records
+        && loaded.is_some()
+        && selected(pane).map(|metadata| metadata.id) == loaded
+        && !menu
+        && pane.videos_shown(cx).is_none()
+}
+
+/// Open the video the page of `generation` asks for with `word` in its place.
+/// The page's own code may be what asks, so it gets no more than that: one of
+/// the videos it shows a card of, paused, while nothing else is open here.
+fn open_video(
+    pane: &mut ViewPane,
+    generation: u64,
+    word: &str,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) {
+    let documents = &pane.documents;
+    let asked = documents.figures.as_ref().and_then(|figures| {
+        let surface = documents.surface.borrow();
+        let live = surface.placing.has_live_view();
+        figures.asked(word, generation, surface.page_generation(), live)
+    });
+    if let Some(record) = asked.filter(|_| on_top(pane, cx))
+        && let Some(videos) = pane.videos(window, cx)
+    {
+        // Kept under it at its place, until the reader draws it again.
+        pane.documents.surface.borrow_mut().placing.park();
+        videos.update(cx, |videos, cx| videos.open(record, false, window, cx));
+    }
 }
 
 /// How often an open Document checks for a newer revision while it can be seen.
@@ -1349,10 +1430,15 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
     let key = revision(&document.metadata);
     let body = document.html.clone();
     // Workspace folders first, so many agents cannot use up the folders read.
-    // A copy kept from a peer's share is shown with no code read here.
+    // A copy kept from a peer's share is shown with no code or video read here.
     let allow_git = document.metadata.origin.is_none();
     let mut folders = Vec::new();
+    let mut videos = None;
     if allow_git {
+        videos = pane
+            .connection
+            .clone()
+            .map(|connection| Arc::new(Client::bound(connection)) as Arc<dyn Source>);
         folders = (pane.folders)(cx);
         folders.extend(pane.agents.folders());
     }
@@ -1377,7 +1463,8 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
         };
         let _ = pane.update(cx, |pane, cx| match result {
             Ok((page, prepared, headings)) => {
-                let figures = prepared.map(|prepared| Figures::new(Arc::new(prepared), folders));
+                let figures =
+                    prepared.map(|prepared| Figures::new(Arc::new(prepared), folders, videos));
                 // Hidden, the page is kept and drawn on show.
                 if pane.documents.finish(made, page, figures, headings) && pane.visible.get() {
                     cx.notify();
@@ -1721,6 +1808,7 @@ pub(super) fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Con
         super::seen::mark(&item, connection.identity(), cx);
     }
     let is_streamed = streamed(pane);
+    pane.leave_videos(cx);
     select(&mut pane.documents, &mut pane.reports, item, is_streamed);
     pane.refetch(false, cx);
     watch_unread(pane, cx);
@@ -1944,11 +2032,18 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             content_policy(metadata),
             pane.documents.figure_script(),
             cx,
-            move |notice, entity, cx| {
-                let _ = entity.update(cx, |pane, cx| match notice {
-                    Notice::Focus => cx.emit(ViewEvent::Focus),
-                    Notice::Loaded(generation) => on_page_loaded(pane, id, generation, cx),
-                });
+            move |notice, window, entity, cx| {
+                let _ = match notice {
+                    Notice::Focus => entity.update(cx, |_, cx| cx.emit(ViewEvent::Focus)),
+                    Notice::Loaded(generation) => {
+                        entity.update(cx, |pane, cx| on_page_loaded(pane, id, generation, cx))
+                    }
+                    Notice::Open(generation, word) => window.update(cx, |_, window, cx| {
+                        let _ = entity.update(cx, |pane, cx| {
+                            open_video(pane, generation, &word, window, cx);
+                        });
+                    }),
+                };
             },
             move |pane, generation, cx| {
                 on_page_revealed(pane, generation, cx);
@@ -2466,13 +2561,121 @@ mod tests {
     }
 
     #[test]
+    fn a_page_opens_only_its_own_cards_and_only_while_it_is_shown() {
+        let until = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
+        let id = "0123456789abcdef0123456789abcdef";
+        let html = format!(
+            r#"<pre data-agent-interface-json="1">1</pre><figure data-agent-interface-video="1" data-video="{id}"></figure>"#
+        );
+        let prepared = Arc::new(crate::code_figures::prepare(&html, true, &until).unwrap());
+        let mut figures = Figures::new(Arc::clone(&prepared), Vec::new(), None);
+        figures.bind_generation(2);
+        // Not yet applied, or without a button.
+        assert_eq!(figures.asked(&prepared.word(1), 2, 2, true), None);
+        let record = Arc::new(video::tests::record(id));
+        figures.cards.insert(1, Arc::clone(&record));
+        for (card, generation, surface, live, opens) in [
+            (1, 2, 2, true, true),
+            // Another kind of figure, and none at all.
+            (0, 2, 2, true, false),
+            (7, 2, 2, true, false),
+            // A page that is gone, and one parked or hidden.
+            (1, 1, 2, true, false),
+            (1, 1, 1, true, false),
+            (1, 2, 2, false, false),
+        ] {
+            let asked = figures.asked(&prepared.word(card), generation, surface, live);
+            let case = format!("card {card}, page {generation} of {surface}, {live}");
+            assert_eq!(asked.is_some(), opens, "{case}");
+        }
+        figures.bind_generation(3);
+        assert_eq!(figures.asked(&prepared.word(1), 3, 3, true), None);
+    }
+
+    /// Back and Escape leave the Document open under it; another Document or
+    /// section ends it. It has no web view here: it is refused as WebM.
+    #[gpui::test]
+    fn a_video_opened_from_a_document_goes_back_to_it(cx: &mut gpui::TestAppContext) {
+        use super::super::{
+            Section,
+            test_core::{BoundViewHarness, FakeReply},
+        };
+        let mut harness = BoundViewHarness::open_section(
+            "doc-video",
+            Section::Documents,
+            |core| {
+                let none = serde_json::json!({"items": [], "has_more": false});
+                core.route_prefix("GET", "/api/videos?", FakeReply::ok(none));
+            },
+            cx,
+        );
+        let own = document(1, "<p>Boats</p>");
+        harness.update(|pane, _, cx| {
+            open(pane, own.metadata.clone(), cx);
+            serve(pane, &own, cx);
+        });
+        let play = |harness: &mut BoundViewHarness| {
+            harness.update(|pane, window, cx| {
+                let record = Arc::new(video::tests::record("0123456789abcdef0123456789abcdef"));
+                let videos = pane.videos(window, cx).unwrap();
+                videos.update(cx, |videos, cx| videos.open(record, false, window, cx));
+            });
+            harness.draw();
+            assert!(harness.read(|pane, cx| pane.open_video_title(cx)).is_some());
+            // Whatever the page says now changes nothing.
+            assert!(!harness.read(|pane, cx| on_top(pane, cx)));
+        };
+        let left = |harness: &BoundViewHarness| {
+            harness.read(|pane, cx| {
+                let shown = selected(pane).map(|metadata| metadata.id);
+                (pane.open_video_title(cx).is_none(), shown)
+            })
+        };
+        assert!(harness.read(|pane, cx| on_top(pane, cx)));
+        harness.update(|pane, _, cx| pane.open_bar_menu_for_test(cx));
+        assert!(!harness.read(|pane, cx| on_top(pane, cx)));
+        harness.update(|pane, _, cx| pane.close_bar_menu(cx));
+        play(&mut harness);
+        harness.click("reader-back");
+        assert_eq!(left(&harness), (true, Some(1)));
+        assert!(harness.read(|pane, cx| on_top(pane, cx)));
+        play(&mut harness);
+        harness.visual.simulate_keystrokes("escape");
+        assert_eq!(left(&harness), (true, Some(1)));
+        // The pane's own keys do the same.
+        play(&mut harness);
+        let escape = gpui::Keystroke::parse("escape").unwrap();
+        assert!(harness.update(|pane, window, cx| pane.key(&escape, window, cx)));
+        assert_eq!(left(&harness), (true, Some(1)));
+
+        play(&mut harness);
+        harness.update(|pane, _, cx| open(pane, document(2, "").metadata, cx));
+        assert_eq!(left(&harness), (true, Some(2)));
+        play(&mut harness);
+        harness.update(|pane, window, cx| pane.open_section(Section::Videos, window, cx));
+        assert_eq!(left(&harness), (true, None));
+
+        // The Escape after the video's closes the Document.
+        harness.update(|pane, window, cx| {
+            pane.open_section(Section::Documents, window, cx);
+            open(pane, own.metadata.clone(), cx);
+        });
+        play(&mut harness);
+        for shown in [Some(1), None] {
+            assert!(harness.update(|pane, window, cx| pane.key(&escape, window, cx)));
+            assert_eq!(left(&harness), (true, shown));
+        }
+        harness.finish();
+    }
+
+    #[test]
     fn lazy_figures_driver_decisions_and_timeout_repoll() {
         let html: String = (0..20)
             .map(|i| format!(r#"<pre data-agent-interface-json="1">{i}</pre>"#))
             .collect();
         let until = crate::code_figures::Until::new(Instant::now() + Duration::from_secs(30));
         let prepared = Arc::new(crate::code_figures::prepare(&html, false, &until).unwrap());
-        let mut figures = Figures::new(prepared, Vec::new());
+        let mut figures = Figures::new(prepared, Vec::new(), None);
 
         assert!(!figures.can_arm(true, true, 1));
         figures.bind_generation(1);
@@ -2637,6 +2840,12 @@ mod tests {
                 harness.wait_until(|pane, _| pane.documents.page().is_some());
                 // The reader paints the page: what its surface serves it with.
                 harness.draw();
+                harness.read(|pane, _| {
+                    if let Some(figures) = &pane.documents.figures {
+                        let kept = document.metadata.origin.is_some();
+                        assert_eq!(figures.videos.is_none(), kept);
+                    }
+                });
                 served.push(harness.read(|pane, _| {
                     let figure_info = pane
                         .documents
@@ -2900,7 +3109,7 @@ mod tests {
                 pane.occlude_web(true);
                 pane.documents.surface.borrow_mut().clear();
                 let current_gen = pane.documents.surface.borrow().page_generation();
-                let mut figures = Figures::new(Arc::clone(&prepared), Vec::new());
+                let mut figures = Figures::new(Arc::clone(&prepared), Vec::new(), None);
                 figures.bind_generation(current_gen);
 
                 // External wake while occluded and driving must be a pure no-op:

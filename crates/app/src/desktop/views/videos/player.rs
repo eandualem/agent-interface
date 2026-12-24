@@ -1,5 +1,6 @@
-//! An opened video, in the list's place: its file is looked for in Agent
-//! Interface Core, then a page plays it ([`page`]).
+//! An opened video, in the place of the list or of the Document that names
+//! it: its file is looked for in Agent Interface Core, then a page plays it
+//! ([`page`]).
 //!
 //! At most one plays in the whole app, and it is claimed before anything is
 //! asked for. Each opening has a channel of its own, on which the thread that
@@ -56,8 +57,8 @@ struct Player {
     page: Rc<page::Page>,
     /// Whether the file is there, so that its page can be made.
     found: bool,
-    /// Whether it starts by itself once loaded: not when it was put away
-    /// before.
+    /// Whether it starts by itself once loaded: not when a Document opened it
+    /// or it was put away before.
     starts: Cell<bool>,
     _reads: Reads,
     /// Hears what is [`Told`].
@@ -146,17 +147,20 @@ fn unread(error: media::Error) -> &'static str {
     match error {
         media::Error::Missing => "This video is no longer there",
         media::Error::Offline => "The machine that has this video is offline",
-        media::Error::Changed => "This video has changed. Open it again from the list",
+        media::Error::Changed => "This video has changed. Open it again",
         media::Error::Revoked => "You no longer have access to this video",
         _ => "The video could not be read",
     }
 }
 
 impl Videos {
-    /// Open `record` in the list's place and play it.
-    pub(super) fn open(
+    /// Open `record` in the list's place. Unless it `starts` by itself it
+    /// stands there paused, as from a Document: nobody knows whether a person
+    /// or the page's own code asked for it there.
+    pub(in crate::desktop::views) fn open(
         &mut self,
         record: Arc<Record>,
+        starts: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -168,7 +172,7 @@ impl Videos {
         } else if record.media_type != "video/mp4" {
             State::Refused("Only MP4 videos can be played here")
         } else {
-            State::Plays(self.play(&record, window, cx))
+            State::Plays(self.play(&record, starts, window, cx))
         };
         self.open = Some(Open { record, state });
         cx.notify();
@@ -177,6 +181,7 @@ impl Videos {
     fn play(
         &mut self,
         record: &Arc<Record>,
+        starts: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Player {
@@ -195,7 +200,7 @@ impl Videos {
         Player {
             page: Rc::new(page::Page::new(record.bytes, ask, tell.clone())),
             found: false,
-            starts: Cell::new(true),
+            starts: Cell::new(starts),
             _reads: Reads::start(self.source.clone(), record.clone(), asks, tell),
             _hears: Self::hear(told, window, cx),
             lands: Task::ready(()),
@@ -334,7 +339,7 @@ impl Videos {
         cx.notify();
     }
 
-    /// Back to the list, which has the keyboard again.
+    /// Back to the list, which has the keyboard again, or to the Document.
     pub(in crate::desktop::views) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end(None, cx);
         window.focus(&self.focus, cx);

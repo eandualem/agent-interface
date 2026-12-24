@@ -2329,7 +2329,9 @@ data-base="…" data-head="…" data-paths='["src/a.rs"]'>` for `git diff BASE H
 of two commits' trees (`data-paths` optional), or `<figure data-agent-interface-code="1"
 data-repo="owner/name" data-commit="…" data-path="src/a.rs" data-lines="40-58">`
 for a file's lines (`data-lines` optional), with full 40-digit commit IDs and
-an optional `figcaption`. Before the reader serves a verified revision,
+an optional `figcaption`. A published video is named the same way, by its ID:
+`<figure data-agent-interface-video="1" data-video="…">`.
+Before the reader serves a verified revision,
 `app::code_figures::prepare` scans the page off the UI thread within an 8-second
 scan deadline (unmeasured guard). On timeout the page is served as stored. Pages
 with no eligible figures bypass lazy setup with no extra figure scripts and zero
@@ -2341,12 +2343,15 @@ Leaving the reader, switching revisions, or closing cancels scanning and any
 active figure worker immediately. Refresh discards the page's lazy state and
 re-scans from scratch so newly fetched commits appear with no stale unresolved
 cache. A Document kept from a peer's share skips Git pointers completely and is
-given no folders, so no local checkout is read for it. Its tagged JSON blocks
+given no folders, so no local checkout is read for it. A video
+it names gets a card that says it stayed with the peer, and nothing is asked
+for it. Its tagged JSON blocks
 still render lazily through the host script while peer authored scripts stay
 disabled (`script-src 'none'`).
 
 - **Finding pointers.** A `memchr`-based ASCII case-insensitive precheck first
-  looks for `data-agent-interface-code`, `data-agent-interface-diff`, or
+  looks for `data-agent-interface-code`, `data-agent-interface-diff`,
+  `data-agent-interface-video` or
   `data-agent-interface-json` so ordinary Documents (including image `<figure>`s)
   bypass `html5ever`. When a marker is present, the `html5ever` tokenizer reads
   the page as a browser does, so markup in comments, attribute values, scripts,
@@ -2370,6 +2375,24 @@ disabled (`script-src 'none'`).
   read. At this 1 KiB step size the slowest step measured, late in a 4 MiB tag
   of distinct attributes, took about 0.11 s. Such a page holds one background
   thread until the 8-second deadline, then it is served as stored.
+- **Video cards.** On the figures' worker `documents::video` reads the newest
+  version of the video and its still through the Document's own connection,
+  within the figure's deadline (`videos::Source::newest`). The still is decoded
+  with the limits of the app's other pictures and goes into the page as a new
+  JPEG of at most 640 px, never as the file Core gave. The card shows it with
+  the title, the length and an Open button. Without a still it opens all the
+  same. A video that can't be read gets a card that says why, without a button.
+- **Opening a video from a page.** The initialization script hears a trusted
+  click on the button that it inserted itself and posts `open:N` with the page's
+  token. The token only keeps a page from replacing itself by a plain call: it
+  proves nothing, and nothing rests on it. `documents::open_video` therefore
+  takes `N` only as an index of a card on this page generation, and only while
+  that page is shown, its Document is the selected one and no menu or video is
+  open over it. The video opens in the reader's place and always paused, since
+  nobody can tell a person's press from a script's. The page stays parked under
+  it, so Back and Escape return to the same place. Opening another record,
+  another section or closing the pane ends the video. It is the version whose
+  card was shown, and a card is made once for each load of the page.
 - **Tagged JSON.** The same tokenizer pass collects decoded character tokens
   for all eligible HTML `pre` blocks tagged `data-agent-interface-json="1"`
   with no per-page block cap. Comments and child elements disqualify a block.
@@ -3397,11 +3420,13 @@ shown again, not at once when a video is published: the app does not read Core's
   sight always stay. GPUI's atlas holds the drawn ones again on the graphics
   card.
 
-A card opens its video in the list's place. `videos::player` holds it:
+A card opens its video in the list's place, and a card in a Document in the
+Document's. Only the list starts it. A pane has one `Videos` for both, which reads
+no list until that is first drawn. `videos::player` holds the video:
 
 - At most one video plays in the whole app, over all panes and windows. Opening
   one claims that place before Core is asked for anything and ends the one
-  before, whose pane is back at its list. What isn't `video/mp4` is refused
+  before, whose pane is back at its list or Document. What isn't `video/mp4` is refused
   before.
 - One thread looks for the file and reads the ranges the page asks for, by
   number. Each opening has a channel of its own, on which that thread and the

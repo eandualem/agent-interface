@@ -1590,6 +1590,88 @@ fn a_tab_closed_in_another_window_ends_its_video_in_a_covered_one(cx: &mut TestA
     close_browser(window, &mut vcx);
 }
 
+/// Escape ends the video over a Document, and the Document has the keys again:
+/// the next Escape closes it. Both are pressed in the window, whose focus was in
+/// the video that is no longer drawn.
+#[gpui::test]
+fn escape_ends_a_documents_video_and_then_closes_the_document(cx: &mut TestAppContext) {
+    let core = FakeCore::start("document-video");
+    route_default_core(&core);
+    let mut listed: Value =
+        serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("document summary fixture");
+    listed.as_object_mut().unwrap().remove("html");
+    core.route(
+        "GET",
+        "/api/documents?limit=100",
+        FakeReply::ok(json!({ "items": [listed], "has_more": false, "next_before_id": null })),
+    );
+    core.route(
+        "GET",
+        "/api/documents/41",
+        FakeReply::raw(200, DOCUMENT_SUMMARY_FIXTURE),
+    );
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let documents = View {
+        feed: Some(Section::Documents),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, documents, window, cx));
+            pane
+        })
+        .expect("open Documents");
+    wait_for_save(window, &mut vcx);
+    let view = window
+        .read_with(&vcx, |browser, _| browser.views[&pane].0.clone())
+        .expect("read browser");
+    let listed = (0..1_000).any(|_| {
+        vcx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        view.update(&mut vcx, |pane, cx| pane.open_first_report_for_test(cx))
+    });
+    assert!(listed, "the list was never read");
+    wait_until(&mut vcx, window, |browser, cx| {
+        let pane = browser.views[&pane].0.read(cx);
+        pane.open_document_served_html().is_some()
+    });
+
+    // WebM is refused on every system, so no web view is made.
+    let boats = serde_json::from_value(json!({
+        "id": 1, "video_id": "019b4a10c2f07d138e5a6b7c8d9e2b01", "number": 1,
+        "author_id": "019a7b201f007a528b136c4d2e9f0b17", "author_name": "north",
+        "agent_name": null, "title": "Folding paper boats",
+        "created_at": "2026-01-03T08:00:00Z", "duration_ms": 94500,
+        "width": 1920, "height": 1080, "media_type": "video/webm", "bytes": 1,
+        "sha256": "a".repeat(64), "still": null, "supersedes_id": null,
+        "superseded_by": null
+    }))
+    .expect("a video's record");
+    view.update_in(&mut vcx, |pane, window, cx| {
+        pane.open_card_for_test(boats, window, cx)
+    });
+    let open = |vcx: &VisualTestContext| {
+        view.read_with(vcx, |pane, cx| {
+            (pane.open_video_title(cx).is_some(), pane.open_document_id())
+        })
+    };
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.refresh().expect("draw");
+        vcx.run_until_parked();
+    };
+    draw(&mut vcx);
+    assert_eq!(open(&vcx), (true, Some(41)));
+    for left in [(false, Some(41)), (false, None)] {
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
+        assert_eq!(open(&vcx), left);
+    }
+    close_browser(window, &mut vcx);
+}
+
 /// A quick second press on a control in a view's bar is the control's too.
 /// Only the free part of the bar expands the pane.
 #[cfg(debug_assertions)]
