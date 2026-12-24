@@ -808,6 +808,12 @@ impl ViewPane {
     }
 
     #[cfg(test)]
+    pub(in crate::desktop) fn open_video_title(&self, cx: &gpui::App) -> Option<String> {
+        let (title, _) = self.videos.as_ref()?.read(cx).opened()?;
+        Some(title)
+    }
+
+    #[cfg(test)]
     pub(in crate::desktop) fn leave_for_test(&mut self, cx: &mut Context<Self>) {
         self.leave(cx);
     }
@@ -2052,6 +2058,8 @@ impl ViewPane {
             self._search
                 .push(cx.observe(&videos, |_, _, cx| cx.notify()));
             self._search
+                .push(cx.subscribe(&videos, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            self._search
                 .push(cx.subscribe(&videos, |_, _, _: &videos::Pressed, cx| {
                     cx.emit(ViewEvent::Focus)
                 }));
@@ -2060,8 +2068,8 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Another section takes the pane from Videos.
-    fn leave_videos(&self, cx: &mut Context<Self>) {
+    /// Another section takes the pane from Videos, or the pane is closed.
+    pub(super) fn leave_videos(&self, cx: &mut Context<Self>) {
         if self.shown == Shown::Videos
             && let Some(videos) = &self.videos
         {

@@ -665,6 +665,31 @@ impl Videos {
         self.held.places.get(cursor).copied()
     }
 
+    /// A key pressed while the keyboard is here, where the pane does not hear
+    /// it. The search has its own.
+    fn pressed(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.read(cx).focus.is_focused(window) {
+            return;
+        }
+        let key = &event.keystroke;
+        if key.key == "escape" && !key.modifiers.modified() {
+            // Held down, it goes back one level all the same.
+            if event.is_held {
+                return;
+            }
+            if !self.key(key, window, cx) {
+                if self.open.is_some() {
+                    self.back(window, cx);
+                } else {
+                    cx.emit(super::Leave);
+                }
+            }
+        } else if !self.key(key, window, cx) && !self.notice_key(key, cx) {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
     /// The list's keys: the arrows move over the cards, Enter opens one, and
     /// / goes to the search; an open menu has them first. Whether the key
     /// was used.
@@ -743,6 +768,8 @@ fn entry(record: &Record, new: bool) -> Entry {
     }
 }
 
+impl gpui::EventEmitter<super::Leave> for Videos {}
+
 impl Selectable for Videos {
     fn selection(&self) -> &RefCell<Selection> {
         &self.selection
@@ -761,12 +788,7 @@ impl Render for Videos {
         drawn
             .relative()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                let searching = view.search.read(cx).focus.is_focused(window);
-                if !searching && view.key(&event.keystroke, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(cx.listener(Self::pressed))
             .child(selection::events(cx))
     }
 }

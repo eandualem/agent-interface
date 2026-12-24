@@ -1507,6 +1507,89 @@ fn reviews_open_only_over_a_service_that_keeps_them(cx: &mut TestAppContext) {
     }
 }
 
+/// A video plays on in a window that another covers. Its tab closed in that
+/// other window, it ends, though the covered one has not drawn again.
+#[gpui::test]
+fn a_tab_closed_in_another_window_ends_its_video_in_a_covered_one(cx: &mut TestAppContext) {
+    let core = FakeCore::start("covered-video");
+    route_default_core(&core);
+    let boats = json!({
+        "id": 1, "video_id": "019b4a10c2f07d138e5a6b7c8d9e2b01", "number": 1,
+        "author_id": "019a7b201f007a528b136c4d2e9f0b17", "author_name": "north",
+        "agent_name": null, "title": "Folding paper boats",
+        "created_at": "2026-01-03T08:00:00Z", "duration_ms": 94500,
+        "width": 1920, "height": 1080, "media_type": "video/mp4", "bytes": 18350211,
+        "sha256": "a".repeat(64), "still": null, "supersedes_id": null,
+        "superseded_by": null
+    });
+    let page = json!({"items": [boats], "has_more": false, "next_before_id": null});
+    core.route_prefix("GET", "/api/videos?", FakeReply::ok(page));
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let videos = View {
+        feed: Some(Section::Videos),
+        ..View::of(ViewKind::Reports)
+    };
+    let pane = window
+        .update(&mut vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            assert!(browser.open_view(&pane, videos, window, cx));
+            pane
+        })
+        .expect("open Videos");
+    wait_for_save(window, &mut vcx);
+    vcx.refresh().expect("draw Videos");
+    let view = window
+        .read_with(&vcx, |browser, _| browser.views[&pane].0.clone())
+        .expect("read browser");
+    let press = |vcx: &mut VisualTestContext, key: &str| {
+        let key = gpui::Keystroke::parse(key).unwrap();
+        view.update_in(vcx, |pane, window, cx| pane.key(&key, window, cx))
+    };
+    // There is a card to go to once the list is read.
+    let read = (0..1_000).any(|_| {
+        vcx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        press(&mut vcx, "down")
+    });
+    assert!(read, "the list was never read");
+    assert!(press(&mut vcx, "enter"));
+    let opened =
+        |vcx: &VisualTestContext| view.read_with(vcx, |pane, cx| pane.open_video_title(cx));
+    assert_eq!(opened(&vcx).as_deref(), Some("Folding paper boats"));
+
+    let (other, mut other_vcx) = super::open_browser(
+        Some(dir.path().to_owned()),
+        Err("no standalone tmux source".into()),
+        None,
+        cx,
+    );
+    super::wait_for_browser_loaded(other, &mut other_vcx);
+    bind_workspace(other, &mut other_vcx, 0, &core);
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.window_shown(gpui::WindowVisibility::Hidden, window, cx);
+        })
+        .expect("cover the first window");
+    vcx.run_until_parked();
+    assert_eq!(opened(&vcx).as_deref(), Some("Folding paper boats"));
+
+    other
+        .update(&mut other_vcx, |browser, window, cx| {
+            browser.close_tab(window, cx);
+        })
+        .expect("close the tab in the other window");
+    wait_until(&mut other_vcx, other, |browser, _| {
+        !browser.saving && browser.layout.as_ref().unwrap().model().tab().is_none()
+    });
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.layout.as_ref().unwrap().model().tab().is_none()
+    });
+    assert_eq!(opened(&vcx), None);
+    close_browser(other, &mut other_vcx);
+    close_browser(window, &mut vcx);
+}
+
 /// A quick second press on a control in a view's bar is the control's too.
 /// Only the free part of the bar expands the pane.
 #[cfg(debug_assertions)]

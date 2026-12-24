@@ -450,7 +450,7 @@ fn the_order_menu_takes_a_click_on_each_order_and_on_the_one_in_use(cx: &mut gpu
 #[gpui::test]
 fn a_pane_opens_a_video_over_its_list_and_goes_back_to_it(cx: &mut gpui::TestAppContext) {
     use crate::desktop::views::{
-        Section,
+        Section, ViewEvent,
         test_core::{BoundViewHarness, FakeReply},
     };
     use agent_interface_roster::views::ReportQuery;
@@ -500,11 +500,23 @@ fn a_pane_opens_a_video_over_its_list_and_goes_back_to_it(cx: &mut gpui::TestApp
     pane.click("reader-back");
     assert_eq!(opened(&pane), None);
 
-    // Escape goes back one level, not out of the section.
+    // The keys are the video's own once it is open, and the list's after:
+    // Escape goes back one level at a time.
+    let left = |pane: &BoundViewHarness| {
+        let events = pane.events.borrow();
+        events.iter().any(|event| matches!(event, ViewEvent::Leave))
+    };
+    pane.visual.simulate_keystrokes("enter");
+    assert_eq!(opened(&pane).as_deref(), Some("Title 1"));
+    pane.visual.simulate_keystrokes("escape");
+    assert_eq!(opened(&pane), None);
+    assert!(!left(&pane));
+    pane.visual.simulate_keystrokes("escape");
+    assert!(left(&pane));
+    // The pane's own keys do the same.
     assert!(press(&mut pane, "enter"));
     assert!(press(&mut pane, "escape"));
     assert_eq!(opened(&pane), None);
-    assert!(pane.visual.debug_bounds("reports-Videos").is_some());
 
     // Another section ends it: its page would lie over that one.
     assert!(press(&mut pane, "enter"));
