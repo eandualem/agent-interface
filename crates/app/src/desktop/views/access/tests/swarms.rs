@@ -589,3 +589,30 @@ fn an_answer_stays_inside_its_card_where_there_is_little_room(cx: &mut gpui::Tes
     assert!((edge - again - beside).abs() <= px(2.0), "{again:?}");
     h.finish();
 }
+
+#[gpui::test]
+fn the_settings_keep_their_controls_at_the_right_where_there_is_little_room(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open(cx, "swarms-settings-room", &record());
+    let width = tokens().size.access_stacked + 5.0;
+    h.visual.simulate_resize(gpui::size(px(width), px(1600.0)));
+    draw_window(&mut h.visual);
+    // Beside a control there are the paddings of the detail, of the opened row
+    // and of its line alone.
+    let space = &tokens().space;
+    let inside = width - space.s24 - space.s14;
+    for (control, line) in [
+        (SWITCH, space.s12),
+        ("access-swarm-0-remove", space.s8),
+        ("access-swarm-1-remove", space.s8),
+        ("access-swarm-clear", space.s8),
+    ] {
+        let right = h.visual.debug_bounds(control).expect(control).right();
+        assert!(
+            (right - px(inside - line)).abs() <= px(2.0),
+            "{control} ends at {right:?}"
+        );
+    }
+    h.finish();
+}
