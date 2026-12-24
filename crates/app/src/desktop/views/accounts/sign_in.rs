@@ -478,7 +478,7 @@ impl Dialog {
         self.asked = Some(reply.clone());
         let answered = reply.clone();
         let started = cx.background_executor().spawn(async move {
-            let started = match connection.start_agent_sign_in(&agent) {
+            let started = match connection.start_agent_sign_in(&agent, false) {
                 Ok(started) => started,
                 Err(failure) => {
                     answered.answered(None);
@@ -947,13 +947,14 @@ impl Dialog {
         self.asked = Some(reply.clone());
         let answered = reply.clone();
         let started = cx.background_executor().spawn(async move {
-            let (result, recovered) = match connection.start_account_sign_in(&machine, &start) {
-                Err(failure) if maybe_started(&failure, &start) => (
-                    recover(&connection, &machine, !remote, &start).ok_or(failure),
-                    true,
-                ),
-                started => (started, false),
-            };
+            let (result, recovered) =
+                match connection.start_account_sign_in(&machine, &start, false) {
+                    Err(failure) if maybe_started(&failure, &start) => (
+                        recover(&connection, &machine, !remote, &start).ok_or(failure),
+                        true,
+                    ),
+                    started => (started, false),
+                };
             let ours = result
                 .as_ref()
                 .ok()
@@ -2132,7 +2133,7 @@ fn valid_prompt(action: &SignIn) -> bool {
                 .user_code
                 .as_ref()
                 .is_some_and(|code| !code.trim().is_empty()),
-            NextAction::None => false,
+            NextAction::ChoosePlan | NextAction::None => false,
         }
 }
 

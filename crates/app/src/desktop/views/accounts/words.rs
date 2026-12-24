@@ -1638,7 +1638,9 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
                  the code it shows you back here."
             ),
         },
-        (SignInState::Waiting, NextAction::None) => format!("Waiting for {runtime}…"),
+        (SignInState::Waiting, NextAction::ChoosePlan | NextAction::None) => {
+            format!("Waiting for {runtime}…")
+        }
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
         (SignInState::SignedIn, _) => "Signed in.".into(),
         (SignInState::Failed, _) => sign_in_failed(action, action.account_id.is_some()),
