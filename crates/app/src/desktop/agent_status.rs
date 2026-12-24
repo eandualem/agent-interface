@@ -88,6 +88,9 @@ pub(super) struct Status {
     pub stale: bool,
     /// Sanitized evidence explaining why the state is stale (e.g. report age).
     pub stale_reason: Option<String>,
+    /// Why nothing is known of the agent, in words: only in
+    /// [`LiveAgents::known`], in the place of a state or beside a stale one.
+    pub silence: Option<String>,
     pub label: String,
     pub since: Option<f64>,
     pub reason: Option<String>,
@@ -113,6 +116,7 @@ impl Status {
             online: state.online(),
             stale: false,
             stale_reason: None,
+            silence: None,
             label: state.word().into(),
             since: None,
             reason: None,
@@ -572,6 +576,37 @@ impl LiveAgents {
                     .is_some_and(|read| read.elapsed() < TOLERANCE)
                 && !snapshot.states.contains_key(name)
         })
+    }
+
+    /// How the agent `name` is, as far as anybody knows: one that the home lists
+    /// as stopped before its machine has said so may run. Its state is then not
+    /// known, and the status says why. A stale state stays, with the reason
+    /// beside it while the agent's machine is out of reach.
+    pub fn known(&self, name: &str) -> Rc<Status> {
+        self.judged(name, self.get(name))
+    }
+
+    /// What [`Self::known`] makes of a `status` of the agent `name`, also of one
+    /// that was read apart from the roster.
+    pub fn judged(&self, name: &str, status: Rc<Status>) -> Rc<Status> {
+        let explained = if status.stale {
+            let silences = &self.0.current.borrow().silences;
+            let machine = self.machine(name);
+            machine.is_some_and(|machine| silences.out_of_reach(&machine.id))
+        } else {
+            matches!(status.state, AgentState::Offline | AgentState::Unknown)
+        };
+        let Some(silence) = self.silence(name).filter(|_| explained) else {
+            return status;
+        };
+        let mut known = (*status).clone();
+        known.silence = Some(silence.words());
+        if !known.stale {
+            known.state = AgentState::Unknown;
+            known.label = known.state.word().into();
+            known.since = None;
+        }
+        Rc::new(known)
     }
 
     /// Why nothing is known of the agent `name`, which its state does not say:
@@ -1781,6 +1816,33 @@ mod tests {
         missed.unavailable();
         assert!(!agents.update(missed));
         assert!(agents.stopped("worker"));
+    }
+
+    /// Core goes on listing the last state it heard. That it is old can also come
+    /// of the agent's own report, on a machine that is there.
+    #[test]
+    fn an_old_state_has_a_reason_while_the_agents_machine_is_out_of_reach() {
+        let known = |source: &str, machine: &str| {
+            let mut snapshot = Snapshot::default();
+            let agents = format!(
+                r#"{{"items":[{{"name":"worker","state":"busy","state_source":"{source}",
+                     "evidence":["reported 9m ago"],"machine":{{"id":"b","name":"laptop"}}}}]}}"#
+            );
+            snapshot.update(agents.as_bytes());
+            let machines = format!(
+                r#"{{"machines":[{{"id":"b","name":"laptop","home":false,"state":"{machine}"}}]}}"#
+            );
+            snapshot.update_machines(Some(machines.as_bytes()));
+            let agents = LiveAgents::default();
+            agents.update(snapshot);
+            agents.known("worker")
+        };
+        let away = known("stale", "offline");
+        assert_eq!(away.silence.as_deref(), Some("laptop is out of reach"));
+        assert_eq!((away.state, away.stale), (AgentState::Working, true));
+        assert_eq!(away.stale_reason.as_deref(), Some("reported 9m ago"));
+        assert_eq!(known("stale", "online").silence, None);
+        assert_eq!(known("push", "offline").silence, None);
     }
 
     #[test]
