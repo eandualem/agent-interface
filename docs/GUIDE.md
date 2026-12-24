@@ -1443,8 +1443,8 @@ some sites may sign you out; the app says so before the button that does it.
   **Open window**, or **Not now** to leave it.
 - **While you have the window**, the agent's row says **with you** and the view
   rests. When you are finished, press **Done** in the view or in Waiting on
-  You, or quit that Chrome (Cmd-Q on macOS; closing it elsewhere). The app may
-  take half a minute to notice that you quit it.
+  You, or close that Chrome. The app may take half a minute to notice that you
+  closed it.
 - **After that** the view says **Waiting for the agent to go on…** and goes
   live by itself, on the agent's page, once the agent uses the browser again.
   If the agent lets the browser go instead, the view says so as above.

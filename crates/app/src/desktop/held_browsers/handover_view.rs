@@ -8,7 +8,7 @@ use super::super::{
     browser_view::BrowserView,
     components as ui,
     design::{colors, tokens},
-    handover_requests::{Hold, LOST, Step, how_to_give_back, quoted, step_button},
+    handover_requests::{GIVE_BACK, Hold, LOST, Step, quoted, step_button},
     site_requests::SiteRequests,
 };
 use super::following::Pause;
@@ -255,7 +255,7 @@ fn resting(paused: Pause, shown: &Shown, cx: &mut Context<BrowserView>) -> AnyEl
                         .text_color(c.text)
                         .child("You have this browser's window."),
                 )
-                .child(now.map_or_else(how_to_give_back, Step::under_way))
+                .child(now.map_or(GIVE_BACK, Step::under_way))
                 .children(note)
                 .child(LOST)
                 .child(done)

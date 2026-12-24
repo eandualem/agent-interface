@@ -33,15 +33,9 @@ mod tests;
 pub(super) const LOST: &str = "Chrome restarts for this: open pages close, anything typed in them \
                                is lost, and some sites may sign you out.";
 
-/// How the person gives the window back, by the platform of this machine,
-/// where the window is.
-pub(super) fn how_to_give_back() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Press Done when you are finished, or quit that Chrome with Cmd-Q."
-    } else {
-        "Press Done when you are finished, or close that Chrome."
-    }
-}
+/// How the person gives the window back. Closing its last window ends their
+/// turn on every platform.
+pub(super) const GIVE_BACK: &str = "Press Done when you are finished, or close that Chrome.";
 
 /// A step of a handover, which the person takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -390,11 +384,7 @@ fn card(entity: &Entity<SiteRequests>, requests: &SiteRequests, held: &Held) -> 
             .debug_selector(move || selector)
             .child(line(
                 c.text,
-                format!(
-                    "{} waits to get it back. {}",
-                    held.agent,
-                    how_to_give_back()
-                ),
+                format!("{} waits to get it back. {GIVE_BACK}", held.agent),
             ))
             .child(costs)
             .children(note)
