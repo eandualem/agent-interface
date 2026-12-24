@@ -89,7 +89,7 @@ fn batch(ids: &[&str]) -> Batch {
 mod view_tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use super::{Link, Target, open_link};
+    use super::{Link, Target};
 
     use crate::desktop::{
         agent_status::{LiveAgents, start_bound},
@@ -102,7 +102,7 @@ mod view_tests {
         },
     };
     use agent_interface_model::{View, ViewKind};
-    use gpui::{Keystroke, Modifiers, VisualTestContext, WindowHandle};
+    use gpui::{ClipboardItem, Keystroke, Modifiers, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
 
     const DECISIONS_FIXTURE: &str =
@@ -245,6 +245,7 @@ mod view_tests {
     /// The first card is open as it comes, with the agent's background and
     /// what each option sets in motion; folding it or hiding its context
     /// takes exactly that out of what is shown, and so of what is copied.
+    /// The Document it links to stays with the question, context or not.
     #[gpui::test]
     fn a_card_shows_and_copies_what_is_unfolded(cx: &mut gpui::TestAppContext) {
         let mut harness = WaitingHarness::open(cx, "copy-decision");
@@ -292,6 +293,11 @@ mod view_tests {
                     assert_eq!(
                         text.contains("What is happening"),
                         unfolded && context,
+                        "{open:?} {context}"
+                    );
+                    assert_eq!(
+                        text.contains("How the queue works"),
+                        unfolded,
                         "{open:?} {context}"
                     );
                     // An option's explanation stands on the option, once.
@@ -917,6 +923,85 @@ mod view_tests {
         h.finish();
     }
 
+    /// A note takes text only: a picture pasted into one is said not to have
+    /// been added until the note changes, and text copied with one goes in.
+    #[gpui::test]
+    fn a_picture_pasted_into_a_note_is_said_not_to_be_added(cx: &mut gpui::TestAppContext) {
+        let mut h = WaitingHarness::open(cx, "dec-note-picture");
+        let note = h
+            .window
+            .update(&mut h.visual, |pane, window, cx| {
+                let note = pane.reports.waiting.notes[DECISION_BUILDS].clone();
+                let focus = note.read(cx).focus.clone();
+                window.focus(&focus, cx);
+                note
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        let picture = ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+        ));
+        let with = |text: &str| {
+            let mut item = ClipboardItem::new_string(text.into());
+            item.entries.extend(picture.entries.clone());
+            item
+        };
+        let words = "Resume them.";
+        for (copied, said, text) in [
+            // Text with nothing in it is no text.
+            (with("\r\0"), true, ""),
+            (with(words), false, words),
+            (picture.clone(), true, words),
+        ] {
+            h.visual.write_to_clipboard(copied);
+            h.visual.simulate_keystrokes("secondary-v");
+            draw_window(&mut h.visual);
+            assert_eq!(h.visual.debug_bounds("waiting-picture").is_some(), said);
+            let kept = note.read_with(&h.visual, |note, _| note.value().to_owned());
+            assert_eq!(kept, text);
+        }
+
+        // Said only beside a note that can be written, and gone for good once
+        // the person has looked at the history.
+        let said_after = |h: &mut WaitingHarness, change: fn(&mut ViewPane)| {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    change(pane);
+                    cx.notify();
+                })
+                .unwrap();
+            draw_window(&mut h.visual);
+            h.visual.debug_bounds("waiting-picture").is_some()
+        };
+        fn takes_notes(pane: &mut ViewPane, takes: bool) {
+            let Some(Data::Decisions(page)) = &mut pane.data else {
+                panic!("no decisions");
+            };
+            for item in &mut page.items {
+                item.note_accepted = takes;
+            }
+        }
+        assert!(!said_after(&mut h, |pane| {
+            let sent = DECISION_BUILDS.to_owned();
+            pane.reports.waiting.in_flight.insert(sent);
+        }));
+        assert!(said_after(&mut h, |pane| pane
+            .reports
+            .waiting
+            .in_flight
+            .clear()));
+        assert!(!said_after(&mut h, |pane| takes_notes(pane, false)));
+        assert!(said_after(&mut h, |pane| takes_notes(pane, true)));
+        assert!(!said_after(&mut h, |pane| {
+            pane.reports.waiting.show_history(true);
+            pane.reports.waiting.show_history(false);
+        }));
+
+        h.finish();
+    }
+
     #[gpui::test]
     fn opening_document_link_from_waiting_emits_open_link_beside(cx: &mut gpui::TestAppContext) {
         let mut h = WaitingHarness::open(cx, "dec-doc-link");
@@ -935,18 +1020,12 @@ mod view_tests {
             serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("parse document-summary fixture");
         let doc_id = doc["document_id"].as_str().unwrap().to_owned();
         let cursor = h.core.request_cursor();
-        let link = Link {
-            title: doc["title"].as_str().unwrap().into(),
-            target: Target::Document {
-                document_id: doc_id.clone(),
-            },
-            state: Default::default(),
-        };
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                open_link(pane, &link, window, cx);
-            })
-            .unwrap();
+        // The Document stands on the open card, before anything is unfolded.
+        let row = h
+            .visual
+            .debug_bounds("waiting-document-019b0d4e000004017a108b203c40d5e6-0")
+            .expect("the Document stands at the question");
+        h.visual.simulate_click(row.center(), Modifiers::none());
         h.visual.run_until_parked();
 
         assert_eq!(opened.borrow().len(), 1);

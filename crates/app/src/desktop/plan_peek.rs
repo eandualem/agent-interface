@@ -241,8 +241,9 @@ impl Browser {
                 }
             },
         )
+        // Over its border too, so the whole card is cut out.
         .absolute()
-        .size_full();
+        .inset(px(-t.size.hairline));
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -620,7 +621,10 @@ mod tests {
                 assert_eq!(peek.plan.as_ref().unwrap().author_id, BUILDER);
             })
             .unwrap();
-        assert!(vcx.debug_bounds("plan-peek").is_some());
+        // Web pages are cut where the whole card lies.
+        let card = vcx.debug_bounds("plan-peek").expect("the card");
+        let cut = harness.window.read_with(&vcx, |b, _| b.peek.bounds());
+        assert_eq!(cut.unwrap(), Some(card));
 
         // Coming back before it goes keeps it; staying away closes it.
         hover(&mut vcx, false);
