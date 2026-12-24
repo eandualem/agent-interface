@@ -1774,10 +1774,14 @@ is unknown, **Access** reports it as unknown (never as stopped or unchanged)
 and hides **Restart now**.
 
 **Manages** is what the agent may do for others:
-whether it manages no agents, a team of named agents (added and removed
-there), or the whole profile, and the ten capabilities, each with Agent Interface
-Core's sentence on what it lets this agent do. A capability can be switched
-only once that sentence has been read.
+whether it manages no agents, a team, or the whole profile, and the ten
+capabilities, each with Agent Interface Core's sentence on what it lets this
+agent do. A capability can be switched only once that sentence has been read.
+A team lists the agents added to it by hand, which can be removed there. From
+an Agent Interface Core that tells who is in a team because they stand below the
+agent, these follow, marked **by its place**, and each swarm below it has one line
+with how many agents it is. To take an agent out that is in by its place, change
+**Answers to** under its **Role**; a swarm's agents leave when the swarm ends.
 
 The toolbar's chips narrow the list, each with how many agents it keeps:
 **All**, **Manage others** (those set to manage their team or every agent),

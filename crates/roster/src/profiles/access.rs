@@ -810,9 +810,27 @@ pub struct TargetScope {
     /// No agent, the agents listed, or the whole profile.
     #[serde(deserialize_with = "or_default")]
     pub kind: ScopeKind,
-    /// The agents, by name, of a team.
-    #[serde(deserialize_with = "crate::lenient_strings")]
+    /// The agents, by name, of a team, those `placed` with them.
+    #[serde(deserialize_with = "names")]
     pub agents: Vec<String>,
+    /// Those of them who are in the team because they stand below the agent,
+    /// the members of swarms too. Core refuses to take one of them out by
+    /// hand. Empty from a Core that doesn't tell.
+    #[serde(deserialize_with = "names")]
+    pub placed: Vec<String>,
+}
+
+/// The names in a list, however many: a team holds every member of the swarms
+/// below its manager, and one left out here would be missing on the page.
+fn names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let Value::Array(items) = Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    let name = |item| match item {
+        Value::String(name) => Some(name),
+        _ => None,
+    };
+    Ok(items.into_iter().filter_map(name).collect())
 }
 
 /// One of the ten things an agent may manage.
@@ -1208,12 +1226,17 @@ pub struct Agent {
 impl Agent {
     /// Whether a swarm brought it ([`crate::is_swarm_agent`]).
     pub fn is_swarm_agent(&self) -> bool {
+        self.swarm().is_some()
+    }
+
+    /// The swarm that brought it; none for a standing agent.
+    pub fn swarm(&self) -> Option<&str> {
         let role = match self.role {
             Some(Role::SwarmCoordinator) => Some("swarm_coordinator"),
             Some(Role::SwarmMember) => Some("swarm_member"),
             _ => None,
         };
-        crate::is_swarm_agent(role, &self.tags)
+        crate::swarm_agents::swarm_of(role, &self.tags)
     }
 }
 

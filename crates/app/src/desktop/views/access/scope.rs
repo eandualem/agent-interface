@@ -10,13 +10,67 @@ use crate::desktop::{
     components::{self as ui, Tone},
     design::{colors, tokens},
 };
-use agent_interface_roster::profiles::access::{Agent, Capability, ScopeKind};
+use agent_interface_roster::profiles::access::{Agent, Capability, ScopeKind, TargetScope};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use std::collections::BTreeSet;
 
+/// Who a line of a team is about, and how they are in it.
+#[derive(Debug, PartialEq)]
+pub(super) enum Member<'a> {
+    /// Added by hand, and taken out here again.
+    Added(&'a str),
+    /// In because it stands below the agent, so its place takes it out.
+    Placed(&'a str),
+    /// A swarm below the agent, with how many of the swarm's agents are in the
+    /// team. They are in by their place, and gone with their work.
+    Swarm(&'a str, usize),
+}
+
+/// The lines of a team: those to take out here first, then who is in by its
+/// place, then each swarm in one line.
+pub(super) fn team<'a>(scope: &'a TargetScope, model: &'a model::Model) -> Vec<Member<'a>> {
+    let placed: BTreeSet<&String> = scope.placed.iter().collect();
+    let (mut added, mut standing) = (Vec::new(), Vec::new());
+    let mut swarms: Vec<(&str, usize)> = Vec::new();
+    for name in &scope.agents {
+        if !placed.contains(name) {
+            added.push(Member::Added(name));
+            continue;
+        }
+        let Some(swarm) = model.agent(name).and_then(Agent::swarm) else {
+            standing.push(Member::Placed(name));
+            continue;
+        };
+        match swarms.iter_mut().find(|(known, _)| *known == swarm) {
+            Some((_, agents)) => *agents += 1,
+            None => swarms.push((swarm, 1)),
+        }
+    }
+    let swarms = swarms.into_iter().map(|(name, n)| Member::Swarm(name, n));
+    added.into_iter().chain(standing).chain(swarms).collect()
+}
+
+/// Said below a team that somebody is in by its place.
+const BY_PLACE: &str = "Agents that stand below it are in its team by their place. To take one \
+                        out, change whom it answers to, under Role. A swarm's agents leave when \
+                        the swarm ends.";
+
+/// A line of a team, begun with `mark` and the name, which leaves what is said
+/// at the line's end the room that needs.
+fn named(mark: Div, name: &str) -> Div {
+    let (t, c) = (tokens(), colors());
+    line(false).pr(px(t.space.s12)).child(mark).child(ui::text(
+        ui::mono(name.to_owned())
+            .flex_auto()
+            .min_w_0()
+            .text_color(c.text),
+        &t.text.status,
+    ))
+}
+
 impl Pane {
-    /// The scope's kind and, for a team, its agents with the ways to add
-    /// and remove them.
+    /// The scope's kind and, for a team, its agents: those added by hand with
+    /// the way to take them out, and those in by their place without one.
     pub(super) fn scope(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let scope = &agent.access.target_scope;
@@ -56,49 +110,67 @@ impl Pane {
         let mut card =
             super::fold_card().child(labelled(true, "Scope").child(control).child(end_meta(note)));
         if scope.kind == ScopeKind::Team {
-            for member in &scope.agents {
-                let key = format!("access-scope-agent-{member}");
-                let (name, member_name) = (agent.name.clone(), member.clone());
-                card = card.child(
-                    line(false)
-                        .pr(px(t.space.s12))
-                        .child(ui::agent_mark(member, t.space.s20))
-                        .child(ui::text(
-                            ui::mono(member.clone()).flex_1().text_color(c.text),
-                            &t.text.status,
-                        ))
-                        .when(writable, |el| {
-                            el.child(
-                                self.busy(
-                                    ui::icon_button_if(
-                                        self.sending.is_none(),
-                                        SharedString::from(format!("{key}-remove")),
-                                        "x",
-                                    )
-                                    .on_click(cx.listener({
-                                        let key = key.clone();
-                                        move |pane, _, _, cx| {
-                                            pane.send(
-                                                key.clone(),
-                                                Change::ScopeAgent(
-                                                    name.clone(),
-                                                    member_name.clone(),
-                                                    false,
-                                                ),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                                ),
-                            )
-                        }),
-                );
+            let members = team(scope, model);
+            for member in &members {
+                card = card.child(match *member {
+                    Member::Added(name) => self.added(agent, name, writable, cx),
+                    Member::Placed(name) => named(ui::agent_mark(name, t.space.s20), name)
+                        .debug_selector(|| format!("access-scope-placed-{name}"))
+                        .child(end_meta("by its place".into()).flex_initial()),
+                    Member::Swarm(name, agents) => named(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .justify_center()
+                            .w(px(t.space.s20))
+                            .child(ui::icon("users", t.size.icon, c.muted)),
+                        name,
+                    )
+                    .debug_selector(|| format!("access-scope-swarm-{name}"))
+                    .child(
+                        end_meta(match agents {
+                            1 => "swarm, 1 agent by its place".into(),
+                            _ => format!("swarm, {agents} agents by their place"),
+                        })
+                        .flex_initial(),
+                    ),
+                });
             }
             if writable {
                 card = card.child(self.scope_add(agent, model, cx));
             }
+            if members
+                .iter()
+                .any(|member| !matches!(member, Member::Added(_)))
+            {
+                card = card.child(super::fold_note(BY_PLACE));
+            }
         }
         card
+    }
+
+    /// The line of an agent added by hand, with the way to take it out.
+    fn added(&self, agent: &Agent, member: &str, writable: bool, cx: &mut Context<Self>) -> Div {
+        let key = format!("access-scope-agent-{member}");
+        let line = named(ui::agent_mark(member, tokens().space.s20), member);
+        if !writable {
+            return line;
+        }
+        let (name, member) = (agent.name.clone(), member.to_owned());
+        let id = format!("{key}-remove");
+        line.child(
+            self.busy(
+                ui::icon_button_if(self.sending.is_none(), SharedString::from(id.clone()), "x")
+                    .debug_selector(move || id)
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.send(
+                            key.clone(),
+                            Change::ScopeAgent(name.clone(), member.clone(), false),
+                            cx,
+                        );
+                    })),
+            ),
+        )
     }
 
     /// The line that adds an agent of the profile to the team.

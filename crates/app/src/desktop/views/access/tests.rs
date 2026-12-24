@@ -1553,6 +1553,51 @@ fn team_scope_agent_removal_sends_delete_updating_members(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn an_agent_in_a_team_by_its_place_has_no_way_out_there(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_with(cx, "scope-placed", r#"{"items":[]}"#, |agents| {
+        let mut add = |name: &str, role: &str, tags: Value| {
+            let mut agent = agents["items"][1].clone();
+            agent["name"] = json!(name);
+            agent["registration_id"] = json!(format!("reg-{name}"));
+            agent["role"] = json!(role);
+            agent["tags"] = tags;
+            agents["items"].as_array_mut().unwrap().push(agent);
+        };
+        add("helper", "main", json!([]));
+        add("fix-coder", "swarm_member", json!(["swarm:fix"]));
+        add("fix-lead", "swarm_coordinator", json!(["swarm:fix"]));
+        // One that the list of agents doesn't have (yet) is shown by its name.
+        agents["items"][0]["target_scope"] = json!({
+            "kind": "team",
+            "agents": ["helper", "fix-coder", "reviewer", "fix-lead", "new"],
+            "placed": ["helper", "fix-coder", "fix-lead", "new"],
+        });
+    });
+    h.open_fold(agents::Fold::Manages);
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            use scope::Member::{Added, Placed, Swarm};
+            let model = pane.model.as_ref().unwrap();
+            let worker = model.agent("worker").unwrap();
+            assert_eq!(
+                scope::team(&worker.access.target_scope, model),
+                [
+                    Added("reviewer"),
+                    Placed("helper"),
+                    Placed("new"),
+                    Swarm("fix", 2)
+                ]
+            );
+        })
+        .unwrap();
+    let mut drawn = |line: &'static str| h.visual.debug_bounds(line).is_some();
+    assert!(drawn("access-scope-agent-reviewer-remove"));
+    assert!(drawn("access-scope-placed-helper") && drawn("access-scope-swarm-fix"));
+    assert!(!drawn("access-scope-agent-helper-remove"));
+    h.finish();
+}
+
+#[gpui::test]
 fn a_github_reply_for_a_name_registered_again_since_is_not_shown(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_with(cx, "gh-registered-again", r#"{"items":[]}"#, |agents| {
         agents["items"][0]["registration_id"] = json!("reg-worker-1");
