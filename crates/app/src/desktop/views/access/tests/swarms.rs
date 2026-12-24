@@ -11,15 +11,18 @@ const CHECK: &str = "access-swarm-check";
 const PREFLIGHT: &str = "/api/agents/worker/swarm-preflight";
 const BEFORE: &str = "Before the last change";
 
+macro_rules! preflight_text {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../../../../../roster/src/profiles/swarm_preflight/fixtures/",
+            $name
+        ))
+    };
+}
+
 macro_rules! preflight_fixture {
     ($name:literal) => {
-        FakeReply::raw(
-            200,
-            include_str!(concat!(
-                "../../../../../../roster/src/profiles/swarm_preflight/fixtures/",
-                $name
-            )),
-        )
+        FakeReply::raw(200, preflight_text!($name))
     };
 }
 
@@ -382,8 +385,17 @@ fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestApp
     };
     assert_eq!(asked(&h), 0);
 
-    // What it lacks, what isn't known, what it has.
-    check(&mut h, preflight_fixture!("swarm-preflight.json"));
+    // What it lacks, what isn't known, what it has: Core's example, with a
+    // tool more that stands as uv does, and one that isn't known.
+    let shut = "it is installed on the machine, and the members' sandbox does not open it";
+    let mut answer: Value = serde_json::from_str(preflight_text!("swarm-preflight.json")).unwrap();
+    answer["tools"].as_array_mut().unwrap().extend([
+        json!({"name": "node", "label": "Node", "runs": "no", "why": shut,
+               "with_development_access": "yes"}),
+        json!({"name": "python", "label": "Python", "runs": "unknown",
+               "why": "the machine has an older version of Core"}),
+    ]);
+    check(&mut h, FakeReply::ok(&answer));
     assert_eq!(asked(&h), 1);
     assert_eq!(
         answered(&h),
@@ -394,8 +406,11 @@ fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestApp
             "uv,",
             "Node",
             "Runs with Development Access",
-            "not found on a member's PATH",
-            "/work/handbook",
+            shut,
+            "FFmpeg",
+            "Nor with Development Access",
+            "it was not found on the members' search path",
+            "/Users/alice/work/docs",
             "it is not there",
             "Python",
             "Not known",
@@ -403,9 +418,17 @@ fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestApp
             "Git",
             "Clean browser",
             "can't open pages from local servers",
+            "/Users/alice/work/app/.agent-interface/swarms/<swarm>",
+            "the swarm's own",
+            "Write",
+            "~/.cache/builds",
+            "from the machine",
+            "Write",
             "example/app",
             "the swarm's own",
             "Write",
+            "example/tracker",
+            "Read + issues",
             "Internet,",
             "local servers on laptop",
         ]
@@ -424,7 +447,7 @@ fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestApp
             "Git,",
             "uv,",
             "clean browser,",
-            "/work/handbook,",
+            "/Users/alice/work/docs,",
             "internet,",
             "local servers",
             "Not known",
@@ -468,7 +491,7 @@ fn a_change_ends_a_check_and_marks_the_answer_before_it(cx: &mut gpui::TestAppCo
     serve(&mut h, &now);
     h.read_worker();
     assert!(h.drawn(CHECK));
-    assert_eq!((h.lines(BEFORE), h.lines("uv,")), (1, 1));
+    assert_eq!((h.lines(BEFORE), h.lines("uv")), (1, 1));
     held.release();
     h.settle();
     assert_eq!(h.lines("laptop did not answer"), 0);
@@ -503,12 +526,12 @@ fn an_answer_that_comes_while_another_agent_is_chosen_is_kept_for_its_own(
     h.select("reviewer");
     held.release();
     checked(&mut h);
-    assert_eq!(h.lines("uv,"), 0);
+    assert_eq!(h.lines("uv"), 0);
 
     h.select("worker");
     h.click(ROW);
     h.settle();
-    assert_eq!((h.lines("just now"), h.lines("uv,")), (1, 1));
+    assert_eq!((h.lines("just now"), h.lines("uv")), (1, 1));
     h.finish();
 }
 
@@ -520,9 +543,9 @@ fn a_check_that_fails_says_why_and_keeps_the_answer_before_it(cx: &mut gpui::Tes
     assert_eq!(h.lines(WHY), 1);
 
     check(&mut h, preflight_fixture!("swarm-preflight.json"));
-    assert_eq!((h.lines(WHY), h.lines("uv,")), (0, 1));
+    assert_eq!((h.lines(WHY), h.lines("uv")), (0, 1));
     check(&mut h, FakeReply::refused(409, "not_possible", WHY));
-    assert_eq!((h.lines(WHY), h.lines("uv,")), (1, 1));
+    assert_eq!((h.lines(WHY), h.lines("uv")), (1, 1));
     assert!(h.drawn(CHECK));
     h.finish();
 }

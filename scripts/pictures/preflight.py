@@ -47,7 +47,7 @@ LEAD = f"/api/agents/{RECORD['name']}"
 # The one folder is the one the answers speak of.
 RECORD.update(consequences={name: "What it may do." for name in RECORD["capabilities"]},
               swarm_access=dict(development_access=False, grants=[
-                  dict(kind="folder", entry="folder", machine=HERE["id"], machine_name=HERE["name"], path="/work/handbook",
+                  dict(kind="folder", entry="folder", machine=HERE["id"], machine_name=HERE["name"], path="/Users/alice/work/docs",
                        access="read", external_read_only=False)]))
 # What Core answers, press by press; the first waits for the picture of the check.
 AWAY, NO_COMMAND, USUAL = (fixture(f"swarm_preflight/fixtures/swarm-preflight{kind}.json") for kind in ("-away", "-no-command", ""))
@@ -169,7 +169,10 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             press(label)
             labels = dict(min_x=label["left"] - 10, max_x=label["left"] + LABELS)
             left = label["left"] + LABELS
-            lower = dict(min_x=left, max_x=edge + WIDTH, min_y=H // 2)  # where the answer is, once scrolled to the end
+            # Where the answer is, once scrolled to the end, and not the card's own
+            # sentence above it, which says "from now on".
+            from_y = H * 2 // 5
+            lower = dict(min_x=left, max_x=edge + WIDTH, min_y=from_y)
             beside = label["left"] - 28  # between the list and the cards, where nothing answers the pointer
 
             check, = see(ui, "Check", down=beside, **lower)
@@ -192,7 +195,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
 
             press(again)
             came(asked, "the third check")
-            see(ui, "older", "Internet", down=beside, **lower)
+            see(ui, "there", "Internet", down=beside, **lower)
             see(ui, "Swarm", **labels)  # the card's first row is in sight too
             ui.shot("3-answer", rest=False)
 
@@ -208,8 +211,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             came(changed, "the change back")
             ui.resize(NARROW, H)
             edge, _ = title(max_y=TOP)
-            # Below the card's own sentence, which says "from now on".
-            see(ui, "older", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=H // 2)
+            see(ui, "there", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=from_y)
             see(ui, "Swarm", min_x=edge, max_x=edge + 200)
             ui.shot("7-narrow", rest=False)
             print("done")
