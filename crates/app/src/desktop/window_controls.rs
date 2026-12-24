@@ -220,7 +220,9 @@ mod tests {
         }
         let asked = std::rc::Rc::new(std::cell::Cell::new(0));
         let count = asked.clone();
-        cx.update(|cx| cx.on_action(move |_: &CloseWindow, _| count.set(count.get() + 1)));
+        cx.update(|cx| {
+            cx.on_action(move |_: &CloseWindow, _| count.set(count.get() + 1));
+        });
         let (_, cx) = cx.add_window_view(|_, _| Caption);
         cx.refresh().unwrap();
         let at = cx.debug_bounds("window-close").unwrap().center();
