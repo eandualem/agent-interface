@@ -664,9 +664,9 @@ pub fn worktree_config(
 
 static OWN_FOLDERS: OnceLock<PathBuf> = OnceLock::new();
 
-/// Say once where the folders of [`OwnConfig`] are made: in a private one that
-/// no program can write that must not run commands as this person. Until then
-/// they are made among the temporary files.
+/// Say once where the folders with the configuration of a diff are made: in a
+/// private one that no program can write that must not run commands as this
+/// person. Until then they are made among the temporary files.
 pub fn keep_own_config_in(folder: PathBuf) {
     let _ = OWN_FOLDERS.set(folder);
 }
