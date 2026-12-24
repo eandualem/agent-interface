@@ -18,7 +18,7 @@ or its packages, and neither the app nor `install.sh` runs Python.
 | `accepted_terms.py` | Returns a `[terms]` table accepting the current `TERMS_VERSION` from `crates/core/src/lib.rs`, used by tests that open past the terms screen. |
 | `linux_smoke.py` | Shared isolated environment, stand-in `agent-interface` profile server, library, OCR command and cleanup helpers for the Linux smoke checks. |
 | `on-linux.sh` | Copies this checkout, uncommitted edits included, to a folder on a Linux host over SSH and runs a command there. The host and the folder are its arguments. Each folder keeps its own build. |
-| `pictures/draw.sh` | On Linux, draws the app's views from the debug build under Xvfb in Dark and Light, or in the bundled themes `THEMES` names, several at once, each in a folder of its own. `shell.py`, `held.py`, `silent.py`, `library.py`, `views.py` and `writing.py` hold the sample data and the steps; `window.py` drives the window and `chrome.py` stands in for a browser. |
+| `pictures/draw.sh` | On Linux, draws the app's views from the debug build under Xvfb in Dark and Light, or in the bundled themes `THEMES` names, several at once, each in a folder of its own. `shell.py`, `held.py`, `silent.py`, `first_run.py`, `library.py`, `views.py` and `writing.py` hold the sample data and the steps; `window.py` drives the window and `chrome.py` stands in for a browser. |
 | `tests/test_install.py` | Tests `install.sh` with inert archives in private home folders. Cargo builds the Core installer fixture once with a test release key. |
 | `tests/test_sweep_target.py` | Tests which artifacts `sweep_target.py` keeps. |
 

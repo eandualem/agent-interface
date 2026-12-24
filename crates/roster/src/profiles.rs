@@ -194,6 +194,9 @@ pub struct Item {
     pub failure: Option<Failure>,
     /// Whose accounts the profile's agents use.
     pub accounts: Accounts,
+    /// Whether this machine is the profile's home; none where the service
+    /// doesn't say.
+    pub home: Option<bool>,
 }
 
 /// Whose CLI and GitHub accounts a profile's agents use, as the service

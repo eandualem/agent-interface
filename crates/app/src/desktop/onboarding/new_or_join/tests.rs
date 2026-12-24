@@ -232,6 +232,121 @@ fn joining_makes_no_profile_and_opens_the_joined_one_in_the_starting_workspace(
     }
 }
 
+/// Joined over a new library, with `meanwhile` done to the window before the
+/// join is sent.
+fn joined_over_a_library(
+    machine: &Machine,
+    meanwhile: impl FnOnce(&std::path::Path, &mut Browser),
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
+    machine.joins(true, &[machine.team(Some(false))]);
+    let (library, window, mut vcx) = first_run_on(machine, cx);
+    wait_until(&mut vcx, window, |browser, _| browser.layout.is_some());
+    click("first-join", &mut vcx);
+    fill(&machine.dir.path().join("work"), &mut vcx);
+    window
+        .update(&mut vcx, |browser, _, _| meanwhile(library.path(), browser))
+        .unwrap();
+    vcx.simulate_keystrokes("enter");
+    (library, window, vcx)
+}
+
+#[gpui::test]
+fn a_join_that_ends_before_the_library_is_read_still_takes_the_starting_workspace(
+    cx: &mut TestAppContext,
+) {
+    let machine = Machine::fresh();
+    let mut layout = None;
+    let read = |_: &std::path::Path, browser: &mut Browser| layout = browser.layout.take();
+    let (library, window, mut vcx) = joined_over_a_library(&machine, read, cx);
+    let cx = &mut vcx;
+    wait_until(cx, window, |browser, _| browser.first_bind.is_some());
+    settle(cx);
+    window
+        .update(cx, |browser, _, cx| {
+            let (view, _) = browser.onboarding.as_ref().expect("first run waits");
+            assert!(view.read(cx).reveal().is_none());
+            browser.layout = layout;
+            cx.notify();
+        })
+        .unwrap();
+    wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+    let saved = reload_layout(library.path());
+    assert_eq!(saved.workspaces.len(), 1);
+    assert_eq!(
+        saved.workspaces[0].profile_id.as_deref(),
+        Some("profile-team")
+    );
+    close_browser(window, cx);
+}
+
+#[gpui::test]
+fn a_workspace_that_cannot_be_saved_keeps_first_run_until_it_is(cx: &mut TestAppContext) {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    let allow = |library: &std::path::Path, folder: u32, file: u32| {
+        let set = |path: &std::path::Path, mode| {
+            std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap()
+        };
+        set(&library.join("layouts.db"), file);
+        set(library, folder);
+    };
+    let machine = Machine::fresh();
+    let read_only = |library: &std::path::Path, _: &mut Browser| allow(library, 0o500, 0o400);
+    let (library, window, mut vcx) = joined_over_a_library(&machine, read_only, cx);
+    let cx = &mut vcx;
+    let view = window.read_with(cx, |browser, _| {
+        browser.onboarding.as_ref().unwrap().0.clone()
+    });
+    let view = view.unwrap();
+    wait_until(cx, window, |_, cx| {
+        matches!(view.read(cx).service, Service::Failed(_))
+    });
+    settle(cx);
+    assert_not_reached(&view, cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.reveal().is_none());
+        assert_eq!(view.resume.as_deref(), Some("profile-team"));
+    });
+
+    allow(library.path(), 0o700, 0o600);
+    assert!(
+        reload_layout(library.path()).workspaces[0]
+            .profile_id
+            .is_none()
+    );
+    try_again(&view, &machine, cx);
+    wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+    let saved = reload_layout(library.path());
+    assert_eq!(saved.workspaces.len(), 1);
+    assert_eq!(
+        saved.workspaces[0].profile_id.as_deref(),
+        Some("profile-team")
+    );
+    close_browser(window, cx);
+}
+
+#[gpui::test]
+fn a_folder_that_could_not_be_made_is_read_before_the_profile_opens(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.joins(true, &[machine.team(Some(false))]);
+    machine.write("taken", "");
+    let (_view, bound, cx) = alone(&machine, None, cx);
+    click("first-join", cx);
+    fill(&machine.dir.path().join("taken/team"), cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(shows("join-go-on", cx));
+    // Nothing leaves it but its button; a restart carries on with the profile.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(shows("join-go-on", cx) && bound.borrow().is_empty());
+    let saved = Settings::current().setup_profile;
+    assert_eq!(saved.as_deref(), Some("profile-team"));
+
+    click("join-go-on", cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+}
+
 #[gpui::test]
 fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &mut TestAppContext) {
     let machine = Machine::fresh();

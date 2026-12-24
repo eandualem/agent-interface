@@ -23,10 +23,11 @@ def window_manager(env, out):
 
 @contextmanager
 def open_window(root, env, library, out, size, *, log="app.txt", kind=None):
-    """`root`'s debug build over `library`, as a Window (or `kind` of one); quit as a
-    person quits it."""
+    """`root`'s debug build over `library`, or its own without one, as a Window (or
+    `kind` of one); quit as a person quits it."""
     with (out / log).open("w") as app_log:
-        app = subprocess.Popen([str(root / "target/debug/agent-interface-desktop"), "--data-dir", str(library)],
+        over = ["--data-dir", str(library)] if library else []
+        app = subprocess.Popen([str(root / "target/debug/agent-interface-desktop"), *over],
                                env=env, stdout=app_log, stderr=subprocess.STDOUT)
         try:
             found = wait_for(lambda: run_command(env, "xdotool", "search", "--onlyvisible", "--pid", str(app.pid), check=False),

@@ -28,8 +28,18 @@ with **+**, Command-T on macOS, or Ctrl+Shift+T on Linux, then choose
 shell. To open another saved library, open Settings, choose **Open another**,
 and select its folder. The shortcut is Command-O on macOS or Ctrl+Shift+O on Linux.
 
-First run with Agent Interface Core sets up your first profile under the name you
-give it, or carries on with the profile this computer already has, and then
+On a computer without a profile, first run with Agent Interface Core asks
+which one it gets. **Set up a new profile** makes your first one. **Join a
+profile from another machine** adds this computer to a profile you have
+already: paste a join code from one of its machines and choose the folder its
+work goes in, as under [Join a profile](#join-a-profile-from-this-machine). No
+profile is made then; the joined one opens by itself, with the agents it has.
+If it can't be opened yet, for example because its home is off, the screen says
+why and offers **Try again** and **Continue with terminals**. Until you choose
+**Continue** on a new profile's name, **Back** or Esc returns to the question.
+
+A new profile is set up under the name you give it; a computer that has a
+profile isn't asked and carries on with that one. First run then
 starts its first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
 the orchestrator's role: the agent that speaks for the profile and may reach
@@ -56,8 +66,8 @@ switch is off until you turn it on, and it counts for that one start.
 The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
-You can choose **Skip for now** on the Profile or Orchestrator step to
-open the workspace without starting an agent.
+You can choose **Skip for now** on the question, the Profile or the
+Orchestrator step to open the workspace without starting an agent.
 
 When the system asks for reduced motion, the scene and screen fades are
 left out. On WSL, and whenever the
@@ -1181,7 +1191,9 @@ code approves the join, so there is nothing to compare or approve.
 
 Each machine keeps a profile's work in a folder of its own, and the profile's
 agents work inside it. The page suggests one in `agent-interface` in your home
-folder, named after the profile; type another or pick one with **Choose…**.
+folder, named after the profile; type another or pick one with **Choose…**. It
+is made if it isn't there. If it can't be, this machine has joined all the
+same, and the page names the folder for you to make.
 
 Once this machine has joined, **Open** with the profile's name shows the profile's
 workspace, and makes one if there is none yet: choose there which of its agents, or
@@ -1196,8 +1208,8 @@ profile's home: when the home has none, the page lists the steps to take there
 and offers **Check again**, keeping a join code you used. A machine that serves
 a profile already needs Pro to join another, and the page shows the Pro card;
 the join goes on once you are signed in. When Agent Interface Core refuses the
-folder, as one that overlaps another profile's, choose another and then **Join
-with this folder**. To join with a code from the command line, run
+folder, as one that overlaps another profile's, the page shows its reason:
+choose another and then **Join with this folder**. To join with a code from the command line, run
 `agent-interface profile join CODE --root DIR`. When a profile lacks a folder on
 one of its machines, the page names the profile and the machine; set one there
 under **Folder for this profile's work**, then choose **Check again**. Opening a profile for joining,

@@ -1,11 +1,12 @@
 //! First run, as a layer over the workspace window. The app's face winks,
 //! then settles at the top of one column where each question appears in turn:
-//! the person's first profile, then its guide, the same screens as New
-//! profile. The agent service starts quietly while the face plays; tmux or
+//! a new profile or one to join, then the new one's name and its guide, the
+//! same screens as New profile. The agent service starts quietly while the face plays; tmux or
 //! Git, when missing, is one Install button. When the guide's pane opens the
 //! layer fades and the workspace is there.
 
 pub(super) mod install;
+mod joined;
 mod new_or_join;
 pub(super) mod probe;
 mod resume;
@@ -23,8 +24,9 @@ use gpui::{
 };
 
 use self::{
+    joined::{Carried, Joined, carry_on},
+    new_or_join::Way,
     probe::{Core, Probe},
-    resume::{Resume, resume_profile},
 };
 use super::{
     components as ui,
@@ -42,8 +44,8 @@ const TAGLINE: &str = "Your agents. Working together. On your machine.";
 /// How often first run checks again while a system installer it opened runs.
 const WATCH: Duration = Duration::from_secs(4);
 /// How long the agent service gets to answer after the app starts it.
-const SERVICE_WAIT: Duration = Duration::from_secs(30);
-const SERVICE_POLL: Duration = Duration::from_secs(1);
+const SERVICE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+const SERVICE_POLL: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 
 /// Whether this launch opens with first run: only a completed setup with no
 /// unfinished resumed profile skips it.
@@ -223,6 +225,8 @@ enum Stage {
     Scene,
     /// Something needs the person, or the service is still starting.
     Needs,
+    /// A new profile or one to join is asked, or the join's page shows.
+    Way,
     /// The first profile and its guide.
     Profile,
 }
@@ -307,6 +311,12 @@ pub(in crate::desktop) struct Onboarding {
     /// The flow's client, waiting for a window to make the flow in.
     pending_flow: Option<Client>,
     flow: Option<(Entity<Flow>, Subscription)>,
+    /// The question whether to make a profile or join one, or the join's page.
+    way: Option<Way>,
+    /// That question was asked: Back from the name screen returns to it.
+    asked: bool,
+    /// A profile this computer joined, which is opened without a guide.
+    joined: Option<Joined>,
     /// The service's technical reason is shown.
     details: bool,
     /// The layer began to fade.
@@ -350,6 +360,9 @@ impl Onboarding {
             focus,
             pending_flow: None,
             flow: None,
+            way: None,
+            asked: false,
+            joined: None,
             details: false,
             leaving: None,
             resume,
@@ -450,6 +463,9 @@ impl Onboarding {
     /// What takes the keys once nothing is over it any more; `None` while
     /// the profile's screen has them.
     pub(super) fn wants_keys(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        if let (Stage::Way, Some(Way::Joining((pane, _)))) = (self.stage, &self.way) {
+            return pane.read(cx).wants_keys(window, cx);
+        }
         let Some((flow, _)) = self.flow.as_ref().filter(|_| self.stage == Stage::Profile) else {
             return Some(self.focus.clone());
         };
@@ -685,20 +701,22 @@ impl Onboarding {
             self.service = Service::Failed(reason.clone());
             return;
         }
+        // A profile this computer only joined is opened, not made again.
+        if let Some(id) = probe.joined.as_ref().filter(|_| self.undecided()) {
+            self.keep_joined(id);
+            self.service = Service::Checking;
+        }
+        let (saved, joined) = (self.resume.clone(), self.joined.is_some());
         // Once the profile carried on with answers, it is ready.
-        let Some(saved) = self
-            .resume
-            .clone()
-            .filter(|_| self.service != Service::Ready)
-        else {
+        if self.service == Service::Ready || (saved.is_none() && !joined) {
             self.service = Service::Ready;
-            // The flow takes the computer as it is once nothing is missing.
-            if self.flow.is_none() && missing(&probe).is_empty() {
-                self.pending_flow = probe.client();
+            // What follows takes the computer as it is once nothing is missing.
+            if missing(&probe).is_empty() {
+                self.choose_way(&probe);
             }
             cx.notify();
             return;
-        };
+        }
         // Repair runs once; if the service still doesn't answer, say so.
         if self.repaired {
             self.service = Service::Failed(match &probe.core {
@@ -715,7 +733,7 @@ impl Onboarding {
         self.service = Service::Starting;
         let mut request = self.setup_request.take();
         let work = cx.background_executor().spawn(async move {
-            let result = resume_profile(&probe, &mut request, &saved);
+            let result = carry_on(&probe, &mut request, saved.as_deref(), joined);
             (result, request)
         });
         cx.spawn(async move |view, cx| {
@@ -723,11 +741,15 @@ impl Onboarding {
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
                 match result {
-                    Ok(resume) => {
-                        if resume == Resume::Gone
+                    Ok(Carried::Joined(bind)) => view.reached(*bind, cx),
+                    Ok(carried) => {
+                        if let Carried::Gone(now) = carried
                             && let Some(id) = view.resume.take()
                         {
                             view.resume_identity = None;
+                            // What follows is decided by what is there now.
+                            view.probe = Some(*now);
+                            view.repaired = false;
                             if view.directory.is_none() {
                                 remember(|settings| forget_profile(settings, &id));
                             }
@@ -735,7 +757,10 @@ impl Onboarding {
                         view.service = Service::Ready;
                         view.start_service(cx);
                     }
-                    Err(reason) => {
+                    Err((reason, joined)) => {
+                        if joined {
+                            view.joined.get_or_insert_default();
+                        }
                         // The reason may be the service's own words, which stay out of the log.
                         tracing::warn!(event = "setup_service_failed", "Agent service not started");
                         view.service = Service::Failed(reason);
@@ -925,6 +950,7 @@ impl Onboarding {
         match (&self.service, &self.flow) {
             (Service::Failed(_), _) => Some(Stage::Needs),
             (Service::Ready, Some(_)) => Some(Stage::Profile),
+            (Service::Ready, None) if self.way.is_some() => Some(Stage::Way),
             _ => None,
         }
     }
@@ -1081,6 +1107,9 @@ impl Onboarding {
                 ))
             }
             NeedsScreen::ServiceFailed { reason, outdated } => {
+                if let Some(parts) = self.unreached(&reason, cx) {
+                    return Some(parts);
+                }
                 let body = ui::setup_card(
                     div()
                         .w_full()
@@ -1208,7 +1237,12 @@ impl Onboarding {
             if let Some((flow, _)) = self.flow.as_ref().filter(|_| next == Stage::Profile) {
                 window.focus(&flow.read(cx).focus_handle(cx), cx);
             }
+            if next == Stage::Way {
+                window.focus(&self.focus, cx);
+            }
         }
+        let asking = self.stage == Stage::Way && matches!(self.way, Some(Way::Asked));
+        let back = self.can_ask_again(cx).then(|| self.back_control(cx));
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
         let height = f32::from(window.viewport_size().height);
         let caption = window_controls::caption_height(window, cx);
@@ -1225,6 +1259,8 @@ impl Onboarding {
             (scene, next, flow) => {
                 let parts = match next {
                     Some(Stage::Needs) => self.needs(cx),
+                    Some(Stage::Way) => self.way_parts(cx),
+                    None => self.opening_joined(),
                     Some(Stage::Profile) => flow.map(|flow| {
                         let parts = flow.update(cx, |flow, cx| flow.parts(window, cx));
                         (parts.title, parts.line, parts.body)
@@ -1256,6 +1292,16 @@ impl Onboarding {
                     }))
                     .child(scene::ticker(self.clock.clone()))
             })
+            .when(asking, |root| {
+                root.track_focus(&self.focus).on_key_down(
+                    cx.listener(|view, event: &KeyDownEvent, _, cx| view.question_key(event, cx)),
+                )
+            })
+            .when(back.is_some(), |root| {
+                root.capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    view.back_key(event, window, cx)
+                }))
+            })
             .child(content)
             .when(scene.is_some(), |root| {
                 root.child(div().absolute().inset_0().occlude().on_mouse_down(
@@ -1264,6 +1310,7 @@ impl Onboarding {
                 ))
             })
             .children(skip)
+            .children(back)
             .child(interface_size())
     }
 }

@@ -50,6 +50,8 @@ enum Entry {
         _credential: Reference,
         #[serde(default, deserialize_with = "accounts")]
         accounts: Option<Accounts>,
+        #[serde(default, deserialize_with = "flag")]
+        home: Option<bool>,
     },
     Failed {
         profile_id: String,
@@ -60,6 +62,8 @@ enum Entry {
         code: Option<Failure>,
         #[serde(default, deserialize_with = "accounts")]
         accounts: Option<Accounts>,
+        #[serde(default, deserialize_with = "flag")]
+        home: Option<bool>,
     },
     /// Kept, but not served without Pro: every profile but the main one.
     Inactive {
@@ -71,6 +75,8 @@ enum Entry {
         code: Option<String>,
         #[serde(default, deserialize_with = "accounts")]
         accounts: Option<Accounts>,
+        #[serde(default, deserialize_with = "flag")]
+        home: Option<bool>,
     },
     /// A state this app does not know; such a profile is not offered.
     #[serde(other)]
@@ -99,10 +105,15 @@ fn text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
     })
 }
 
+/// A flag, where a value of another type reads as not given.
+fn flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
+}
+
 impl Entry {
     fn profile(self) -> Result<Option<Profile>, Error> {
         let mut locked = false;
-        let (profile_id, display_name, binding, reason, failure, accounts) = match self {
+        let (profile_id, display_name, binding, reason, failure, accounts, home) = match self {
             Self::Unknown => return Ok(None),
             Self::Inactive {
                 profile_id,
@@ -110,13 +121,14 @@ impl Entry {
                 reason,
                 code,
                 accounts,
+                home,
             } => {
                 // Only Pro locks a profile; another reason is a failure to serve it.
                 locked = code.as_deref() == Some("pro_required");
                 let name = display_name.unwrap_or_else(|| profile_id.clone());
                 let reason = reason.filter(|reason| crate::is_one_line(reason));
                 let failure = (!locked).then_some(Failure::Other);
-                (profile_id, name, None, reason, failure, accounts)
+                (profile_id, name, None, reason, failure, accounts, home)
             }
             Self::Failed {
                 profile_id,
@@ -124,11 +136,12 @@ impl Entry {
                 reason,
                 code,
                 accounts,
+                home,
             } => {
                 let name = display_name.unwrap_or_else(|| profile_id.clone());
                 // A sentence that can't be shown as given is no reason.
                 let reason = reason.filter(|reason| crate::is_one_line(reason));
-                (profile_id, name, None, reason, code, accounts)
+                (profile_id, name, None, reason, code, accounts, home)
             }
             Self::Serving {
                 protocol_version,
@@ -139,6 +152,7 @@ impl Entry {
                 socket,
                 tmux_socket,
                 accounts,
+                home,
                 ..
             } => {
                 if protocol_version != 2 {
@@ -167,6 +181,7 @@ impl Entry {
                     None,
                     None,
                     accounts,
+                    home,
                 )
             }
         };
@@ -183,6 +198,7 @@ impl Entry {
             reason,
             failure,
             accounts: accounts.unwrap_or_default(),
+            home,
         };
         validate_item(&item)?;
         Ok(Some(Profile { item, binding }))

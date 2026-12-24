@@ -1361,6 +1361,17 @@ impl Flow {
         true
     }
 
+    /// Whether the name screen shows and nothing was asked of Core for it, so
+    /// first run can still go back.
+    pub fn unsent(&self, cx: &gpui::App) -> bool {
+        self.screen == Screen::Name
+            && !self.locked()
+            && self.stalled.is_none()
+            && ![&self.name, &self.git.name, &self.git.email]
+                .iter()
+                .any(|field| field.read(cx).composing())
+    }
+
     /// Whether a create is under way or its outcome is pending, so nothing
     /// typed for it can change.
     fn locked(&self) -> bool {

@@ -1392,6 +1392,7 @@ impl Browser {
                             browser.discard_save(cx);
                             browser.first_open_saved(false, cx);
                         }
+                        browser.first_bind_unsaved(cx);
                     }
                 }
                 // A hidden window draws the save when it shows.

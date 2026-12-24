@@ -1,6 +1,7 @@
 //! What first-run setup checks on this computer: the tools a terminal finds
 //! and whether Agent Interface Core answers. Read-only; `install` holds the fixes.
 
+use agent_interface_roster::profiles::{Item, State};
 use std::{
     os::unix::{fs::FileExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -39,8 +40,10 @@ const OUTPUT_LIMIT: usize = 256 * 1024;
 /// Whether Agent Interface Core is set up and answering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Core {
-    /// No `agent-interface` CLI, or no profile served yet.
+    /// No `agent-interface` CLI, or none of its profiles is served.
     NotSetUp,
+    /// The local listing has no profile at all.
+    NoProfile,
     /// No local profile listing could be read.
     ListUnavailable,
     /// The local listing answered without the requested profile.
@@ -66,6 +69,9 @@ pub struct Probe {
     /// Why the tmux that terminals find can't be used.
     pub tmux_refused: Option<String>,
     pub core: Core,
+    /// A profile this computer only joined, served or not, where it has no
+    /// other and Core says so.
+    pub joined: Option<String>,
 }
 
 impl Probe {
@@ -102,6 +108,7 @@ impl Probe {
             tmux,
             tmux_refused,
             core: Core::NotSetUp,
+            joined: None,
         };
         // The same executable and PATH a second login shell would find.
         probe.ask();
@@ -111,7 +118,16 @@ impl Probe {
     /// Ask the Agent Interface Core this check found how it stands. Blocks for a
     /// moment; call off the UI thread.
     pub(super) fn ask(&mut self) {
-        self.core = answers(self.client(), None);
+        let client = self.client();
+        let items = client.as_ref().map(|client| client.list(&|| true));
+        self.joined = match &items {
+            Some(Ok(items)) => only_joined(items),
+            _ => None,
+        };
+        self.core = match (client, items) {
+            (Some(client), Some(items)) => standing(&client, items, None),
+            _ => Core::NotSetUp,
+        };
     }
 
     /// A profile client for the Agent Interface Core CLI this check found, with its PATH.
@@ -141,6 +157,7 @@ impl Probe {
             tmux,
             tmux_refused: None,
             core,
+            joined: None,
         }
     }
 }
@@ -416,13 +433,30 @@ fn path_lookup(
 /// so the login shell is not asked again. Blocks for a moment; call off the UI
 /// thread.
 pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -> Core {
-    use agent_interface_roster::profiles::State;
+    match client {
+        Some(client) => standing(&client, client.list(&|| true), profile),
+        None => Core::NotSetUp,
+    }
+}
+
+/// The profile this computer joined, where every one it has is at home on
+/// another: the one served, else the first.
+fn only_joined(items: &[Item]) -> Option<String> {
+    let away = |item: &Item| item.home == Some(false);
+    let served = items.iter().find(|item| item.state == State::Ready);
+    let joined = served.or(items.first())?;
+    items.iter().all(away).then(|| joined.profile_id.clone())
+}
+
+/// [`answers`], from the listing already read.
+fn standing(
+    client: &crate::profiles::Client,
+    listed: Result<Vec<Item>, crate::profiles::Error>,
+    profile: Option<&str>,
+) -> Core {
     const UNANSWERED: &str = "The first serving profile is not answering";
     let live = || true;
-    let Some(client) = client else {
-        return Core::NotSetUp;
-    };
-    let items = match client.list(&live) {
+    let items = match listed {
         Ok(items) => items,
         Err(
             error @ crate::profiles::Error::Profile(
@@ -438,10 +472,10 @@ pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -
         None => item.state == State::Ready,
     });
     let Some(served) = served else {
-        return if profile.is_some() {
-            Core::Gone
-        } else {
-            Core::NotSetUp
+        return match profile {
+            Some(_) => Core::Gone,
+            None if items.is_empty() => Core::NoProfile,
+            None => Core::NotSetUp,
         };
     };
     if served.state != State::Ready {
@@ -482,7 +516,6 @@ pub fn saved_failure(
     client: Option<crate::profiles::Client>,
     saved: Option<&str>,
 ) -> Option<String> {
-    use agent_interface_roster::profiles::State;
     let client = client?;
     let Some(saved) = saved else {
         let items = client.list(&|| true).ok()?;

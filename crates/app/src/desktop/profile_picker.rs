@@ -789,6 +789,7 @@ mod tests {
             reason: None,
             failure: None,
             accounts: Default::default(),
+            home: None,
         }
     }
     #[test]

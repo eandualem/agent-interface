@@ -807,6 +807,18 @@ Change opens the Git name and email fields. Runs in shows two tools per row
 with a checked circle and accent border on the selection. More options sits
 above Start and expands in place.
 
+On a computer without a profile, a question comes before the name: "A new
+profile, or one you have?" The new one is the main button and takes Return;
+Join a profile from another machine is a secondary button as wide and as tall
+under it, then one `meta` line says that joining takes a join code. The footer
+holds Skip for now. The name screen that follows has Back with its `esc`
+keycap at the bottom left, where the scene has Skip, until Continue is pressed.
+Join shows the page of Settings › Profiles in the same shape: the stage has its
+title and line, the card its fields, with Join as the main button under them
+and Back in the footer. A joined profile that can't be opened yet has the
+reason as the line, Try again as the button and Continue with terminals as a
+text action.
+
 A divider separates the footer from the form. The first-run footer tracks
 Terms, Profile and Orchestrator with checks for completed steps, an accent
 ring and dot for the current step and empty rings for later steps. The

@@ -1,7 +1,13 @@
-//! Settings › Profiles › Join a profile: this machine joins a profile another
-//! machine is home to, with a join code from one of the profile's machines.
+//! Settings › Profiles › Join a profile, which first run shows too: this
+//! machine joins a profile another machine is home to, with a join code from
+//! one of the profile's machines.
 //! The code approves the join. Where setup asks for approval all the same,
 //! this machine shows its fingerprint for an approver to check.
+mod joined;
+mod words;
+
+pub(super) use joined::Joined;
+
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -127,6 +133,14 @@ pub(super) struct Pane {
     suggested: Option<String>,
     /// Whether that field took the keys since Core asked for a folder.
     root_focused: bool,
+    /// The folder the join under way sends.
+    folder: String,
+    /// First run shows it: that draws the title and line, and goes on by
+    /// itself once this machine has joined.
+    first_run: bool,
+    /// First run waits for the person to go on, as the page has something to
+    /// say about the join that went through.
+    waits: bool,
     pub focus: FocusHandle,
 }
 
@@ -182,6 +196,9 @@ impl Pane {
             root: None,
             suggested: Some(String::new()),
             root_focused: false,
+            folder: String::new(),
+            first_run: false,
+            waits: false,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
             // sign-in goes too.
@@ -190,6 +207,22 @@ impl Pane {
                 move |_, cx| pro::let_go(&key, cx)
             }),
         }
+    }
+
+    /// The same page, as a screen of first run.
+    pub fn for_first_run(client: Client, cx: &mut Context<Self>) -> Self {
+        let mut page = Self::new(client, cx);
+        page.first_run = true;
+        page
+    }
+
+    /// What takes the keys once nothing is over the page any more; `None`
+    /// while they are on it.
+    pub fn wants_keys(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        (!self.focus.contains_focused(window, cx)).then(|| match &self.code {
+            Some((field, _)) => field.read(cx).focus.clone(),
+            None => self.focus.clone(),
+        })
     }
 
     /// Stop this page's workers and give a join in progress up from a
@@ -254,6 +287,7 @@ impl Pane {
         } else {
             Request::join_in(&id, code, Some(&root)).map_err(|_| root_error(&root))
         };
+        self.folder = root;
         made.inspect_err(|note: &SharedString| self.note = Some(note.clone()))
             .inspect_err(|_| cx.notify())
             .ok()
@@ -599,6 +633,9 @@ impl Pane {
                         return;
                     }
                     self.leaving = false;
+                    if matches!(self.stage, Stage::Joined { .. }) {
+                        self.landed(cx);
+                    }
                 } else if self.changed {
                     self.ask(cx);
                 }
@@ -759,7 +796,7 @@ impl Render for Pane {
             // and Cancel do that.
             .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                    if !pane.join_live() {
+                    if !pane.join_live() && !pane.stays_joined() {
                         pane.back(cx);
                     }
                     cx.stop_propagation();
@@ -768,18 +805,20 @@ impl Render for Pane {
             .flex()
             .flex_col()
             .gap(px(t.space.s8))
-            .child(
-                div().flex().child(
-                    ui::button("join-back", "Back", ui::Button::Secondary)
-                        .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
-                ),
-            );
+            .when(!self.first_run, |page| {
+                page.child(
+                    div().flex().child(
+                        ui::button("join-back", "Back", ui::Button::Secondary)
+                            .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
+                    ),
+                )
+                .children(
+                    self.words()
+                        .map(|(title, line)| ui::group_title(title, line)),
+                )
+            });
         match &self.stage {
             Stage::Asking => {
-                page = page.child(ui::group_title(
-                    "Join a profile",
-                    "Paste a join code. On a machine of the profile, open Settings › Profiles, the profile, and choose Get a join code.",
-                ));
                 if let Some((field, _)) = &self.code {
                     let ready = !field.read(cx).value().trim().is_empty();
                     page = page.child(
@@ -793,14 +832,22 @@ impl Render for Pane {
                                         .child(field.clone()),
                                 ),
                             )
-                            .child(
-                                ui::button_if(ready, "join-code-start", "Join", ui::Button::Primary)
+                            // First run has its button under the folder.
+                            .when(!self.first_run, |row| {
+                                row.child(
+                                    ui::button_if(
+                                        ready,
+                                        "join-code-start",
+                                        "Join",
+                                        ui::Button::Primary,
+                                    )
                                     .when(ready, |button| {
                                         button.on_click(
                                             cx.listener(|pane, _, _, cx| pane.start_code(cx)),
                                         )
                                     }),
-                            ),
+                                )
+                            }),
                     );
                 }
                 if let Some(name) = self
@@ -811,12 +858,21 @@ impl Render for Pane {
                     page = page.child(ui::group_note(format!("This code joins {name}.")));
                 }
                 page = page.child(self.folder_field(window, cx));
+                if self.first_run {
+                    let typed = self.code.as_ref();
+                    let ready =
+                        typed.is_some_and(|(field, _)| !field.read(cx).value().trim().is_empty());
+                    page = page.child(div().pt(px(t.space.s8)).child(
+                        ui::setup_button("join-code-start", "Join", ready, false).when(
+                            ready,
+                            |button| {
+                                button.on_click(cx.listener(|pane, _, _, cx| pane.start_code(cx)))
+                            },
+                        ),
+                    ));
+                }
             }
-            Stage::Joining { name } => {
-                page = page.child(ui::group_title(
-                    format!("Joining {name}"),
-                    "Asking its home.",
-                ));
+            Stage::Joining { .. } => {
                 if self.busy {
                     page = page.child(ui::group_note("Working…"));
                 }
@@ -837,21 +893,12 @@ impl Render for Pane {
                 );
             }
             Stage::Waiting(pending) => {
-                page = page
-                    .child(ui::group_title(
-                        format!("Joining {}", pending.profile_name),
-                        format!(
-                            "Waiting for approval on a machine of {}. Before approving, check that it shows this fingerprint for this machine.",
-                            pending.profile_name
-                        ),
-                    ))
-                    .child(fingerprint(&pending.fingerprint))
-                    .child(
-                        div().flex().child(
-                            ui::button("join-cancel", "Cancel", ui::Button::Secondary)
-                                .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
-                        ),
-                    )
+                page = page.child(fingerprint(&pending.fingerprint)).child(
+                    div().flex().child(
+                        ui::button("join-cancel", "Cancel", ui::Button::Secondary)
+                            .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
+                    ),
+                )
             }
             // This machine's own plan: the card signs in, then joins.
             Stage::Ended {
@@ -874,12 +921,8 @@ impl Render for Pane {
             // The plan lives on the profile's home: this machine says where
             // to start Pro, and asks again when told.
             Stage::Ended { pro: Some(_), .. } => {
-                let home = "the profile\u{2019}s home";
+                let home = words::HOME;
                 page = page
-                    .child(ui::group_title(
-                        format!("One step on {home}"),
-                        "Adding a machine to a profile is part of Pro, and the plan lives on its home.",
-                    ))
                     .child(steps([
                         format!(
                             "On {home}, open Settings \u{203a} Profiles, choose {name}, then Get a join code."
@@ -893,12 +936,8 @@ impl Render for Pane {
                     ));
             }
             Stage::Ended {
-                title,
-                note,
-                root: Some(ask),
-                ..
+                root: Some(ask), ..
             } => {
-                page = page.child(ui::group_title(title.clone(), note.clone()));
                 if *ask == RootAsk::Here {
                     page = page.child(self.folder_field(window, cx));
                 }
@@ -928,26 +967,22 @@ impl Render for Pane {
                         "Your join code is kept, so there is nothing to start over.",
                     ));
             }
-            Stage::Joined {
-                name,
-                profile,
-                already,
-            } => {
-                let (title, mut note) = if *already {
-                    (
-                        format!("Already joined {name}"),
-                        format!("This machine was a machine of {name} before. Nothing changed."),
-                    )
-                } else {
-                    (
-                        format!("Joined {name}"),
-                        format!("This machine is now a machine of {name}."),
-                    )
-                };
-                if profile.is_some() {
-                    note.push_str(" A workspace shows its agents.");
+            Stage::Joined { name, profile, .. } if self.first_run => {
+                // It goes on by itself, unless there is something to read.
+                if self.waits {
+                    let joined = Joined {
+                        profile: profile.clone(),
+                        name: name.to_string(),
+                        stay: false,
+                    };
+                    page = page.child(
+                        ui::setup_button("join-go-on", format!("Open {name}"), true, false)
+                            .debug_selector(|| "join-go-on".into())
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(joined.clone()))),
+                    );
                 }
-                page = page.child(ui::group_title(title, note));
+            }
+            Stage::Joined { name, profile, .. } => {
                 if let Some(profile) = profile {
                     let open = OpenWorkspace(profile.clone(), name.to_string());
                     page = page.child(
@@ -960,19 +995,16 @@ impl Render for Pane {
                 }
             }
             Stage::Ended {
-                title,
-                note,
                 pro: None,
                 root: None,
+                ..
             } => {
-                page = page
-                    .child(ui::group_title(title.clone(), note.clone()))
-                    .child(
-                        div().flex().child(
-                            ui::button("join-again", "Start again", ui::Button::Secondary)
-                                .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
-                        ),
-                    );
+                page = page.child(
+                    div().flex().child(
+                        ui::button("join-again", "Start again", ui::Button::Secondary)
+                            .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
+                    ),
+                );
             }
         }
         if self.busy && matches!(self.stage, Stage::Waiting(_)) {
@@ -981,7 +1013,19 @@ impl Render for Pane {
         if let Some(note) = &self.note {
             page = page.child(div().text_color(c.attention_text).child(note.clone()));
         }
-        page
+        if !self.first_run {
+            return page;
+        }
+        // A machine that has joined has nothing to go back to.
+        let back = (!matches!(self.stage, Stage::Joined { .. })).then(|| {
+            ui::text_action("join-back", "Back")
+                .on_click(cx.listener(|pane, _, _, cx| pane.back(cx)))
+        });
+        ui::setup_card(page).child(ui::setup_footer(
+            true,
+            ui::SetupStep::Profile,
+            div().children(back),
+        ))
     }
 }
 
@@ -1023,7 +1067,16 @@ fn picked<E: std::fmt::Display, C>(
     }
 }
 
+/// Tests never make a folder in the home of whoever runs them.
+#[cfg(test)]
+fn home() -> Option<std::path::PathBuf> {
+    static HOME: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    Some(HOME.path().to_owned())
+}
+
 /// The person's home folder, where a profile's folder is suggested.
+#[cfg(not(test))]
 fn home() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
@@ -1102,7 +1155,10 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             RootAsk::Elsewhere,
         ),
         Some(Outcome::Root(RootRefusal::Invalid)) => rooting(
-            "That folder can\u{2019}t be the workspace root: it may overlap another profile\u{2019}s folder. Type another.".into(),
+            // Core says which folder is in the way, and why.
+            event.message.unwrap_or_else(|| {
+                "That folder can\u{2019}t be the workspace root: it may overlap another profile\u{2019}s folder. Type another.".into()
+            }),
             RootAsk::Here,
         ),
         Some(Outcome::Root(RootRefusal::Internal)) => rooting(
