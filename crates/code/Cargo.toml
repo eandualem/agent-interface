@@ -14,12 +14,10 @@ fixtures = []
 regex.workspace = true
 rustix.workspace = true
 serde = { workspace = true, features = ["derive"] }
+tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["event"] }
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

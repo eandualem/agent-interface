@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Until,
-    git::{self, ReadError, RunOptions, WorktreeConfig},
+    git::{self, OwnConfig, ReadError, RunOptions, WorktreeConfig},
     repository::{Repository, Worktree},
 };
 
@@ -321,8 +321,8 @@ pub fn read_with_timeout(
     let (diff_target, base_commit, no_common_ancestor) =
         resolve_base(repo, worktree, cache, timeout, until)?;
 
-    // 2. Read filter.* names and repo core.excludesFile right before diffing in
-    //    THIS worktree (never cached). If this fails, refuse to diff.
+    // 2. Read what the diff has to know of THIS worktree's configuration right
+    //    before it (never cached). If this fails, refuse to diff.
     let wt_cfg = git::worktree_config(&worktree.top, timeout, until).map_err(|err| {
         if until.is_cancelled() {
             ChangesError::Cancelled
@@ -334,7 +334,7 @@ pub fn read_with_timeout(
     })?;
 
     // 3. Tracked diff from base to working tree in one process, unbounded output.
-    let diff = diff_tracked(&worktree.top, &diff_target, &wt_cfg, timeout, until)?;
+    let diff = diff_tracked(repo, &worktree.top, &diff_target, &wt_cfg, timeout, until)?;
     let mut files = parse_raw_numstat(&diff)?;
 
     // 4. Untracked files in one process. Preserve personal core.excludesFile
@@ -394,13 +394,7 @@ pub fn read_with_timeout(
     }
 
     if !to_hash.is_empty()
-        && let Some(hashed) = hash_worktree_files(
-            &worktree.top,
-            &to_hash,
-            &wt_cfg.filter_overrides,
-            timeout,
-            until,
-        )?
+        && let Some(hashed) = hash_worktree_files(&worktree.top, &to_hash, timeout, until)?
     {
         for ((slot, _path, old_oid), disk_oid) in to_hash.iter().zip(hashed.iter()) {
             if disk_oid.eq_ignore_ascii_case(old_oid) {
@@ -487,8 +481,10 @@ pub fn read_with_timeout(
     })
 }
 
-/// What Git says of the tracked files at `top` against `target`.
+/// What Git says of the tracked files at `top` against `target`, with no more
+/// of the repository's configuration than `config`.
 fn diff_tracked(
+    repo: &Repository,
     top: &Path,
     target: &str,
     config: &WorktreeConfig,
@@ -499,9 +495,11 @@ fn diff_tracked(
         limit: None,
         timeout,
         work_tree: Some(top),
-        config: &config.filter_overrides,
+        config: &config.settings,
     };
-    let output = git::run_status(top, &diff_command_args(target), &options, until)
+    let own = OwnConfig::new(&repo.common, config).map_err(|_| ChangesError::ConfigFailed)?;
+    let output = own
+        .run_status(top, &diff_command_args(target), &options, until)
         .map_err(|err| map_git_err(err, until, ChangesError::GitFailed))?;
     if !output.success() {
         return Err(ChangesError::GitFailed);
@@ -833,7 +831,6 @@ fn count_untracked_file(top: &Path, rel: &str) -> (Option<u64>, bool, Option<i64
 fn hash_worktree_files(
     top: &Path,
     candidates: &[(usize, String, String)],
-    filter_overrides: &[(String, String)],
     timeout: Duration,
     until: &Until,
 ) -> Result<Option<Vec<String>>, ChangesError> {
@@ -845,7 +842,7 @@ fn hash_worktree_files(
         limit: None,
         timeout,
         work_tree: Some(top),
-        config: filter_overrides,
+        config: &[],
     };
     let output = match git::run_status_with_input(
         top,
@@ -988,7 +985,7 @@ mod tests {
         run_git(&dir, &["config", "filter.demo.required", "true"]);
         fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
 
-        // Control: raw git diff WITHOUT our filter overrides DOES run clean.
+        // Control: raw git diff with the repository's configuration DOES run clean.
         let control = std::process::Command::new("git")
             .args(["-C", dir.to_str().unwrap(), "diff", "HEAD"])
             .output()
@@ -1303,6 +1300,7 @@ mod tests {
         let linked = root.join("linked");
         run_git(&dir, &["worktree", "add", "-q", linked.to_str().unwrap()]);
         let head = run_git(&dir, &["rev-parse", "HEAD"]);
+        let repo = repository::read(&place::find(&dir).unwrap(), &later()).unwrap();
         let marker = root.join("ran");
         let script = write_marker_script(&root, "late.sh", &marker);
         let script = script.to_str().unwrap();
@@ -1316,12 +1314,120 @@ mod tests {
             assert!(marker.exists(), "{place}: Git itself runs the filter");
             fs::remove_file(&marker).unwrap();
 
-            let diff = diff_tracked(top, head.trim(), &config, TIMEOUT, &later()).unwrap();
+            let diff = diff_tracked(&repo, top, head.trim(), &config, TIMEOUT, &later()).unwrap();
             assert!(!marker.exists(), "{place}: the filter ran");
             let files = parse_raw_numstat(&diff).unwrap();
             assert_eq!(files.len(), 1, "{place}");
             assert_eq!(files[0].file.path, "a.txt");
             run_git(top, &["config", place, "--unset", "filter.late.clean"]);
+        }
+    }
+
+    /// The diff takes its configuration from a folder of our own. What a
+    /// repository says about its files still counts, as in Git's own diff.
+    #[test]
+    fn what_a_repository_sets_about_its_files_counts_in_the_diff() {
+        type Change = fn(&Path);
+        let set = |top: &Path, key: &str, value: &str| {
+            run_git(top, &["config", key, value]);
+        };
+        // The files as they are on disk, then the setting that says what this means.
+        let cases: [(&str, Change, &[(&str, &str)]); 6] = [
+            (
+                "line ends",
+                |top| fs::write(top.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap(),
+                &[("core.autocrlf", "true")],
+            ),
+            (
+                "the executable bit",
+                |top| {
+                    let mode = fs::Permissions::from_mode(0o755);
+                    fs::set_permissions(top.join("a.txt"), mode).unwrap();
+                },
+                &[("core.fileMode", "false")],
+            ),
+            (
+                "links as files",
+                |top| {
+                    fs::remove_file(top.join("link")).unwrap();
+                    fs::write(top.join("link"), "a.txt").unwrap();
+                },
+                &[("core.symlinks", "false")],
+            ),
+            (
+                "a driver's kind of file",
+                |top| fs::write(top.join("b.own"), "changed\n").unwrap(),
+                &[("diff.Own.binary", "true")],
+            ),
+            (
+                "the most renames that are looked for",
+                |top| {
+                    for name in ["m1", "m2"] {
+                        let text = fs::read_to_string(top.join(name)).unwrap();
+                        fs::write(top.join(format!("{name}.new")), text + "end\n").unwrap();
+                        fs::remove_file(top.join(name)).unwrap();
+                    }
+                    run_git(top, &["add", "-A"]);
+                },
+                &[("diff.renameLimit", "1")],
+            ),
+            (
+                "folders that are left out",
+                |top| fs::remove_dir_all(top.join("far")).unwrap(),
+                &[
+                    ("core.sparseCheckout", "true"),
+                    ("core.sparseCheckoutCone", "true"),
+                ],
+            ),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        for (n, (what, change, settings)) in cases.into_iter().enumerate() {
+            let top = root.join(format!("repo-{n}"));
+            init_repo(&top);
+            fs::write(top.join(".gitattributes"), "*.own diff=Own\n").unwrap();
+            fs::write(top.join("b.own"), "text\n").unwrap();
+            for name in ["m1", "m2"] {
+                let lines: String = (0..40).map(|line| format!("{name} {line}\n")).collect();
+                fs::write(top.join(name), lines).unwrap();
+            }
+            symlink("a.txt", top.join("link")).unwrap();
+            fs::create_dir(top.join("far")).unwrap();
+            fs::write(top.join("far/f"), "far\n").unwrap();
+            run_git(&top, &["add", "-A"]);
+            run_git(&top, &["commit", "-qm", "files"]);
+            let head = run_git(&top, &["rev-parse", "HEAD"]);
+            let head = head.trim();
+            let repo = repository::read(&place::find(&top).unwrap(), &later()).unwrap();
+            let ours = || {
+                let config = git::worktree_config(&top, TIMEOUT, &later()).unwrap();
+                diff_tracked(&repo, &top, head, &config, TIMEOUT, &later()).unwrap()
+            };
+            let gits = || {
+                let options = RunOptions {
+                    limit: None,
+                    work_tree: Some(&top),
+                    ..RunOptions::default()
+                };
+                let args = diff_command_args(head);
+                git::run_status(&top, &args, &options, &later())
+                    .unwrap()
+                    .stdout
+            };
+
+            change(&top);
+            let before = ours();
+            assert_eq!(before, gits(), "{what}, not set");
+            for (key, value) in settings {
+                set(&top, key, value);
+            }
+            if what == "folders that are left out" {
+                fs::write(top.join(".git/info/sparse-checkout"), "/*\n!/*/\n").unwrap();
+                run_git(&top, &["read-tree", "-mu", "HEAD"]);
+            }
+            let after = ours();
+            assert_eq!(after, gits(), "{what}");
+            assert_ne!(after, before, "{what}: the setting changes the answer");
         }
     }
 
@@ -1362,7 +1468,7 @@ mod tests {
             }
         }
 
-        // Corrupt repo config makes filter_overrides fail -> read must return ConfigFailed.
+        // Corrupt repo config makes worktree_config fail -> read must return ConfigFailed.
         fs::write(dir.join(".git/config"), "[broken\n").unwrap();
         assert_eq!(
             read(&repo, &repo.worktrees[0], None, &later()),

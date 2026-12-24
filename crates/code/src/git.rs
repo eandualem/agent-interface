@@ -3,12 +3,13 @@
 //! Nothing here writes to a checkout, runs a configured program or fetches.
 
 use std::{
-    collections::BTreeSet,
-    io::{Read, Write},
+    fs,
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -429,7 +430,6 @@ fn developer_tools() -> [Option<std::path::PathBuf>; 4] {
 /// of that name, as the command search finds it.
 #[cfg(target_os = "macos")]
 fn found_git(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path)
         .map(|dir| dir.join("git"))
         .find(|git| {
@@ -577,20 +577,38 @@ fn read_global_excludes_in(
     }
 }
 
-/// Safety configuration inspected right before a working-tree Git command.
+/// What a repository's own configuration says that a read of one of its
+/// worktrees needs to know. The rest of it is never handed on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorktreeConfig {
-    /// `GIT_CONFIG_COUNT` overrides blanking every configured `filter.*` driver
-    /// (`clean`, `smudge`, `process` empty and `required=false`).
-    pub filter_overrides: Vec<(String, String)>,
+    /// The settings the answer of a diff depends on. None names a command.
+    pub settings: Vec<(String, String)>,
+    /// The version of the repository's format and its extensions.
+    format: Vec<(String, String)>,
     /// Whether this repository or worktree configures its own `core.excludesFile`
     /// (in which case callers must not override it with the global excludes file).
     pub has_excludes_file: bool,
 }
 
-/// Read all configured `filter.*` driver names and whether the repository or
-/// worktree defines its own `core.excludesFile` in one Git invocation
-/// (including included config and `config.worktree`).
+/// The settings [`worktree_config`] asks for, as Git spells their names.
+const ASKED: &str = concat!(
+    r"^(core\.(repositoryformatversion|excludesfile|autocrlf|eol|filemode|symlinks",
+    r"|ignorecase|precomposeunicode|sparsecheckout|sparsecheckoutcone)",
+    r"|extensions\..*|index\.sparse|diff\.(algorithm|renamelimit)",
+    r"|diff\..*\.(algorithm|binary))$"
+);
+
+/// Extensions that say where Git finds what a diff between a commit's ID and
+/// the working tree does not need: another configuration file, a remote with
+/// the missing objects, the names of the branches.
+const NOT_HANDED_ON: [&str; 3] = [
+    "extensions.worktreeconfig",
+    "extensions.partialclone",
+    "extensions.refstorage",
+];
+
+/// Read what a diff at `top` has to know of the repository's configuration
+/// (with included files and `config.worktree`) in one Git invocation.
 ///
 /// Must be called right before each working-tree diff and never cached across
 /// reads. If this read fails, the caller must not run the diff.
@@ -607,59 +625,116 @@ pub fn worktree_config(
     };
     let output = run_status(
         top,
-        &[
-            "config",
-            "-z",
-            "--includes",
-            "--name-only",
-            "--get-regexp",
-            r"^(filter\.|core\.excludesfile$)",
-        ],
+        &["config", "-z", "--includes", "--get-regexp", ASKED],
         &options,
         until,
     )?;
     match output.status {
         Some(0) => {}
-        // Exit 1 means neither `filter.*` nor `core.excludesFile` is configured.
+        // Exit 1 means that none of them is configured.
         Some(1) => return Ok(WorktreeConfig::default()),
         _ => return Err(ReadError::Unchanged),
     }
-    let mut names = BTreeSet::new();
-    let mut has_excludes_file = false;
-    for raw in output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let Ok(key) = std::str::from_utf8(raw) else {
-            return Err(ReadError::Unchanged);
+    let mut config = WorktreeConfig::default();
+    for entry in output.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let (key, value) = match entry.iter().position(|&b| b == b'\n') {
+            Some(end) => (&entry[..end], &entry[end + 1..]),
+            // A name alone means true.
+            None => (entry, &b"true"[..]),
         };
-        if key.eq_ignore_ascii_case("core.excludesfile") {
-            has_excludes_file = true;
+        if key == b"core.excludesfile" {
+            config.has_excludes_file = true;
             continue;
         }
-        let rest = if key.len() >= 7 && key[..7].eq_ignore_ascii_case("filter.") {
-            &key[7..]
+        let text = |bytes: &[u8]| {
+            let text = std::str::from_utf8(bytes).map(str::to_owned);
+            text.map_err(|_| ReadError::Unchanged)
+        };
+        let (key, value) = (text(key)?, text(value)?);
+        if key == "core.repositoryformatversion" || key.starts_with("extensions.") {
+            if !NOT_HANDED_ON.contains(&key.as_str()) {
+                config.format.push((key, value));
+            }
         } else {
-            continue;
-        };
-        if let Some((name, _var)) = rest.rsplit_once('.')
-            && !name.is_empty()
-        {
-            names.insert(name.to_owned());
+            config.settings.push((key, value));
         }
     }
-    let mut overrides = Vec::with_capacity(names.len() * 4);
-    for name in names {
-        overrides.push((format!("filter.{name}.clean"), String::new()));
-        overrides.push((format!("filter.{name}.smudge"), String::new()));
-        overrides.push((format!("filter.{name}.process"), String::new()));
-        overrides.push((format!("filter.{name}.required"), "false".into()));
+    Ok(config)
+}
+
+static OWN_FOLDERS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Say once where the folders of [`OwnConfig`] are made: in a private one that
+/// no program can write that must not run commands as this person. Until then
+/// they are made among the temporary files.
+pub fn keep_own_config_in(folder: PathBuf) {
+    let _ = OWN_FOLDERS.set(folder);
+}
+
+/// A folder that takes the place of a repository's common Git folder while
+/// one diff runs, so that Git reads this configuration and not the
+/// repository's. Whoever can write that one could else set a filter, which is
+/// a command, after it was read. Git still finds the worktree's own folder,
+/// with its index, by itself and checks whose it is.
+pub(crate) struct OwnConfig {
+    folder: tempfile::TempDir,
+    objects: PathBuf,
+}
+
+impl OwnConfig {
+    pub(crate) fn new(common: &Path, config: &WorktreeConfig) -> io::Result<Self> {
+        let private = fs::Permissions::from_mode(0o700);
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("diff-").permissions(private);
+        let folder = match OWN_FOLDERS.get() {
+            Some(own) => {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(own)?;
+                builder.tempdir_in(own)?
+            }
+            None => builder.tempdir()?,
+        };
+        let at = folder.path();
+        // Without it Git does not take the folder for a repository's.
+        fs::create_dir(at.join("refs"))?;
+        fs::create_dir(at.join("info"))?;
+        // Attributes name filters and never say what these run.
+        symlink(common.join("info/attributes"), at.join("info/attributes"))?;
+        let mut file = String::from("[core]\n\tbare = false\n");
+        for (key, value) in &config.format {
+            let plain = |word: &str| {
+                !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            };
+            match key.split_once('.') {
+                Some((section, name)) if plain(name) && plain(value) => {
+                    file.push_str(&format!("[{section}]\n\t{name} = {value}\n"));
+                }
+                _ => return Err(io::Error::other("a format of repositories unknown here")),
+            }
+        }
+        fs::write(at.join("config"), file)?;
+        Ok(Self {
+            objects: common.join("objects"),
+            folder,
+        })
     }
-    Ok(WorktreeConfig {
-        filter_overrides: overrides,
-        has_excludes_file,
-    })
+
+    /// Run `git -C top args…` with this configuration.
+    pub(crate) fn run_status(
+        &self,
+        top: &Path,
+        args: &[&str],
+        options: &RunOptions<'_>,
+        until: &Until,
+    ) -> Result<CommandOutput, ReadError> {
+        let own = [
+            ("GIT_COMMON_DIR", self.folder.path().as_os_str()),
+            ("GIT_OBJECT_DIRECTORY", self.objects.as_os_str()),
+        ];
+        run_with_options_full(top, args, None, options, true, &own, until, "git output")
+    }
 }
 
 /// Build `GIT_CONFIG_COUNT` entries for `ls-files --exclude-standard`: pass
