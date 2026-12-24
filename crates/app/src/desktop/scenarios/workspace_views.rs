@@ -1599,10 +1599,11 @@ fn the_chat_beside_a_document_keeps_its_spaces(cx: &mut TestAppContext) {
             window.focus(&navigation, cx);
         })
         .expect("give the reader the keyboard");
+    // On Linux alone the reader scrolls the page.
     for key in ["space", "shift-space"] {
         let key = gpui::Keystroke::parse(key).unwrap();
         let taken = view.update_in(&mut vcx, |pane, window, cx| pane.key(&key, window, cx));
-        assert!(taken, "the reader left {key} alone");
+        assert_eq!(taken, cfg!(target_os = "linux"), "{key}");
     }
     view.update_in(&mut vcx, |pane, window, cx| {
         let space = gpui::Keystroke::parse("space").unwrap();

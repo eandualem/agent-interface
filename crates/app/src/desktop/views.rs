@@ -2906,8 +2906,9 @@ impl ViewPane {
         let menu = document
             && (self.documents.menu_open()
                 || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()));
-        // The reader scrolls a page nobody pressed; a pressed one has the keys
-        // and scrolls itself. Shift goes with Space.
+        // On Linux the reader scrolls a page nobody pressed; a pressed one has the
+        // keys and scrolls itself. Shift goes with Space.
+        #[cfg(target_os = "linux")]
         if document && !menu && self.documents.surface.borrow().scroll(key) {
             return true;
         }

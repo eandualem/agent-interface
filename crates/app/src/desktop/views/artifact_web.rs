@@ -598,8 +598,9 @@ impl Surface {
     /// Scroll the page by `key` as WebKit does once the page is pressed, by a
     /// script of the reader's own: the page tells nothing back. One whose style
     /// locks it stays, as does one that scrolls in an element of its own.
-    /// Returns whether it took `key`: not from a hidden page, nor from one with
-    /// the keyboard, which on macOS hands on a key it did nothing with.
+    /// Returns whether it took `key`: not from a hidden page, nor from one
+    /// pressed, which has the keyboard.
+    #[cfg(target_os = "linux")]
     pub fn scroll(&self, key: &gpui::Keystroke) -> bool {
         if !self.shown() || self.focused.get() {
             return false;
@@ -618,17 +619,13 @@ impl Surface {
             "end" => "all",
             _ => return false,
         };
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(view) = &self.view {
-            #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
             // The body's overflow is the page's while the root has none.
             let _ = view.evaluate_script(&format!(
                 "(function(){{var body=document.body,flow=getComputedStyle(document.documentElement).overflowY;if(flow==='visible'&&body)flow=getComputedStyle(body).overflowY;if(flow==='hidden'||flow==='clip')return;var line=40,page=Math.max(innerHeight*0.8,innerHeight-line),all=1e7;scrollBy({{top:{by},behavior:'instant'}});}})()"
             ));
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let _ = by;
         true
     }
 
