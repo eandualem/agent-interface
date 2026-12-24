@@ -2191,6 +2191,13 @@ that the panel covers: `Code::focus_file`, through which every control gives the
 keys, closes it, and in a pane that becomes too narrow for both the message box takes
 them.
 
+An open conversation is drawn with every frame of the code beside it. With 200 messages
+in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it
+(release build, the median of 200 frames on a GitHub runner). So it costs 1.1 ms, a tenth
+over the 1 ms allowed for it. Holding it with `cached()` saves nothing: its pane is a
+cached view itself, and GPUI draws all that is in one anew when it draws that one. A
+thread that is cheaper to draw would help, beside documents and sheets as well.
+
 `roster::conversations::Client` owns a verified connection and one artifact's
 kind and ID; `roster::feedback::Client` owns a connection and the original
 record. Both verify that the record belongs to the same profile and machine
