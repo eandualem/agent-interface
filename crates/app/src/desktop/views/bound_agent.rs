@@ -689,14 +689,20 @@ impl Render for Card {
 }
 
 impl Card {
+    /// Whether the agent that the roster has under the name is the card's own;
+    /// none while it does not say which that is.
+    fn is_listed(&self) -> Option<bool> {
+        let listed = self.agents.registration_id(&self.name)?;
+        Some(listed == self.registration)
+    }
+
     /// How the agent is as the card last read it, as far as anybody knows.
     fn status(&self, agent: &Agent) -> Rc<Status> {
         let state = AgentState::from_runtime(&agent.state);
         let source = agent.state_source.as_deref();
         let status = Rc::new(Status::from_stale(state, source, &agent.evidence));
-        // The roster may know only of another agent that has the name now.
-        let listed = self.agents.registration_id(&self.name);
-        if listed.as_ref() != Some(&self.registration) {
+        // What the roster knows is of the agent that has the name now.
+        if self.is_listed() != Some(true) {
             return status;
         }
         self.agents.judged(&self.name, status)
@@ -879,10 +885,11 @@ impl Card {
                         .as_ref()
                         .map(|agent| ui::agent_status(&self.status(agent))),
                 )
+                // Core starts and restarts whoever has the name now.
                 .when_some(
-                    self.snapshot
-                        .as_ref()
-                        .filter(|_| self.removal == Removal::None),
+                    self.snapshot.as_ref().filter(|_| {
+                        self.removal == Removal::None && self.is_listed() != Some(false)
+                    }),
                     |header, agent| {
                         let ready = !self.action_in_flight;
                         if self.status(agent).state == AgentState::Offline {

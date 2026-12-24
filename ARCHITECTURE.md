@@ -183,8 +183,10 @@ start it. A state that Core marks as stale stays as it is, with those words besi
 only while the home lists the agent's machine as offline: an old report can also be
 the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
 gives its state the same reading, but only while the roster has that registration under
-the name, and a change of the roster alone draws the card anew. The agents panel lists
-each agent as the home does.
+the name, and a change of the roster alone draws the card anew. Core starts and
+restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
+while the roster has another registration under it. The agents panel lists each agent
+as the home does.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
