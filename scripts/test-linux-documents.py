@@ -289,6 +289,13 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             assert not leaks, f'document made network requests: {leaks}'
             command('import', '-window', window, str(OUTPUT / 'document.png'))
             if SCALE == 100 and DPI == 96:
+                # The app's chords act on the window of the page pressed last: its pane
+                # goes back to the chooser, and the keyboard to the window.
+                assert focused() != window, 'the pressed page does not have the keyboard'
+                command('xdotool', 'key', 'ctrl+shift+x')
+                wait_for(lambda: {'terminal', 'VIEWS'} & {(word.get('text') or '').strip() for word in words()},
+                         'Detach by its keys from a pressed page')
+                wait_for(lambda: focused() == window, 'keyboard back in the window of a detached page')
                 # Two pages side by side, the right one pressed after the left. That
                 # press takes the keys from the left page too: once Escape has closed
                 # the right one, what is typed over the left is the app's, here the key
@@ -322,8 +329,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 wait_for(lambda: focused() == page, 'keyboard back in the pressed page with its window')
                 command('xdotool', 'mousemove', '--window', window, '130', '500', 'key', 'Escape')
                 wait_for(lambda: find('ESCAPEKEPT'), 'Escape heard by the page once its window was back')
-                # The app's chords act on the pressed page's window: its pane closes, the
-                # searched list beside it stays.
+                # Close pane by its keys closes the pressed page's pane, and the searched
+                # list beside it stays.
                 command('xdotool', 'key', 'ctrl+shift+w')
                 wait_for(lambda: {'Nothing', 'ESCAPEKEPT'} & {(word.get('text') or '').strip() for word in words()} == {'Nothing'},
                          'Close pane by its keys from a pressed page')
@@ -354,7 +361,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
                 *(['Escape from the page, and kept by a page that uses it', 'scrolling and letters for the app over the page',
                   'keys taken from a page by a press in another', 'keys back in a page with its window',
-                  'Close pane by its keys from a pressed page'] if SCALE == 100 and DPI == 96 else []),
+                  'Detach and Close pane by their keys from a pressed page'] if SCALE == 100 and DPI == 96 else []),
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
