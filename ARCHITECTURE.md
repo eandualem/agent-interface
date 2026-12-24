@@ -2584,8 +2584,8 @@ versions, `Cargo.lock` records the resolved graph, and `deny.toml` checks licenc
 advisories and permitted sources.
 The audit runs separately for both architectures on macOS and Linux. Wry uses
 system WebKit on macOS and GTK/WebKitGTK on Linux; unused Android dependencies
-are not part of a supported build. The GTK compatibility patch and narrow
-build-time advisory exception are described below.
+are not part of a supported build. The narrow build-time advisory exception
+for GTK is described below.
 
 - **`async-executor` 1.14.1:** MIT OR Apache-2.0, locked for the Linux
   accessibility and asynchronous service stack. This replaces yanked 1.14.0
@@ -2662,18 +2662,14 @@ build-time advisory exception are described below.
   the existing process integration, and resident-memory readings in
   the terminal tests and the benchmark; `native-fs` uses its system types.
   MIT OR Apache-2.0.
-- **`wry` 0.57.1:** system WebKit child views for HTML Documents on macOS
+- **`wry` 0.58.2:** system WebKit child views for HTML Documents on macOS
   and Linux, pinned exactly. MIT OR Apache-2.0.
   The [local patches](native/wry/PATCH.md) enable the Linux process sandbox
   before view construction and adapt native embedding, focus and input.
   Wry does not render terminals or supply a bundled browser engine.
-- **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
+- **`gtk` 0.19.0, `gdkx11` 0.19.0 and `webkit2gtk` 3.1.0:** MIT-licensed Rust bindings, pinned
   exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
-  and GTK event dispatch. Their MIT `glib` 0.18.5 dependency uses the local
-  `native/glib` backport of upstream gtk-rs-core#1343, fixing the mutable
-  output-pointer bug in `VariantStrIter` (RUSTSEC-2024-0429); an optimized Linux
-  regression test in `webview-host`, its one direct user, exercises both
-  iteration directions. GTK and WebKitGTK remain dynamically linked system
+  and GTK event dispatch. GTK and WebKitGTK remain dynamically linked system
   libraries, installed and updated through the distribution's package manager.
 - **`target-lexicon` 0.12.16:** Apache-2.0 WITH LLVM-exception; build-time
   target detection through GTK's `system-deps`. GTK's build-time
@@ -3978,7 +3974,7 @@ Native interface clicks restore X input focus to the original GPUI parent, not G
 intermediary window. GTK retains its registered GdkWindow, reparented beneath the
 X11 container; replacing that window with a foreign one breaks GTK teardown.
 The Wry patch destroys the GTK owner before the owned container synchronously,
-including without a window manager, and uses a weak view reference in the IPC handler so
+including without a window manager. Wry's IPC handler holds the view weakly, so
 closing a document or switching revisions does not retain its ephemeral context.
 
 Authored HTML loads only after native settings disable WebRTC (not governed

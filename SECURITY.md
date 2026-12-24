@@ -312,9 +312,7 @@ Every change goes through the same checks before it reaches a release:
   checks licences and download sources. Any known vulnerability fails the
   build. The only accepted advisories are notices that a few dependencies
   are no longer maintained, with no known vulnerability; each is
-  listed with its reason in [`deny.toml`](deny.toml). One GLib bug
-  (RUSTSEC-2024-0429) is fixed by a local patch, described in the
-  [architecture guide](ARCHITECTURE.md#dependencies-and-licences).
+  listed with its reason in [`deny.toml`](deny.toml).
 - **Pinned build inputs:** Rust dependencies are locked, fast-moving ones to
   exact versions. The terminal engine is pinned to a reviewed commit with a
   checksummed patch. Every GitHub Action is pinned to a full commit SHA, and
