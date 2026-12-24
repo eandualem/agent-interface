@@ -4581,14 +4581,19 @@ a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
-those shortcuts. X gives a key to the window under the pointer, so a page also
-gets an Escape meant for the app, pressed or not. WebKit passes a key its page
-did not use on to the view's parent widget, where `on_unused_escape` hears a
-plain Escape. GPUI then gets it as if the window had, in a turn of its own,
+those shortcuts. Within the window that has the keyboard, X gives a key to the
+innermost window under the pointer that selects keys. A page's windows select
+them only from a press in the page until the app takes the keyboard back
+(`give_keys`), so a page nobody pressed takes nothing typed for the app. The
+press is heard in GTK: the page's own notice comes late from a busy page, and
+its scripts can send one without a press. A pressed page has Escape too. WebKit
+passes a key its page did not use on to the view's parent widget, where
+`on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
 since it may close the page. WebKit also calls the Escape unused that closes a
 page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
 keypress after it, which makes it used. A page that closes something of its
-own on Escape without preventing the key also leaves the document at the same
+own on Escape without preventing the key, or a dialog or popover inside a
+shadow root, which the script does not see, also leaves the document at the same
 press. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
 until the pane is drawn again, and closing the document destroys it. Child placement uses

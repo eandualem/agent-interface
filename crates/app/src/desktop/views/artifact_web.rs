@@ -1497,10 +1497,10 @@ const DIALOG_KEEPS_ESCAPE: &str = "{
   }, true);
 }";
 
-/// Call `on_escape` for each plain Escape the page in `view` leaves unused. X
-/// gives a key to the window under the pointer, so a page also gets those meant
-/// for the app. WebKit passes one its page did not use to the view's parent,
-/// inside a call of its own: `on_escape` must not drop the view.
+/// Call `on_escape` for each plain Escape the page in `view` leaves unused: a
+/// pressed page has the keyboard, and with it the key that leads back out of
+/// it. WebKit passes one its page did not use to the view's parent, inside a
+/// call of its own: `on_escape` must not drop the view.
 #[cfg(target_os = "linux")]
 fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
     use gtk::gdk::{ModifierType as M, keys::constants::Escape};
