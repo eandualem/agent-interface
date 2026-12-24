@@ -8,13 +8,11 @@ use gpui::{
 };
 
 use super::super::{
-    Browser, agent_groups,
-    browser_view::BrowserRoute,
-    components as ui,
+    Browser, agent_groups, components as ui,
     creation_origin::Target as CreationTarget,
     design::{colors, tokens},
     notes::NoteDrag,
-    own_browsers::OwnKind,
+    own_browsers::{BrowserRoute, OwnKind},
 };
 use super::section_toggle;
 use agent_interface_roster::swarm_integration::Stage;

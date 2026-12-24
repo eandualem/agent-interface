@@ -7,7 +7,7 @@ use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
     Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, ReconcileCache, SelectAll,
-    Target, agent_status, browser_view, components, design, keep_owed, navigation_origin, new_pane,
+    Target, agent_status, components, design, keep_owed, navigation_origin, new_pane, own_browsers,
     pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts, sidebar,
     terminal, views, window_controls, workspace_profiles,
 };
@@ -1694,10 +1694,10 @@ impl Browser {
             }
             new_pane::NewPaneEvent::Browser(kind, agent) => {
                 match browser.browser_route(*kind, agent) {
-                    Some(browser_view::BrowserRoute::Recorded) => {
+                    Some(own_browsers::BrowserRoute::Recorded) => {
                         browser.open_own_browser(*kind, agent, Some(&pane), None, window, cx)
                     }
-                    Some(browser_view::BrowserRoute::Session) => {
+                    Some(own_browsers::BrowserRoute::Session) => {
                         browser.show_agent_browser_in(&pane, agent, cx)
                     }
                     // A profile's roster not read yet: no

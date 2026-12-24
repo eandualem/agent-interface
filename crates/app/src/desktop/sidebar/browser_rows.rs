@@ -5,9 +5,10 @@ use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use super::super::{
     Browser,
     agent_groups::BrowserOf,
-    browser_view::{BrowserRoute, asker},
+    browser_view::asker,
     components as ui,
     design::{colors, tokens},
+    own_browsers::BrowserRoute,
 };
 
 /// The row of the signed-in browser `id`, called `name`, that an agent, a
