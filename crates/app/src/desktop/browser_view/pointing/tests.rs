@@ -10,7 +10,7 @@ fn pointing_deduplicates_moves_and_tracks_pressed_drag_state() {
     let press = pointing.press((50.0, 60.0), Button::Left, 1);
     assert!(matches!(
         press,
-        Input::Pressed(Pointer { x, y, button: Button::Left, buttons, clicks: 1, .. })
+        Some(Input::Pressed(Pointer { x, y, button: Button::Left, buttons, clicks: 1, .. }))
             if x == 50.0 && y == 60.0 && buttons == Button::Left.bit()
     ));
 

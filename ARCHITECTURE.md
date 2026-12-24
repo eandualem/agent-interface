@@ -4715,9 +4715,12 @@ moves with the button held, and the wheel at the pointer go as
 `Input.dispatchMouseEvent`. A right or middle press, a Ctrl-click, which is
 a right click on macOS, or a Cmd-click could open Chrome's own menu or a
 link in a new tab in a browser window the view never shows, so those
-presses are not sent to the page. A right or middle press changes nothing
-else; a Ctrl- or Cmd-click, like any left click on a pane, selects it and
-gives the keyboard back to the app. Presses and releases carry no
+presses are not sent to the page. Nor is the second or a later of quick
+presses when the page did not get the one before (`browser_view::pointing`):
+the first press on **Not now** takes the notice away and the page moves up
+under the pointer, so the next one would click there. A right or middle press
+changes nothing else; a Ctrl- or Cmd-click, like any left click on a pane,
+selects it and gives the keyboard back to the app. Presses and releases carry no
 modifiers at all, since a Shift-click opens a link in a new window and an
 Option-click downloads it; moves carry Shift and Option, and the wheel
 Shift, which scrolls across;
@@ -4731,7 +4734,7 @@ the window, with no button held moves once just outside the page, so its
 hover ends.
 
 Hover and the wheel reach the page whenever the pointer is over the frame in
-the active window. A press in the frame gives the view the keyboard and a
+the active window. A press the page gets gives the view the keyboard and a
 1-point focus ring; a press anywhere else, or a shortcut that moves to
 another pane, takes it back; without a page shown, a press in the view does
 not take it. In an expanded pane, Escape first restores the layout, as for a

@@ -491,17 +491,19 @@ impl BrowserView {
         self.marked.is_some()
     }
 
-    /// A press at `at`, the page point under it, or beside the frame.
-    fn pressed(&mut self, event: &MouseDownEvent, at: Option<(f32, f32)>) {
-        let (Some(at), Some(button)) = (at, pressable(event.button, &event.modifiers)) else {
-            return;
+    /// A press at `at`, the page point under it, or beside the frame. Whether
+    /// the page is sent it.
+    fn pressed(&mut self, event: &MouseDownEvent, at: Option<(f32, f32)>) -> bool {
+        let pressed = at
+            .zip(pressable(event.button, &event.modifiers))
+            .filter(|_| self.showing())
+            .and_then(|(at, button)| self.pointing.press(at, button, event.click_count));
+        let Some(pressed) = pressed else {
+            return false;
         };
-        if !self.showing() {
-            return;
-        }
-        self.caret = Some(at);
-        let pressed = self.pointing.press(at, button, event.click_count);
+        self.caret = at;
         self.send(pressed);
+        true
     }
 
     /// A release, wherever it is, of a button pressed in the frame.
@@ -724,6 +726,9 @@ impl Render for BrowserView {
         // A key or composition begun before the keyboard or page went is over.
         if !(focused && live) {
             (self.typed, self.marked) = (None, None);
+        }
+        if !self.showing() {
+            self.pointing.anew();
         }
         let address = self.address();
         let site = site_name(self.title().as_deref(), address.as_deref());
@@ -997,10 +1002,10 @@ fn utf16_len(text: &str) -> usize {
 }
 
 /// Send the mouse in the frame `shown`, of a page of `page` CSS pixels, to
-/// the view for the next frame. A press in the frame gives the view the
-/// keyboard; one beside it, in the rest of `area`, does not. While a button
-/// pressed in the frame is held, moves and its release anywhere reach the
-/// page at the frame's nearest edge.
+/// the view for the next frame. A press the page gets gives the view the
+/// keyboard; one beside the frame, in the rest of `area`, does not. While a
+/// button pressed in the frame is held, moves and its release anywhere reach
+/// the page at the frame's nearest edge.
 fn listen(
     window: &mut Window,
     view: gpui::WeakEntity<BrowserView>,
@@ -1014,11 +1019,15 @@ fn listen(
     window.on_mouse_event({
         let (view, focus, hitbox) = (view.clone(), focus.clone(), hitbox.clone());
         move |event: &MouseDownEvent, phase, window, cx| {
-            // This runs before the view's own focus on a press, which
-            // `prevent_default` stops.
-            if phase != DispatchPhase::Bubble {
+            if phase == DispatchPhase::Capture {
+                // The first of new presses, also one a control then keeps.
+                if event.click_count <= 1 {
+                    let _ = view.update(cx, |view, _| view.pointing.anew());
+                }
                 return;
             }
+            // This runs before the view's own focus on a press, which
+            // `prevent_default` stops.
             if !hitbox.is_hovered(window) {
                 // Beside the frame, in the pane's band, the view does not
                 // take the keyboard; anything drawn over the band does.
@@ -1028,13 +1037,11 @@ fn listen(
                 return;
             }
             window.prevent_default();
-            // Only a press the page is sent takes the keyboard.
-            if pressable(event.button, &event.modifiers).is_none() {
-                return;
-            }
-            window.focus(&focus, cx);
             let at = point(event.position, false);
-            let _ = view.update(cx, |view, _| view.pressed(event, at));
+            // Only a press the page is sent takes the keyboard.
+            if let Ok(true) = view.update(cx, |view, _| view.pressed(event, at)) {
+                window.focus(&focus, cx);
+            }
         }
     });
     window.on_mouse_event({

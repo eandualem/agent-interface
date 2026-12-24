@@ -18,21 +18,37 @@ const CLICK: u8 = 0;
 pub(super) struct Pointing {
     pub(super) held: u8,
     last: Option<(f32, f32, u8)>,
+    /// The count of the last press the page got of the quick ones under way;
+    /// 0 while it has got none of them.
+    got: usize,
 }
 
 impl Pointing {
-    /// The press of `button` at `at`, a point of the page.
-    pub(super) fn press(&mut self, at: (f32, f32), button: Button, clicks: usize) -> Input {
+    /// The next press is no later one of quick presses the page got: the
+    /// first of new ones came, wherever it goes, or the page is out of sight.
+    pub(super) fn anew(&mut self) {
+        self.got = 0;
+    }
+
+    /// The press of `button` at `at`, a point of the page, the `clicks`th of
+    /// quick ones; none when the page did not get the one before. That one
+    /// went to something that stood there and is gone, such as a notice it
+    /// closed, and this one is still meant for it.
+    pub(super) fn press(&mut self, at: (f32, f32), button: Button, clicks: usize) -> Option<Input> {
+        if clicks > 1 && self.got + 1 != clicks {
+            return None;
+        }
+        self.got = clicks;
         self.held |= button.bit();
         self.last = Some((at.0, at.1, self.held));
-        Input::Pressed(Pointer {
+        Some(Input::Pressed(Pointer {
             x: at.0,
             y: at.1,
             button,
             buttons: self.held,
             clicks,
             modifiers: CLICK,
-        })
+        }))
     }
 
     /// The release of `button` at `at`, if it was pressed in the frame;

@@ -71,6 +71,79 @@ fn dead<const N: usize>(tokens: [&str; N]) -> [String; N] {
     tokens.map(|token| format!("ws://127.0.0.1:{port}/devtools/browser/{token}"))
 }
 
+/// A browser whose one page is live, at the endpoint given: it draws a wide
+/// picture at each start of the screencast. With it what the page hears, by the
+/// count of quick clicks: each press and release, and, as `drawn`, that a view
+/// drew a picture.
+#[cfg(debug_assertions)]
+fn live_page() -> (String, std::sync::mpsc::Receiver<(String, u64)>) {
+    use base64::Engine as _;
+    use tungstenite::Message;
+
+    let picture = |format| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(160, 80)
+            .write_to(&mut bytes, format)
+            .expect("encode a picture");
+        base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = listener.local_addr().expect("its port").port();
+    let (tell, heard) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let Ok(mut socket) = tungstenite::accept(stream) else {
+                continue;
+            };
+            while let Ok(message) = socket.read() {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let asked: Value = serde_json::from_str(&text).expect("a request");
+                let params = &asked["params"];
+                let answer = |result: Value| json!({ "id": asked["id"], "result": result });
+                let sent = match asked["method"].as_str().unwrap_or_default() {
+                    "Target.getTargets" => {
+                        answer(json!({ "targetInfos": [{ "targetId": "PAGE", "type": "page" }] }))
+                    }
+                    "Target.attachToTarget" => answer(json!({ "sessionId": "S" })),
+                    "Page.startScreencast" => {
+                        let data = picture(if params["format"] == "png" {
+                            image::ImageFormat::Png
+                        } else {
+                            image::ImageFormat::Jpeg
+                        });
+                        json!({
+                            "method": "Page.screencastFrame",
+                            "sessionId": "S",
+                            "params": { "data": data, "sessionId": 1, "metadata": {} },
+                        })
+                    }
+                    "Page.screencastFrameAck" => {
+                        let _ = tell.send(("drawn".to_owned(), 0));
+                        continue;
+                    }
+                    "Input.dispatchMouseEvent" => {
+                        let kind = params["type"].as_str().unwrap_or_default();
+                        if let Some(clicks @ 1..) = params["clickCount"].as_u64() {
+                            let _ = tell.send((kind.to_owned(), clicks));
+                        }
+                        let mut answer = answer(json!({}));
+                        answer["sessionId"] = json!("S");
+                        answer
+                    }
+                    _ => continue,
+                };
+                let _ = socket.send(Message::text(sent.to_string()));
+            }
+        }
+    });
+    (
+        format!("ws://127.0.0.1:{port}/devtools/browser/live"),
+        heard,
+    )
+}
+
 /// The service with one agent, the worker, on this machine, which holds the
 /// signed-in browser there; and the hold's detail, as it runs.
 fn core_with_hold(label: &str) -> (FakeCore, Value) {
@@ -320,6 +393,85 @@ fn two_quick_presses_on_take_over_do_not_expand_the_pane(cx: &mut TestAppContext
     press_at(&mut vcx, button, 2);
     assert!(!is_expanded(window, &vcx), "the second expands the pane");
     assert!(notice(&mut vcx), "the notice stands");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// The first press on Not now takes the notice away, and the page moves up under
+/// the pointer. The quick presses after it are no click in the page: it hears
+/// none of them, and the view does not take the keyboard. Real quick clicks
+/// there reach the page whole.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn quick_presses_on_not_now_never_reach_the_page(cx: &mut TestAppContext) {
+    use super::press as press_at;
+
+    let (core, held) = core_with_hold("handover-not-now");
+    let (endpoint, heard) = live_page();
+    route(&core, &hold(&held, None, Some(&endpoint)), &[]);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    let since = held["holder"]["since"].as_str().unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser(ID, since, None, None, window, cx);
+        })
+        .expect("open the held browser");
+    wait_until(&mut vcx, window, |_, _| {
+        heard.try_iter().any(|(kind, _)| kind == "drawn")
+    });
+    // What the page heard since, up to the release of the `last` quick click.
+    let hears = |last: u64| {
+        let mut clicks = Vec::new();
+        loop {
+            let (kind, count) = heard
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the page hears the click");
+            if kind != "drawn" {
+                clicks.push((kind, count));
+            }
+            if clicks.last() == Some(&("mouseReleased".to_owned(), last)) {
+                return clicks;
+            }
+        }
+    };
+    let clicks = |counts: std::ops::RangeInclusive<u64>| -> Vec<(String, u64)> {
+        counts
+            .flat_map(|count| ["mousePressed", "mouseReleased"].map(|kind| (kind.into(), count)))
+            .collect()
+    };
+
+    // The page has had a click of its own before.
+    let offer = drawn(&mut vcx, "browser-offer-window").center();
+    press_at(&mut vcx, offer + gpui::point(px(0.), px(200.)), 1);
+    assert_eq!(hears(1), clicks(1..=1));
+
+    press_at(&mut vcx, offer, 1);
+    let not_now = drawn(&mut vcx, "browser-put-away").center();
+    for count in 1..=3 {
+        press_at(&mut vcx, not_now, count);
+        assert!(vcx.debug_bounds("browser-put-away").is_none());
+    }
+    let typing = window
+        .update(&mut vcx, |browser, window, cx| {
+            let mut views = browser.browser_views.values();
+            views.any(|view| view.read(cx).has_focus(window))
+        })
+        .expect("read the view");
+    // The page does lie there now: a click of its own is the next it hears.
+    press_at(&mut vcx, not_now, 1);
+    assert_eq!(
+        (hears(1), typing),
+        (clicks(1..=1), false),
+        "a quick press on Not now went to the page"
+    );
+    press_at(&mut vcx, not_now, 2);
+    press_at(&mut vcx, not_now, 3);
+    assert_eq!(hears(3), clicks(2..=3));
 
     close_browser(window, &mut vcx);
     drop(core);
