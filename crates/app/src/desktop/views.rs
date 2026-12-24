@@ -720,6 +720,12 @@ impl ViewPane {
     }
 
     #[cfg(test)]
+    pub(in crate::desktop) fn chat_draft_for_test(&self, cx: &gpui::App) -> Option<String> {
+        let chat = self.conversation.as_ref()?.read(cx);
+        chat.panel_is_open().then(|| chat.draft(cx).to_owned())
+    }
+
+    #[cfg(test)]
     pub(in crate::desktop) fn shown_reports_count(&self) -> usize {
         match &self.data {
             Some(Data::Reports(page)) => page.items.len(),
@@ -1072,6 +1078,16 @@ impl ViewPane {
                 .is_some_and(|share| share.read(cx).is_open())
     }
 
+    #[cfg(test)]
+    pub(super) fn focus_page_for_test(&self) {
+        self.documents.surface.borrow().set_focused_for_test(true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn page_focused_for_test(&self) -> bool {
+        self.documents.surface.borrow().is_focused_for_test()
+    }
+
     /// Whether a menu of its own is open: drawn over everything, it can
     /// reach past the pane or panel it belongs to.
     pub(super) fn menu_open(&self, cx: &gpui::App) -> bool {
@@ -1099,8 +1115,31 @@ impl ViewPane {
         self.documents.surface.borrow_mut().cut(over);
     }
 
+    /// Cut the `tip` shown over the window in this frame out of its page.
+    pub(super) fn cut_tip(&self, tip: Option<gpui::Bounds<gpui::Pixels>>) {
+        self.documents.surface.borrow_mut().cut_tip(tip);
+    }
+
+    /// Where the tip its page was last cut for lies in the window.
+    #[cfg(test)]
+    pub(super) fn tip_for_test(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.documents.surface.borrow().tip
+    }
+
     pub fn focus_native(&self) {
         self.documents.surface.borrow().focus_parent();
+    }
+
+    /// Whether its page has the keyboard by a press, and is still shown.
+    #[cfg(target_os = "linux")]
+    pub(super) fn page_pressed(&self) -> bool {
+        self.documents.surface.borrow().pressed()
+    }
+
+    /// Give its pressed page the keyboard again.
+    #[cfg(target_os = "linux")]
+    pub(super) fn refocus_native(&self) {
+        self.documents.surface.borrow().focus_again();
     }
 
     /// Take the keyboard back from its page if the page was pressed.
@@ -2895,16 +2934,22 @@ impl ViewPane {
         {
             return true;
         }
+        let document = self.shown == Shown::Records && documents::selected(self).is_some();
+        let menu = document
+            && (self.documents.menu_open()
+                || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()));
+        // On Linux the reader scrolls a page nobody pressed; a pressed one has the
+        // keys and scrolls itself. Shift goes with Space.
+        #[cfg(target_os = "linux")]
+        if document && !menu && self.documents.surface.borrow().scroll(key) {
+            return true;
+        }
         if key.modifiers.modified() {
             return false;
         }
         // An open menu of the reader's bar takes the reader's keys: Escape
         // closes it, and the rest wait until it is closed.
-        if self.shown == Shown::Records
-            && documents::selected(self).is_some()
-            && (self.documents.menu_open()
-                || self.share.as_ref().is_some_and(|s| s.read(cx).is_open()))
-        {
+        if menu {
             if key.key == "escape" {
                 documents::close_menu(self, cx);
             }

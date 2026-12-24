@@ -2304,7 +2304,10 @@ Interface Core keeps for you. A bar at the top of the Workspace pane switches be
 view's top level, returns the pane to the new-pane chooser. An opened document
 or sheet has its own bar instead: **Documents** or **Sheets** at its left goes
 back to the list, then its title and writer, then its controls. Escape goes
-back to the list too, unless the document's page uses that key itself. In a pane
+back to the list too, unless the document's page uses that key itself. On Linux
+the page gets what you type once you press in it, until you press elsewhere;
+without a press, Space, Shift-Space, Page Up, Page Down, Home, End and the up and
+down arrows scroll it. In a pane
 narrower than 900 points the way back is its arrow alone and the writer is
 left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
@@ -2500,7 +2503,9 @@ document has been corrected since, the card keeps the picture and marks it
 **Earlier version**; opening the document takes a new
 one. Pictures are kept on this computer only, in the `pictures` folder beside
 the app's settings, at most 64 of them; past that the oldest goes, a pinned
-document's last. They show the page in the theme it was opened in.
+document's last. A picture shows only in the theme it was taken in: in another
+the card shows the summary or title again, until you open the document there or
+go back.
 
 An open Document has a
 conversation with its author: **Chat** at the right end of the reader's toolbar. Choose it, or press **C**, to open it
