@@ -287,6 +287,7 @@ fn paste(
         .gap(px(t.space.s8))
         .child(
             ui::setup_field(focused)
+                .debug_selector(|| "pro-banner-code".into())
                 .w(px(t.size.setup_column / 2.0))
                 .max_w_full()
                 .child(code.clone()),

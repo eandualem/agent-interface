@@ -339,7 +339,7 @@ impl Browser {
                             if browser.jump.is_some() {
                                 browser.close_jump(window, cx);
                             }
-                            browser.dismiss_menus(cx);
+                            browser.dismiss_menus(window, cx);
                             cx.notify();
                         })),
                     ),

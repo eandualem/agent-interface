@@ -1310,7 +1310,7 @@ impl Render for Browser {
                         }
                     }
                     if browser.menu_open() && key.key == "escape" {
-                        browser.dismiss_menus(cx);
+                        browser.dismiss_menus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
                         return;

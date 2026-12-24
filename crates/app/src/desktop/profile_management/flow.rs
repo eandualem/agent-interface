@@ -2794,6 +2794,62 @@ exit 2
         settle(cx);
         cx.simulate_input("e");
         assert_eq!(name(cx), "abcd");
+        harness
+            .window
+            .read_with(cx, |browser, cx| {
+                let jump = browser.jump.as_ref().unwrap();
+                assert_eq!(jump.field.read(cx).value(), "e");
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+    }
+
+    /// A one-time code goes into the field pressed for it, never into the
+    /// profile's name, also where that press closes a menu.
+    #[gpui::test]
+    fn a_press_that_closes_a_menu_leaves_the_keys_in_the_field_pressed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::pro;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (_server, client) = free_plan("flow-keys-ended", &root, true);
+        // Pro that ended has the banner, with a sign-in of its own.
+        let ended = r#"{"plan":"pro_trial","state":"expired","expires_at":"2026-03-10T10:00:00Z","days_left":0,"limits":{},"lapsed":null}"#;
+        std::fs::write(root.join("pro-free.json"), ended).unwrap();
+        let (harness, mut vcx, flow) = beside_a_workspace(
+            "flow-keys-banner",
+            false,
+            |window, cx| {
+                pro::use_session(client.clone(), cx);
+                let git = (String::new(), String::new());
+                Flow::for_test(client, Some(root), String::new(), None, git, window, cx)
+            },
+            cx,
+        );
+        let cx = &mut vcx;
+        cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.start(cx)));
+        settle(cx);
+        cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.paste(true, cx)));
+        settle(cx);
+        let code = cx.debug_bounds("pro-banner-code").unwrap().center();
+
+        let slot = cx.debug_bounds("workspace-slot-1").unwrap().center();
+        let (right, plain) = (gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_down(slot, right, plain);
+        cx.simulate_mouse_up(slot, right, plain);
+        settle(cx);
+        cx.simulate_click(code, plain);
+        settle(cx);
+        cx.simulate_input("12");
+        harness
+            .window
+            .read_with(cx, |browser, cx| {
+                assert!(!browser.workspace_menu);
+                assert_eq!(browser.pro_code.as_ref().unwrap().read(cx).value(), "12");
+                assert_eq!(flow.read(cx).name.read(cx).value(), "");
+            })
+            .unwrap();
         harness.close(&mut vcx);
     }
 
