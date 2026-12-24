@@ -21,6 +21,9 @@ use std::{
 // Tests that let the repaint run out wait less: the time is not the claim.
 const REPAINT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
+/// What Core begins a repaint with. A new engine needs no reset, and one would
+/// erase the history written into it.
+const RESET: &[u8] = b"\x1bc";
 
 pub(crate) const PANE: PaneId = PaneId(0);
 pub(crate) fn layout(size: (u16, u16)) -> PaneLayout {
@@ -382,6 +385,22 @@ fn hidden(
     state.paused
 }
 
+/// Writes the rows above the screen of `lost` into the new `terminal`, and
+/// returns the row to show once the repaint ends, if a person had scrolled up.
+/// `waiting` is that row of `lost`, if its own repaint never ended. Rows that
+/// cannot be carried are lost, but not the connection.
+fn carry_history(
+    mut lost: Terminal,
+    waiting: Option<usize>,
+    terminal: &mut Terminal,
+) -> Option<usize> {
+    if let Some(row) = waiting {
+        lost.restore_scrolled_row(row);
+    }
+    let history = lost.into_history().ok()?;
+    terminal.write_history(&history).ok()?
+}
+
 fn run(
     pending: Receiver<Work>,
     mut size: (u16, u16),
@@ -391,6 +410,10 @@ fn run(
 ) -> io::Result<String> {
     let mut terminal = Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
     let mut repaint = true;
+    // The first bytes of a repaint, until they are known to be a reset or not.
+    let mut start = Some(Vec::new());
+    // The row to show once the repaint ends.
+    let mut scrolled = None;
     // Set when a repaint starts, and by [`hidden`] once its view is shown
     // again. A healthy live or paused view may be silent indefinitely.
     let mut repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
@@ -457,12 +480,26 @@ fn run(
         };
         paused = hidden(state, held.is_some(), &mut counted, &mut repaint_deadline);
         match work {
-            Work::Wire(Ok(Event::Output(bytes))) => {
-                terminal.write_stream(&bytes);
+            Work::Wire(Ok(Event::Output(mut bytes))) => {
+                if let Some(mut begun) = start.take() {
+                    begun.append(&mut bytes);
+                    if begun.len() < RESET.len() && RESET.starts_with(&begun) {
+                        start = Some(begun);
+                    } else {
+                        let rest = begun.strip_prefix(RESET).unwrap_or(&begun);
+                        terminal.write_stream(rest);
+                    }
+                } else {
+                    terminal.write_stream(&bytes);
+                }
                 dirty = true;
             }
             Work::Wire(Ok(Event::Resized(cols, rows))) => {
                 terminal.resize(cols, rows).map_err(io::Error::other)?;
+                if cols != size.0 {
+                    // The rows wrap elsewhere now.
+                    scrolled = None;
+                }
                 size = (cols, rows);
                 dirty = true;
             }
@@ -470,13 +507,21 @@ fn run(
                 let mut replacement =
                     Terminal::for_stream(size.0, size.1).map_err(io::Error::other)?;
                 replacement.invalidate_history_after(&terminal);
-                terminal = replacement;
+                let lost = std::mem::replace(&mut terminal, replacement);
+                scrolled = carry_history(lost, scrolled, &mut terminal);
+                start = Some(Vec::new());
                 if !repaint {
                     repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
                 }
                 repaint = true;
             }
             Work::Wire(Ok(Event::RepaintEnd)) => {
+                if let Some(begun) = start.take() {
+                    terminal.write_stream(&begun);
+                }
+                if let Some(row) = scrolled.take() {
+                    terminal.restore_scrolled_row(row);
+                }
                 repaint = false;
                 refusing = false;
                 dirty = true;

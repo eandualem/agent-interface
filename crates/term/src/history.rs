@@ -85,6 +85,8 @@ impl Terminal {
         let screen = usize::from(rows.min(history.size.1));
         self.write_stream(&history.output);
         self.write_stream("\n".repeat(screen.saturating_sub(1)).as_bytes());
+        // Where a new terminal has its cursor.
+        self.write_stream(b"\x1b[H");
         if cols != history.size.0 {
             return Ok(None);
         }
@@ -211,6 +213,7 @@ mod tests {
     fn renewed(old: Terminal, mut new: Terminal, repaint: &str) -> Terminal {
         let history = old.into_history().unwrap();
         let scrolled = new.write_history(&history).unwrap();
+        assert_eq!(new.cursor().unwrap(), (0, 0));
         new.write_stream(repaint.as_bytes());
         if let Some(row) = scrolled {
             new.restore_scrolled_row(row);
