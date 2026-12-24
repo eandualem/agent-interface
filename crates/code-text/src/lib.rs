@@ -23,6 +23,7 @@ pub mod syntax;
 pub mod text;
 pub mod typing;
 pub mod undo;
+pub mod unsaved;
 pub mod write;
 
 #[cfg(test)]
