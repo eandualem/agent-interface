@@ -10,6 +10,7 @@
 
 mod guests;
 mod languages;
+pub mod library;
 mod names;
 mod scanner;
 mod state;
