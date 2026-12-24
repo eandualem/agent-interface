@@ -9,8 +9,9 @@ Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Then one agent moves to another machine
 and back, with keys typed at its pane in between, and the panel lists agents on
 other machines, at three widths. Panes of three of those follow: one open and
-then without its connection, one refused, one that never opened. Last, Settings,
-an owner's plan in it, its Import menu and its theme editor.
+then without its connection, one refused, one that never opened. Then Settings,
+an owner's plan in it, its Import menu and its theme editor. Last, Pro in its
+last days, with a sign-in that waits for its one-time code.
 """
 import base64, json, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -131,11 +132,24 @@ def tab(name, tree, focus=None, pinned=False):
 with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
-    # The stand-in service also tells the plan, for Settings › Pro.
-    service = root / ".local/bin/agent-interface"
-    owner = json.dumps(dict(plan="owner", state="active", limits=dict(profiles=None, machines=None, connections=True)))
-    service.write_text(service.read_text().removesuffix("exit 2\n")
-                       + f'if [ "$*" = "pro status --json" ]; then printf %s \'{owner}\'; exit 0; fi\nexit 2\n')
+    # The stand-in service also tells the plan, for Settings › Pro, from a file, so
+    # that it can change; and a sign-in, which waits for good.
+    service, plan = root / ".local/bin/agent-interface", root / "plan.json"
+    limits = dict(profiles=None, machines=None, connections=True)
+    plan.write_text(json.dumps(dict(plan="owner", state="active", limits=limits)))
+    login = dict(login_id="login-1", authorize_url="https://example.com/sign-in")
+    waiting = dict(login_id="login-1", state="pending", status=None, error=None)
+    service.write_text(service.read_text().removesuffix("exit 2\n") + f"""case "$*" in
+"pro status --json") cat '{plan}'; exit 0;;
+"pro login start --json") printf %s '{json.dumps(login)}'; exit 0;;
+"pro login status --json login-1") printf %s '{json.dumps(waiting)}'; exit 0;;
+esac
+exit 2
+""")
+    # The sign-in's page opens nowhere: a browser would take the keys.
+    opener = service.with_name("xdg-open")
+    opener.write_text("#!/bin/sh\n")
+    opener.chmod(0o755)
     profile_sock = str(root / "tmux/profile.sock")
     requests, slow = [], {"resume": 8.0}
     # The state and machine of an agent that moves, in place of its own.
@@ -407,6 +421,12 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 if ui.click("coder", max_x=PANEL, button=3, last=True):
                     ui.shot("01-pop-agent")
                     close_popover()
+                # Attach session over the tab's agent, with nothing to attach.
+                ui.key("ctrl+shift+a")
+                ui.command("xdotool", "type", "no-such-session")
+                if ui.wait("matches", min_x=PANEL):
+                    ui.shot("01-attach-no-match")
+                close_popover()
             for k, (w, h) in enumerate(((1100, 800), (760, 700)), 1):
                 ui.resize(w, h)
                 ui.click("Review", max_x=PANEL, last=True)
@@ -476,6 +496,18 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
             if ui.click("Customize", **header) and ui.wait("Revert", **header):
                 ui.key(*["Down"] * 57, settle=3)
                 ui.shot("settings-theme")
+            # Pro's last days, read as its page opens again. The strip over the window,
+            # then the page, each with the field for a code and nothing typed in it.
+            plan.write_text(json.dumps(dict(plan="pro_trial", state="expiring", expires_at=iso(NOW + 5 * 86400),
+                                            days_left=5, limits=limits, billing_open=True)))
+            ui.click("Pro", **pages)
+            ui.wait("Ends", min_x=PANEL)
+            close_popover()
+            strip = dict(min_x=W // 2, max_y=110)
+            if ui.click("Keep", **strip) and ui.click("Paste", **strip):
+                ui.shot("pro-strip-code")
+                ui.key("ctrl+comma", settle=3)
+                ui.shot("settings-pro-code")
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))
