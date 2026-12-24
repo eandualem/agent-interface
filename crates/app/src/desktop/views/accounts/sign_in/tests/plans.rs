@@ -154,6 +154,7 @@ fn asks_again(harness: &BoundViewHarness, method: &str, path: &str) {
     }
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn the_plans_are_listed_after_the_code_and_the_one_chosen_is_sent_once(
     cx: &mut gpui::TestAppContext,
@@ -319,6 +320,7 @@ fn a_choice_core_no_longer_asks_for_is_read_again_without_an_error(cx: &mut gpui
     is_read_again(FakeReply::raw(409, ""), cx);
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn a_plan_core_refuses_is_said_and_another_can_be_chosen(cx: &mut gpui::TestAppContext) {
     let (mut harness, _accounts, login) = asked(cx);
@@ -344,6 +346,7 @@ fn a_plan_core_refuses_is_said_and_another_can_be_chosen(cx: &mut gpui::TestAppC
     harness.finish();
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn a_question_that_runs_out_is_gone_with_its_plans(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts, login) = asked(cx);

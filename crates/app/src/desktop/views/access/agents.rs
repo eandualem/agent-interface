@@ -774,11 +774,7 @@ impl Pane {
     /// A control that sends a change, dimmed while any change is under way:
     /// until it settles, another is not sent.
     pub(super) fn busy<E: Styled>(&self, element: E) -> E {
-        if self.sending.is_some() {
-            element.opacity(colors().pane_dim).cursor_default()
-        } else {
-            element
-        }
+        resting_unless(self.sending.is_none(), element)
     }
 
     /// A grant revocation switch, clickable when revocable and dimmed otherwise.
@@ -2367,6 +2363,15 @@ fn trailing_meta(text: impl IntoElement) -> Div {
 pub(super) fn meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(div().text_color(c.muted), &t.text.meta).child(text)
+}
+
+/// `element` as it is while its change can be sent, else dimmed.
+pub(super) fn resting_unless<E: Styled>(ready: bool, element: E) -> E {
+    if ready {
+        element
+    } else {
+        element.opacity(colors().pane_dim).cursor_default()
+    }
 }
 
 /// A repository access level in words.

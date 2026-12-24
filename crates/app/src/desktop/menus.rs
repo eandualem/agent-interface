@@ -163,21 +163,26 @@ impl Browser {
                 })
                 .child(if agent.stale { "stale" } else { state.word() }),
         ));
+        let note = |said: String, color: gpui::Rgba| {
+            ui::text(
+                div()
+                    .px(px(t.space.s10))
+                    .pb(px(t.space.s4))
+                    .text_color(color),
+                &t.text.meta,
+            )
+            .child(said)
+        };
         if agent.stale {
-            let note = agent
+            let reason = agent
                 .stale_reason
                 .clone()
                 .unwrap_or_else(|| "State report is stale.".into());
-            menu = menu.child(
-                ui::text(
-                    div()
-                        .px(px(t.space.s10))
-                        .pb(px(t.space.s4))
-                        .text_color(c.attention_text),
-                    &t.text.meta,
-                )
-                .child(note),
-            );
+            menu = menu.child(note(reason, c.attention_text));
+        }
+        if let Some(silence) = agent.silence.clone() {
+            let why = note(silence, c.muted);
+            menu = menu.child(why.debug_selector(|| "agent-menu-silence".into()));
         }
         menu = menu.child(ui::menu_rule());
         let mark = |name: &str, color| Some(ui::icon(name, t.size.icon, color));

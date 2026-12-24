@@ -220,6 +220,8 @@ struct ServerState {
     recorded: Vec<RecordedRequest>,
     peer_stream: bool,
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
+    /// Who has each name now, by registration, where a test says so.
+    registered: std::collections::HashMap<String, Option<String>>,
 }
 
 /// One thing the held peer streams do after their hello.
@@ -293,7 +295,7 @@ impl FakeCore {
         Self::start_with(label, tmux_socket, &[])
     }
 
-    fn start_with(label: &str, tmux_socket: Option<PathBuf>, capabilities: &[&str]) -> Self {
+    pub fn start_with(label: &str, tmux_socket: Option<PathBuf>, capabilities: &[&str]) -> Self {
         use agent_interface_roster::profiles::{MINIMUM_CORE, Profile};
         use agent_interface_test_support::unix_http;
         use serde_json::json;
@@ -345,6 +347,7 @@ impl FakeCore {
             peer_streams: Arc::clone(&peer_streams),
             sse_threads: Arc::clone(&sse_threads),
             upgraded_sockets: Arc::clone(&upgraded_sockets),
+            checks_registration: capabilities.contains(&"terminal_registration_v1"),
             identity_body: identity.to_string(),
             health_body: json!({"version": MINIMUM_CORE.to_string()}).to_string(),
         };
@@ -473,6 +476,15 @@ impl FakeCore {
     pub fn withdraw_remote_terminal(&self, agent: &str) {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         state.remote_terminals.remove(agent);
+    }
+
+    /// From now on the name `agent` is that of the agent registered as
+    /// `registration`, or nobody's. One that lists `terminal_registration_v1`
+    /// refuses an open that expects another, as Core does.
+    pub fn register(&self, agent: &str, registration: Option<&str>) {
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        let registration = registration.map(str::to_owned);
+        state.registered.insert(agent.to_owned(), registration);
     }
 
     /// Tell the open terminal that output was lost, with no repaint after it.
@@ -720,6 +732,7 @@ struct ServeContext {
     peer_streams: std::sync::Arc<(std::sync::Mutex<PeerStreams>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    checks_registration: bool,
     identity_body: String,
     health_body: String,
 }
@@ -823,7 +836,15 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         let (lock, condvar) = &**shared;
         let mut state = lock.lock().expect("lock fake core state");
         let key = RouteKey::new(&recorded.method, &recorded.path);
-        let remote_upgrade = if key.method == "POST" && key.path == "/api/terminals/open" {
+        let opens = key.method == "POST" && key.path == "/api/terminals/open";
+        let changed = opens
+            && ctx.checks_registration
+            && serde_json::from_slice::<serde_json::Value>(&recorded.body).is_ok_and(|open| {
+                let named = open["agent"].as_str().and_then(|a| state.registered.get(a));
+                let expected = open["expected_registration_id"].as_str();
+                expected.is_some() && named.is_some_and(|now| now.as_deref() != expected)
+            });
+        let remote_upgrade = if opens && !changed {
             serde_json::from_slice::<serde_json::Value>(&recorded.body)
                 .ok()
                 .and_then(|v| v["agent"].as_str().map(str::to_owned))
@@ -839,7 +860,11 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         } else {
             None
         };
-        let (action, is_boilerplate) = if let Some(upgrade) = remote_upgrade {
+        let (action, is_boilerplate) = if changed {
+            let said = "The agent's registration changed.";
+            let reply = FakeReply::refused(409, "registration_changed", said);
+            (Action::Reply(reply), false)
+        } else if let Some(upgrade) = remote_upgrade {
             (upgrade, false)
         } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
             let action = match queued {
@@ -879,7 +904,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             } else {
                 (Action::Reply(FakeReply::raw(404, "")), true)
             }
-        } else if key.method == "POST" && key.path == "/api/terminals/open" {
+        } else if opens {
             // As the service answers for an agent without a session.
             let reply = FakeReply::refused(404, "not_found", "The agent has no running session.");
             (Action::Reply(reply), false)

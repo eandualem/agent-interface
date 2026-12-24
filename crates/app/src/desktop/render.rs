@@ -23,7 +23,13 @@ impl Render for Browser {
         self.home_profile_flow(cx);
         self.drawn_rosters = self.roster_revisions();
         self.sync_peer_panel(window, cx);
-        self.retire_profile_panes();
+        for (id, terminal) in self.retire_profile_panes() {
+            // Resolved again, its pane goes on with the same agent.
+            let terminal = terminal.read(cx);
+            if let Some(attachment) = terminal.target.leaf.attachment.clone() {
+                self.expect_agent(&id, attachment, terminal.expected_agent(cx));
+            }
+        }
         self.settle_peek(cx);
         let band = pro::band(&mut self.pro_code, window, cx);
         self.hold_code_keys(window, cx);
@@ -216,6 +222,13 @@ impl Render for Browser {
                         })
                     },
                 );
+                // Before its save lands, a pane is not in the layout.
+                if !self.saving && !self.save_failed {
+                    self.expected_agents.retain(|pane, (attachment, _)| {
+                        let leaf = index.by_id.get(pane.as_str()).map(|(_, leaf)| leaf);
+                        leaf.is_some_and(|leaf| leaf.attachment.as_ref() == Some(&*attachment))
+                    });
+                }
                 self.reconcile.leaf_workspace.clear();
                 self.reconcile.leaf_workspace.reserve(index.by_id.len());
                 for (&leaf_id, &(space, _)) in &index.by_id {
@@ -379,7 +392,15 @@ impl Render for Browser {
                             .cloned()
                     })
                     .flatten();
+                let expected = self
+                    .expected_agents
+                    .remove(&leaf.id)
+                    .filter(|(attachment, _)| leaf.attachment.as_ref() == Some(attachment));
                 let terminal = cx.new(|cx| LiveTerminal::new(target, selected, environment, cx));
+                // It opens at the end of this turn.
+                if let Some((_, agent)) = expected {
+                    terminal.update(cx, |terminal, _| terminal.expect_agent(agent));
+                }
                 cx.subscribe(
                     &terminal,
                     |browser, terminal, _: &terminal::RefreshProfile, cx| {
@@ -1024,7 +1045,7 @@ impl Render for Browser {
                         // An agent chosen here counts as gone to only once
                         // its attach is taken.
                         let went = match event {
-                            new_pane::NewPaneEvent::Remote(name, _)
+                            new_pane::NewPaneEvent::Remote(name, ..)
                             | new_pane::NewPaneEvent::Attach(name) => chooser.went_to(name),
                             _ => None,
                         };
@@ -1692,11 +1713,18 @@ impl Browser {
             new_pane::NewPaneEvent::OpenTerminal => {
                 browser.open_terminal_in_empty(&pane, window, cx)
             }
-            new_pane::NewPaneEvent::Remote(name, remote) => {
-                if browser.attach_into(&pane, name, Some(remote.clone()), window, cx)
-                    && let Some((profile, agent)) = went.as_ref()
-                {
-                    recent_agents::went_to(profile, agent);
+            new_pane::NewPaneEvent::Remote(name, remote, registration) => {
+                if browser.attach_into(&pane, name, Some(remote.clone()), window, cx) {
+                    let attachment = agent_interface_model::Attachment {
+                        remote_profile: Some(remote.clone()),
+                        session: name.clone(),
+                        source_socket: None,
+                    };
+                    let agent = registration.clone().map(terminal::Expected::Registered);
+                    browser.expect_agent(&pane, attachment, agent);
+                    if let Some((profile, agent)) = went.as_ref() {
+                        recent_agents::went_to(profile, agent);
+                    }
                 }
             }
             new_pane::NewPaneEvent::Attach(name) => {

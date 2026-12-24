@@ -146,8 +146,9 @@ impl BrowserView {
 /// expand the pane.
 fn offer(ready: bool, cx: &mut Context<BrowserView>) -> AnyElement {
     let id = "browser-offer-window";
-    ui::button_if(ready, id, "Take over", ui::Button::Secondary)
+    ui::button_if(ready, id, "Take over", ui::Button::Quiet)
         .debug_selector(move || id.into())
+        .h(px(tokens().size.chip))
         .when(ready, |el| {
             el.on_click(cx.listener(|view, _, _, cx| {
                 if let Some(held) = &mut view.held {
@@ -190,6 +191,7 @@ fn notice(shown: &Shown, cx: &mut Context<BrowserView>) -> AnyElement {
         .when(!shown.asked, |el| {
             el.child(
                 ui::button("browser-put-away", "Not now", ui::Button::Secondary)
+                    .debug_selector(|| "browser-put-away".into())
                     .on_click(cx.listener(|view, _, _, cx| view.put_away(cx))),
             )
         });

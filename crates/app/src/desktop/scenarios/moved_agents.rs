@@ -69,7 +69,7 @@ pub(super) fn worker_listed(
 }
 
 /// Serve a roster that lists nobody under the worker's name.
-fn unlist_worker(core: &FakeCore) {
+pub(super) fn unlist_worker(core: &FakeCore) {
     let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
     let items = agents["items"].as_array_mut().unwrap();
     items.retain(|agent| agent["name"] != "worker");

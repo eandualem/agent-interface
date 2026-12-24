@@ -71,6 +71,79 @@ fn dead<const N: usize>(tokens: [&str; N]) -> [String; N] {
     tokens.map(|token| format!("ws://127.0.0.1:{port}/devtools/browser/{token}"))
 }
 
+/// A browser whose one page is live, at the endpoint given: it draws a wide
+/// picture at each start of the screencast. With it what the page hears, by the
+/// count of quick clicks: each press and release, and, as `drawn`, that a view
+/// drew a picture.
+#[cfg(debug_assertions)]
+fn live_page() -> (String, std::sync::mpsc::Receiver<(String, u64)>) {
+    use base64::Engine as _;
+    use tungstenite::Message;
+
+    let picture = |format| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(160, 80)
+            .write_to(&mut bytes, format)
+            .expect("encode a picture");
+        base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = listener.local_addr().expect("its port").port();
+    let (tell, heard) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let Ok(mut socket) = tungstenite::accept(stream) else {
+                continue;
+            };
+            while let Ok(message) = socket.read() {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let asked: Value = serde_json::from_str(&text).expect("a request");
+                let params = &asked["params"];
+                let answer = |result: Value| json!({ "id": asked["id"], "result": result });
+                let sent = match asked["method"].as_str().unwrap_or_default() {
+                    "Target.getTargets" => {
+                        answer(json!({ "targetInfos": [{ "targetId": "PAGE", "type": "page" }] }))
+                    }
+                    "Target.attachToTarget" => answer(json!({ "sessionId": "S" })),
+                    "Page.startScreencast" => {
+                        let data = picture(if params["format"] == "png" {
+                            image::ImageFormat::Png
+                        } else {
+                            image::ImageFormat::Jpeg
+                        });
+                        json!({
+                            "method": "Page.screencastFrame",
+                            "sessionId": "S",
+                            "params": { "data": data, "sessionId": 1, "metadata": {} },
+                        })
+                    }
+                    "Page.screencastFrameAck" => {
+                        let _ = tell.send(("drawn".to_owned(), 0));
+                        continue;
+                    }
+                    "Input.dispatchMouseEvent" => {
+                        let kind = params["type"].as_str().unwrap_or_default();
+                        if let Some(clicks @ 1..) = params["clickCount"].as_u64() {
+                            let _ = tell.send((kind.to_owned(), clicks));
+                        }
+                        let mut answer = answer(json!({}));
+                        answer["sessionId"] = json!("S");
+                        answer
+                    }
+                    _ => continue,
+                };
+                let _ = socket.send(Message::text(sent.to_string()));
+            }
+        }
+    });
+    (
+        format!("ws://127.0.0.1:{port}/devtools/browser/live"),
+        heard,
+    )
+}
+
 /// The service with one agent, the worker, on this machine, which holds the
 /// signed-in browser there; and the hold's detail, as it runs.
 fn core_with_hold(label: &str) -> (FakeCore, Value) {
@@ -321,6 +394,131 @@ fn two_quick_presses_on_take_over_do_not_expand_the_pane(cx: &mut TestAppContext
     assert!(!is_expanded(window, &vcx), "the second expands the pane");
     assert!(notice(&mut vcx), "the notice stands");
 
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// The first press on Not now takes the notice away, and the page moves up under
+/// the pointer. The quick presses after it are no click in the page: it hears
+/// none of them, and the view does not take the keyboard. Real quick clicks
+/// there reach the page whole.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn quick_presses_on_not_now_never_reach_the_page(cx: &mut TestAppContext) {
+    use super::press as press_at;
+
+    let (core, held) = core_with_hold("handover-not-now");
+    let (endpoint, heard) = live_page();
+    route(&core, &hold(&held, None, Some(&endpoint)), &[]);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    let since = held["holder"]["since"].as_str().unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser(ID, since, None, None, window, cx);
+        })
+        .expect("open the held browser");
+    wait_until(&mut vcx, window, |_, _| {
+        heard.try_iter().any(|(kind, _)| kind == "drawn")
+    });
+    // What the page heard since, up to the release of the `last` quick click.
+    let hears = |last: u64| {
+        let mut clicks = Vec::new();
+        loop {
+            let (kind, count) = heard
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the page hears the click");
+            if kind != "drawn" {
+                clicks.push((kind, count));
+            }
+            if clicks.last() == Some(&("mouseReleased".to_owned(), last)) {
+                return clicks;
+            }
+        }
+    };
+    let clicks = |counts: std::ops::RangeInclusive<u64>| -> Vec<(String, u64)> {
+        counts
+            .flat_map(|count| ["mousePressed", "mouseReleased"].map(|kind| (kind.into(), count)))
+            .collect()
+    };
+
+    // The page has had a click of its own before.
+    let offer = drawn(&mut vcx, "browser-offer-window").center();
+    press_at(&mut vcx, offer + gpui::point(px(0.), px(200.)), 1);
+    assert_eq!(hears(1), clicks(1..=1));
+
+    press_at(&mut vcx, offer, 1);
+    let not_now = drawn(&mut vcx, "browser-put-away").center();
+    let typing = [1, 2, 3].map(|count| {
+        press_at(&mut vcx, not_now, count);
+        assert!(vcx.debug_bounds("browser-put-away").is_none());
+        window
+            .update(&mut vcx, |browser, window, cx| {
+                let mut views = browser.browser_views.values();
+                views.any(|view| view.read(cx).has_focus(window))
+            })
+            .expect("read the view")
+    });
+    // The page does lie there now: a click of its own is the next it hears.
+    press_at(&mut vcx, not_now, 1);
+    assert_eq!(
+        (hears(1), typing),
+        (clicks(1..=1), [false; 3]),
+        "a quick press on Not now went to the page"
+    );
+    press_at(&mut vcx, not_now, 2);
+    press_at(&mut vcx, not_now, 3);
+    assert_eq!(hears(3), clicks(2..=3));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// The buttons in a view's header lie within it: a taller one is cut at both
+/// edges.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_buttons_of_a_views_header_lie_within_it(cx: &mut TestAppContext) {
+    use crate::desktop::browser_view::{BrowserView, Shapes};
+
+    let (core, held) = core_with_hold("handover-header");
+    let [endpoint] = dead(["only"]);
+    route(&core, &hold(&held, None, Some(&endpoint)), &[]);
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    let since = held["holder"]["since"].as_str().unwrap();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser(ID, since, None, None, window, cx);
+        })
+        .expect("open the held browser");
+    // A view of an agent's own session has the other button.
+    let own = cx
+        .add_window(|_, cx| BrowserView::new("worker".into(), None, Shapes::default(), cx))
+        .into();
+    let mut own = VisualTestContext::from_window(own, cx);
+    let cut = |vcx: &mut VisualTestContext, selector| {
+        let button = drawn(vcx, selector);
+        let header = drawn(vcx, "browser-header");
+        let within = button.top() >= header.top() && button.bottom() <= header.bottom();
+        (!within).then_some(selector)
+    };
+    assert_eq!(
+        [
+            cut(&mut vcx, "browser-offer-window"),
+            cut(&mut own, "browser-open-worker"),
+        ],
+        [None, None],
+        "cut by its header"
+    );
+
+    own.update(|window, _| window.remove_window());
     close_browser(window, &mut vcx);
     drop(core);
     drop(dir);
@@ -607,6 +805,223 @@ fn an_agent_that_asks_for_the_person_waits_on_them(cx: &mut TestAppContext) {
     route(&core, &given, &[]);
     press(&mut vcx, "handover-done-signed-in-browser");
     drawn(&mut vcx, "waiting-none");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// The heading over the agents counts one that asks for the person with a
+/// browser it holds, here or elsewhere, whatever its own state, and once. The
+/// person who has the window is waited for no longer.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_agents_heading_counts_an_agent_that_asks_with_its_browser(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-heading");
+    core.enable_peer_stream();
+    // The worker itself is at rest.
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let mut worker = agents["items"][0].clone();
+    worker["machine"]["id"] = held["browser"]["machine"].clone();
+    worker["state"] = json!("idle");
+    worker["background"] = Value::Null;
+    let registration = worker["registration_id"].clone();
+    agents["items"] = json!([worker]);
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let taken = hold(&held, Some("with_person"), None);
+    route(&core, &taken, &[]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    drawn(&mut vcx, "agent-worker");
+    let says = |vcx: &mut VisualTestContext| {
+        // Drawn before it returns; `vcx.refresh()` leaves it to the next update.
+        vcx.update(|window, _| window.refresh());
+        ["agents-all quiet", "agents-1 need you", "agents-2 need you"]
+            .into_iter()
+            .find(|&heading| vcx.debug_bounds(heading).is_some())
+    };
+    assert_eq!(says(&mut vcx), Some("agents-all quiet"));
+
+    // It asks with one on another machine alone.
+    let asked = hold(&held, Some("asked"), None);
+    let mut away = asked["browser"].clone();
+    away["id"] = json!("studio");
+    away["name"] = json!("Studio");
+    away["machine"] = json!("machine-elsewhere");
+    away["machine_name"] = json!("build-box");
+    route(&core, &taken, &[&away]);
+    tell(&core, &taken);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+    });
+    assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    // Then with the one here as well.
+    route(&core, &asked, &[&away]);
+    tell(&core, &asked);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let mut held = browser.held_browsers(cx).iter();
+        held.all(|held| held.asking().is_some())
+    });
+    assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    // And then waits for the person itself too.
+    agents["items"][0]["state"] = json!("waiting_for_human");
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    core.push_event(
+        "agent.state",
+        &json!({
+            "agent": "worker",
+            "registration_id": registration,
+            "state": "waiting_for_human",
+            "reason": null,
+            "since": null,
+            "current_issue": null,
+            "current_repo": null,
+        }),
+    );
+    wait_until(&mut vcx, window, |browser, _| {
+        browser
+            .agent_states()
+            .and_then(|states| states.get("worker").copied())
+            .is_some_and(|state| state.needs_you())
+    });
+    assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// An agent that asks for the person with its browser is in sight as one that
+/// needs them, whatever its own state: the panel keeps a row of one that is
+/// offline, and the rail marks both and counts only the others with `+`. One
+/// that the roster doesn't know has no session to go to, so the rail opens its
+/// menu.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agent_that_asks_with_its_browser_is_in_sight(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-in-sight");
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let one = agents["items"][0].clone();
+    agents["items"] = [("worker", "idle"), ("helper", "idle"), ("gone", "offline")]
+        .into_iter()
+        .enumerate()
+        .map(|(at, (name, state))| {
+            let mut agent = one.clone();
+            agent["name"] = json!(name);
+            agent["session"] = json!(name);
+            agent["registration_id"] = json!(format!("{:0>32}", at + 1));
+            agent["state"] = json!(state);
+            agent["online"] = json!(state != "offline");
+            agent["machine"]["id"] = held["browser"]["machine"].clone();
+            agent
+        })
+        .collect();
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let asked = hold(&held, Some("asked"), None);
+    let mut other = asked["browser"].clone();
+    other["id"] = json!("studio");
+    other["name"] = json!("Studio");
+    other["holder"]["agent"] = json!("gone");
+    let mut third = other.clone();
+    third["id"] = json!("archive");
+    third["name"] = json!("Archive");
+    third["holder"]["agent"] = json!("stranger");
+    route(&core, &asked, &[&other, &third]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 3
+    });
+    drawn(&mut vcx, "agent-worker");
+    let seen = |vcx: &mut VisualTestContext, all: &[&'static str]| -> Vec<&'static str> {
+        // Drawn before it returns; `vcx.refresh()` leaves it to the next update.
+        vcx.update(|window, _| window.refresh());
+        let all = all.iter().copied();
+        all.filter(|&one| vcx.debug_bounds(one).is_some()).collect()
+    };
+    let panel = ["agent-gone"];
+    let rail = [
+        "rail-worker-needs you",
+        "rail-gone-needs you",
+        "rail-stranger-needs you",
+        "rail-others-1",
+    ];
+    let in_panel = seen(&mut vcx, &panel);
+    settings::set_sidebar_collapsed(true);
+    let in_rail = seen(&mut vcx, &rail);
+    assert_eq!((in_panel, in_rail), (panel.to_vec(), rail.to_vec()));
+
+    let tabs = |vcx: &mut VisualTestContext| {
+        super::wait_for_save(window, vcx);
+        window
+            .read_with(vcx, |browser, _| {
+                let model = browser.layout.as_ref().expect("a layout").model();
+                model.workspace().expect("a workspace").tabs.len()
+            })
+            .expect("read the tabs")
+    };
+    let before = tabs(&mut vcx);
+    press(&mut vcx, "rail-stranger-needs you");
+    let after = tabs(&mut vcx);
+    let menu = window
+        .read_with(&vcx, |browser, _| {
+            browser.agent_menu.as_ref().map(|menu| menu.name.clone())
+        })
+        .expect("read the menu");
+    assert_eq!((after, menu.as_deref()), (before, Some("stranger")));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// What a folded agent's row counts gives way first, its browsers too, so the
+/// needs-you mark at the row's end says that it asks with one of them: whole,
+/// beside its machine at the usual width as in the narrowest panel.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_folded_agents_row_shows_whole_that_it_asks(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-folded");
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let mut worker = agents["items"][0].clone();
+    worker["machine"] = json!({ "id": "machine-elsewhere", "name": "build-box" });
+    worker["state"] = json!("idle");
+    worker["background"] = Value::Null;
+    agents["items"] = json!([worker]);
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let mut asked = hold(&held, Some("asked"), None);
+    asked["browser"]["machine"] = json!("machine-elsewhere");
+    asked["browser"]["machine_name"] = json!("build-box");
+    route(&core, &asked, &[]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    drawn(&mut vcx, "browser-asked");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.folded_agents.insert("worker".into());
+            cx.notify();
+        })
+        .expect("fold the agent");
+    let size = &tokens().size;
+    for width in [size.panel_width, size.panel_min] {
+        settings::set_sidebar_width(width as u32);
+        vcx.update(|window, _| window.refresh());
+        assert!(vcx.debug_bounds("browser-asked").is_none(), "not folded");
+        assert!(vcx.debug_bounds("machine-agent-worker").is_some());
+        let row = vcx.debug_bounds("agent-worker").expect("its row");
+        let mark = vcx
+            .debug_bounds("agent-asks-agent-worker")
+            .unwrap_or_else(|| panic!("nothing in the row says that it asks, at {width}"));
+        assert!(
+            mark.left() >= row.left() && mark.right() <= row.right(),
+            "the mark {mark:?} is cut by its row {row:?}"
+        );
+    }
 
     close_browser(window, &mut vcx);
     drop(core);
