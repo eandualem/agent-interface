@@ -66,6 +66,13 @@ impl File {
         self.disk.news(number, news)
     }
 
+    /// One more letter is typed and saved.
+    fn save_letter(&mut self, folder: &Folder, letter: &str) {
+        self.type_in(letter);
+        let save = self.save().unwrap();
+        End::Saved.of(save, folder, &mut || {});
+    }
+
     fn look(&self) -> Vec<Found> {
         self.disk.look().run()
     }
@@ -515,6 +522,71 @@ fn what_is_written_after_a_look_is_found_though_the_part_before_it_was_stored() 
     assert_eq!(found.bytes(), b"one, two");
     found.stored();
     assert!(file.look().is_empty());
+}
+
+/// The agent pauses, and what it has written so far is stored meanwhile.
+#[test]
+fn what_follows_a_stored_part_is_found_in_the_last_file_that_gave_way() {
+    let (folder, mut file) = opened("a\n");
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.save_letter(&folder, "b");
+    agent.write_all(b"one, ").unwrap();
+    let found = file.look().remove(0);
+    assert_eq!(found.bytes(), b"one, ");
+    found.stored();
+    assert!(file.look().is_empty());
+    agent.write_all(b"two").unwrap();
+    let found = file.look();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bytes(), b"one, two");
+}
+
+#[test]
+fn what_follows_a_stored_part_is_found_in_a_file_that_gave_way_before_the_last() {
+    let (folder, mut file) = opened("a\n");
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.save_letter(&folder, "b");
+    file.save_letter(&folder, "c");
+    agent.write_all(b"one, ").unwrap();
+    let found = file.look().remove(0);
+    assert_eq!(found.bytes(), b"one, ");
+    found.stored();
+    assert!(file.look().is_empty());
+    agent.write_all(b"two").unwrap();
+    let found = file.look();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].bytes(), b"one, two");
+}
+
+#[test]
+fn a_file_that_gave_way_before_the_last_goes_two_looks_after_it_was_stored() {
+    let (folder, mut file) = opened("a\n");
+    let mut agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.save_letter(&folder, "b");
+    file.save_letter(&folder, "c");
+    agent.write_all(b"x").unwrap();
+    file.look().remove(0).stored();
+    let kept = [(); 3].map(|()| {
+        assert!(file.look().is_empty());
+        lock(&file.disk.state).lates.len()
+    });
+    assert_eq!(kept, [2, 1, 1]);
+}
+
+/// The most that is handed out of a file that gave way.
+const MOST: u64 = 16 << 20;
+
+/// A program can write a log into it for hours.
+#[test]
+fn a_look_hands_out_the_first_16_mib_and_no_more() {
+    let (folder, mut file) = opened("a\n");
+    let agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.save_letter(&folder, "b");
+    // All of it but the start is a hole.
+    agent.set_len(MOST + 1).unwrap();
+    let found = file.look().remove(0);
+    assert!(found.bytes().starts_with(b"a\n"));
+    assert_eq!(found.bytes().len() as u64, MOST);
 }
 
 /// The agent has the file open since the first save, so it writes into the one
