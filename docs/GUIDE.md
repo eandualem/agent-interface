@@ -3156,10 +3156,10 @@ button and the menus of the top bar close it too, so that you see what they do.
 
 What a message was about stands above it in the chat. Click that to go back there: the
 file opens at the first of the lines, also where they are folded away. Old lines are shown
-where they were taken out, as long as the file is still compared with the same commit;
-otherwise the file opens at its top. The numbers are those from when you asked, so once
-the file has changed other text can stand there. Where the chat lies over the code, it
-closes for this.
+where they were taken out, or where they are back, as long as the file is still compared
+with the same commit; otherwise the file opens at its top. The numbers are those from when
+you asked, so once the file has changed other text can stand there. Where the chat lies
+over the code, it closes for this.
 
 The agent reads the file on the disk. While it has unsaved changes, line 40 can be
 another line there, so your message is about the file only, and **Save** above the

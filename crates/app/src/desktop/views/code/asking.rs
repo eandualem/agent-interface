@@ -300,14 +300,20 @@ impl Code {
     fn go_to_place(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
         let read = self.open.as_ref().and_then(|open| open.read.as_ref());
         let changes = read.map(|read| &read.changes);
-        let mut path = place.path.clone();
+        let (mut place, mut path) = (place.clone(), place.path.clone());
         if let Some(changes) = changes.filter(|_| place.side == Side::Base) {
-            if let Some(file) = changed_from(changes, &path) {
-                path.clone_from(&file.path);
-            }
-            // The whole file has no line that was taken out.
-            if place.commit.is_some() && place.commit == changes.base {
-                self.set_files_mode(FilesMode::Changed, cx);
+            let is_same_base = place.commit.is_some() && place.commit == changes.base;
+            match changed_from(changes, &path) {
+                Some(file) => {
+                    path.clone_from(&file.path);
+                    // The whole file has no line that was taken out.
+                    if is_same_base {
+                        self.set_files_mode(FilesMode::Changed, cx);
+                    }
+                }
+                // It is as it was in that commit again, and so are the numbers.
+                None if is_same_base => place.side = Side::Current,
+                None => {}
             }
         }
         self.select_file(path, cx);
@@ -315,7 +321,7 @@ impl Code {
         if self.chat_over(cx).is_some() {
             self.focus_file(window, cx);
         }
-        self.file.update(cx, |file, cx| file.point_at(place, cx));
+        self.file.update(cx, |file, cx| file.point_at(&place, cx));
     }
 
     // --------------------------------------------------------- Where it stands

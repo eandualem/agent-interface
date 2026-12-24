@@ -1,7 +1,7 @@
 //! From one change to the next or to a line, and where the reader is.
 
 use agent_interface_code_text::{
-    rows::{At, Hunk, Row},
+    rows::{At, Hunk, Row, Rows},
     walk::sight::Shown,
     wraps,
 };
@@ -111,7 +111,8 @@ impl Surface {
     }
 
     /// Put a line that somebody asked to see at the top, one of the base text if it
-    /// `is_old`. If it is folded away, its fold opens. This waits as the others do.
+    /// `is_old`. If it is folded away, its fold opens. This waits as the others do, and
+    /// for another base that the text is still to be compared with.
     pub(in super::super) fn point_at(&mut self, line: usize, is_old: bool, cx: &mut Context<Self>) {
         self.beside = None;
         self.go_to(Wanted::Pointed { line, is_old }, cx);
@@ -182,7 +183,9 @@ impl Surface {
 
     /// Go to what is wanted, as soon as that is possible.
     pub(super) fn go_to_wanted(&mut self) {
-        if !self.can_step() {
+        // Another base closes the folds, and an old line is one of the base to come.
+        let is_pointed = matches!(self.wanted, Some(Wanted::Pointed { .. }));
+        if !self.can_step() || is_pointed && self.jobs.is_rebasing() {
             return;
         }
         let last = self.open.rows().changes().len().checked_sub(1);
@@ -217,20 +220,33 @@ impl Surface {
         (self.stepped, self.switched) = (None, None);
     }
 
-    /// Put a line at the top that has to be in sight there.
+    /// Put a line at the top that has to be in sight there: its own row, also where many
+    /// lines were taken out above it, and from its start.
     fn put_pointed(&mut self, line: usize, is_old: bool) {
-        if !is_old {
-            self.open.unfold(line.min(self.last_line()));
-            return self.put_line(line, 0);
-        }
-        let line = line.min(self.open.base().lines().saturating_sub(1));
+        let text = if is_old {
+            self.open.base()
+        } else {
+            self.open.text()
+        };
+        let Some(last) = text.lines().checked_sub(1) else {
+            return self.put_line(0, 0);
+        };
+        let line = line.min(last);
+        let row_in = |rows: &Rows| {
+            if is_old {
+                rows.row_of_base(line)
+            } else {
+                rows.row_of(line)
+            }
+        };
         let rows = self.open.rows();
-        if let Some(Row::Fold(hidden)) = rows.row(rows.row_of_base(line)) {
+        if let Some(Row::Fold(hidden)) = rows.row(row_in(rows)) {
             self.open.unfold(hidden.start);
         }
-        let (heights, row) = (self.heights(), self.open.rows().row_of_base(line));
+        let (heights, row) = (self.heights(), row_in(self.open.rows()));
         let below = if row == 0 { heights.head } else { 0.0 };
         self.open.scroll_to(heights, row, 0, below);
+        self.across = 0.0;
         (self.stepped, self.switched) = (None, None);
     }
 

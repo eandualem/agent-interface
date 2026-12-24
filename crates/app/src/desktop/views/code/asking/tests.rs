@@ -62,7 +62,7 @@ fn core(label: &str) -> FakeCore {
 
 /// A pane with the branch `topic` of a repository open, and beside it the branch
 /// `other`. `topic` has made `a.rs` of `old.rs`, without its fifth line, and `b.rs` is
-/// new there.
+/// new there. Both have the two hundred lines of `long.rs` as they were.
 struct Desk {
     _dir: tempfile::TempDir,
     common: PathBuf,
@@ -84,6 +84,7 @@ impl Desk {
         let lines: Vec<_> = (1..=12).map(|n| format!("let l{n} = {n};\n")).collect();
         git(&["init", "-q", "-b", "main"]);
         std::fs::write(top.join("old.rs"), lines.concat()).unwrap();
+        std::fs::write(top.join("long.rs"), "let long = 0;\n".repeat(200)).unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-qm", "first"]);
         let base = git(&["rev-parse", "HEAD"]);
@@ -554,6 +555,56 @@ fn what_stands_above_a_message_leads_there(cx: &mut TestAppContext) {
     assert!(!desk.is_open(), "it lay over the code");
     assert!(desk.is_in_file());
     desk.close();
+}
+
+#[gpui::test]
+fn it_leads_to_the_line_also_to_an_old_one_that_is_back(cx: &mut TestAppContext) {
+    for is_old in [false, true] {
+        let mut desk = Desk::new(core("ask-line"), cx);
+        desk.update(|code, _, cx| code.set_files_mode(FilesMode::AllFiles, cx));
+        desk.open("b.rs");
+        let place = if is_old {
+            desk.old_line()
+        } else {
+            desk.place(None)
+        };
+        desk.ask_again(&Place {
+            path: "long.rs".into(),
+            first_line: Some(100),
+            last_line: Some(100),
+            ..place
+        });
+        let there = (Some("long.rs".to_owned()), FilesMode::AllFiles);
+        assert_eq!(desk.go_back_there(), there, "old: {is_old}");
+        let line = desk.update(|code, _, cx| code.file.read(cx).position(cx));
+        assert_eq!(line, 99, "old: {is_old}");
+        desk.close();
+    }
+}
+
+#[test]
+fn a_new_file_under_the_old_name_is_not_the_one_from_before() {
+    let file = |path: &str, from: Option<&str>, status| ChangedFile {
+        path: path.to_owned(),
+        from: from.map(str::to_owned),
+        status,
+        added: None,
+        removed: None,
+        binary: false,
+    };
+    let changes = WorktreeChanges {
+        base: None,
+        no_common_ancestor: false,
+        files: vec![
+            file("a.rs", Some("old.rs"), ChangeStatus::Renamed),
+            file("old.rs", None, ChangeStatus::Untracked),
+        ],
+        total_added: 0,
+        total_removed: 0,
+        last_work: 0,
+    };
+    let found = changed_from(&changes, "old.rs");
+    assert_eq!(found, changes.files.first());
 }
 
 #[gpui::test]

@@ -2198,7 +2198,8 @@ changes alone are shown if they still count from the same commit. `File::point_a
 the place until the changes of the file are known, as no fold can open before: a text that
 is there sooner is shown from the line on, and goes there once more with its marks, also
 if the reader has scrolled meanwhile. An old line is gone to only in the base text it was
-counted in. In any other the file begins at its top.
+counted in, or in the current one if the file is as it was in that commit again. In any
+other the file begins at its top.
 
 An open conversation is drawn with every frame of the code beside it. With 200 messages
 in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it
@@ -4035,7 +4036,8 @@ of the file. This and `Surface::go_to_change` can be asked for right after the
 file was opened: the last of them waits for the changes and the first frame.
 `Surface::point_at` does as `Surface::go_to_line` for a line that somebody asked to see,
 of either text, and opens the fold that hides it. One that is only come back to opens
-none.
+none. It puts the line itself at the top, where `Surface::go_to_line` shows what was taken
+out above the first one, and waits also while the text is compared with another base.
 
 `Surface::set_mode` changes between the changes alone and the whole file. The
 change last gone to, or else the line four tenths down the view, stays at its
