@@ -25,10 +25,14 @@ for old in OUT.glob("*.png"):
 from linux_smoke import DEFAULT_MACHINE, prepare_profile_env, send_json, start_unix_server, write_library
 from window import READINGS, open_window, window_manager
 
-NARROW = 900  # a window whose pane is too narrow for the list beside the agent
-PANEL = 280  # right of the navigation panel
+NARROW = 900  # a window that leaves Access too narrow for the list beside the agent
+SIDEBAR = 280  # what is left of it is the navigation panel's
+# Access is lifted over the panes, centred beside the navigation panel. All in it
+# is found from its title, which stands TITLE from its left and top edges.
+TITLE = 21, 24
+WIDTH, LIST = 1000, 256  # as wide as it opens, and its list of agents
 LABELS = 170  # the column of a card's labels
-SWITCH = 36  # a switch's width
+SWITCH = 70  # from its right edge to the middle of a card's switch
 PROFILES = ROOT / "crates/roster/src/profiles"
 HERE = dict(id=DEFAULT_MACHINE, name="laptop")
 
@@ -71,17 +75,17 @@ def answer(path):
     return dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
 
 
-def see(ui, *wanted, down=False, **part):
+def see(ui, *wanted, down=None, **part):
     """Where each of `wanted` stands in that part of the window ("a|b": either
-    word) once all are drawn, scrolled to the end each time if `down`. One that
-    does not come ends the run."""
-    part = dict(min_x=PANEL, max_y=ui.size[1] - 40) | part
+    word) once all are drawn, with what lies at x = `down` scrolled to its end
+    each time. One that does not come ends the run."""
+    part = dict(min_x=SIDEBAR, max_y=ui.size[1] - 40) | part
     found = {}
 
     def read():
         found.clear()
         if down:
-            ui.scroll(ui.size[0] - 26, ui.size[1] // 2, times=12)
+            ui.scroll(down, ui.size[1] // 2, times=12)
         for reading in READINGS:
             for word in ui.words(**part, reading=reading):
                 for name in wanted:
@@ -146,16 +150,28 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             def press(found):
                 ui.click_on(found, settle=0)
 
+            def title(**part):
+                """The left and top edge of Access."""
+                found, = see(ui, "Access", **part)
+                return found["left"] - TITLE[0], ui.middle(found)[1] - TITLE[1]
+
             press(*see(ui, "Access", min_x=W // 2, min_y=H - 40, max_y=H))
-            # Chosen by hand, the agent is what a narrow pane shows, not the list.
-            press(*see(ui, RECORD["name"], max_x=PANEL + 200))
-            label, = see(ui, "Swarm", min_x=PANEL + 200, max_x=PANEL + 620)
+            # It opens too low for the whole card: its corner is pulled up to the window's top.
+            edge, top = title()
+            ui.command("xdotool", "mousemove", "--window", ui.id, str(edge + 5), str(top + 5), "mousedown", "1")
+            ui.command("xdotool", "mousemove", "--window", ui.id, str(edge + 5), str(top // 2))
+            ui.command("xdotool", "mousemove", "--window", ui.id, str(edge + 5), "5", "mouseup", "1")
+            edge, _ = title(max_y=60)
+            # Chosen by hand, the agent is what a narrow Access shows, not the list.
+            press(*see(ui, RECORD["name"], min_x=edge, max_x=edge + LIST))
+            label, = see(ui, "Swarm", min_x=edge + LIST, max_x=edge + LIST + 200)
             press(label)
             labels = dict(min_x=label["left"] - 10, max_x=label["left"] + LABELS)
             left = label["left"] + LABELS
-            lower = dict(min_x=left, min_y=H // 2)  # where the answer is, once scrolled to the end
+            lower = dict(min_x=left, max_x=edge + WIDTH, min_y=H // 2)  # where the answer is, once scrolled to the end
+            beside = label["left"] - 28  # between the list and the cards, where nothing answers the pointer
 
-            check, = see(ui, "Check", down=True, **lower)
+            check, = see(ui, "Check", down=beside, **lower)
             ui.shot("1-not-asked", rest=False)
 
             press(check)
@@ -165,23 +181,22 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             shot.set()
 
             # Each has words that the one before it lacks, one of them in its last row.
-            again = see(ui, "again", "answer", "own", down=True, **lower)[0]
+            again = see(ui, "again", "answer", "own", down=beside, **lower)[0]
             ui.shot("4-machine-away", rest=False)
 
             press(again)
             came(asked, "the second check")
-            again = see(ui, "again", "Turn", "Internet", down=True, **lower)[0]
+            again = see(ui, "again", "Turn", "Internet", down=beside, **lower)[0]
             ui.shot("5-no-command", rest=False)
 
             press(again)
             came(asked, "the third check")
-            again = see(ui, "again", "older", "Internet", down=True, **lower)[0]
+            see(ui, "older", "Internet", down=beside, **lower)
             see(ui, "Swarm", **labels)  # the card's first row is in sight too
             ui.shot("3-answer", rest=False)
 
-            # The switch ends where the button's words do, but for their padding.
             line, = see(ui, "Development", min_x=left, max_x=left + 230)
-            switch = again["left"] + again["width"] + 6 - SWITCH // 2, ui.middle(line)[1]
+            switch = edge + WIDTH - SWITCH, ui.middle(line)[1]
             ui.click_at(*switch, settle=0)
             came(changed, "the change of the setting")
             see(ui, "Before", **lower)
@@ -191,8 +206,9 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             ui.click_at(*switch, settle=0)
             came(changed, "the change back")
             ui.resize(NARROW, H)
-            see(ui, "older", "Internet", "now|ago", down=True, min_y=H // 3)
-            see(ui, "Swarm", max_x=PANEL + 200)
+            edge, _ = title(max_y=60)
+            see(ui, "older", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=H // 3)
+            see(ui, "Swarm", min_x=edge, max_x=edge + 200)
             ui.shot("7-narrow", rest=False)
             print("done")
     finally:
