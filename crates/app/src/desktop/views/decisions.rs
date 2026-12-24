@@ -24,7 +24,7 @@ use crate::desktop::{
         self, DraftData, DraftKey, Origin, Outgoing, OutgoingPayload, PersistedAnswerDraft,
         ReplayCheck,
     },
-    name::{NameEvent, NameField},
+    name::{NameEvent, NameField, PastedImages},
 };
 
 mod history;
@@ -118,6 +118,9 @@ pub(super) struct State {
     choosing_agent: bool,
     /// Decisions whose note holds more than spaces.
     written: HashSet<String>,
+    /// The decision whose note a picture was last pasted into: a note takes
+    /// text only, which its card says until the note changes.
+    pictured: Option<String>,
     /// The wording each card was last drawn with: what the person read.
     rendered: HashMap<String, u32>,
     /// Counts links chosen, so only the last one chosen opens.
@@ -142,8 +145,8 @@ pub(super) struct State {
         Entity<crate::desktop::site_requests::SiteRequests>,
         Subscription,
     )>,
-    /// Each note field's subscription, dropped with its field.
-    _fields: HashMap<String, Subscription>,
+    /// Each note field's subscriptions, dropped with their field.
+    _fields: HashMap<String, [Subscription; 2]>,
     _find: Option<Subscription>,
 }
 
@@ -896,6 +899,7 @@ fn note_field(
     let field = cx.new(|cx| {
         let mut field = NameField::feedback(window, cx);
         field.set_read_only(locked);
+        field.take_images(true);
         if let Some(note) = &restored {
             field.set_value(note, cx);
         }
@@ -908,8 +912,18 @@ fn note_field(
             .insert(decision.decision_id.clone(), note);
     }
     let id = decision.decision_id.clone();
+    let pasted = cx.subscribe(&field, move |pane, field, PastedImages(item), cx| {
+        // Text copied together with a picture goes in, as in any field.
+        if let Some(text) = item.text() {
+            field.update(cx, |field, cx| field.insert(&text, cx));
+        } else {
+            pane.reports.waiting.pictured = Some(id.clone());
+            cx.notify();
+        }
+    });
+    let id = decision.decision_id.clone();
     let revision = decision.revision;
-    let subscription = cx.subscribe(&field, move |pane, _, event: &NameEvent, cx| {
+    let changed = cx.subscribe(&field, move |pane, _, event: &NameEvent, cx| {
         if let NameEvent::Save = event {
             submit(pane, cx);
         } else if let NameEvent::Cancel = event {
@@ -931,6 +945,7 @@ fn note_field(
                 return;
             }
             pane.reports.waiting.restored_text.remove(&id);
+            pane.reports.waiting.pictured = None;
             pane.reports
                 .waiting
                 .write(&id, revision, !value.trim().is_empty());
@@ -941,7 +956,7 @@ fn note_field(
     let waiting = &mut pane.reports.waiting;
     waiting
         ._fields
-        .insert(decision.decision_id.clone(), subscription);
+        .insert(decision.decision_id.clone(), [pasted, changed]);
     waiting
         .notes
         .insert(decision.decision_id.clone(), field.clone());

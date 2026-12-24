@@ -519,6 +519,17 @@ fn card(
             .child(selectable(pane, &decision.outline, cx)),
         );
     }
+    if open && waiting.pictured.as_ref() == Some(&id) {
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status)
+                .debug_selector(|| "waiting-picture".into())
+                .child(selectable(
+                    pane,
+                    "The picture was not added: a note takes text only.",
+                    cx,
+                )),
+        );
+    }
     if let Some(count) = over {
         card = card.child(
             ui::text(div().text_color(c.attention_text), &t.text.status).child(selectable(

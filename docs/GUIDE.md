@@ -2372,6 +2372,7 @@ documents it linked to (choose one to open it in a pane), its background, and
 the options, each with what the agent says it sets in motion; the recommended
 one says so. Choose an option, write a note, or both; a note alone is your own
 answer. Choosing an option again clears it. Enter in a note starts a new line.
+A note takes text only: the card says so when you paste a picture into it.
 Under the background are the plan item your answer unblocks (choose it to open
 that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these

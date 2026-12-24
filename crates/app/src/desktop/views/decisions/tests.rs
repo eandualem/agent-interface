@@ -102,7 +102,7 @@ mod view_tests {
         },
     };
     use agent_interface_model::{View, ViewKind};
-    use gpui::{Keystroke, Modifiers, VisualTestContext, WindowHandle};
+    use gpui::{ClipboardItem, Keystroke, Modifiers, VisualTestContext, WindowHandle};
     use serde_json::{Value, json};
 
     const DECISIONS_FIXTURE: &str =
@@ -919,6 +919,40 @@ mod view_tests {
         h.visual.simulate_keystrokes("escape");
         h.visual.run_until_parked();
         assert_eq!(*focused.borrow(), 1);
+
+        h.finish();
+    }
+
+    /// A note takes text only: a picture pasted into one is said not to have
+    /// been added until the note changes, and text copied with one goes in.
+    #[gpui::test]
+    fn a_picture_pasted_into_a_note_is_said_not_to_be_added(cx: &mut gpui::TestAppContext) {
+        let mut h = WaitingHarness::open(cx, "dec-note-picture");
+        let note = h
+            .window
+            .update(&mut h.visual, |pane, window, cx| {
+                let note = pane.reports.waiting.notes[DECISION_BUILDS].clone();
+                let focus = note.read(cx).focus.clone();
+                window.focus(&focus, cx);
+                note
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+
+        let picture = ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+        ));
+        let mut with_text = ClipboardItem::new_string("Resume them.".into());
+        with_text.entries.extend(picture.entries.clone());
+        for (copied, said, text) in [(picture, true, ""), (with_text, false, "Resume them.")] {
+            h.visual.write_to_clipboard(copied);
+            h.visual.simulate_keystrokes("secondary-v");
+            draw_window(&mut h.visual);
+            assert_eq!(h.visual.debug_bounds("waiting-picture").is_some(), said);
+            let kept = note.read_with(&h.visual, |note, _| note.value().to_owned());
+            assert_eq!(kept, text);
+        }
 
         h.finish();
     }
