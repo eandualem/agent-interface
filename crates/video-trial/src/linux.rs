@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Write},
     ops::Range,
+    os::fd::IntoRawFd,
     process::Command,
     sync::{
         Arc, Mutex,
@@ -21,6 +22,7 @@ use gtk::{
     gio, glib,
     prelude::{Cast, ContainerExt, GtkWindowExt, IsA, WidgetExt},
 };
+use rustix::pipe;
 use serde_json::{Value, json};
 use wry::{
     RequestAsyncResponder, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix,
@@ -107,23 +109,43 @@ fn read(
 /// The file from `place` to `end`, for a thread of GIO's that WebKit reads it on, 8 KiB at
 /// a time. All of it comes, or an error.
 struct Stream {
+    /// Which request of WebKit's it answers.
+    number: u64,
     ask: Sender<Ask>,
     place: u64,
     end: u64,
     kept: Cursor<Vec<u8>>,
 }
 
+impl Stream {
+    /// The bytes from `place` to the end of its mebibyte.
+    fn piece(&self) -> io::Result<Vec<u8>> {
+        say("piece", json!({"of": self.number, "from": self.place}));
+        let (answer, answered) = mpsc::channel();
+        let piece = self.place..self.end.min((self.place / PIECE + 1) * PIECE);
+        let answer = Box::new(move |_: Range<u64>, bytes| {
+            let _ = answer.send(bytes);
+        });
+        let ended = || io::Error::other("the reader has ended");
+        self.ask.send((piece, answer)).map_err(|_| ended())?;
+        answered.recv().map_err(|_| ended())
+    }
+
+    /// Write all of it, until nobody reads the pipe any more.
+    fn write(&mut self, mut pipe: io::PipeWriter) -> io::Result<()> {
+        while self.place < self.end {
+            let bytes = self.piece()?;
+            pipe.write_all(&bytes)?;
+            self.place += bytes.len() as u64;
+        }
+        Ok(())
+    }
+}
+
 impl Read for Stream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.kept.position() == self.kept.get_ref().len() as u64 && self.place < self.end {
-            let (answer, answered) = mpsc::channel();
-            let piece = self.place..self.end.min((self.place / PIECE + 1) * PIECE);
-            let answer = Box::new(move |_: Range<u64>, bytes| {
-                let _ = answer.send(bytes);
-            });
-            let ended = || io::Error::other("the reader has ended");
-            self.ask.send((piece, answer)).map_err(|_| ended())?;
-            self.kept = Cursor::new(answered.recv().map_err(|_| ended())?);
+            self.kept = Cursor::new(self.piece()?);
         }
         let read = self.kept.read(buffer)?;
         self.place += read as u64;
@@ -131,12 +153,47 @@ impl Read for Stream {
     }
 }
 
+/// How many threads write into a pipe.
+static WRITERS: AtomicU64 = AtomicU64::new(0);
+
+/// The same through a pipe that a thread keeps full. GIO reads it without a thread of its
+/// own, on GTK's, as soon as there is something in it.
+fn piped(mut stream: Stream, holds: Option<usize>) -> io::Result<gio::UnixInputStream> {
+    let (end, writer) = io::pipe()?;
+    if let Some(holds) = holds {
+        pipe::fcntl_setpipe_size(&writer, holds)?;
+    }
+    let holds = pipe::fcntl_getpipe_size(&writer)?;
+    say("a pipe", json!({"of": stream.number, "holds": holds}));
+    WRITERS.fetch_add(1, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let why = stream.write(writer).err().map(|error| error.to_string());
+        say(
+            "written",
+            json!({"of": stream.number, "to": stream.place, "why": why}),
+        );
+        WRITERS.fetch_sub(1, Ordering::Relaxed);
+    });
+    Ok(glib::Object::builder()
+        .property("fd", end.into_raw_fd())
+        .property("close-fd", true)
+        .build())
+}
+
 /// Serve the page and the file on the view's own context, the file as a stream.
-fn register(view: &WebView, page: String, policy: String, size: u64, ask: Sender<Ask>) {
+fn register(
+    view: &WebView,
+    way: String,
+    page: String,
+    policy: String,
+    size: u64,
+    ask: Sender<Ask>,
+) {
     use webkit2gtk::{SecurityManagerExt, URISchemeRequestExt, WebContextExt, WebViewExt};
     let context = WebViewExt::context(&view.webview()).expect("a context");
     let manager = context.security_manager().expect("its manager");
     manager.register_uri_scheme_as_secure("clip");
+    let last = AtomicU64::new(0);
     context.register_uri_scheme("clip", move |request| {
         let plain = |status, kind, headers: &[(&str, &str)], body: &str| {
             let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from(body.as_bytes()));
@@ -155,16 +212,26 @@ fn register(view: &WebView, page: String, policy: String, size: u64, ask: Sender
                     None => Some(0..size),
                     header => asked(header, size),
                 };
-                say("asked for", json!({"range": header.as_deref()}));
+                let number = last.fetch_add(1, Ordering::Relaxed);
+                say(
+                    "asked for",
+                    json!({"of": number, "range": header.as_deref()}),
+                );
                 let Some(Range { start, end }) = range else {
                     return plain(416, "text/plain", &[], "");
                 };
-                let stream = gio::ReadInputStream::new(Stream {
+                let stream = Stream {
+                    number,
                     ask: ask.clone(),
                     place: start,
                     end,
                     kept: Cursor::default(),
-                });
+                };
+                let stream: gio::InputStream = match way.as_str() {
+                    "stream" => gio::ReadInputStream::new(stream).upcast(),
+                    "pipe" => piped(stream, Some(1024 * 1024)).expect("a pipe").upcast(),
+                    _ => piped(stream, None).expect("a pipe").upcast(),
+                };
                 let part = format!("bytes {start}-{}/{size}", end - 1);
                 let headers = [("Accept-Ranges", "bytes"), ("Content-Range", part.as_str())];
                 let (status, headers) = match header {
@@ -308,9 +375,10 @@ impl Opened {
                 let word = serde_json::from_str(word).unwrap_or_else(|_| json!({"name": word}));
                 let _ = said.send(Told::Said(word));
             });
-        let view = if way == "stream" {
+        let view = if way != "data" {
             let view = builder.build_gtk(parent).expect("a web view");
-            register(&view, PAGE.to_owned(), policy("media-src clip:"), size, ask);
+            let policy = policy("media-src clip:");
+            register(&view, way.to_owned(), PAGE.to_owned(), policy, size, ask);
             view
         } else {
             let policy = policy("media-src data:; connect-src clip:");
@@ -482,7 +550,11 @@ impl Turns {
         let ended = reader.is_finished()
             || self.follow(None, Duration::from_secs(4), |name| name == "ended");
         let took = ms(begun.elapsed());
-        say(name, json!({"view": view, "all": took, "reader": ended}));
+        let writers = WRITERS.load(Ordering::Relaxed);
+        say(
+            name,
+            json!({"view": view, "all": took, "reader": ended, "writers": writers}),
+        );
     }
 }
 
@@ -551,6 +623,16 @@ pub fn main() {
         "turns",
         json!({"longest": ms(turns.longest), "gap": ms(turns.gap), "count": turns.count, "over 50 ms": turns.slow}),
     );
+    if way.starts_with("pipe") {
+        // Asked for nearly all of the file, and then not read: the pipe is full when it closes.
+        let video = "document.querySelector('video')";
+        let script = format!("{video}.pause(); {video}.currentTime = 6");
+        let _ = opened.view.evaluate_script(&script);
+        turns.follow(Some(&opened), Duration::from_millis(300), |_| false);
+        std::thread::sleep(Duration::from_millis(300));
+        let writers = WRITERS.load(Ordering::Relaxed);
+        say("a full pipe", json!({"writers": writers}));
+    }
     turns.close(opened, "closed");
     if way == "data" {
         return;

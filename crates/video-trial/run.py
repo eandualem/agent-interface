@@ -146,10 +146,19 @@ def summary(events, samples, seen):
             faults.append("falls behind the clock")
     else:
         faults.append("does not play")
-    ranges = [event["range"] for event in events if event["name"] == "asked for"]
-    if ranges:
-        row["requests for the file"] = len(ranges)
-        row["without a range"] = ranges.count(None)
+    asks = [event for event in events if event["name"] == "asked for"]
+    if asks:
+        row["requests for the file"] = len(asks)
+    for ask in asks:
+        pieces = [event for event in events if event["name"] == "piece" and event["of"] == ask["of"]]
+        # The first ones go where they are kept ready. From then on each is asked for when one was taken.
+        if closing and len(pieces := [each for each in pieces if each["unix"] < closing["unix"]][3:]) > 2:
+            speed = (pieces[-1]["from"] - pieces[0]["from"]) / MIB / (pieces[-1]["unix"] - pieces[0]["unix"]) * 1000
+            row[f"request {ask['of']}: from MiB, MiB/s"] = f"{int(re.search(r'[0-9]+', ask['range'] or '0')[0]) / MIB:.1f}, {speed:.2f}"
+    if pipe := said("a pipe"):
+        row["the pipe holds, KiB"] = pipe["holds"] // 1024
+    if full := said("a full pipe"):
+        row["writers waiting when it closes"] = full["writers"]
     seeks, looks = ([event for event in events if event["name"] == name] for name in ("seek", "look"))
     for number, seek in enumerate(seeks, 1):
         times = [seek[what] for what in ("seeked", "picture", "time")]
@@ -175,19 +184,19 @@ def summary(events, samples, seen):
         row["sandboxed"] = "bwrap" in top["names"]
         later = [each for each in samples if each["unix"] > closing["unix"]]
         # The program goes on after closing only for a stream.
-        for after in (2, 5) if WAY == "stream" else ():
+        for after in (2, 5) if WAY != "data" else ():
             then = next((each for each in later if each["unix"] >= closing["unix"] + after * 1000), None)
             row[f"memory {after} s after closing, MiB"] = then and round(then["used"] / MIB)
         ended = next((each for each in later if not any("WebKitWeb" in name for name in each["names"])), None)
-        if WAY == "stream":
+        if WAY != "data":
             row["page's process ended after, ms"] = ended and round(ended["unix"] - closing["unix"])
             if not ended:
                 faults.append("the page's process stays")
     for name, event in (("closing, ms", closed), ("closing while a read hangs, ms", hung)):
         if event:
             row[name] = round(event["all"], 1)
-            if event["all"] > 1000 or not event["reader"]:
-                faults.append(f"{name.removesuffix(', ms')} over 1 s or the reader stays")
+            if event["all"] > 1000 or not event["reader"] or event["writers"]:
+                faults.append(f"{name.removesuffix(', ms')} over 1 s, or the reader or a writer stays")
     row["sound"] = f"{seen['sound']:.4f}" if isinstance(seen.get("sound"), float) else seen.get("sound", "-")
     if played and not (isinstance(seen.get("sound"), float) and seen["sound"] > 0.001):
         faults.append("silent")

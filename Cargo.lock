@@ -334,6 +334,7 @@ dependencies = [
  "agent-interface-roster",
  "gdkx11",
  "gtk",
+ "rustix",
  "serde_json",
  "soup3",
  "webkit2gtk",

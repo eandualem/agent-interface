@@ -2,8 +2,9 @@
 //!
 //! `video-trial READY WAY LOOP CLIP`. READY is what `video-stand-in.py --serve-only`
 //! printed. WAY is `data`, which fetches the file in pieces and plays a data: address made
-//! of them, or `stream`, which plays the file's own address. LOOP is the milliseconds
-//! between two turns of GTK, or `own` for GTK's own loop.
+//! of them, or `stream`, which plays the file's own address. `pipe` is that with a pipe of
+//! 1 MiB between the reader and GTK, and `pipe-plain` with one as the system makes it. LOOP
+//! is the milliseconds between two turns of GTK, or `own` for GTK's own loop.
 //! Each step is a line of JSON with the wall clock in milliseconds.
 
 #[cfg(target_os = "linux")]
