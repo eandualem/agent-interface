@@ -1,21 +1,26 @@
 //! New profile's sign-in asks which of the account's plans to use.
 
 use super::*;
-use crate::desktop::tests::FakeReply;
+use crate::desktop::tests::{FakeCore, FakeReply};
 use serde_json::{Value, json};
 
-/// In a window as it first opens, with as many plans and as long as Core
-/// passes on.
-#[gpui::test]
-fn fifty_long_plans_leave_continue_and_cancel_in_reach_in_new_profile(
-    cx: &mut gpui::TestAppContext,
+fn path(rest: &str) -> String {
+    format!("/api/runtime-accounts/sign-ins{rest}?machine=5f2c9e0d1b7a4e38")
+}
+
+/// A Core whose sign-in asks for one of as many plans, and as long, as Core
+/// passes on, and what makes New profile's guide on it, whose tool has no
+/// account yet. The guide keeps its files in `dir`.
+pub(in crate::desktop) fn asking(
+    label: &str,
+    dir: &std::path::Path,
+) -> (
+    FakeCore,
+    impl FnOnce(&mut Window, &mut Context<Flow>) -> Flow,
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = dir.canonicalize().unwrap();
     let (server, profile, connection, client) =
-        choices::tests::profile_without_accounts("flow-plans", &root, false);
-    let path =
-        |rest: &str| format!("/api/runtime-accounts/sign-ins{rest}?machine=5f2c9e0d1b7a4e38");
+        choices::tests::profile_without_accounts(label, &root, false);
     let plans: Value = (1..=50)
         .map(|n| {
             let label = format!("Plan {n} {}", "of a long name ".repeat(13));
@@ -29,21 +34,27 @@ fn fifty_long_plans_leave_continue_and_cancel_in_reach_in_new_profile(
     });
     server.route("POST", &path(""), FakeReply::ok(&question));
     server.route("GET", &path("/s1"), FakeReply::ok(&question));
+    let made = move |window: &mut Window, cx: &mut Context<Flow>| {
+        let (directory, git) = (Some(root.clone()), (String::new(), String::new()));
+        let mut flow = Flow::for_test(client, directory, String::new(), None, git, window, cx);
+        flow.screen = Screen::Guide;
+        flow.connection = Some(connection);
+        flow.show_guide(root, profile, window, cx);
+        flow
+    };
+    (server, made)
+}
+
+/// In a window as it first opens.
+#[gpui::test]
+fn fifty_long_plans_leave_continue_and_cancel_in_reach_in_new_profile(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, made) = asking("flow-plans", dir.path());
     let refused = FakeReply::refused(422, "invalid_request", "No such number.");
     server.route("POST", &path("/s1/plan"), refused);
-    let (harness, mut vcx, _flow) = beside_a_workspace(
-        "flow-plans-beside",
-        false,
-        |window, cx| {
-            let (directory, git) = (Some(root.clone()), (String::new(), String::new()));
-            let mut flow = Flow::for_test(client, directory, String::new(), None, git, window, cx);
-            flow.screen = Screen::Guide;
-            flow.connection = Some(connection);
-            flow.show_guide(root, profile, window, cx);
-            flow
-        },
-        cx,
-    );
+    let (harness, mut vcx, _flow) = beside_a_workspace("flow-plans-beside", false, made, cx);
     let cx = &mut vcx;
     let t = tokens();
     cx.simulate_resize(gpui::size(

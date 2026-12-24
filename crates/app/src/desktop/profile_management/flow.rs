@@ -1872,10 +1872,10 @@ fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool 
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::desktop) mod tests {
     use super::*;
 
-    mod plans;
+    pub(in crate::desktop) mod plans;
     mod workspaces;
 
     #[test]

@@ -22,7 +22,10 @@ use super::{
     test_shell_environment,
 };
 use crate::desktop::{
-    Browser, icons,
+    Browser,
+    design::tokens,
+    icons,
+    profile_management::flow::{Event, tests::plans::asking},
     quick::Quick,
     settings,
     tests::{FakeCore, FakeReply},
@@ -33,6 +36,9 @@ const SWARMS: &str = include_str!("../../../../roster/tests/fixtures/swarms-inte
 const DOCUMENT: &str = include_str!("../../../../roster/src/views/fixtures/document-summary.json");
 const ACCOUNTS: &str =
     include_str!("../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-accounts.json");
+const PLANS: &str = include_str!(
+    "../../../../roster/src/profiles/runtime_accounts/fixtures/sign-in-choose-plan.json"
+);
 
 /// What a picture shows: a pane's view, a quick view over an empty pane, or
 /// beside one more pane that of a stopped agent or of one on another machine.
@@ -41,6 +47,11 @@ enum Shown {
     Quick(Quick),
     Stopped(&'static str),
     Remote(Remote),
+    /// Usage, over it a sign-in that asks which of the account's plans to use.
+    Plans,
+    /// New profile, whose sign-in asks for one of many plans with long names.
+    /// The first is chosen.
+    NewProfile,
 }
 
 /// The terminal of an agent on another machine: open, lost after its screen
@@ -119,6 +130,26 @@ fn list_machine(core: &FakeCore, state: &str) {
         .into();
     let services = FakeReply::ok(json!({ "machines": [machine] }));
     core.route("GET", "/api/status/services", services);
+}
+
+/// Let a sign-in to Antigravity for the agent `guide` ask at once which plan to
+/// use, as Core's own example of the question does.
+fn ask_for_a_plan(core: &FakeCore) {
+    let machine = core.connection().identity().installation_id.clone();
+    let account = json!({
+        "registration_id": "r1", "agent": "guide", "machine": machine,
+        "runtime": "antigravity", "plan_choice": true
+    });
+    core.route("GET", "/api/agents/guide/account", FakeReply::ok(account));
+    let mut question: Value = serde_json::from_str(PLANS).unwrap();
+    question["machine"] = machine.as_str().into();
+    question["registration_id"] = "r1".into();
+    question["expires_at"] = "2099-01-01T00:00:00Z".into();
+    let id = question["id"].as_str().unwrap();
+    let read = format!("/api/runtime-accounts/sign-ins/{id}?machine={machine}");
+    core.route("GET", &read, FakeReply::ok(&question));
+    let start = "/api/agents/guide/sign-in";
+    core.route("POST", start, FakeReply::ok(&question));
 }
 
 /// List [`ELSEWHERE`] as a home does that has had no report of it.
@@ -212,6 +243,18 @@ fn picture(name: &str, shown: Shown) {
         Shown::Remote(Remote::Undelivered { beside: false }) => (1440.0, 72, false),
         _ => (1440.0, 72, true),
     };
+    // New profile has the least room in a window as it first opens.
+    let (width, height) = match shown {
+        Shown::NewProfile => (tokens().size.window_width, tokens().size.window_height),
+        _ => (width, 900.0),
+    };
+    if let Shown::Plans = shown {
+        ask_for_a_plan(&core);
+    }
+    let guide = tempfile::tempdir().unwrap();
+    let (_guided, mut made) = matches!(shown, Shown::NewProfile)
+        .then(|| asking("pictures-plans", guide.path()))
+        .unzip();
     if let Shown::Remote(remote) = &shown {
         let refusal = match remote {
             Remote::Lost(refusal) | Remote::Never(refusal) => Some(*refusal),
@@ -243,7 +286,7 @@ fn picture(name: &str, shown: Shown) {
     seed_library(dir.path(), &[("Workspace", Some(core.profile_id()), true)]);
     let directory = dir.path().to_owned();
     let window = cx
-        .open_window(size(px(width), px(900.0)), |_, cx| {
+        .open_window(size(px(width), px(height)), |_, cx| {
             cx.new(|cx| {
                 let mut browser = Browser {
                     source: Some(Err("no terminals in pictures".into())),
@@ -296,9 +339,36 @@ fn picture(name: &str, shown: Shown) {
             }
             Shown::Stopped(agent) => attach(browser, agent),
             Shown::Remote(_) => attach(browser, ELSEWHERE),
+            Shown::Plans => {
+                let machine = core.connection().identity().installation_id.clone();
+                browser.sign_in_agent("guide", &machine, "antigravity", window, cx);
+                browser.quick.open() == Some(Quick::Usage)
+            }
+            Shown::NewProfile => {
+                let made = made.take().expect("New profile is made once");
+                let flow = cx.new(|cx| {
+                    let mut flow = made(window, cx);
+                    flow.home = Some(space.id.clone());
+                    flow
+                });
+                window.focus(&flow.read(cx).focus_handle(cx), cx);
+                let events = cx.subscribe(&flow, |_, _, _: &Event, _| {});
+                browser.profile_flow = Some((flow, events));
+                true
+            }
         };
     });
     assert!(opened, "{name} did not open");
+    if let Shown::NewProfile = shown {
+        // Enter signs in to the tool, and Down chooses the first plan.
+        for key in ["enter", "down"] {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)
+            })
+            .unwrap();
+            settle(window, &mut cx, |_, _, _| {});
+        }
+    }
     if let Shown::Remote(Remote::Unreported) = shown {
         list_unreported(&core);
         core.stop_remote_terminal(ELSEWHERE);
@@ -417,6 +487,8 @@ pictures! {
     decisions: Shown::Quick(Quick::Decisions),
     team: Shown::Quick(Quick::Team),
     usage: Shown::Quick(Quick::Usage),
+    usage_plans: Shown::Plans,
+    new_profile_plans: Shown::NewProfile,
     activity: Shown::Quick(Quick::Activity),
     access: Shown::Quick(Quick::Access),
     stopped: Shown::Stopped("reviewer"),
