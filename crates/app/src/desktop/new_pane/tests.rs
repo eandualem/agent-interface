@@ -586,6 +586,46 @@ mod gpui_tests {
         harness.close(&mut vcx);
     }
 
+    /// A row is chosen by its agent, not by the name alone.
+    #[gpui::test]
+    fn an_agent_that_took_the_name_is_not_opened_from_the_row_chosen_before(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, mut vcx) = Harness::start("np-taken", busy_lead_snapshot(vec![]), cx);
+        harness
+            .window
+            .update(&mut vcx, |pane, _, cx| {
+                let register = |pane: &mut NewPane, registration: &str| {
+                    let team = pane.team.as_mut().unwrap();
+                    let mut members = team.members.iter_mut();
+                    let lead = members.find(|member| member.name == "lead").unwrap();
+                    lead.registration_id = Some(registration.into());
+                    lead.machine = Some(agent_interface_roster::Machine {
+                        id: "machine-elsewhere".into(),
+                        name: "other".into(),
+                    });
+                };
+                let lead = |pane: &NewPane| {
+                    let mut keys = pane.choices().iter().map(row_key).collect::<Vec<_>>();
+                    keys.retain(|key| key.starts_with("agent:lead:"));
+                    keys.pop()
+                };
+                register(pane, "first");
+                pane.selected = lead(pane);
+                register(pane, "second");
+                pane.activate(cx);
+                pane.selected = lead(pane);
+                pane.activate(cx);
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        assert!(matches!(
+            harness.events.borrow().as_slice(),
+            [NewPaneEvent::Remote(..)]
+        ));
+        harness.close(&mut vcx);
+    }
+
     #[gpui::test]
     fn a_browser_held_again_is_not_opened_from_the_row_chosen_before(cx: &mut TestAppContext) {
         let (harness, mut vcx) = Harness::start("np-held", busy_lead_snapshot(vec![]), cx);

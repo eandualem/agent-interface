@@ -32,14 +32,14 @@ use crate::{
     },
 };
 
-const CHECKS: &[&str] = &["terminal_registration_v1"];
-const CHECKS_NOTHING: &[&str] = &[];
-const ANOTHER: &str = "another-registration";
+pub(super) const CHECKS: &[&str] = &["terminal_registration_v1"];
+pub(super) const CHECKS_NOTHING: &[&str] = &[];
+pub(super) const ANOTHER: &str = "another-registration";
 const THIRD: &str = "third-registration";
-const NO_LONGER: &str = "This pane's agent is no longer registered as worker.";
+pub(super) const NO_LONGER: &str = "This pane's agent is no longer registered as worker.";
 
 /// The registration that each open of a terminal expected, if any.
-fn expected(core: &FakeCore) -> Vec<Option<String>> {
+pub(super) fn expected(core: &FakeCore) -> Vec<Option<String>> {
     let asked = core.requests();
     let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
     opens
@@ -51,7 +51,7 @@ fn expected(core: &FakeCore) -> Vec<Option<String>> {
         .collect()
 }
 
-fn listed(window: WindowHandle<Browser>, vcx: &VisualTestContext) -> Option<String> {
+pub(super) fn listed(window: WindowHandle<Browser>, vcx: &VisualTestContext) -> Option<String> {
     window
         .read_with(vcx, |browser, _| {
             browser.active_agents()?.registration_id("worker")
@@ -184,7 +184,7 @@ fn give_the_name_back(core: &FakeCore, own: &str, state: &str) {
 }
 
 /// Serve a roster in which the name is that of the agent registered as `now`.
-fn list_another(core: &FakeCore, now: &str) {
+pub(super) fn list_another(core: &FakeCore, now: &str) {
     let agents = worker_listed(core, "other-machine", "busy", Some(now));
     core.route("GET", "/api/agents", agents);
 }
@@ -706,8 +706,8 @@ fn a_person_opens_the_agent_that_took_the_name_while_no_roster_can_be_read(
     close_browser(lost.window, &mut lost.vcx);
 }
 
-/// A pane that has shown its agent names it to a Core that checks it, and to no
-/// other: an older one is asked as before.
+/// A pane names its agent to a Core that checks it, and to no other: an older one is
+/// asked as before.
 #[gpui::test]
 fn a_pane_names_the_agent_it_expects_only_to_a_core_that_checks_it(cx: &mut TestAppContext) {
     for (label, capabilities) in [("name-checked", CHECKS), ("name-unchecked", CHECKS_NOTHING)] {
@@ -719,7 +719,7 @@ fn a_pane_names_the_agent_it_expects_only_to_a_core_that_checks_it(cx: &mut Test
             core.end_remote_terminal("connection_lost");
         });
         wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
-        assert_eq!(expected(&core), [None, own], "{label}");
+        assert_eq!(expected(&core), [own.clone(), own], "{label}");
         close_browser(window, &mut vcx);
     }
 }
@@ -737,6 +737,6 @@ fn a_pane_never_asks_by_the_name_alone_after_a_refusal(cx: &mut TestAppContext) 
     pass_a_minute(&mut vcx);
     let expected = expected(&core);
     assert!(expected.len() > 3, "it goes on trying");
-    assert!(own.is_some() && expected[1..].iter().all(|sent| *sent == own));
+    assert!(own.is_some() && expected.iter().all(|sent| *sent == own));
     close_browser(window, &mut vcx);
 }

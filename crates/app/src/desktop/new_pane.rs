@@ -1020,6 +1020,17 @@ impl NewPane {
     }
 
     #[cfg(test)]
+    pub(super) fn offers_agent(&self, name: &str) -> bool {
+        self.choices().into_iter().any(|row| {
+            matches!(
+                row,
+                Row::Tree(entry, true, _)
+                    if matches!(entry.as_ref(), agent_groups::Row::Agent { name: n, .. } if n == name)
+            )
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn offers_swarm(&self, name: &str) -> bool {
         self.choices().into_iter().any(|row| {
             matches!(

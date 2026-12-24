@@ -26,7 +26,7 @@ use crate::{
 
 /// Let `window` ask a command line that names the profile `core` serves. Its
 /// files last as long as the folder returned.
-fn find_profile_at(
+pub(super) fn find_profile_at(
     core: &FakeCore,
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
@@ -207,7 +207,7 @@ fn choosing_a_workspaces_own_profile_after_a_restart_of_core_closes_no_pane(
 
 /// Resolve the workspace's profile anew, as after a refused check of any of its
 /// panes, and wait until `pane` has its next terminal.
-fn resolve_the_profile_again(
+pub(super) fn resolve_the_profile_again(
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
     pane: &str,

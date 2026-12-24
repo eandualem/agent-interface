@@ -1466,7 +1466,7 @@ fn watch_only_remote_terminal_allows_selection_and_scroll_without_input(cx: &mut
 
 /// Search for the running swarm `name` in the selected empty pane's chooser and
 /// press Enter (emits real NewPaneEvent::Swarm -> Browser::open_swarm_tab).
-fn choose_swarm(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, name: &str) {
+pub(super) fn choose_swarm(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, name: &str) {
     let pane = window
         .read_with(vcx, |browser, _| {
             let model = browser.layout.as_ref().unwrap().model();
@@ -1495,7 +1495,7 @@ fn choose_swarm(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, name
 
 /// Serve the running `research` swarm, its agents and `worker` outside it.
 /// Those in `remote` are on another machine and stream `<name>_LIVE`.
-fn route_research_swarm(core: &FakeCore, remote: &[&str]) {
+pub(super) fn route_research_swarm(core: &FakeCore, remote: &[&str]) {
     let fixture: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents fixture");
     let agents = [
         "builder",
@@ -1506,6 +1506,7 @@ fn route_research_swarm(core: &FakeCore, remote: &[&str]) {
     .map(|name| {
         let mut entry = fixture["items"][0].clone();
         entry["name"] = json!(name);
+        entry["registration_id"] = json!(format!("{name}-registration"));
         entry["session"] = json!(name);
         entry["state"] = json!("busy");
         entry["machine"]["id"] = if remote.contains(&name) {
