@@ -1,5 +1,6 @@
-//! An agent's preview browser: the one a sandboxed member of a swarm has from
-//! Agent Interface Core, to look at the web and at local pages it built.
+//! An agent's preview browser: the one a sandboxed agent opens through Agent
+//! Interface Core, to look at pages it serves itself on the ports set aside
+//! for it.
 //!
 //! It is read with `GET /api/agents/{name}/preview-browser`, from a Core that
 //! lists `preview_browsers_v1`; without that it is neither asked for nor
@@ -24,7 +25,8 @@ use crate::{RESPONSE_LIMIT, lenient};
 pub struct PreviewBrowser {
     /// What it has in common with a clean browser.
     pub browser: AgentBrowser,
-    /// The ports assigned to the agent, once some are.
+    /// The ports set aside for the agent's own pages, open or not; none when
+    /// it has none.
     pub port_range: Option<PortRange>,
 }
 
