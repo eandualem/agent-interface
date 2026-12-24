@@ -503,6 +503,10 @@ pub fn menu_item_if(
         .children(right.map(key_hint))
 }
 
+/// Restart in an agent's menus: its conversation ends, or goes on.
+pub const RESTART_NEW: &str = "Restart (new session)";
+pub const RESTART_RESUME: &str = "Restart (resume)";
+
 /// A menu about one item keeps its name in sentence case beside its status.
 pub fn menu_subject(name: impl Into<SharedString>, detail: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());

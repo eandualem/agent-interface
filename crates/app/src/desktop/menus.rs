@@ -244,7 +244,7 @@ impl Browser {
                 menu,
                 "agent-action-restart",
                 "refresh-cw",
-                "Restart",
+                ui::RESTART_NEW,
                 false,
                 AgentAction::Restart { resume: false },
             );
@@ -252,7 +252,7 @@ impl Browser {
                 menu,
                 "agent-action-restart-resume",
                 "refresh-cw",
-                "Restart (resume)",
+                ui::RESTART_RESUME,
                 false,
                 AgentAction::Restart { resume: true },
             );

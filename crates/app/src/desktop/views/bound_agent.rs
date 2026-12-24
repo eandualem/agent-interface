@@ -898,8 +898,14 @@ impl Card {
                             let header = header.child(
                                 ui::segment_if(ready, "bound-agent-restart", "Restart", false)
                                     .when(self.action_in_flight, |el| el.opacity(0.4))
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| ui::Tip::new("Starts a new session")).into()
+                                    })
                                     .on_click(cx.listener(|card, _, _, cx| {
-                                        card.run_lifecycle(super::TeamAgentAction::Restart, cx);
+                                        card.run_lifecycle(
+                                            super::TeamAgentAction::Restart { resume: false },
+                                            cx,
+                                        );
                                     })),
                             );
                             // Stop asks for a confirm in its place.
