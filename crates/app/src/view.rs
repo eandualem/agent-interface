@@ -3444,6 +3444,55 @@ mod tests {
             assert!(message(vcx).starts_with("Input was not sent"));
         }
 
+        /// What is typed over the lost view's screen may be the rest of a line
+        /// whose beginning was refused.
+        #[gpui::test]
+        fn nothing_typed_after_a_refused_key_goes_out_before_the_new_screen(
+            cx: &mut TestAppContext,
+        ) {
+            let pane = PaneId(1);
+            let (lost, vcx) = mount_terminal(TestBackend::with_text(pane, b"old text"), cx);
+            let backend = TestBackend::with_text(pane, b"new text");
+            let own = backend.take_update().unwrap();
+            let (next, vcx) = mount_terminal(Arc::clone(&backend), vcx);
+            lost.update(vcx, |lost, _| {
+                lost.input_error = Some(remote::NOT_SENT.into());
+            });
+            next.update(vcx, |next, cx| {
+                next.keep_last_screen(lost.read(cx));
+                next.replace(lost.read(cx));
+                // As after a click.
+                next.input_rejection = None;
+            });
+            assert!(next.update_in(vcx, |next, window, cx| next.focus_terminal(window, cx)));
+            vcx.refresh().unwrap();
+
+            vcx.simulate_keystrokes("b enter");
+            next.update(vcx, |next, cx| {
+                next.paste_clipboard(pane, ClipboardItem::new_string("text".into()), cx);
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !next.read_with(vcx, |next, _| next.input_answered()) {
+                assert!(Instant::now() < deadline, "the input was not answered");
+                std::thread::sleep(Duration::from_millis(1));
+                vcx.run_until_parked();
+            }
+            let sent = backend.sent.lock().unwrap().len();
+            assert_eq!(sent, 0, "typed input went out before the new screen");
+            let message = next.read_with(vcx, |next, _| next.message());
+            assert_eq!(message, Some(until_clicked(remote::NOT_SENT)));
+
+            *backend.pending.lock().unwrap() = Some(own);
+            vcx.refresh().unwrap();
+            vcx.run_until_parked();
+            vcx.simulate_keystrokes("c");
+            let sent = backend.wait_sent(1);
+            assert!(matches!(
+                &sent[..],
+                [(_, Input::Key(KeyPress { key, .. }))] if key == "c"
+            ));
+        }
+
         /// Files still on their way go nowhere once their view is gone, and
         /// it may have said so a moment before. Typed input comes first.
         #[gpui::test]
