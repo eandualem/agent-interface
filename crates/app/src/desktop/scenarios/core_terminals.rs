@@ -7,6 +7,7 @@
 //! - `crates/roster/src/profiles/terminal/wire.json`
 //! - `crates/roster/src/profiles/terminal.rs` (`agent-interface-terminal-v1` upgrade)
 
+use std::sync::Mutex;
 use std::time::Instant;
 
 use agent_interface_model::{Attachment, Direction, Tab};
@@ -19,6 +20,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::moved_agents::{open_worker, place_worker};
+use super::reconnecting::{lose_the_session, worker_on_another_machine};
 use super::{
     SCENARIO_TIMEOUT, close_browser, copy_chord, end_session, focus_terminal_pane,
     open_bound_browser, paste_chord, reload_layout, route_default_core, split_current_pane,
@@ -529,7 +531,6 @@ fn typed_before_the_new_screen(
     moved_to: Option<&str>,
     cx: &mut TestAppContext,
 ) -> (String, Option<String>, Vec<String>) {
-    use base64::{Engine, engine::general_purpose::STANDARD};
     let core = FakeCore::start(label);
     route_default_core(&core);
     let state = moved_to.map_or("busy", |_| "unknown");
@@ -577,18 +578,21 @@ fn typed_before_the_new_screen(
     assert!(!terminal_screen_text(window, &vcx, &pane).contains("FIRST_SCREEN"));
     focus_terminal_pane(window, &mut vcx, &pane);
     type_terminal_text(&mut vcx, "y");
-    let typed = || {
-        let frames = received.lock().unwrap();
-        let inputs = frames.iter().filter_map(|frame| frame["data_b64"].as_str());
-        inputs
-            .map(|data| String::from_utf8(STANDARD.decode(data).unwrap()).unwrap())
-            .collect::<Vec<_>>()
-    };
     wait_until(&mut vcx, window, |_, _| {
-        typed().last().is_some_and(|last| last == "y")
+        typed(&received).last().is_some_and(|last| last == "y")
     });
     close_browser(window, &mut vcx);
-    (shown, said, typed())
+    (shown, said, typed(&received))
+}
+
+/// Every input a remote session `received`.
+pub(super) fn typed(received: &Mutex<Vec<Value>>) -> Vec<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let frames = received.lock().unwrap();
+    let inputs = frames.iter().filter_map(|frame| frame["data_b64"].as_str());
+    inputs
+        .map(|data| String::from_utf8(STANDARD.decode(data).unwrap()).unwrap())
+        .collect()
 }
 
 /// A stream that opens says nothing until the whole screen has been sent again.
@@ -638,6 +642,96 @@ fn a_pane_whose_agent_moved_while_its_connection_was_lost_takes_no_keys_until_it
 ) {
     let third = Some("third-machine");
     takes_no_keys_until_the_next_programs_screen("moved-while-lost", "connection_lost", third, cx);
+}
+
+/// Let time pass until `pane` has opened its terminal again.
+fn wait_for_the_next_open(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, pane: &str) {
+    let open = |browser: &Browser, cx: &gpui::App| {
+        let terminal = browser.terminals[pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    };
+    for _ in 0..30 {
+        if window.read_with(vcx, open).unwrap() {
+            break;
+        }
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        vcx.run_until_parked();
+    }
+    wait_until(vcx, window, open);
+}
+
+/// What reaches the session `pane` has just opened, which has sent no screen
+/// yet, when "b" is typed before that and "c" after it.
+fn typed_around_the_next_screen(
+    core: &FakeCore,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+    received: &Mutex<Vec<Value>>,
+) -> Vec<String> {
+    let view = window
+        .read_with(vcx, |browser, cx| {
+            browser.terminals[pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    type_terminal_text(vcx, "b");
+    // Time to be refused. A key that waits for the screen has no answer yet.
+    let deadline = Instant::now() + std::time::Duration::from_secs(1);
+    while !view.read_with(vcx, |view, _| view.input_answered()) && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        vcx.run_until_parked();
+    }
+    core.repaint_remote_terminal(b"NEXT_SCREEN");
+    wait_for_terminal_text(window, vcx, pane, "NEXT_SCREEN");
+    type_terminal_text(vcx, "c");
+    wait_until(vcx, window, |_, _| {
+        typed(received).last().is_some_and(|last| last == "c")
+    });
+    typed(received)
+}
+
+/// A line typed straight through a short loss has lost its beginning. The rest
+/// of it, and the Enter behind that, must not reach the agent alone.
+#[gpui::test]
+fn typing_through_a_loss_reaches_the_agent_only_after_the_new_screen(cx: &mut TestAppContext) {
+    let core = FakeCore::start("typed-through");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away.");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+    type_terminal_text(&mut vcx, "a");
+
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    wait_for_the_next_open(window, &mut vcx, &pane);
+    let typed = typed_around_the_next_screen(&core, window, &mut vcx, &pane, &received);
+    assert_eq!(typed, ["c"]);
+    close_browser(window, &mut vcx);
+}
+
+/// The same when the beginning waited for a screen that never came, however
+/// often the connection is lost before one does.
+#[gpui::test]
+fn a_key_that_waited_in_vain_keeps_the_next_ones_from_the_agent(cx: &mut TestAppContext) {
+    let core = FakeCore::start("waited-in-vain");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let open_again = |vcx: &mut VisualTestContext| {
+        let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+        end_session(window, vcx, &pane, || {
+            core.end_remote_terminal("connection_lost");
+        });
+        wait_for_the_next_open(window, vcx, &pane);
+        received
+    };
+    open_again(&mut vcx);
+    type_terminal_text(&mut vcx, "a");
+    open_again(&mut vcx);
+    let received = open_again(&mut vcx);
+    let typed = typed_around_the_next_screen(&core, window, &mut vcx, &pane, &received);
+    assert_eq!(typed, ["c"]);
+    close_browser(window, &mut vcx);
 }
 
 /// The message outlives the view it was said in: a pane whose connection is
@@ -720,6 +814,152 @@ fn a_half_sent_paste_is_still_said_after_a_reconnect_until_a_click(cx: &mut Test
     vcx.simulate_click(bounds.center(), Modifiers::none());
     assert_eq!(view.read_with(&vcx, |view, _| view.message()), None);
     close_browser(window, &mut vcx);
+}
+
+/// Lose the session of a pane while a file is on its way to it, do `then` in
+/// the same turn, and wait for the next session. What its two views say.
+fn lose_a_file(
+    name: &str,
+    cx: &mut TestAppContext,
+    then: impl FnOnce(&mut gpui::Window, &mut gpui::App),
+) -> [Option<String>; 2] {
+    let core = FakeCore::start(name);
+    let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    let file = dir.path().join("Shot.png");
+    std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+    let view = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, cx| {
+                browser.terminals[&pane].read(cx).terminal_view().unwrap()
+            })
+            .unwrap()
+    };
+    let lost = view(&vcx);
+    let bounds = lost.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    let position = bounds.center();
+
+    core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    // Within one turn, so that the session ends before the file has arrived.
+    vcx.update(|window, cx| {
+        assert!(drop_file(window, cx, position, &file));
+        core.end_remote_terminal("connection_lost");
+        let deadline = Instant::now() + SCENARIO_TIMEOUT;
+        while !lost.read(cx).ended() {
+            assert!(Instant::now() < deadline, "the session did not end");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        then(window, cx);
+    });
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    let said = [lost, view(&vcx)].map(|view| view.read_with(&vcx, |view, _| view.message()));
+    close_browser(window, &mut vcx);
+    said
+}
+
+/// Files go to the session they were dropped on and to no other. The view that
+/// would say so is gone once the pane has opened its terminal again.
+#[gpui::test]
+fn a_file_on_its_way_when_the_connection_is_lost_is_said_not_to_be_pasted(cx: &mut TestAppContext) {
+    let [_, said] = lose_a_file("file-lost", cx, |_, _| {});
+    assert!(
+        said.as_ref()
+            .is_some_and(|said| said.contains("No paths were pasted.")),
+        "after the reconnect the pane says {said:?}"
+    );
+}
+
+/// The file is given up after the key was refused, and must not hide that.
+#[gpui::test]
+fn a_key_refused_while_a_file_is_on_its_way_is_said_beside_it(cx: &mut TestAppContext) {
+    let said = lose_a_file("file-and-key-lost", cx, |window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("a").unwrap(), cx);
+    });
+    for (view, said) in ["lost", "next"].into_iter().zip(said) {
+        let said = said.unwrap_or_default();
+        assert!(
+            said.contains("was not sent") && said.contains("No paths were pasted."),
+            "the {view} view says {said:?}"
+        );
+    }
+}
+
+/// Let the session of a pane refuse "a", which waited in vain for a slow screen,
+/// then drop a file, which Core answers with `answer`, and then type "c". What
+/// reached the session, and what the pane said after the file and after "c".
+fn a_file_between_two_keys(
+    name: &str,
+    answer: FakeReply,
+    cx: &mut TestAppContext,
+) -> (Vec<String>, [Option<String>; 2]) {
+    let core = FakeCore::start(name);
+    let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    wait_for_the_next_open(window, &mut vcx, &pane);
+    let view = window
+        .read_with(&vcx, |browser, cx| {
+            browser.terminals[&pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    type_terminal_text(&mut vcx, "a");
+    wait_until(&mut vcx, window, |_, cx| {
+        // The screen goes on coming, so the session stays.
+        core.print_to_remote_terminal(b"\r");
+        view.read(cx).input_error().is_some()
+    });
+    core.repaint_remote_terminal(b"SECOND_SCREEN");
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, b"abc").unwrap();
+    core.route("POST", "/api/agents/worker/files?name=a.txt", answer);
+    let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
+    let position = bounds.center();
+    vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+    vcx.update(|window, cx| assert!(drop_file(window, cx, position, &file)));
+    wait_until(&mut vcx, window, |_, cx| {
+        let view = view.read(cx);
+        !view.transferring() && view.input_answered()
+    });
+    let after_file = view.read_with(&vcx, |view, _| view.message());
+
+    type_terminal_text(&mut vcx, "c");
+    wait_until(&mut vcx, window, |_, cx| {
+        let arrived = typed(&received).last().is_some_and(|last| last == "c");
+        arrived && view.read(cx).input_answered()
+    });
+    let after_key = view.read_with(&vcx, |view, _| view.message());
+    close_browser(window, &mut vcx);
+    (typed(&received), [after_file, after_key])
+}
+
+/// A key that waited in vain for a slow screen is said until the next input
+/// arrives. That is so for a file too, which would else seem to have failed.
+#[gpui::test]
+fn a_file_that_was_pasted_ends_what_is_said_of_the_key_before_it(cx: &mut TestAppContext) {
+    let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
+    let copy = FakeReply::json(201, copy);
+    let (arrived, said) = a_file_between_two_keys("key-then-file", copy, cx);
+    assert_eq!(arrived, ["'/copy/a.txt'", "c"]);
+    assert_eq!(said, [None, None], "beside the pasted file, then the key");
+}
+
+/// A file that failed is no such input: the key is still said, beside the file,
+/// and no longer than until the next one arrives.
+#[gpui::test]
+fn a_file_that_failed_keeps_nothing_of_the_key_before_it(cx: &mut TestAppContext) {
+    let refused = FakeReply::refused(409, "conflict", "Machine unreachable.");
+    let (arrived, said) = a_file_between_two_keys("key-then-no-file", refused, cx);
+    assert_eq!(arrived, ["c"]);
+    let file = "a.txt: Machine unreachable. Click the terminal to dismiss.";
+    let both = format!("{} {file}", crate::view::remote::NOT_SENT);
+    let [after_file, after_key] = said;
+    assert_eq!(after_file, Some(both), "after the file");
+    assert_eq!(after_key.as_deref(), Some(file), "after the next key");
 }
 
 /// A connected terminal takes the keys when Jump goes to it, and when closing

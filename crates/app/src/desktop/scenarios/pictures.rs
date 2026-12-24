@@ -17,7 +17,10 @@ use agent_interface_model::{Attachment, Direction, Feed, View, ViewKind};
 use gpui::{AppContext as _, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use serde_json::{Value, json};
 
-use super::{register_app_actions, route_default_core, seed_library, test_shell_environment};
+use super::{
+    core_terminals::drop_file, register_app_actions, route_default_core, seed_library,
+    test_shell_environment,
+};
 use crate::desktop::{
     Browser, icons,
     quick::Quick,
@@ -43,11 +46,14 @@ enum Shown {
 /// The terminal of an agent on another machine: open, lost after its screen
 /// came, or never open. Core then answers each open with this status, code and
 /// message. Or it was lost and is open again, with a person reading above its
-/// screen. Or nothing is known of the agent: its machine is out of reach, or
-/// has not reported it since it exited.
+/// screen, or saying that neither a key nor a file reached the lost session:
+/// in the whole window, or `beside` one more pane, about 60 columns wide. Or
+/// nothing is known of the agent: its machine is out of reach, or has not
+/// reported it since it exited.
 enum Remote {
     Open,
     Again,
+    Undelivered { beside: bool },
     Lost(Refusal),
     Never(Refusal),
     Away,
@@ -200,11 +206,17 @@ pub(in crate::desktop) fn draw<V: gpui::Render + 'static>(
 fn picture(name: &str, shown: Shown) {
     let (out, mut cx) = studio();
     let core = sample_core();
+    // The window's width, the terminal's columns, and whether a pane is beside.
+    let (width, cols, split) = match shown {
+        Shown::Remote(Remote::Undelivered { beside: true }) => (1260.0, 60, true),
+        Shown::Remote(Remote::Undelivered { beside: false }) => (1440.0, 72, false),
+        _ => (1440.0, 72, true),
+    };
     if let Shown::Remote(remote) = &shown {
         let refusal = match remote {
             Remote::Lost(refusal) | Remote::Never(refusal) => Some(*refusal),
             Remote::Away => Some(AWAY),
-            Remote::Open | Remote::Again | Remote::Unreported => None,
+            Remote::Open | Remote::Again | Remote::Undelivered { .. } | Remote::Unreported => None,
         };
         if let Some((status, code, message)) = refusal {
             let refused = FakeReply::refused(status, code, message);
@@ -224,14 +236,14 @@ fn picture(name: &str, shown: Shown) {
                 _ => String::new(),
             };
             let screen = older + SCREEN;
-            core.enable_remote_terminal(ELSEWHERE, "type", 72, 40, screen.into());
+            core.enable_remote_terminal(ELSEWHERE, "type", cols, 40, screen.into());
         }
     }
     let dir = tempfile::tempdir().unwrap();
     seed_library(dir.path(), &[("Workspace", Some(core.profile_id()), true)]);
     let directory = dir.path().to_owned();
     let window = cx
-        .open_window(size(px(1440.0), px(900.0)), |_, cx| {
+        .open_window(size(px(width), px(900.0)), |_, cx| {
             cx.new(|cx| {
                 let mut browser = Browser {
                     source: Some(Err("no terminals in pictures".into())),
@@ -263,7 +275,9 @@ fn picture(name: &str, shown: Shown) {
                 source_socket: None,
             };
             browser.layout.as_mut().unwrap().navigate_mut(|model| {
-                model.split(Direction::Right, "/work".into(), true);
+                if split {
+                    model.split(Direction::Right, "/work".into(), true);
+                }
                 model.choose_pane(&pane);
                 model.attach(Some(agent))
             })
@@ -290,12 +304,12 @@ fn picture(name: &str, shown: Shown) {
         core.stop_remote_terminal(ELSEWHERE);
         settle(window, &mut cx, |_, _, _| {});
     }
+    let view = |browser: &Browser, cx: &gpui::App| {
+        let pane = &browser.layout.as_ref().unwrap().model().pane().unwrap().id;
+        let view = browser.terminals[pane].read(cx).terminal_view();
+        view.expect("a session")
+    };
     if let Shown::Remote(Remote::Again) = shown {
-        let view = |browser: &Browser, cx: &gpui::App| {
-            let pane = &browser.layout.as_ref().unwrap().model().pane().unwrap().id;
-            let view = browser.terminals[pane].read(cx).terminal_view();
-            view.expect("a session")
-        };
         let lost = window
             .update(&mut cx, |browser, window, cx| {
                 let lost = view(browser, cx);
@@ -323,6 +337,43 @@ fn picture(name: &str, shown: Shown) {
                 assert!(next.has_screen() && !next.shows_last_screen(), "{name}");
             })
             .unwrap();
+    }
+    if let Shown::Remote(Remote::Undelivered { .. }) = shown {
+        let file = dir.path().join("Shot.png");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+        core.enable_remote_terminal(ELSEWHERE, "type", cols, 40, NEXT_SCREEN.into());
+        let lost = window
+            .update(&mut cx, |browser, _, cx| view(browser, cx))
+            .unwrap();
+        // Within one turn, so that the session ends before the file has arrived.
+        cx.update_window(window.into(), |_, window, cx| {
+            let (bounds, cell) = lost.read(cx).grid_bounds_and_cell().unwrap();
+            let cols = f32::from(bounds.size.width) / f32::from(cell.width);
+            println!("{name}: {cols:.1} columns");
+            assert!(drop_file(window, cx, bounds.center(), &file));
+            core.end_remote_terminal("connection_lost");
+            for _ in 0..5000 {
+                if lost.read(cx).ended() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            window.dispatch_keystroke(Keystroke::parse("a").unwrap(), cx)
+        })
+        .unwrap();
+        settle(window, &mut cx, |_, _, _| {});
+        let (next, said) = window
+            .update(&mut cx, |browser, _, cx| {
+                let next = view(browser, cx);
+                let said = next.read(cx).message().unwrap_or_default();
+                (next, said)
+            })
+            .unwrap();
+        assert!(next != lost, "{name} was not opened again");
+        assert!(
+            said.contains("was not sent") && said.contains("No paths were pasted."),
+            "{name} says {said:?}"
+        );
     }
     if let Shown::Remote(Remote::Lost(_) | Remote::Away) = shown {
         core.withdraw_remote_terminal(ELSEWHERE);
@@ -372,6 +423,8 @@ pictures! {
     remote: Shown::Remote(Remote::Open),
     remote_reconnecting: Shown::Remote(Remote::Lost(AWAY)),
     remote_scrolled_up_open_again: Shown::Remote(Remote::Again),
+    remote_undelivered: Shown::Remote(Remote::Undelivered { beside: false }),
+    remote_undelivered_beside: Shown::Remote(Remote::Undelivered { beside: true }),
     remote_without_a_screen: Shown::Remote(Remote::Never(AWAY)),
     remote_refused: Shown::Remote(Remote::Lost(REFUSED)),
     remote_machine_away: Shown::Remote(Remote::Away),
