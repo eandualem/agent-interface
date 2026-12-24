@@ -3056,7 +3056,7 @@ exit 2
         changed(cx);
         cx.simulate_input("6");
         assert_eq!(name(cx), "");
-        leave_and_return(&flow, true, cx);
+        leave_and_return(&flow, false, cx);
 
         // Change opens the Git name, which was not drawn before, and gives it
         // the keys.
