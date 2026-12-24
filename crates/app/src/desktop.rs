@@ -26,9 +26,12 @@ mod components;
 mod connections;
 mod design;
 mod earlier_folders;
+mod ended_code;
 mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
+mod giving_up;
+mod held_browsers;
 mod icons;
 mod join_requests;
 mod jump;
@@ -36,6 +39,7 @@ mod menus;
 mod model_name;
 mod navigation_origin;
 mod onboarding;
+mod own_browsers;
 mod pane_cards;
 mod pane_drag;
 mod pane_motion;
@@ -736,6 +740,9 @@ struct Browser {
     terminal_to_focus: Option<String>,
     resize: Option<split_resize::Drag>,
     pane_drag: Option<pane_drag::Drag>,
+    /// The press going through the window is the second of a double click in
+    /// its pane's top strip, and expands the pane if no control there ends it.
+    pane_double_click: bool,
     /// Panes easing to their places during and just after a pane drag.
     pane_motion: Option<pane_motion::Motion>,
     pane_bounds: Rc<RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
@@ -766,10 +773,10 @@ struct Browser {
     pages_reading: HashMap<String, u64>,
     /// How many page reads were started.
     pages_asked: u64,
-    /// How many times each agent's clean browser was asked to open, from the
-    /// sidebar or from each chooser's pane, so only the latest answer for
-    /// each opens it, and in all, so an older chooser's answer changes no
-    /// page chosen since.
+    /// How many times a browser was asked to open from the sidebar or from
+    /// each chooser's pane, so only the latest answer for each opens it, and
+    /// how many times each browser was in all, by the key a pane holds for
+    /// it, so an older chooser's answer changes no page chosen since.
     clean_asks: HashMap<String, u64>,
     _browser_pages: Option<Task<()>>,
     /// Saves the window's size once it stops changing.
@@ -802,6 +809,8 @@ struct Browser {
     status_measure: status::MeasureCache,
     /// The one-time code field of the Pro banner, once a sign-in waits.
     pro_code: Option<gpui::Entity<name::NameField>>,
+    /// What has the keys after that field is gone, once it was needed.
+    ended_code: Option<gpui::FocusHandle>,
     /// The quick views the status row opens over the panes.
     quick: quick::QuickViews,
 }

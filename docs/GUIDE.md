@@ -106,7 +106,7 @@ check the profile and machine, then drop or paste again.
 
 Keys follow the destination pane's application cursor and extended-key modes. Large text pastes and dropped notes stream in chunks, with one paste over 4 MiB queued or in flight per terminal view at a time; ordinary keys typed afterward wait in order behind an in-flight paste, and excess input when the queue is full is reported visibly; a scroll is only dropped.
 Double-click a pane header to expand it, then double-click again or press Escape
-to restore the layout. Open
+to restore the layout. Its buttons and tabs take quick clicks as their own. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;
 Shift-Home/End goes to the oldest output or the live screen. Typing or pasting
 returns to live output. Drag to select text; double-click selects a word
@@ -151,7 +151,9 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Each tab shows a small picture of its panes, coloured where an
+every workspace. Parts of words are enough, in any order: `ri spl` finds
+**Split right**. Each group shows its best answer first, and an agent is found
+by its machine too. Each tab shows a small picture of its panes, coloured where an
 agent needs you or is working. Pinned tabs stay at the top in a shaded block,
 which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
 below. When a tab that needs you is scrolled out of sight, an arrow at the end
@@ -318,7 +320,8 @@ runs in, the shield is plain and says **Running mode not known** with the mode
 of the next start. The agent's card says the same under **Mode**, as do its
 **Sandbox** row in Access and its row in Usage's Agents tab.
 Double-click a pane header to expand it, then double-click again or press Escape
-to restore the split layout. Expansion belongs to that tab: switching tabs leaves
+to restore the split layout. Two quick clicks on a button or tab in the header are
+two clicks on it, and leave the pane as it is. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
 
 Settings (Command-comma) opens lifted over the window, as tall as the page it
@@ -731,8 +734,8 @@ can't isolate the sign-in), follow the instructions on the account card.
 Renewing the same provider login confirms the renewal. If you sign in with a
 different provider account from Usage, that login is kept, the original
 account is unchanged, and no agents move. If a renewal can't be verified,
-nothing is replaced and the earlier login stays saved; if an account's
-identity isn't recorded, add the login as a new account instead.
+the app says why, nothing is replaced and the earlier login stays saved; if an
+account's identity isn't recorded, add the login as a new account instead.
 
 For additional accounts added with **Add account**, **Who uses it?** keeps
 the default as it is, makes the new account the default, or gives it only to
@@ -745,8 +748,8 @@ offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
-Closing the window also cancels one this dialog started that is still waiting
-for you. A renewal that was already under way when you opened the dialog, or
+Closing the window, or quitting the app, also cancels one this dialog started
+that is still waiting for you. A renewal that was already under way when you opened the dialog, or
 that the app found again after losing the reply that started it, keeps waiting:
 choose **Close** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
@@ -1386,8 +1389,25 @@ one the agent is using doesn't show live, so its view shows a picture that
 refreshes every second, the header marks it **View only**, and it takes no
 input until it shows live again. If the header says **Refresh failed**,
 the picture may be out of date. The app keeps trying and clears the warning
-when a new picture arrives. When the browser closes the view says
+when a new picture arrives. The same warning shows over the last picture when
+the browser stops sending any for another reason, and the page takes no input
+until a new one comes; if none has come yet, the view says **The browser sends no
+picture. Waiting for one…** When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
+
+### An agent's preview browser
+
+A sandboxed agent can open a preview browser through Agent Interface Core, to
+look at pages it serves itself. It has none of your sign-ins, reads none of
+your files and opens no other website. While it is open and the agent runs on
+this computer, the agent lists its pages as it does a clean browser's, and you
+watch and use them the same way. A page without a title is named by its site and
+port, such as `127.0.0.1:42010`; until the pages are known, or while there is
+none, the row says **Preview browser**. An empty pane's chooser lists it too.
+
+An agent can have a clean and a preview browser at once. The clean one's rows
+come first, each opens in a view of its own, and closing one leaves the other
+open.
 
 ### A signed-in browser an agent holds
 
@@ -1406,6 +1426,11 @@ and use the page as above; the view doesn't resize it and has no **Open in
 Chrome**. A page you chose stays the page you watch, as with a clean browser.
 The browser's row in the chooser, and **Watch** below, show the page the
 agent is using, or the page you chose from a row while it is open.
+
+An agent that holds a signed-in browser on another machine has one row for
+it: the browser's name, then **on** and the machine's name. The row
+opens nothing here; watch the browser in Agent Interface on that machine. It
+goes when the hold ends, like the others.
 
 **Access**, **Browsers** offers the same view: a browser an agent is using on
 this computer has **Watch** on its card, whether or not the card is open. The
@@ -2927,14 +2952,22 @@ remembers its mode, file, line, and open folders.
 Beside the files column, Code shows the chosen file, read-only and in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
-lines to open it. **All files** shows the whole file. **F7** and **Shift+F7**
-go to the next change and the one before, and past the last or the first one to
-the next changed file or the one before. Under **Changed** they also lead on from
-a file whose changes were taken back while you read it, and a row below the last
-change names the next file; click it to go there. After a click on a file the
-keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
-scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
-on Linux) select all of it and copy. Code
+lines to open it. **All files** shows the whole file. The lines of Markdown and
+plain text wrap to the width of the pane; long lines of code go on past its
+edge.
+
+The two arrows at the end of the top bar go to the change before and the next
+one, as **Shift+F7** and **F7** do, and past the first or the last one to the
+changed file before or the next. They also lead on from a file that has not
+changed, or whose changes were taken back while you read it, and with no file open
+to the last or the first changed file. The arrows are there while the worktree has
+changes. Under **Changed** a row below the last change names the next file; click
+it to go there.
+
+After a click on a file or on an arrow in the bar the keyboard is in the text: the
+arrow keys, **Page Up**, **Page Down** and **Space** scroll, the left and right
+ones along a long line of code, and Cmd+A and Cmd+C (Ctrl on Linux) select all of
+it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. On Linux it follows the
 open worktree by itself: while an agent writes, the open file, its marks, the

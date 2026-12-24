@@ -2098,6 +2098,10 @@ mod tests {
         use agent_interface_model::{View, ViewKind};
         use serde_json::{Value, json};
 
+        // `debug_bounds` is recorded only with debug assertions.
+        #[cfg(debug_assertions)]
+        mod connect_retry;
+
         const GEN_ID: &str = "0190c3a2c1107a3b8c9d0e1f2a3b4c5d";
         const PEER_ID: &str = "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b";
 

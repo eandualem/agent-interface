@@ -3165,7 +3165,7 @@ impl ViewPane {
                     let reader = reader_bar::Reader {
                         title,
                         writer,
-                        controls: reader_bar::controls(),
+                        controls: code.update(cx, |code, cx| code.bar_controls(cx)),
                     };
                     reader_bar::frame(self, reader, code, cx)
                 }

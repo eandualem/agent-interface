@@ -125,6 +125,14 @@ fn flashed(flash: &Flash) -> String {
     }
 }
 
+/// Whether the strip shows the field for a one-time code.
+pub fn asks_for_code(cx: &gpui::App) -> bool {
+    super::read(cx).is_some_and(|session| {
+        shown(session, false, chrono::Utc::now()).is_some_and(|shown| shown.kind != Kind::Flash)
+            && matches!(&session.step, Step::Waiting(login) if login.pasting)
+    })
+}
+
 /// The strip, as the session stands, for a window; `code` keeps the field a
 /// one-time code is pasted in, made once the sign-in waits.
 pub fn band<V: 'static>(
