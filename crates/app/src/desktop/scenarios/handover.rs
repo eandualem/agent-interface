@@ -600,10 +600,18 @@ fn a_members_narrowest_row_shows_whole_that_its_agent_asks(cx: &mut TestAppConte
     route(&core, &hold(&held, Some("asked"), None), &[]);
 
     let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let shown = [
+        "browser-docs/worker/held/signed-in-browser/",
+        "browser-asked",
+    ];
+    for selector in shown {
+        drawn(&mut vcx, selector);
+    }
     let least = tokens().size.panel_min;
     settings::set_sidebar_width(least as u32);
-    let row = drawn(&mut vcx, "browser-docs/worker/held/signed-in-browser/");
-    let mark = drawn(&mut vcx, "browser-asked");
+    // Both from the one drawing this makes: `drawn` can find the one before it.
+    vcx.update(|window, _| window.refresh());
+    let [row, mark] = shown.map(|selector| vcx.debug_bounds(selector).expect(selector));
     assert!(
         row.size.width < px(least),
         "the panel is not narrow: {row:?}"
