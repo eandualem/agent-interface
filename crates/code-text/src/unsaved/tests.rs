@@ -33,6 +33,7 @@ fn working(text: &str, damaged: bool) -> Working {
     Working {
         text: text.to_owned(),
         damaged,
+        is_executable: false,
         stamp: Stamp::of(&file).unwrap(),
     }
 }

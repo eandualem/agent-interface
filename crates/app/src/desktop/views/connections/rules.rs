@@ -131,10 +131,11 @@ pub(super) fn underway(
             refused: false,
         }),
         Retrying => {
-            let refused = delivery.code.as_deref().is_some_and(|c| c != "unreachable");
-            let why = match delivery.code.as_deref() {
-                Some(code) if refused => format!("It was refused ({code})."),
-                _ => "It couldn\u{2019}t get through yet.".to_owned(),
+            let refused = refusal(r).is_some();
+            let why = if refused {
+                "The delivery was refused."
+            } else {
+                "It couldn\u{2019}t get through yet."
             };
             let next = delivery
                 .retry_at
@@ -154,6 +155,36 @@ pub(super) fn underway(
             })
         }
         _ => None,
+    }
+}
+
+/// The code with which the delivery of a request this profile sent was refused,
+/// while it is tried again.
+fn refusal(r: &api::Invitation) -> Option<&str> {
+    let delivery = r.delivery.as_ref()?;
+    let code = delivery.code.as_deref()?;
+    (delivery.state == api::DeliveryState::Retrying && code != "unreachable").then_some(code)
+}
+
+/// The codes in `overview` that its pages put in words, each with what it is
+/// about: a request's refused delivery, or a refused disconnect.
+fn refusals(overview: &api::Overview) -> Vec<(&str, &str)> {
+    let requests = overview.invitations.iter();
+    let requests = requests.filter_map(|r| Some((r.request_id.as_str(), refusal(r)?)));
+    let ended = overview.connections.iter().filter_map(|peer| {
+        let failure = peer.revocation_failure.as_ref()?;
+        Some((peer.connection.generation.as_str(), failure.code.as_str()))
+    });
+    requests.chain(ended).collect()
+}
+
+/// Leave the codes that `now` has and `last` had not in the log.
+pub(super) fn log_refusals(last: Option<&api::Overview>, now: &api::Overview) {
+    let known = last.map(refusals).unwrap_or_default();
+    for refused in refusals(now) {
+        if !known.contains(&refused) {
+            tracing::warn!(event = "connection_refused", code = refused.1);
+        }
     }
 }
 
@@ -655,7 +686,7 @@ mod tests {
         assert_eq!(refused.words(), "Not delivered yet");
         assert_eq!(
             refused.line,
-            format!("It was refused (unauthorized). Agent Interface Core tries again at {next}.")
+            format!("The delivery was refused. Agent Interface Core tries again at {next}.")
         );
         let lost = retrying("unreachable", "2026-11-21T11:59:00Z");
         assert!(!lost.refused);

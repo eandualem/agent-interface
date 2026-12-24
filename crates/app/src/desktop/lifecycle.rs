@@ -471,6 +471,7 @@ impl Browser {
         self.watched_browsers.clear();
         // Another library's panes may share these IDs.
         self.openings.clear();
+        self.expected_agents.clear();
         self.unsaved_feeds.clear();
         self.section_saving = None;
         self.watched_swarms.clear();
@@ -541,6 +542,8 @@ impl Browser {
         }
         let target = navigation_origin::AgentTarget {
             name: session.to_owned(),
+            // The view is the run's, whoever has the agent's name.
+            registration: None,
             ..agent.clone()
         };
         if self.select_agent_target(&target) || self.open_session_tab(&target, name, window, cx) {
@@ -585,6 +588,7 @@ impl Browser {
             )));
         if opened {
             self.creation_from = Some(Selection::capture(layout.model()));
+            self.expect_agents(&proposed, |_| target.registration.clone());
             self.save_edit((base, proposed), window, cx);
         }
         opened
@@ -968,20 +972,22 @@ impl Browser {
             return;
         };
         let source = self.swarm_source(space);
+        let mut registrations = HashMap::new();
         let wanted: Vec<Attachment> = match self.workspace_profiles.route(space) {
             workspace_profiles::Route::Bound(connection) => std::iter::once(initiator)
                 .chain(members.iter().map(String::as_str))
                 .map(|session| {
-                    let machine = self.agent_target(session);
-                    super::pane_open::profile_attachment(
-                        connection,
-                        session.to_owned(),
-                        machine.and_then(|target| target.remote_profile),
-                    )
+                    let target = self.agent_target(session);
+                    let (remote, registration) = target.map_or((None, None), |target| {
+                        (target.remote_profile, target.registration)
+                    });
+                    registrations.insert(session.to_owned(), registration);
+                    super::pane_open::profile_attachment(connection, session.to_owned(), remote)
                 })
                 .collect(),
             _ => Vec::new(),
         };
+        let registered = |session: &str| registrations.get(session).cloned().flatten();
         // A tab kept from an earlier swarm of the same name, pinned for
         // example, is not this swarm's unless it shows its members.
         let existing = space
@@ -1011,6 +1017,8 @@ impl Browser {
             // Even the tab it was begun from: going there leaves the draft.
             self.draft = None;
             self.reset_focus |= layout.model_mut().choose_tab(&tab);
+            let shown = layout.model().clone();
+            self.expect_agents(&shown, registered);
             cx.notify();
             return;
         }
@@ -1031,6 +1039,7 @@ impl Browser {
         }
         // The new tab is not in the displayed model yet; select it once saved.
         self.creation_from = Some(Selection::capture(layout.model()));
+        self.expect_agents(&proposed, registered);
         self.pending_save = Some((base, proposed));
         self.save(cx);
     }
@@ -1837,6 +1846,54 @@ mod tests {
                 Some("Cleared the previous session record for coder.")
             );
             harness.close(&mut vcx);
+        }
+
+        /// The home lists an agent as stopped, or as not known, until its machine
+        /// has reported it. It may run, so its menu offers no start, says why, and
+        /// goes on asking whether to stop it.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn the_menu_of_an_agent_that_may_run_offers_no_start(cx: &mut TestAppContext) {
+            for (label, state, source, stopped) in [
+                ("lc-silent", "offline", "default", false),
+                ("lc-unknown", "unknown", "default", false),
+                ("lc-stopped", "offline", "push", true),
+            ] {
+                let mut snapshot = Snapshot::default();
+                let agents = serde_json::json!({ "items": [{
+                    "name": "coder", "state": state, "state_source": source, "online": false,
+                    "machine": { "id": "other-machine", "name": "laptop" },
+                }] });
+                snapshot.update(agents.to_string().as_bytes());
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                harness
+                    .window
+                    .update(&mut vcx, |browser, window, cx| {
+                        browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    })
+                    .unwrap();
+                vcx.refresh().unwrap();
+                let drawn = [
+                    "agent-action-resume",
+                    "agent-action-start",
+                    "agent-action-open",
+                    "agent-menu-silence",
+                ]
+                .map(|selector| vcx.debug_bounds(selector).is_some());
+                assert_eq!(drawn, [stopped, stopped, !stopped, !stopped], "{label}");
+                if !stopped {
+                    click(&mut vcx, "agent-action-stop");
+                    let asks = harness
+                        .window
+                        .update(&mut vcx, |browser, _, _| {
+                            browser.follow_agent_stop();
+                            browser.agent_menu.as_ref().unwrap().confirming_stop
+                        })
+                        .unwrap();
+                    assert!(asks, "{label}");
+                }
+                harness.close(&mut vcx);
+            }
         }
 
         /// "Stop agent" takes the place of Stop, under the second press of a

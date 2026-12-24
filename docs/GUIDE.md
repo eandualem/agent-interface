@@ -543,7 +543,9 @@ agent's row offers **Resume**, and the menu at a row's end holds **Open its
 card**, **Start a new session** for a stopped agent, and **Restart (new
 session)**, **Restart (resume)**, which goes on with its conversation where that
 can be resumed, and **Stop** for a running one. After **Stop**, there and on an agent's card,
-choose **Stop agent** to confirm, or **Keep** to leave it running.
+choose **Stop agent** to confirm, or **Keep** to leave it running. While an agent's
+machine is out of reach, or has not reported it yet, neither calls it stopped or offers
+to start it, and both say why.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
 policies and usage;
@@ -1018,6 +1020,11 @@ The lines above the screen stay as well, without what
 went by meanwhile, and if you had scrolled up, you go on reading where you were.
 If another agent has been registered under the name
 since, the pane says that instead of trying, and **Open again** opens that agent.
+It may first say only that its own agent is no longer registered under the name,
+until the list of agents shows who has it now. If its own agent gets the name back,
+the pane goes on by itself.
+The same holds for a new pane: it opens the agent on another machine whose row you
+chose, or says that this one no longer has the name.
 When the pane shows a stopped Agent Interface Core agent, a card over its last
 output says how long ago it stopped.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
@@ -1135,7 +1142,9 @@ machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
-**Resume** and **Start new** when it is offline. The Team view can group
+**Resume** and **Start new** when it is offline. When its machine is out of reach,
+or has not reported it since Agent Interface Core restarted, nobody knows whether it
+runs: the menu says so and does not offer to start it. The Team view can group
 agents by **Machine**, and Jump shows each agent's state and machine.
 
 An offline machine can still have a running agent. If the agent's menu
@@ -1445,9 +1454,11 @@ agent goes on. Each time open pages close, anything typed in them is lost, and
 some sites may sign you out; the app says so before the button that does it.
 
 - **When the agent asks**, its row and the workspace are marked as needing you,
-  the open view says so under its header with the agent's reason, and
-  [Waiting on You](#waiting-on-you) lists it. Press **Open window** in either
-  place.
+  the **AGENTS** heading counts it, the open view says so under its header with
+  the agent's reason, and [Waiting on You](#waiting-on-you) lists it. Press
+  **Open window** in either place. The agent is listed with those that need
+  you, also while it is offline; its row ends with the same mark, folded too,
+  and the narrow rail marks it and says which browser it asks for.
 - **Without being asked**, press **Take over** in the view's header, then
   **Open window**, or **Not now** to leave it.
 - **While you have the window**, the agent's row says **with you** and the view
@@ -1808,6 +1819,16 @@ out and deletes that Chrome. If another window or client changed a browser's
 limits after its card was drawn, a switch there is not made: the card shows
 the limits as they are now and says so, and you switch again if you still
 want to.
+
+A machine does one thing at a time for its browsers, and opening a sign-in or
+taking a browser back can take minutes. Until it is done, the buttons of that
+machine's other browsers rest and say **Waits for** the browser it is busy with.
+You can still change browsers on other machines and what your agents may do. If
+Agent Interface Core refuses, the browser's card, or the agent's request, says
+why until you try again there. When another window, agent or computer keeps the
+machine busy, it asks you to try again shortly. If Agent Interface Core can't
+say in time whether something was done, that is said there too: check what the
+browser shows before you try again.
 
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
@@ -2756,7 +2777,9 @@ Agents are grouped by how they are, each group on its own card:
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last
   session.
-- **State not known**: the app cannot say how it is.
+- **State not known**: the app cannot say how it is. When that is because of the
+  agent's machine, the row says why: the machine is out of reach, or has not
+  reported the agent yet.
 
 Each row shows the agent's name and the work it is on. Under the work is the
 step it is on (**Now** while it works, **Next** while it does not) or what
@@ -3003,7 +3026,8 @@ started the swarm, under that agent's name, and its worktree is not among the tw
 find it under **Worktrees** once the repository is open. Use the left column (or the bar's
 search and choices menu in a narrow pane) to search by repository, worktree,
 agent or commit subject, filter to **All repositories**, **Being changed** (marked
-with a dot whenever any worktree is being changed), or a single agent under
+with a dot whenever any worktree is being changed), **Not saved** (there while you
+have unsaved changes or kept texts), or a single agent under
 **Agents** (which shows the working symbol in place of the time while that
 agent is running). Press `/` to focus search, up and down arrows to move
 through the list, and Escape to close an open menu or leave the view.
@@ -3049,7 +3073,7 @@ files** lays it over the code, which stays where it is, and it goes again when y
 choose a file, press **Escape**, click on the code beside it or use **Hide the
 files**. What you chose for a wide pane counts again once the pane is wide.
 
-Beside the files column, Code shows the chosen file, read-only and in colour,
+Beside the files column, Code shows the chosen file in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
 lines to open it. **All files** shows the whole file. The lines of Markdown and
@@ -3072,14 +3096,65 @@ arrow keys, **Page Up**, **Page Down** and **Space** scroll, the left and right
 ones along a long line of code, and Cmd+A and Cmd+C (Ctrl on Linux) select all of
 it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
-when new changes arrive or you click the open file again. On Linux it follows the
-open worktree by itself: while an agent writes, the open file, its marks, the
-changed files with their counts and the tree under **All files** stay up to date.
+when new changes arrive or you click the open file again. It follows the open
+worktree by itself: while an agent writes, the open file, its marks, the changed
+files with their counts and the tree under **All files** stay up to date. On
+macOS, what a program writes to a file it keeps open may show only once the
+program closes it, or when you come back to Code after half a minute or more.
 The rows you look at in the files column stay where they are when files come and
 go above them; at the very top of the column you see new ones come in.
+
+To type in the file, click in the text or press **Enter**. A caret shows where, and
+the keys are now those of an editor: the arrows, **Home** and **End** move the caret,
+with Shift they select, and with Option (Ctrl on Linux) the left and right ones go by
+words. **Tab** and **Shift+Tab** indent lines, and brackets and quotes are closed for
+you. Cmd+Z takes back what you did and Shift+Cmd+Z does it again (Ctrl on Linux).
+**Escape** puts the caret away, and the keys scroll again.
+
+Some keys are for whole lines, for all that are selected or the one with the caret:
+Cmd+/ (Ctrl+/ on Linux) makes comments of them or takes that back, Option+Up and
+Option+Down (Alt on Linux) move them, and with Shift a copy goes above or below. With
+nothing selected, Cmd+X (Ctrl+X on Linux) cuts the line, and when you paste it, it
+goes in above the line with the caret.
+
+A file that is empty says so. Click there or press **Enter** to type in it.
+
+To take one change back, rest the pointer on it under **Changed** and click **Undo
+change** at its right edge. The lines are then as they were before, and the file has
+unsaved changes: save it, or take this back with Cmd+Z (Ctrl+Z on Linux). **F7** goes
+on to the change that comes next. The button is not there in a new file, as nothing
+was there before.
+
+Save with Cmd+S (Ctrl+S on Linux). Nothing is written to the file before that. A file
+with unsaved changes has a dot beside it in the files column. You can open another
+file, close the pane or quit: what you typed is kept, and it is there again, with the
+text at the place where you typed last, when you next open the file. That holds also
+after a crash, but for the last few seconds of it. Undo goes back only as far as the
+app was started. One pane at a time can have unsaved changes in a file. In another one
+that shows it, **Bring them here** below the text takes them over.
+
+An agent can write a file while you type in it. Without unsaved changes its text comes
+into the view as in any other file. With some, nothing of either is written over, and
+a line below the text asks what is to happen: **Keep mine** goes on with yours, and
+your next save puts it in the place of the other, while **Use the new text** shows the
+one on the disk and keeps yours for 30 days. If the file was deleted meanwhile, **Save it
+again** makes a new one with your text. It never takes the place of anything that is
+there by then, and nobody else can read it until you change that. You can also copy your
+text or discard it. If a file cannot be saved, the line says why, and **Try again** saves
+it once the reason is gone. A text over 16 MB is not saved, as Code could not open it
+again: the line says how much has to go.
+
+**Not saved**, in the list of repositories below **Being changed**, leads to all of
+this. It is there as long as something is in it. Click a file under **Unsaved
+changes** to go on with it. Under **Kept for 30 days** are the texts you gave up, each
+with the day until which it stays. What another program wrote into a file at the
+moment you saved it is there too, and a line below the text says so. Copy one with
+**Copy text**, or **Delete** it before that day. Unsaved text of a worktree that is no
+longer there can be copied and deleted in the same way.
+
 Empty, deleted,
 missing, binary, oversized, submodule, and symlinked files, and those that are
-not UTF-8 text, show a clear notice instead of a blank page (Code never follows symlinks
-and never writes to your repositories). Returning to the list keeps your
+not UTF-8 text, show a clear notice instead of a blank page. Code never follows
+symlinks, and all it writes to your repositories are the files you save. Returning to the list keeps your
 search, filter, sort order, and scroll position, and switching to another
 section and back keeps the repository open.

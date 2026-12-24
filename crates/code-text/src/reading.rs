@@ -27,6 +27,8 @@ pub struct Working {
     /// The file was not UTF-8, so `text` shows some bytes as `U+FFFD` and must
     /// never be written back.
     pub damaged: bool,
+    /// Its owner may run it.
+    pub is_executable: bool,
     /// Which file this was, and when.
     pub stamp: Stamp,
 }
@@ -108,6 +110,7 @@ pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working
     let (folder, name) = folder(worktree, path)?;
     let mut file = file(&folder, name)?;
     let stamp = Stamp::of(&file)?;
+    let is_executable = file.metadata()?.mode() & 0o100 != 0;
     if stamp.size > MOST {
         return Err(Unread::TooLarge);
     }
@@ -142,6 +145,7 @@ pub fn read(worktree: &Path, path: &Path, cancel: &AtomicBool) -> Result<Working
     Ok(Working {
         text,
         damaged,
+        is_executable,
         stamp,
     })
 }

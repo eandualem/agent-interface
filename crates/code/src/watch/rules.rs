@@ -1,6 +1,8 @@
 //! What Git counts as part of a worktree: the folders that hold its files, and
 //! the names its rules leave out.
 
+#[cfg(any(target_os = "macos", test))]
+use std::collections::BTreeSet;
 use std::{
     cell::OnceCell,
     collections::HashSet,
@@ -20,6 +22,7 @@ mod tests;
 
 /// The most folders named on one command line. For more, Git is asked about
 /// the whole worktree.
+#[cfg(target_os = "linux")]
 const MOST_NAMED: usize = 256;
 
 /// The rules of one worktree. All names are relative to its top, which itself
@@ -51,6 +54,7 @@ impl Rules {
     /// Every folder in or below `folders` that holds, at any depth, a file that
     /// is tracked or not ignored, and all folders above them. Such a folder is
     /// never to be left out, whatever else is said about it.
+    #[cfg(target_os = "linux")]
     pub(super) fn with_files(
         &self,
         folders: &[PathBuf],
@@ -79,6 +83,36 @@ impl Rules {
         let mut with_files = HashSet::new();
         each_folder(&listed, |folder| with_files.insert(folder.to_path_buf()));
         Ok(with_files)
+    }
+
+    /// The outermost folders that are ignored and hold nothing tracked.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn ignored_folders(&self, until: &Until) -> Result<BTreeSet<PathBuf>, ReadError> {
+        let args = [
+            "-c",
+            "core.fsmonitor=false",
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ];
+        let listed = self.ask(&args, None, until)?;
+        let folders: BTreeSet<PathBuf> = listed
+            .split(|&byte| byte == 0)
+            .filter_map(|name| name.strip_suffix(b"/"))
+            .map(|name| path(name).to_path_buf())
+            .collect();
+        let named: Vec<PathBuf> = folders.iter().cloned().collect();
+        // Git also lists a folder in which each file is ignored by itself. A new
+        // one in there may count.
+        let ignored = self.ignored(&named, until)?;
+        Ok(outermost(
+            folders
+                .into_iter()
+                .filter(|folder| ignored.contains(folder)),
+        ))
     }
 
     /// The folders that hold a tracked file which the rules would ignore, and
@@ -214,6 +248,20 @@ impl Tracked {
         let rest = self.0.get(start..).unwrap_or_default();
         rest.split(|&byte| byte == 0).next().unwrap_or_default()
     }
+}
+
+/// Those of `folders`, which come in order, that lie in no other of them.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn outermost(folders: impl IntoIterator<Item = PathBuf>) -> BTreeSet<PathBuf> {
+    let mut outermost = BTreeSet::new();
+    let mut last: Option<PathBuf> = None;
+    for folder in folders {
+        if !last.as_ref().is_some_and(|above| folder.starts_with(above)) {
+            outermost.insert(folder.clone());
+            last = Some(folder);
+        }
+    }
+    outermost
 }
 
 fn path(name: &[u8]) -> &Path {

@@ -9,6 +9,7 @@
 mod access;
 mod core_terminals;
 mod ended_code;
+mod first_open;
 mod handover;
 mod input_and_resize;
 mod moved_agents;
@@ -19,6 +20,7 @@ mod roster_redraw;
 mod setup_in_front;
 mod silent_machine;
 mod standalone;
+mod taken_name;
 mod waiting_and_profiles;
 mod workspace_views;
 

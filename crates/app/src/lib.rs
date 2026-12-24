@@ -8,6 +8,8 @@
 
 mod adoption;
 mod agent_browser;
+#[cfg(test)]
+mod cjk;
 mod code_figures;
 pub mod desktop;
 mod diagnostics;
