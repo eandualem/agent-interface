@@ -148,6 +148,9 @@ pub struct Stream {
     pub size: (u16, u16),
     /// Whether it was opened at the profile's home.
     pub at_home: bool,
+    /// Whether the service checked that the terminal is that of the agent whose
+    /// registration the caller expected.
+    pub checked: bool,
     repaint: bool,
 }
 
@@ -352,6 +355,7 @@ impl Connection {
                 }
             })?;
         stream.at_home = at_home;
+        stream.checked = asked.expected_registration_id.is_some();
         verify()?;
         Ok((stream, writer, close))
     }
@@ -633,6 +637,7 @@ fn open(
             access,
             size: (cols, rows),
             at_home: false,
+            checked: false,
             repaint: true,
         },
         Writer { socket, access },

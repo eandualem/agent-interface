@@ -206,7 +206,8 @@ registration once per attached session. While the roster lists another one under
 the name, no pane, local or remote, opens by itself: it says so, and only a
 person's **Open again** goes to the agent that has the name now. While it lists
 nobody under the name, a session found under it may be that of an agent not listed
-yet, so a pane that knows its registration leaves that one to a person too.
+yet, so a pane that knows its registration leaves that one to a person too, unless
+Core has checked whose it is.
 A person opens the agent whose row they pressed, or none. The row's registration
 goes with the press: in `AgentTarget` from the sidebar, an agent's menu and Jump, in
 `NewPaneEvent::Remote` from the finder, whose rows are chosen by it too, and for a
@@ -236,7 +237,9 @@ goes by the name. A person's **Open again** meanwhile goes by the name alone. Th
 itself, whatever Core refused. If it loses a session that a person opened so before
 a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
 person opens the next one. `blocks_an_open` is the one answer that the retry, the
-roster reads and a move ask for. An older service is not told the registration.
+roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
+is shown whatever the roster lists, as that is older: an agent just registered may
+not be in it yet. An older service is not told the registration.
 There only the check after the open stands between the pane and the other agent, and
 what it drops is left to a person in the same way.
 

@@ -1379,19 +1379,23 @@ impl LiveTerminal {
             let (stream, writer, close) = connection.open_terminal(agent, expected.as_deref(), size)?;
             let (wake, updates) = mpsc::unbounded();
             let (size, access, at_home) = (stream.size, stream.access, stream.at_home);
+            let checked = stream.checked;
             let (carry, older) = std::sync::mpsc::channel();
             let remote = Remote::start(stream, writer, close, older, move || {
                 let _ = wake.unbounded_send(());
             })?;
-            Ok::<_, std::io::Error>((remote, carry, size, access, at_home, updates))
+            Ok::<_, std::io::Error>((remote, carry, size, access, at_home, updates, checked))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |terminal, cx| {
                 terminal.connecting = false;
                 match result {
-                    Ok(_) if terminal.may_be_another() => terminal.refuse_another(cx),
-                    Ok((remote, carry, size, access, at_home, updates)) => {
+                    // What Core has just checked is newer than any roster.
+                    Ok((.., checked)) if !checked && terminal.may_be_another() => {
+                        terminal.refuse_another(cx);
+                    }
+                    Ok((remote, carry, size, access, at_home, updates, _)) => {
                         // The roster may have listed a move while the session
                         // before was still there.
                         let over = std::mem::take(&mut terminal.session_over)
