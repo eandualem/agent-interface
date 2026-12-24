@@ -14,23 +14,22 @@ impl Pane {
         Some(match &self.stage {
             Stage::Asking => (
                 "Join a profile".into(),
-                "Paste a join code. On a machine of the profile, open Settings › Profiles, the profile, and choose Get a join code.".into(),
+                "Paste a join code. To get one, open Settings › Profiles on the other machine, choose the profile, then Get a join code.".into(),
             ),
-            Stage::Joining { name } => {
-                // The note says why, in Core's words.
-                let line = if self.unanswered {
-                    "It isn\u{2019}t through yet. It is asked again by itself."
-                } else {
-                    "Asking its home."
-                };
-                (format!("Joining {name}").into(), line.into())
-            }
+            Stage::Joining { name } => (
+                format!("Joining {name}").into(),
+                match self.standing() {
+                    Some(line) => line.into(),
+                    None => "Asking its home.".into(),
+                },
+            ),
             Stage::Waiting(pending) => {
                 let name = &pending.profile_name;
-                (
-                    format!("Joining {name}").into(),
-                    format!("Waiting for approval on a machine of {name}. Before approving, check that it shows this fingerprint for this machine.").into(),
-                )
+                let line = match self.standing() {
+                    Some(line) if self.cancelling => line.into(),
+                    _ => format!("Waiting for approval on a machine of {name}. Before approving, check that it shows this fingerprint for this machine."),
+                };
+                (format!("Joining {name}").into(), line.into())
             }
             Stage::Ended {
                 pro: Some(Feature::SecondProfile),
@@ -64,5 +63,25 @@ impl Pane {
                 (title.into(), note.into())
             }
         })
+    }
+    /// Where a join stands that Core hasn't answered for; none while it is on its
+    /// way. The note says why.
+    fn standing(&self) -> Option<&'static str> {
+        if self.cancel_unanswered {
+            Some("Not cancelled yet. The app keeps trying.")
+        } else if self.cancelling {
+            // The note says that much.
+            Some("")
+        } else if self.unanswered {
+            Some("Not joined yet. The app keeps trying.")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the note is only Core's word that it can't take the join on yet:
+    /// nothing went wrong, and nobody has to do anything.
+    pub(super) fn note_is_quiet(&self) -> bool {
+        self.not_yet && !self.cancelling
     }
 }

@@ -29,11 +29,9 @@ fn a_join_not_through_yet_is_not_said_to_be_asking_its_home(cx: &mut gpui::TestA
     );
     pane.read_with(cx, |view, _| {
         assert!(view.join_live());
-        assert_eq!(
-            line(view),
-            "It isn\u{2019}t through yet. It is asked again by itself."
-        );
+        assert_eq!(line(view), "Not joined yet. The app keeps trying.");
         assert_eq!(view.note.as_deref(), Some(SAID));
+        assert!(view.note_is_quiet(), "nothing went wrong");
     });
 
     // As it says: nobody presses anything.
@@ -75,8 +73,14 @@ fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::Tes
         assert_eq!(left.get(), 0, "it waited for the cancellation");
         pane.read_with(cx, |view, _| {
             let note = view.note.as_deref().unwrap();
-            assert!(note.contains(SAID), "{note}");
-            assert!(note.ends_with("the join is given up in the background."));
+            // Core's reason and the way out; the line says the rest.
+            assert_eq!(
+                note,
+                format!("{SAID} Back leaves this page; the join is given up in the background.")
+            );
+            assert!(!view.note_is_quiet());
+            let (_, line) = view.words().unwrap();
+            assert_eq!(line, "Not cancelled yet. The app keeps trying.");
         });
         assert_eq!(read_captured(&capture).len(), 2);
 
@@ -94,4 +98,18 @@ fn back_leaves_at_once_after_a_cancellation_without_an_answer(cx: &mut gpui::Tes
         assert_eq!(sent[2]["action"], "cancel_join_profile");
         assert_eq!(sent[2]["request_id"], sent[0]["request_id"]);
     }
+}
+
+/// An answer that can't be read is no word of Core's: it stands out.
+#[gpui::test]
+fn a_join_core_said_nothing_readable_about_stands_out(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, _) = fake_setup_cli(dir.path(), &[]);
+    let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+    join_by_code(&pane, cx);
+    pane.read_with(cx, |view, _| {
+        assert!(view.note.is_some() && !view.note_is_quiet());
+        let (_, line) = view.words().unwrap();
+        assert_eq!(line, "Not joined yet. The app keeps trying.");
+    });
 }

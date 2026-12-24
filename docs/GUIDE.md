@@ -1201,6 +1201,9 @@ Once this machine has joined, **Open** with the profile's name shows the profile
 workspace, and makes one if there is none yet: choose there which of its agents, or
 which terminal or view, to open first.
 
+While Agent Interface Core can't take the join on yet, the page says that this
+machine hasn't joined yet, with the reason, and the app keeps trying.
+
 The page follows the join and says how it ended: joined, already joined before,
 not approved, lapsed, cancelled, or why it couldn't join. **Cancel**, or leaving
 the page with **Back**, gives a join in progress up, as closing Settings with its close

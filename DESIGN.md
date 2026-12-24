@@ -836,7 +836,9 @@ ring and dot for the current step and empty rings for later steps. The
 opposite end holds Quit or Skip for now. New profile tracks just Profile
 and Orchestrator with Cancel or Skip for now.
 
-Errors are `meta` in `attention_text` under the button. An orchestrator this
+Errors are `meta` in `attention_text` under the button. On the Join page the
+reason Core gives for not taking a join on yet is no error: it is `muted` until
+the person cancels. An orchestrator this
 computer can't sandbox is one sentence there, with Try again as the button and
 How to fix it and Details as text actions under the sentence. One of them opens
 at a time, as `meta` on `field`: the commands to run, each with Copy, or the

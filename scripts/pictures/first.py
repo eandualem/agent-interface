@@ -68,5 +68,9 @@ esac
             ui.command("xdotool", "type", "example")
             ui.key("Return", settle=3)
             ui.shot("6-not-through-yet")
+            # Past Try again to Cancel, which gets no answer either.
+            ui.key("Tab", "Tab")
+            ui.key("Return", settle=3)
+            ui.shot("7-not-cancelled-yet")
         print("done")
     sys.exit(0 if asked else 1)

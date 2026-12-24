@@ -106,6 +106,8 @@ pub(super) struct Pane {
     /// The last request came back without saying where the join stands: it is
     /// sent again by itself.
     unanswered: bool,
+    /// It came back with Core's word that it can't take the join on yet.
+    not_yet: bool,
     /// The join changed while a request ran: ask again once it ends.
     changed: bool,
     /// The person gave the join up: every ask is the cancellation until it
@@ -192,6 +194,7 @@ impl Pane {
             busy: false,
             generation: 0,
             unanswered: false,
+            not_yet: false,
             changed: false,
             cancelling: false,
             cancel_unanswered: false,
@@ -458,7 +461,7 @@ impl Pane {
         // must not turn this one's first request into a cancel.
         self.retry = None;
         (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
-        (self.unanswered, self.cancel_unanswered) = (false, false);
+        (self.unanswered, self.not_yet, self.cancel_unanswered) = (false, false, false);
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining { name };
         self.note = None;
@@ -628,6 +631,7 @@ impl Pane {
         match update {
             Update::Ran(ran) => {
                 self.busy = false;
+                let not_yet = matches!(&ran, Ok(event) if event.code.as_deref() == Some("service_unavailable"));
                 let answered = match ran {
                     Ok(event) => self.settle(*event),
                     Err(message) => {
@@ -635,7 +639,7 @@ impl Pane {
                         false
                     }
                 };
-                self.unanswered = !answered;
+                (self.unanswered, self.not_yet) = (!answered, !answered && not_yet);
                 // With a change to ask about, this was still the join's answer.
                 if self.cancelling && !answered && !self.changed {
                     self.cancel_unanswered = true;
@@ -1061,7 +1065,12 @@ impl Pane {
             page = page.child(ui::group_note("Working…"));
         }
         if let Some(note) = &self.note {
-            page = page.child(div().text_color(c.attention_text).child(note.clone()));
+            let colour = if self.note_is_quiet() {
+                c.muted
+            } else {
+                c.attention_text
+            };
+            page = page.child(div().text_color(colour).child(note.clone()));
         }
         if !self.first_run {
             return page.into_any_element();
@@ -1272,11 +1281,10 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             let final_failure = event.status == "failed"
                 && matches!(retry, Some("none" | "new_request"))
                 && !matches!(code, Some("service_unavailable" | "outcome_unknown"));
-            if cancelling && !not_begun {
-                Err(format!("Not cancelled yet: {message}").into())
-            } else if not_begun || final_failure {
+            if not_begun || (final_failure && !cancelling) {
                 ended("Couldn't join", message)
             } else {
+                // A cancellation is asked again; the page's line says so.
                 Err(message.into())
             }
         }
