@@ -1575,8 +1575,9 @@ pub(super) const RESTART_CHANGED: &str =
 /// Why an agent's row has no Restart now while a change of its mode waits,
 /// and what applies both.
 pub(super) fn mode_holds_restart(agent: &str) -> String {
+    let restart = crate::desktop::components::RESTART_NEW;
     format!(
-        "A mode change is waiting too. Choose Restart in {agent}'s own menu to apply both, or \
+        "A mode change is waiting too. Choose {restart} in {agent}'s own menu to apply both, or \
          undo the mode change."
     )
 }
