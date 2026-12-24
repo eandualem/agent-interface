@@ -3,22 +3,14 @@
 //!
 //! It is as closed as a Document's page: its policy lets it have that file
 //! and nothing else, it runs no script but ours, keeps nothing and goes
-//! nowhere. It is made on macOS only.
+//! nowhere. It is made on macOS only, by [`macos`].
 
-use std::{
-    cell::Cell,
-    collections::HashMap,
-    ops::Range,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::Sender},
-};
+use std::{cell::Cell, ops::Range, sync::mpsc::Sender};
 
 use agent_interface_roster::media::Blocks;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{Bounds, Pixels, Window};
-use wry::{
-    RequestAsyncResponder, WebView, WebViewBuilder,
-    http::{Request, Response},
-};
+use wry::{WebView, WebViewBuilder};
 
 use super::Told;
 use crate::desktop::views::{
@@ -26,6 +18,8 @@ use crate::desktop::views::{
     listing,
     web_placing::{Place, Placing},
 };
+
+mod macos;
 
 const SCHEME: &str = "clip";
 const ADDRESS: &str = "clip://video/";
@@ -70,21 +64,12 @@ impl Word {
     }
 }
 
-/// What the page asked for and has no answer to yet: who takes it, and
-/// whether a range was asked for. An answerer holds the web view, so it stays
-/// on the interface's thread; the thread that reads gets the number alone.
-#[derive(Default)]
-struct Waiting {
-    last: u64,
-    asked: HashMap<u64, (RequestAsyncResponder, bool)>,
-}
-
 /// A page and what it needs to be made, before and after its view is.
 pub(super) struct Page {
     /// The file's length.
     size: u64,
     asks: Sender<Ask>,
-    waiting: Arc<Mutex<Waiting>>,
+    waiting: macos::Answers,
     tell: UnboundedSender<Told>,
     zoom: Cell<f32>,
     ground: Cell<wry::RGBA>,
@@ -100,21 +85,6 @@ impl Page {
             zoom: Default::default(),
             ground: Default::default(),
         }
-    }
-
-    /// Give the page the bytes it asked for under `number`.
-    pub fn answer(&self, number: u64, given: &Range<u64>, bytes: Vec<u8>) {
-        let Some((answerer, ranged)) = lock(&self.waiting).asked.remove(&number) else {
-            return;
-        };
-        let mut response = Response::builder()
-            .header("Content-Type", "video/mp4")
-            .header("Accept-Ranges", "bytes");
-        if ranged {
-            let range = format!("bytes {}-{}/{}", given.start, given.end - 1, self.size);
-            response = response.status(206).header("Content-Range", range);
-        }
-        answerer.respond(response.body(bytes).expect("plain headers"));
     }
 
     /// Put the page over `bounds`, made when there is none yet.
@@ -138,7 +108,7 @@ impl Page {
             placing.move_to(&place)?;
             placing.unpark(&place)?;
         } else if placing.wants_view(&place) {
-            let view = make(self.builder(&place, ground), &self.tell, window)?;
+            let view = macos::make(self, self.builder(&place, ground), window)?;
             self.ground.set(ground);
             self.dress(&view, ground, window)?;
             placing.put(view);
@@ -162,16 +132,12 @@ impl Page {
     }
 
     fn builder<'a>(&self, place: &Place, ground: wry::RGBA) -> WebViewBuilder<'a> {
-        let (size, asks, waiting) = (self.size, self.asks.clone(), self.waiting.clone());
         let (said, loaded) = (self.tell.clone(), self.tell.clone());
         WebViewBuilder::new()
             .with_bounds(place.rect())
             .with_focused(false)
             .with_incognito(true)
             .with_background_color(ground)
-            .with_asynchronous_custom_protocol(SCHEME.into(), move |_, request, answerer| {
-                serve(&request, answerer, size, &asks, &waiting);
-            })
             .with_devtools(false)
             .with_clipboard(false)
             .with_navigation_handler(|address| address == ADDRESS)
@@ -192,52 +158,6 @@ impl Page {
     }
 }
 
-fn lock(waiting: &Mutex<Waiting>) -> MutexGuard<'_, Waiting> {
-    waiting.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Answer a request with the page, or have the file read for it.
-fn serve(
-    request: &Request<Vec<u8>>,
-    answerer: RequestAsyncResponder,
-    size: u64,
-    asks: &Sender<Ask>,
-    waiting: &Mutex<Waiting>,
-) {
-    let refused = |status: u16| {
-        Response::builder()
-            .status(status)
-            .body(Vec::new())
-            .expect("a known status")
-    };
-    match request.uri().path() {
-        "/" => answerer.respond(
-            Response::builder()
-                .header("Content-Type", "text/html; charset=utf-8")
-                .header("Content-Security-Policy", POLICY)
-                .body(PAGE.as_bytes())
-                .expect("static headers"),
-        ),
-        "/file" => {
-            let header = request.headers().get("range");
-            let header = header.map(|header| header.to_str().unwrap_or_default());
-            let Some(range) = asked(header, size) else {
-                return answerer.respond(refused(416));
-            };
-            let number = {
-                let mut waiting = lock(waiting);
-                waiting.last += 1;
-                let number = waiting.last;
-                waiting.asked.insert(number, (answerer, header.is_some()));
-                number
-            };
-            // Nobody hears it only after saying why, which ends the player.
-            let _ = asks.send((number, range));
-        }
-        _ => answerer.respond(refused(404)),
-    }
-}
-
 /// What a request for the file, `size` bytes long, asks for: with a `Range`
 /// header the one range it names, as media players send it; without one the
 /// whole file, when that comes in one answer. A part must never look like the
@@ -253,34 +173,6 @@ fn asked(header: Option<&str>, size: u64) -> Option<Range<u64>> {
         last => last.parse::<u64>().ok()?.checked_add(1)?.min(size),
     };
     (first < end).then_some(first..end)
-}
-
-/// Make the view, closed as a Document's is, and only then load the page.
-#[cfg(target_os = "macos")]
-fn make<'a>(
-    builder: WebViewBuilder<'a>,
-    tell: &UnboundedSender<Told>,
-    window: &'a Window,
-) -> Result<WebView, String> {
-    use wry::{WebViewBuilderExtDarwin as _, WebViewBuilderExtMacos as _, WebViewExtMacOS as _};
-    let ended = tell.clone();
-    let view = builder
-        .with_webview_configuration(agent_interface_webview_host::artifact_configuration()?)
-        .with_on_web_content_process_terminate_handler(move || {
-            let _ = ended.unbounded_send(Told::Gone);
-        })
-        .build_as_child(window)
-        .map_err(|error| error.to_string())?;
-    view.webview().refuse_drops();
-    agent_interface_webview_host::refuse_picture_in_picture(&view.webview());
-    view.load_url(ADDRESS).map_err(|error| error.to_string())?;
-    Ok(view)
-}
-
-/// Not reached: opening a video is refused before.
-#[cfg(not(target_os = "macos"))]
-fn make(_: WebViewBuilder<'_>, _: &UnboundedSender<Told>, _: &Window) -> Result<WebView, String> {
-    Err(format!("no page is made here for {ADDRESS}"))
 }
 
 #[cfg(test)]
