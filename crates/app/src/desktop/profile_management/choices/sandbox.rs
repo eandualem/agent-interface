@@ -286,8 +286,10 @@ impl Form {
                 )
         });
         Some(
-            body.pt(px(t.space.s10))
+            div()
+                .pt(px(t.space.s10))
                 .debug_selector(|| "sandbox-help".into())
+                .child(body)
                 .children(without),
         )
     }
