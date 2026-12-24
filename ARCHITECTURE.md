@@ -128,8 +128,7 @@ repaint, whose leading reset it leaves out. A person who had scrolled up sees
 the same lines again, or the live end if the width changed. Lines that passed
 during the loss are missing, and so are those that meanwhile scrolled off the
 pane's own screen or that a lower screen pushed up, up to one screen. Links and
-underline colours of older lines are lost, and a wrapped line is no longer
-joined to a next row that begins blank.
+underline colours of older lines are lost.
 A repaint that does not end within 15 seconds of the pane being shown, or a
 write the host does not take in time, counts as a lost connection. Showing the
 pane again starts that time anew, except while typed input waits for the

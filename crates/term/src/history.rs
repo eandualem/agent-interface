@@ -5,8 +5,6 @@
 //! above are turned into terminal output again, which the new terminal is fed
 //! before the host's repaint.
 
-use std::io::Write as _;
-
 use libghostty_vt::{screen::Screen as EngineScreen, terminal::ScrollViewport};
 
 use crate::restore::write_sgr;
@@ -30,8 +28,8 @@ impl Terminal {
     /// Gives this terminal up for the rows above its screen: on the alternate
     /// screen, those of the primary one.
     ///
-    /// Links and underline colours are lost. So is the join of a wrapped row
-    /// with a next one that begins with an empty cell.
+    /// Links and underline colours are lost, and empty cells before the end of
+    /// a row become spaces.
     pub fn into_history(mut self) -> Result<History, Error> {
         // Before leaving the alternate screen: that one is never scrolled,
         // and a person looking at it is at the live end.
@@ -109,27 +107,31 @@ struct Writer {
 
 impl Writer {
     fn row(&mut self, row: &RowData) {
-        if let Some(end) = self.open.take() {
-            // Only a character wraps, and only a wide one leaves a column free.
-            let wraps = row.cells.first().is_some_and(|first| match end {
-                Width::WrapSpacer => first.width == Width::Wide,
-                _ => first.text_len > 0,
-            });
+        let last = row.cells.last().filter(|_| row.wrapped);
+        let last = last.map(|last| last.width);
+        let end = match last {
+            // The wide character that wraps makes the free column.
+            Some(Width::WrapSpacer) => row.cells.len() - 1,
+            // Only a full row wraps, so its empty cells are written too.
+            Some(_) => row.cells.len(),
+            None => {
+                let blank = |cell: &Cell| empty(cell) && cell.style == Style::default();
+                let written = row.cells.iter().rposition(|cell| !blank(cell));
+                written.map_or(0, |last| last + 1)
+            }
+        };
+        if let Some(open) = self.open.take() {
+            // Only what is written wraps, and only a wide character leaves a
+            // column free.
+            let wraps = match open {
+                Width::WrapSpacer => row.cells[0].width == Width::Wide,
+                _ => end > 0,
+            };
             if !wraps {
                 self.end_row();
             }
         }
-        let last = row.cells.last().filter(|last| row.wrapped && !empty(last));
-        self.open = last.map(|last| last.width);
-        // The wide character that wraps makes the free column.
-        let end = if self.open == Some(Width::WrapSpacer) {
-            row.cells.len() - 1
-        } else {
-            let blank = |cell: &Cell| empty(cell) && cell.style == Style::default();
-            let written = row.cells.iter().rposition(|cell| !blank(cell));
-            written.map_or(0, |last| last + 1)
-        };
-        let mut coloured = false;
+        self.open = last;
         let mut col = 0;
         while col < end {
             let cell = &row.cells[col];
@@ -142,10 +144,9 @@ impl Writer {
                 })
                 .count();
             self.set_style(cell.style);
-            coloured |= cell.style.background != Color::Default;
             if empty(cell) {
-                // Erased in its colour and passed over, not written as spaces.
-                let _ = write!(self.output, "\x1b[{run}X\x1b[{run}C");
+                // Spaces, as erasing and passing over do not wrap.
+                self.output.resize(self.output.len() + run, b' ');
             } else {
                 let last = &row.cells[col + run - 1];
                 let text = cell.text_start as usize..(last.text_start + last.text_len) as usize;
@@ -153,19 +154,13 @@ impl Writer {
             }
             col += run;
         }
-        // A character that wraps at the bottom of the screen fills the whole
-        // new row with its background.
-        if coloured && end < row.cells.len() {
-            self.set_style(Style::default());
-            self.output.extend_from_slice(b"\x1b[K");
-        }
         if self.open.is_none() {
             self.end_row();
         }
     }
 
     fn end_row(&mut self) {
-        // A line feed fills the new row with the background too.
+        // A line feed fills the new row with the background, a wrap does not.
         if self.style.background != Color::Default {
             self.set_style(Style::default());
         }
@@ -275,15 +270,16 @@ mod tests {
                 "\x1b[1;31mred\x1b[0m   \x1b[48;5;4m\x1b[K\x1b[0m\r\n",
                 "\r\n",
                 "a\x1b[3Cb\r\n",
-                // Its second row is filled as it wraps, then erased.
-                "\x1b[44m0123456789\x1b[0m\x1b[K\r\n",
+                "\x1b[44m0123456789\x1b[0m\r\n",
+                // Its second row begins with an erased cell.
+                "0123456789\r\x1b[X\r\n",
                 "one\r\ntwo\r\nthree",
             ),
         );
         let before = above(&mut terminal);
-        assert_eq!(before.rows(), 13, "every row above the last three");
-        let wrapped = (0..13).filter(|row| before.row_wrapped(*row)).count();
-        assert_eq!(wrapped, 4);
+        assert_eq!(before.rows(), 15, "every row above the last three");
+        let wrapped = (0..15).filter(|row| before.row_wrapped(*row)).count();
+        assert_eq!(wrapped, 5);
         assert_eq!(before.cell(5, 7).unwrap().1.width, Width::WrapSpacer);
 
         for time in ["once", "twice"] {
@@ -305,10 +301,10 @@ mod tests {
         for (output, rows) in [
             // The next one is on the screen.
             ("0123456789\r\ntwo\r\nthree", &["01234567"][..]),
-            // The next one begins with an erased cell.
+            // The next one has been erased.
             (
-                "0123456789\r\x1b[X\r\none\r\ntwo\r\nthree",
-                &["01234567", " 9"],
+                "0123456789\r\x1b[K\r\none\r\ntwo\r\nthree",
+                &["01234567", ""],
             ),
         ] {
             let mut old = streamed(8, 3, output);
