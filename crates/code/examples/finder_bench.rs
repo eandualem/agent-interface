@@ -4,10 +4,9 @@
 //! typed in three ways, so that nobody chose them. Then the time and the memory
 //! one search takes among 1,000, 50,000 and 200,000 paths.
 
-use std::{cmp::Reverse, hint::black_box, path::Path, process::Command, time::Instant};
+use std::{hint::black_box, path::Path, process::Command, time::Instant};
 
 use agent_interface_code::{finder, tree::FileTree};
-use frizbee::{Config, Matcher, Pattern, SortStrategy};
 
 /// Takes what is typed and all texts, and gives the places of those found, the
 /// best first.
@@ -19,10 +18,6 @@ const WAYS: &[(&str, Find)] = &[
     ("ladder", |typed, texts| {
         finder::rank(typed, texts.iter().copied())
     }),
-    ("frizbee", |typed, texts| fuzzy(typed, texts, false)),
-    ("frizbee with typos", |typed, texts| {
-        fuzzy(typed, texts, true)
-    }),
 ];
 
 /// What Jump did before: all that hold the whole text, in the order given.
@@ -31,45 +26,6 @@ fn contains(typed: &str, texts: &[&str]) -> Vec<usize> {
     (0..texts.len())
         .filter(|&at| texts[at].to_lowercase().contains(&typed))
         .collect()
-}
-
-/// What the library `frizbee` finds, set up as its documentation shows and not
-/// fitted to the searches below: what is typed is parted at spaces, and the rest
-/// is its default, with which it measures itself on the paths of Chromium. So
-/// the letters may stand apart, and a capital typed asks for a capital. With
-/// `typos` each part may miss one letter in four, as in its example.
-///
-/// Those with the same score are put in order as `finder::rank` does it, by the
-/// whole name, then by the number of folders, then as given.
-fn fuzzy(typed: &str, texts: &[&str], typos: bool) -> Vec<usize> {
-    let mut patterns = Pattern::parse_query(typed);
-    if typos {
-        for pattern in &mut patterns {
-            pattern.config.max_typos = Some((pattern.needle.len() / 4) as u16);
-        }
-    }
-    // Not sorted by the library, since that knows nothing but the score.
-    let config = Config::default().sort(SortStrategy::IndexAsc);
-    let hits = Matcher::from_patterns(&patterns, &config).match_list(texts);
-    let parts: Vec<_> = typed
-        .split(|c: char| c.is_whitespace() || c == '/')
-        .filter(|part| !part.is_empty())
-        .collect();
-    let mut found: Vec<_> = hits
-        .into_iter()
-        .map(|hit| {
-            let at = hit.index as usize;
-            let name = texts[at].rsplit('/').next().expect("a name");
-            let short = name.split('.').next().expect("a start");
-            let whole = parts
-                .iter()
-                .any(|part| part.eq_ignore_ascii_case(name) || part.eq_ignore_ascii_case(short));
-            let folders = texts[at].matches('/').count();
-            (Reverse(hit.score), !whole, folders, at)
-        })
-        .collect();
-    found.sort_by_key(|&(score, longer, folders, _)| (score, longer, folders));
-    found.into_iter().map(|(.., at)| at).collect()
 }
 
 /// What a person types, the answer they want, and the last place at which it
@@ -169,7 +125,7 @@ const WORDS: [&str; 40] = [
 const TIMED: [&str; 4] = ["s", "search", "code tests", "zqx"];
 
 /// How many paths, and how often each search among them is timed. All of it
-/// takes about a minute.
+/// takes about a quarter of a minute.
 const SIZES: [(usize, usize); 3] = [(1_000, 1_000), (50_000, 200), (200_000, 50)];
 
 fn main() {

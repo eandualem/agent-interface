@@ -3407,10 +3407,14 @@ it is the order given. `desktop::jump` gives it each of its groups alone, in the
 order the group has with nothing typed. An agent is `machine/name` there and
 Access is `Browsers/Access`, so both words find it and the name counts first. No
 view goes to a file with it yet. `cargo run --release -p agent-interface-code
---example finder_bench` compares it with what Jump did before and with the
-library `frizbee` 0.13.0 (MIT, pinned exactly, a dev-dependency for this alone):
-by twenty searches, by every file of this repository typed in three ways, and
-among up to 200,000 paths.
+--example finder_bench` compares it with what Jump did before: by twenty
+searches, by every file of this repository typed in three ways, and among up to
+200,000 paths. The library `frizbee` 0.13.0 (MIT) was tried there too and not
+taken: it forgives `shorcuts` and finds New workspace by `new ws`, but its
+letters may stand apart, so `set` put four others before Settings in Jump, and
+with a folder left out the file came first less often. Among 200,000 paths `rank`
+takes a median of 12 to 31 ms, so a list that long has to be ranked off the
+interface thread.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
