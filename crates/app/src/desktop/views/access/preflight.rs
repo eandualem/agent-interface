@@ -2,7 +2,7 @@
 //! access. Core tries every tool to say so, which takes seconds, so it is asked
 //! only when the person presses the button. The order and the groups come from
 //! `SwarmPreflight::rows`; the words and the marks are here.
-use super::{Pane, inline_error, line, model};
+use super::{Pane, inline_error, line, model, state_row::state_row};
 use crate::desktop::{
     command_requests::core_text,
     components::{self as ui, Button, Tone},
@@ -21,9 +21,6 @@ use futures::channel::oneshot;
 use gpui::{ClipboardItem, Context, Div, SharedString, Task, div, prelude::*, px};
 
 const CHECK: &str = "access-swarm-check";
-/// The least width of what a row is about, enough for a short name: with less
-/// beside it, the word at the row's end goes below.
-const NAME: f32 = 80.0;
 
 /// The check for one agent: one at a time, and the last answer.
 #[derive(Default)]
@@ -521,51 +518,24 @@ impl Pane {
             let tone = if helps { Tone::Tag } else { Tone::Quiet };
             (None, word(row).map(|word| (word, tone)))
         };
-        // What it is about wraps in the width its last word leaves, so that word
-        // stands at the right of the first line, however long the rest is. Where
-        // it leaves less than a short name needs, it goes below, at the right too.
-        let head = div()
+        // The parts in the order they are read in, which is the order of a copy.
+        let names = div()
             .flex()
             .flex_wrap()
-            .items_start()
-            .gap_x(px(t.space.s10))
-            .gap_y(px(t.space.s2))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(NAME))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(px(t.space.s10))
-                    .gap_y(px(t.space.s2))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .min_w_0()
-                            .max_w_full()
-                            .gap_x(px(t.space.s4))
-                            .text_color(color)
-                            .children(subjects),
-                    )
-                    .children(note.map(|note| {
-                        quiet()
-                            .min_w_0()
-                            .max_w_full()
-                            .whitespace_normal()
-                            .child(selection::text(self, note, cx))
-                    })),
-            )
-            // Selected with the row, so a copy of it says how it stands too.
-            .children(end.map(|(word, tone)| {
-                ui::tag_with(selection::text(self, word, cx), tone)
-                    .ml_auto()
-                    .min_w_0()
-                    .max_w_full()
-                    .whitespace_normal()
-            }));
-
+            .min_w_0()
+            .max_w_full()
+            .gap_x(px(t.space.s4))
+            .text_color(color)
+            .children(subjects);
+        let note = note.map(|note| {
+            quiet()
+                .min_w_0()
+                .max_w_full()
+                .whitespace_normal()
+                .child(selection::text(self, note, cx))
+        });
+        // Selected with the row, so a copy of it says how it stands too.
+        let end = end.map(|(word, tone)| ui::tag_with(selection::text(self, word, cx), tone));
         let command = match row.subjects[0] {
             Subject::TurnOn(turn_on) => turn_on.command.as_deref(),
             _ => None,
@@ -603,24 +573,7 @@ impl Pane {
                 .whitespace_normal()
                 .child(selection::text(self, &core_text(why), cx))
         });
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_start()
-            .gap(px(t.space.s10))
-            .px(px(t.space.s12))
-            .py(px(t.space.s4))
-            .child(ui::icon(mark, t.size.icon, tint).mt(px(t.space.s2)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s2))
-                    .child(head)
-                    .children(command)
-                    .children(why),
-            )
+        let about = std::iter::once(names).chain(note);
+        state_row(mark, tint, about, end, command.into_iter().chain(why))
     }
 }

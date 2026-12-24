@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
+pub mod swarm_states;
 mod swarms;
+use swarm_states::SwarmStates;
 pub use swarms::{SwarmAccess, SwarmGrant};
 
 /// The access record's schema this version reads and writes; a record of
@@ -1027,10 +1029,15 @@ pub struct AgentAccess {
     /// Only in the agent's own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub development_access: Option<Box<DevelopmentAccess>>,
-    /// What the swarms it starts from now on begin with, only in the agent's
+    /// What the swarms it starts from now on begin with, and what the running
+    /// ones are to have where Core has it count for them; only in the agent's
     /// own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub swarm_access: Option<Box<SwarmAccess>>,
+    /// How that stands in each swarm it runs now, only in the agent's own
+    /// record and from a Core that lists `swarm_access_running_v1`.
+    #[serde(skip)]
+    pub swarm_states: SwarmStates,
     /// Whether every part the record needs was read, of its own type.
     #[serde(skip)]
     complete: bool,
@@ -1067,8 +1074,10 @@ impl<'de> Deserialize<'de> for AgentAccess {
         }
         let value = Value::deserialize(deserializer)?;
         let complete = Required::deserialize(&value).is_ok();
+        let swarm_states = swarm_states::read(&value["swarm_access"]);
         let mut access = AgentAccess::deserialize(value).map_err(serde::de::Error::custom)?;
         access.complete = complete;
+        access.swarm_states = swarm_states;
         if let Some(swarms) = &mut access.swarm_access {
             swarms.revision = access.revision;
         }

@@ -103,11 +103,13 @@ fn count_text(count: usize, more: bool, color: Rgba) -> AnyElement {
     .into_any_element()
 }
 
-/// The colour a quick view's count is drawn in.
-fn count_color(kind: Quick) -> Rgba {
+/// The colour a quick view's count is drawn in; on the tint of a word that
+/// is `open`, `muted` would be too weak.
+fn count_color(kind: Quick, open: bool) -> Rgba {
     let c = colors();
     match kind {
         Quick::Decisions => c.attention_text,
+        _ if open => c.text_2,
         _ => c.muted,
     }
 }
@@ -130,7 +132,7 @@ fn quick_item(
                 Quick::Usage => ui::dot(colors().attention_text)
                     .size(px(tokens().size.status_dot))
                     .into_any_element(),
-                _ => count_text(count, more, count_color(kind)),
+                _ => count_text(count, more, count_color(kind, open)),
             }
         }))
         .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_quick(kind, window, cx)))

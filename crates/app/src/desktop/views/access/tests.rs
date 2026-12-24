@@ -8,6 +8,7 @@ mod extras;
 mod swarms;
 
 use super::*;
+use crate::desktop::tests::is_filled;
 use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
     wait_until,
@@ -2488,6 +2489,89 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
     h.finish();
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_double_click_on_remove_browser_only_asks(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::scenarios::press;
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-delete-twice");
+    // As wide as at the default window size, and tall enough for the card.
+    h.visual.simulate_resize(gpui::size(px(750.0), px(3000.0)));
+    draw_window(&mut h.visual);
+    let cursor = h.core.request_cursor();
+
+    let at = h.visual.debug_bounds("access-browser-remove").unwrap();
+    let at = at.center();
+    press(&mut h.visual, at, 1);
+    let answer = h.visual.debug_bounds("access-browser-delete-it").unwrap();
+    assert!(answer.contains(&at), "the answer stands under the press");
+    press(&mut h.visual, at, 2);
+
+    let sent = h.core.requests().split_off(cursor);
+    assert!(
+        sent.iter().all(|request| request.method != "DELETE"),
+        "the browser was removed: {sent:?}"
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending, None);
+            assert!(pane.browsing.deleting.contains_key("youtube"));
+        })
+        .unwrap();
+    h.finish();
+}
+
+/// The question open under the grant above closes with the first press, so
+/// the row pressed moves up and its own question comes to stand there.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_double_click_on_a_grants_mark_only_asks(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::scenarios::press;
+    let mut h = AccessHarness::open_with(cx, "revoke-twice", r#"{"items":[]}"#, |agents| {
+        let grants = agents["items"][0]["execution_access"]["grants"]
+            .as_array_mut()
+            .unwrap();
+        let mut lower = grants[0].clone();
+        lower["id"] = json!("019c0000000070008000000000000009");
+        lower["grant"]["path"] = json!("/home/user/notes");
+        grants.insert(1, lower);
+    });
+    h.open_fold(agents::Fold::Folders);
+    let upper = h
+        .visual
+        .debug_bounds("access-folder-5f2c9e0d1b7a4e38-/home/user/data-remove")
+        .unwrap();
+    h.visual
+        .simulate_click(upper.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    let cursor = h.core.request_cursor();
+
+    let at = h
+        .visual
+        .debug_bounds("access-folder-5f2c9e0d1b7a4e38-/home/user/notes-remove")
+        .unwrap()
+        .center();
+    press(&mut h.visual, at, 1);
+    let answer = h.visual.debug_bounds("access-revoke-confirm").unwrap();
+    assert!(answer.contains(&at), "the answer stands under the press");
+    press(&mut h.visual, at, 2);
+
+    let sent = h.core.requests().split_off(cursor);
+    assert!(
+        sent.iter().all(|request| request.method != "DELETE"),
+        "the grant was revoked: {sent:?}"
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending, None);
+            assert_eq!(
+                pane.revoking.as_deref(),
+                Some("019c0000000070008000000000000009")
+            );
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-take-back-pending");
@@ -3115,6 +3199,31 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     assert!(row.size.height > px(tokens().size.group_row));
     assert!((row.center().y - gear.center().y).abs() <= px(1.0));
     assert!((row.right() - gear.right() - px(tokens().space.s8)).abs() <= px(1.0));
+    h.finish();
+}
+
+/// Its press does nothing with an empty field, nor with blanks alone.
+#[gpui::test]
+fn add_is_off_until_something_is_typed(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-add-empty", r#"{"items":[]}"#);
+    h.open_fold(agents::Fold::Folders);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    for (typed, ready) in [("", false), (" ", false), ("/srv", true)] {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.set_add_field(typed, cx))
+            .unwrap();
+        h.visual.run_until_parked();
+        assert_eq!(
+            is_filled("access-add-folder-submit", &mut h.visual),
+            ready,
+            "after {typed:?}"
+        );
+    }
     h.finish();
 }
 
@@ -6654,8 +6763,8 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     });
     h.window
         .read_with(&h.visual, |pane, _| {
-            let (_, _, why) = pane.browsing.unwatched.as_ref().unwrap();
-            assert_eq!(*why, browsers::NOTHING_TO_WATCH);
+            let (_, _, found) = pane.browsing.unwatched.as_ref().unwrap();
+            assert_eq!(*found, browsers::Unwatched::NoEndpoint);
         })
         .unwrap();
     assert_eq!(watched.borrow().len(), 1);
@@ -6999,15 +7108,29 @@ fn a_hold_whose_take_back_was_refused_can_be_watched_again(cx: &mut gpui::TestAp
 
 #[test]
 fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
-    use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    use browsers::{NOTHING_TO_WATCH, Unwatched, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    let not_read = Some(Unwatched::NotRead);
     assert_eq!(
-        why_unwatched(true, true, Some(WATCH_NOT_READ)),
+        why_unwatched(true, false, true, not_read),
         Some(WATCH_NOT_READ)
     );
-    assert_eq!(why_unwatched(true, true, None), Some(NOTHING_TO_WATCH));
-    assert_eq!(why_unwatched(true, false, None), None);
     assert_eq!(
-        why_unwatched(false, true, Some(WATCH_NOT_READ)),
+        why_unwatched(true, false, true, None),
+        Some(NOTHING_TO_WATCH)
+    );
+    assert_eq!(why_unwatched(true, false, false, None), None);
+    assert_eq!(
+        why_unwatched(false, false, true, not_read),
         Some(WATCHED_ELSEWHERE)
     );
+}
+
+/// What Watch found stays, so its words follow the hold: the person takes the
+/// browser's window after the press, or gives it back.
+#[test]
+fn a_hold_without_an_endpoint_says_whether_the_person_has_its_window_now() {
+    use browsers::{NOTHING_TO_WATCH, Unwatched, WITH_THE_PERSON, why_unwatched};
+    let said = |with_person| why_unwatched(true, with_person, false, Some(Unwatched::NoEndpoint));
+    assert_eq!(said(true), Some(WITH_THE_PERSON));
+    assert_eq!(said(false), Some(NOTHING_TO_WATCH));
 }

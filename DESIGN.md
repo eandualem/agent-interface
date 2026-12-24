@@ -162,7 +162,10 @@ extending an existing component to drawing a similar one in a view.
   glyph while it merges, its count and its fold; what stage it is at is its
   tooltip. A signed-in browser held on another machine is its name and, muted,
   `on` with the machine's: it opens nothing here, so it has no pointer
-  and no wash. A fold's target is a little smaller than an icon button and
+  and no wash. A signed-in browser whose agent asks for the person ends its
+  first row with the needs-you mark, to which the names give way and then the
+  globe; while the person has its window it is one
+  row that ends in a muted `with you`, with the whole sentence as its tooltip. A fold's target is a little smaller than an icon button and
   nearer the row's end. In a panel too short for all of it, the unpinned
   tabs give way first, down to two rows, then the agents list, down to one,
   then the connections, down to their heading and a row, then the pinned
@@ -246,7 +249,7 @@ extending an existing component to drawing a similar one in a view.
   them and `window_inset` from the window's right and foot. Its words, in
   `text_2`, are `status_item` high, `status_item_inset` inside their ends, and
   touch; a count is in the mono font, Decisions' in `attention_text`, the
-  others `muted`. On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
+  others `muted`, or `text_2` while their word is open. On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Quiet) that opens a picker of the three, `presence_menu`
   wide and `s10` above the row at its left, each with what it means after it, then the For you group (Decisions, Responses, Notes). On the right
   are Fleet (Plans, Activity, Interactions, Usage, Team, Reviews), Setup
@@ -339,13 +342,15 @@ Every shipped theme is held to these contrasts by one test
 | --- | --- | --- |
 | Words and names (`text`, `text_2`) | Everything they stand on, a row under the pointer or chosen too | 4.5:1 |
 | Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too, `info` on its panel | 4.5:1 |
-| The same | The window and its wells; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
+| The same | The window and its wells; the accent's tint on the window (the workspace's tile) and on a menu, where it holds the chosen icon and no word; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
 | The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
 | Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
 | Dots, bars and icons | A page, the window and a menu | 3:1 |
 | `faint`, in rings and line numbers | The pane; changed lines; the window's foot | 3:1; 2.9:1; 2.4:1 |
+| `faint`, the words of a button that is off | A card and a menu | 2.4:1 |
+| That button's edge: `line_strong`, on a menu `menu_line` | A page and a menu; a card | 1.2:1; 1.1:1 |
 
 A menu's row is washed only while it is pointed at or chosen, and its words
 keep 4.5:1 at rest; so do the coloured words of a card and a list's row, lit
@@ -385,9 +390,9 @@ views also compose these pieces locally. Both use the design tokens.
 | `row` | Rounded row; `selected` fill when selected, `hover` fill on hover |
 | `nav_row`, `nav_icon_button` | A row standing on the window, `wash` on hover and `wash_strong` when selected; a square button washed on hover, `wash_strong` inside the workspace block, which is itself washed on hover |
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
-| `icon`, `tick`, `icon_button`, `icon_button_if` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover; one that is not `ready` has no hover and no hand |
+| `icon`, `tick`, `icon_button`, `icon_button_if` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover; one that is not `ready` has no hover and no hand, and one that steps through a list is at 0.35 at the list's end |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text). One that is not `ready` has no hover and no hand |
+| `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text). One that is not `ready` is off: a `line_strong` hairline around `faint` words and icon, no fill (`Danger`: the words alone), as large as before, with no hover and no hand; on a popover its hairline is `menu_line`, and `rule_strong` where one button lies on several grounds, as Verify beside a one-time code. A button with nothing yet to act on is off as well: Add or Verify beside an empty field, Attach session with no session chosen. One whose words say that work goes on ("Sending…") keeps its look, and a first-run screen's main button is `muted` on `field` when off |
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
@@ -405,7 +410,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `pill_group`, `choice_pill` | Pills choosing among a few, the chosen one on the `selected` ground: the workspace views' tabs standing alone, and inside a rounded group where the choice is a view's own, such as Open and History, or Unread, All and Archived |
 | `stacked_meter`, `legend` | A bar split by shares and a swatch with label and value. Usage draws a single share with its own `meter` in `views/accounts/render.rs` |
 | `badge` | Small mono label, such as an agent's CLI |
-| `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone. In the panel it gives way last: an agent's name shortens first, down to two fifths of the room the two share, and only then the tag. Its tooltip there has the machine's whole name and whether it is online, or when it was last seen |
+| `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone. In the panel it gives way last: an agent's name shortens first, down to two fifths of the room the two share, and only then the tag. The row's options button is there only while the pointer is on the row and takes its room from the same line, so nothing lies over the tag. Its tooltip there has the machine's whole name and whether it is online, or when it was last seen |
 | `glance_items`, `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows, whole and from the end, before the name or its `machine_tag` shortens. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn. Each is a `glance_icon` icon, 4px from its number in `status` text |
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in; for a first agent also **Not signed in**, which the main button puts right, and **Can't be used yet**, whose reason stands under the cards), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
@@ -523,6 +528,9 @@ Views follow five rules:
   Reviews can stop a queued or running review. In Plans, **Resume** appears
   only for offline agents in **STOPPED**. **Decide** opens an outstanding
   decision linked to the agent's work.
+  A Browser view of a held browser takes its window for the person and gives
+  it back; what that loses stands above the button, never beside it or in a
+  tooltip, so a low pane cuts the button before the words.
   Documents and Sheets share a revision with a connected profile; Connections
   and Access apply the person's own decisions to Agent Interface Core. Each shows what
   Agent Interface Core returns, a refusal and its reason included. Pinning and archiving
@@ -678,21 +686,31 @@ from any added writable folders. The restart summary names pending changes.
 What the agent's swarms begin with is a card of its own, **ITS NEW SWARMS**, as
 the agent itself reaches nothing by it; its row, **Swarm access**, opens on a
 sentence that says whom it is for, and adds with the forms that Folders and
-GitHub have. Both settings have the names that Core's commands and
-documentation use. Its last part, **What a new member gets**, follows from the
-settings above it and is empty until its button is pressed. The answer goes from
-what a member lacks to what is not known to what it has. A mark leads each row,
-and a word or Core's reason goes with every mark of something missing or
-unknown, so neither rests on colour. Not known never looks like missing. Tools
-with one answer and one reason share a row. An answer from before a change is
-dimmed and says so in place of its age. A card with no row to show is not
-drawn. The Browsers tab draws as the detail does: `group_card`s under uppercase
-headings (**NEEDS YOU**, then **BROWSERS** with this machine's name), each
-open card's parts labelled in the `access_label` column, and a quiet **New
-browser** after the cards. The GitHub tab is two such cards, **ON GITHUB**
-and **GIT AUTHOR**, of rows drawn as the agent's: a label in the
-`access_label` column, what it holds and a muted note, opening in place
-one at a time. A step under way, a form, or a problem holds its row open.
+GitHub have. Both settings have the names that Core's commands and documentation
+use. With a Core that has the setting count for running swarms too, the card is
+**ITS SWARMS**, and below the settings each running swarm has a line in the
+shape of a `state_row`: a mark, its name, a word at the right and a sentence, as
+far as Core says more. With nothing set, only swarms that still have something,
+or may, are listed. An access that was taken away and is still there comes first
+and is called **Revocation pending**, as everywhere in Access. The closed row
+says the most pressing of the lines, warm and before what is set; in a pane too
+narrow for the list it has a line of its own. No line has a control, as one
+change counts for all. **Apply again** beside their heading does too, with a
+sentence on what it does, and is there only while Core says it helps. Its last
+part, **What a new member gets**, follows from the settings above it and is
+empty until its button is pressed. The answer goes from what a member lacks to
+what is not known to what it has. A mark leads each row, and a word or Core's
+reason goes with every mark of something missing or unknown, so neither rests on
+colour. Not known never looks like missing. Tools with one answer and one reason
+share a row. An answer from before a change is dimmed and says so in place of
+its age. A card with no row to show is not drawn. The Browsers tab draws as the
+detail does: `group_card`s under uppercase headings (**NEEDS YOU**, then
+**BROWSERS** with this machine's name), each open card's parts labelled in the
+`access_label` column, and a quiet **New browser** after the cards. The GitHub
+tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the
+agent's: a label in the `access_label` column, what it holds and a muted note,
+opening in place one at a time. A step under way, a form, or a problem holds its
+row open.
 
 ## Independent reviews
 

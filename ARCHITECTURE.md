@@ -1066,6 +1066,33 @@ setting, and an old setting sent at the newer revision would overwrite a
 change made elsewhere with no `409 stale_revision`. Without the token the
 client refuses the write locally.
 
+`swarm_access_running_v1` says that the setting counts for the swarms that run
+already too. `swarm_access` then carries `swarms` in every full access record,
+the agent's own and a change's reply: for each, whether its members have it all
+(`has_it`), a part or none, wait for it, or still have what was taken away
+(`ending`), and what that is. `access/swarm_states.rs` reads the list entry by
+entry and apart from the switch and the grants, so that neither costs the other
+when it can't be read. A change never sends it. `SwarmStates` is one of three
+things: read, not read since the agent was chosen, or in doubt, as the last
+answer had no list that can be read or didn't come. `SwarmStates::after` is the
+only rule for what stays known. What was read counts as it is, Core's own
+`unknown` too; where that leaves open what is still there, what was known of it
+is carried on without its count. A swarm that has or may have something outlives
+an answer that says nothing certain of it, and of any other only its name and
+its `older_copies` do: access from before the capability, which the setting
+never takes away. `model.rs` calls the rule wherever a record arrives or fails
+to; the agents list never carries it and keeps what is shown.
+`views/access/swarm_lines.rs` has the order and the words, for the lines below
+the settings and for the warning on the closed row. While a line is ending,
+waiting or unknown, or the list is in doubt, the chosen agent's record is read
+again with the agents list, and so it is for an `agent.access` event at the same
+revision. An unknown swarm with older copies can stay so as long as it runs, so
+it waits for the event. **Apply again** sends the setting as it was read, as any
+other change, while an entry just read has `save_again`; neither the state nor
+the reason decides it. All of it asks for the token first: an older Core never
+gives the list, and would be asked for the record with every poll.
+`state_row.rs` lays out these lines and the rows of **What a new member gets**.
+
 `views/access/swarms.rs` draws it as **Swarm access** in the detail of any agent
 that is not itself a swarm's. Each control sends the whole setting it was drawn
 from with one part changed. It adds with the forms that Folders and GitHub have:
@@ -1211,8 +1238,8 @@ merged as incomplete directly (retaining the max revision) and never written.
 For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
 success reply (`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark
 that agent incomplete (read-only at its highest seen revision), while other
-read errors leave the shown record as it is, apart from CLI extras and
-Development Access. For access-record mutations and
+read errors leave the shown record as it is, apart from CLI extras, Development
+Access and what running swarms have. For access-record mutations and
 bulk edits (`record_for` targets, not role/place, GitHub identity or browser
 lifecycle writes), an unreadable success reply, wrong-agent reply, structured
 `outcome_unknown` or `internal` refusal, or an omitted bulk-edit result
@@ -1260,7 +1287,28 @@ agents hold on every machine of the profile (one `GET /api/browsers`, each
 with its machine, its holder and since when), read on those events on their
 own, whether or not the requests can be read, and again shortly after a failed
 read, for the agents panel, the new-pane chooser and the Browser views
-watching them. The pane applies each reply as Agent Interface Core returns
+watching them.
+
+With `browser_handover_v1` in the profile's capabilities a hold can go to the
+person and back, and its `holder.handover` says where that stands (`asked` or
+`with_person`, and since when; a state this version doesn't know is none).
+Without the capability the field is dropped as the list is read
+(`held_browsers::held`), so nothing below happens. `app::desktop::handover_requests`
+keeps what the app does about it in that same source, and draws the cards in
+Waiting on You: the browsers whose agents ask, on any machine, and those the
+person has the window of here. Why an agent asks is only in the browser's own
+record, read once for each asking when a card or a view first shows it. The two
+steps are `POST /api/browsers/{id}/handover` and `.../handover/done`, only for a
+browser on this machine, one at a time for each. They carry the start of the
+hold (`expected_holder_since`) or of the handover (`expected_handover_since`)
+the person saw, as Core's own text, so a press never reaches the next one. Each
+press sends one request and the app never repeats it. Whatever comes back but a
+success, a lost connection included, `GET /api/browsers/{id}` is read and
+decides: a step it shows as made is taken as made, else Core's reason is shown
+until the handover changes, and the person may press again. The waits, 90 and
+135 seconds, outlast Core's own.
+
+The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders
 Core-reported machine names or IDs instead of synthetic local host labels,
@@ -4306,7 +4354,19 @@ only when it is that browser, on this machine, in the hold asked for
 (`holder.since`), which a row or chooser entry carries from when it was
 drawn; pages are kept per hold, and a view of a hold that is no
 longer listed stops its stream and says the agent no longer holds the
-browser, in a hidden window too. A list with an entry that cannot be read
+browser, in a hidden window too. While a hold's browser goes to the person and
+until the agent goes on, `held_browsers::following` rests its views: they drop
+stream and picture and say whom they wait for (`handover_view`). Chrome starts
+again each time, so the endpoint is another one after it, which only the
+browser's record says and no event carries: that record is read for a view that
+rests, or can't reach its browser, once for each read of the held list. A
+reading that found the view in reach again doesn't count, nor does one from
+before the browser was opened anew: what an opening reads may arrive last and
+be the oldest, so another reading follows it. An answer counts only while no
+later reading or pause overtook it. The view goes on
+in its pane, without moving the person there. At a new endpoint it follows the
+page the service names, as the earlier pages are gone; at the same one, as
+after a refused step, it keeps the page the person chose. A list with an entry that cannot be read
 ends no hold and is read again. A hold Access watched before the list here
 showed it is read for at once, and only a list read after that can end it.
 Pages are read only for the browsers whose rows the
@@ -4334,11 +4394,14 @@ profile changes or becomes unavailable. Agents with no link on record keep
 session-file discovery, though in a workspace with a profile the chooser
 lists no browser until its roster is read.
 
-A sandboxed agent can open a preview browser through Core, to look at pages it
-serves itself on the ports set aside for it. `profiles::preview_browser` reads it
-from `GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in
-the same types, and those ports (`port_range`, its last port included; missing
-when it has none), which the read gives while the browser is closed too. The
+An agent can open a preview browser through Core, to look at pages it serves
+itself. A sandboxed agent's opens only those, on the ports set aside for it. One
+without a sandbox has a browser of its own, without the person's sign-ins, which
+can open files and any site. The agent's mode says which of the two it is.
+`profiles::preview_browser` reads it from
+`GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in the
+same types, and those ports (`port_range`, its last port included; missing when
+it has none), which the read gives while the browser is closed too. The
 agents list carries it in short as `preview_browser`, beside `browser`: an agent
 can have both, and a change of one leaves the other. All of it needs
 `preview_browsers_v1` in the profile's capabilities; without it the route is not

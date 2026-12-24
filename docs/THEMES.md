@@ -135,13 +135,13 @@ built-in settings that a theme file cannot override.
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
 | `faint` | Quiet shapes (idle ring, chevrons, the code view's line numbers, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
-| `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text and the tick of the one chosen; text on an accent fill; tint fills |
+| `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text, and the tick or icon of the one chosen; text on an accent fill; tint fills |
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
 | `ok` | Active presence dot, connected, done |
-| `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (and JSON syntax tokens in the theme editor). In the code view `info` is for types and `violet` for keywords |
+| `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (`info` and `violet` also in the theme editor's JSON). In the code view `info` is for types and `violet` for keywords |
 | `code` | Inline code in a document; functions in the code view |
-| `code_string`, `code_number` | Strings, and numbers and constants, in the code view |
+| `code_string`, `code_number` | Strings, and numbers and constants, in the code view; `code_string` also in the theme editor |
 | `added_wash`, `added_strong`, `removed_wash`, `removed_strong` | In the code view, behind a line put in and the words put in there; behind a line taken out and the words taken out there. Give them an alpha, since the code is drawn on top |
 | `shadow` | Popover shadow |
 | `menu`, `menu_line` | A menu's ground and its edge. |

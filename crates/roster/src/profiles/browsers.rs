@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use std::time::Duration;
 
+pub mod handover;
+
 // Core's own budgets for these routes are 80 s to start a sign-in (Chrome
 // starts first), 125 s to finish one or keep a new browser, and 50 s to
 // cancel one, take a browser back or change who may use a site (one order
@@ -90,6 +92,13 @@ pub struct Holder {
     /// browser's detail gives it.
     #[serde(default)]
     pub idle_release_at: Option<String>,
+    /// The browser's handover to the person, while there is one.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub handover: Option<handover::Handover>,
+    /// Why the agent asks for the person, in its words; only a browser's
+    /// detail gives it, for the owner only.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub handover_reason: Option<String>,
 }
 
 /// A browser as the list shows it.

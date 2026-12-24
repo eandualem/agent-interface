@@ -2448,7 +2448,6 @@ impl Dialog {
                         Button::Primary,
                     )
                     .debug_selector(|| "sign-in-continue".into())
-                    .when(!can, |el| el.opacity(c.pane_dim))
                     .when(can, |el| {
                         el.on_click(cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)))
                     })
@@ -2888,7 +2887,6 @@ impl Dialog {
                                         "Send code",
                                         Button::Primary,
                                     )
-                                    .when(self.busy, |el| el.opacity(c.pane_dim))
                                     .when(!self.busy, |el| {
                                         el.on_click(cx.listener(move |dialog, _, _, cx| {
                                             dialog.send_code(send.clone(), cx)
@@ -2899,6 +2897,7 @@ impl Dialog {
                 );
             } else if let Some((field, _)) = &self.typing {
                 let field = field.clone();
+                let ready = !self.busy && !field.read(cx).value().trim().is_empty();
                 let hint = match self.action().and_then(|action| action.code_format) {
                     Some(CodeFormat::CodeOrCallbackUrl) => "Code or address from the page",
                     _ => "Code from the page",
@@ -2916,13 +2915,12 @@ impl Dialog {
                         )
                         .child(
                             ui::button_if(
-                                !self.busy,
+                                ready,
                                 "sign-in-send-typed",
                                 "Send code",
                                 Button::Primary,
                             )
-                            .when(self.busy, |el| el.opacity(c.pane_dim))
-                            .when(!self.busy, |el| {
+                            .when(ready, |el| {
                                 el.on_click(cx.listener(move |dialog, _, _, cx| {
                                     let code = field.read(cx).value().trim().to_owned();
                                     dialog.send_code(code, cx)
