@@ -106,7 +106,7 @@ check the profile and machine, then drop or paste again.
 
 Keys follow the destination pane's application cursor and extended-key modes. Large text pastes and dropped notes stream in chunks, with one paste over 4 MiB queued or in flight per terminal view at a time; ordinary keys typed afterward wait in order behind an in-flight paste, and excess input when the queue is full is reported visibly; a scroll is only dropped.
 Double-click a pane header to expand it, then double-click again or press Escape
-to restore the layout. Open
+to restore the layout. Its buttons and tabs take quick clicks as their own. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;
 Shift-Home/End goes to the oldest output or the live screen. Typing or pasting
 returns to live output. Drag to select text; double-click selects a word
@@ -318,7 +318,8 @@ runs in, the shield is plain and says **Running mode not known** with the mode
 of the next start. The agent's card says the same under **Mode**, as do its
 **Sandbox** row in Access and its row in Usage's Agents tab.
 Double-click a pane header to expand it, then double-click again or press Escape
-to restore the split layout. Expansion belongs to that tab: switching tabs leaves
+to restore the split layout. Two quick clicks on a button or tab in the header are
+two clicks on it, and leave the pane as it is. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
 
 Settings (Command-comma) opens lifted over the window, as tall as the page it

@@ -318,6 +318,40 @@ mod view_tests {
         harness.finish();
     }
 
+    /// "Stop agent" comes to stand where Stop was, under the second press of
+    /// a double click.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_double_click_on_stop_only_asks(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::scenarios::press;
+
+        let stop_path = format!("/api/agents/builder/stop?expected_registration_id={REG}");
+        let mut harness = open_running_card("bound-agent-stop-twice", cx);
+        let stopped = json!({"ok": true, "session": "builder"});
+        harness
+            .core
+            .route("POST", &stop_path, FakeReply::ok(stopped));
+
+        let since = harness.core.requests().len();
+        let stop = harness.visual.debug_bounds("bound-agent-stop");
+        let stop = stop.expect("Stop").center();
+        for clicks in [1, 2] {
+            press(&mut harness.visual, stop, clicks);
+            harness.draw();
+        }
+        // One that was sent has its answer then.
+        harness.wait_until(|pane, cx| {
+            pane.bound_agent
+                .as_ref()
+                .is_some_and(|c| !c.read(cx).action_in_flight)
+        });
+        assert_eq!(harness.posts(since), 0, "the second press is no answer");
+        harness.draw();
+        let question = harness.visual.debug_bounds("bound-agent-stop-confirm");
+        assert!(question.is_some_and(|question| question.contains(&stop)));
+        harness.finish();
+    }
+
     #[gpui::test]
     fn bound_agent_card_switches_section_to_policies_fetching_instructions(
         cx: &mut gpui::TestAppContext,

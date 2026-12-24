@@ -20,6 +20,8 @@ use super::{
     TwoProfileBrowser, close_browser, open_bound_browser, route_default_core, start_tmux_session,
     wait_for_request, wait_for_save, wait_for_terminal_text, wait_until,
 };
+#[cfg(debug_assertions)]
+use super::{assert_free_part_expands, is_expanded, press};
 use crate::desktop::{
     Browser,
     agent_groups::HeldRow,
@@ -862,6 +864,56 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
     agent.vcx.refresh().expect("draw the header");
     agent.vcx.run_until_parked();
     assert!(agent.vcx.debug_bounds("pane-account").is_none());
+    agent.close();
+}
+
+/// A quick second press on a button in a terminal's header is the button's
+/// too. Only the free part of the header expands the pane, as well where the
+/// header lies over the terminal while the pointer is there.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn two_quick_presses_on_the_account_button_do_not_expand_the_pane(cx: &mut TestAppContext) {
+    use crate::desktop::settings::{PaneHeaders, Settings};
+
+    let mut agent = AgentPane::open("acc-presses", ACCOUNTS_FIXTURE, cx);
+    let (window, vcx) = (agent.window, &mut agent.vcx);
+    for pane_headers in [PaneHeaders::Hover, PaneHeaders::Always] {
+        Settings {
+            pane_headers,
+            ..Settings::current()
+        }
+        .apply();
+        vcx.refresh().expect("draw the header");
+        vcx.run_until_parked();
+        let button = vcx.debug_bounds("pane-account").expect("the button");
+        let pane = window
+            .read_with(vcx, |browser, _| {
+                browser.pane_bounds.borrow()[&agent.pane_id]
+            })
+            .expect("the pane's bounds");
+        let name = gpui::point(pane.left() + gpui::px(40.0), button.center().y);
+        assert_free_part_expands(window, vcx, name);
+
+        for clicks in [1, 2] {
+            // So that each press shows by itself whether the button heard it.
+            window
+                .update(vcx, |browser, _, cx| {
+                    browser.close_menus();
+                    cx.notify();
+                })
+                .expect("close the menu");
+            vcx.refresh().expect("draw without the menu");
+            press(vcx, button.center(), clicks);
+            let is_open = window
+                .read_with(vcx, |browser, _| browser.account_menu.is_some())
+                .expect("read browser");
+            assert!(
+                !is_expanded(window, vcx),
+                "{pane_headers:?}, press {clicks}"
+            );
+            assert!(is_open, "{pane_headers:?}, press {clicks}");
+        }
+    }
     agent.close();
 }
 

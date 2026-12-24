@@ -208,11 +208,11 @@ pub(super) fn frame(
         .border_b(px(t.size.hairline))
         .border_color(ui::rule())
         .whitespace_nowrap()
-        .child(back(pane, narrow, cx))
+        .child(ui::keep_double_click(back(pane, narrow, cx)))
         .child(title)
         .children(writer)
         .child(div().flex_1())
-        .child(reader.controls.flex_shrink_0());
+        .child(ui::keep_double_click(reader.controls.flex_shrink_0()));
     div()
         .relative()
         .size_full()

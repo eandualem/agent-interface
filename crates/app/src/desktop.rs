@@ -737,6 +737,9 @@ struct Browser {
     terminal_to_focus: Option<String>,
     resize: Option<split_resize::Drag>,
     pane_drag: Option<pane_drag::Drag>,
+    /// The press going through the window is the second of a double click in
+    /// its pane's top strip, and expands the pane if no control there ends it.
+    pane_double_click: bool,
     /// Panes easing to their places during and just after a pane drag.
     pane_motion: Option<pane_motion::Motion>,
     pane_bounds: Rc<RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,

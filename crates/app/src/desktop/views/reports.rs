@@ -232,6 +232,7 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                 .bg(ui::rule_strong()),
         )
         .child(place)
+        .map(ui::keep_double_click)
 }
 
 /// Documents or Sheets in a pane's bar, `on` while it shows.
@@ -354,7 +355,9 @@ pub(super) fn column_bar_frame(
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let header = div().child(bar(pane, None, cx)).child(controls);
+    let header = div()
+        .child(bar(pane, None, cx))
+        .child(ui::keep_double_click(controls));
     div()
         .size_full()
         .flex()
@@ -779,19 +782,21 @@ pub(super) fn controls_saying(
                 )
             })
             .when(retry && records, |toolbar| {
-                toolbar.child(ui::icon_button("reports-refresh", "refresh-cw").on_click(
-                    cx.listener(|pane, _, _, cx| {
-                        let newest = first(&pane.reports.query);
-                        // Another page of responses: the one open is not on it.
-                        if newest != pane.reports.query {
-                            pane.reports.inbox.leave_page();
-                        }
-                        pane.reports.query = newest;
-                        pane.reports.previous.clear();
-                        pane.reports.waiting.newest_page();
-                        pane.refetch(true, cx);
-                    }),
-                ))
+                toolbar.child(
+                    ui::icon_button("reports-refresh", "refresh-cw")
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            let newest = first(&pane.reports.query);
+                            // Another page of responses: the one open is not on it.
+                            if newest != pane.reports.query {
+                                pane.reports.inbox.leave_page();
+                            }
+                            pane.reports.query = newest;
+                            pane.reports.previous.clear();
+                            pane.reports.waiting.newest_page();
+                            pane.refetch(true, cx);
+                        }))
+                        .map(ui::keep_double_click),
+                )
             }),
         Reach::Column,
         pane.quick.then(|| quick_title(pane)),

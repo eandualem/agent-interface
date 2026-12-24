@@ -542,7 +542,9 @@ to repeat the edit; failed saves offer Retry or Discard.
 Workspace and tab selection, pane expansion, and attachment-window selection
 are local to each native window. Header double-click and the pane shortcut toggle
 expansion for the selected tab without changing the saved split tree; Escape
-restores that tab. Each tab retains its own expansion during navigation and shared
+restores that tab. The pane's card notes the second press of a double click on its
+way down and expands on its way back up, unless a control in the header ended it
+(`ui::keep_double_click`). Each tab retains its own expansion during navigation and shared
 library refreshes. The schema-v2 root `focus` flag still seeds only the initially
 selected tab; other tabs start unexpanded in a new window. Ordinary-shell identities belong to the saved
 library. Closing a native window detaches its clients without issuing
