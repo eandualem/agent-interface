@@ -388,18 +388,15 @@ fn run_writer(
 }
 
 /// Whether the view is hidden. Shown since `counted`, it gets the repaint's
-/// whole limit from then, unless input waits for the repaint: that must not
-/// arrive long after it was typed.
+/// whole limit from then.
 fn hidden(
     state: &Mutex<State>,
-    input_waits: bool,
     counted: &mut Option<Instant>,
     repaint_deadline: &mut Instant,
 ) -> bool {
     let state = state.lock().unwrap();
     if let Some(shown) = state.shown
         && *counted != Some(shown)
-        && !input_waits
     {
         *counted = Some(shown);
         *repaint_deadline = shown + REPAINT_TIMEOUT;
@@ -451,15 +448,17 @@ fn run(
     let mut repaint = true;
     // The first bytes of a repaint, until they are known to be a reset or not.
     let mut start = Some(Vec::new());
-    // Set when a repaint starts, and by [`hidden`] once its view is shown
-    // again. A healthy live or paused view may be silent indefinitely.
+    // Set when a repaint starts, with each piece of it, and by [`hidden`] once
+    // its view is shown again. A healthy live or paused view may be silent
+    // indefinitely.
     let mut repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
     // The show the limit was last set from.
     let mut counted = None;
     // The key or paste that waits for the repaint to end, as the repainted
-    // modes decide its bytes. The view sends the next one only once this one is
+    // modes decide its bytes, and until when it does: it must not arrive long
+    // after it was typed. The view sends the next one only once this one is
     // answered. Dropped unanswered, it was not sent.
-    let mut held: Option<Work> = None;
+    let mut held: Option<(Instant, Work)> = None;
     // Whether this repaint refused input: none after it is taken before the
     // repaint ends, or the program would get a part of what was typed.
     let mut refusing = false;
@@ -477,17 +476,17 @@ fn run(
             return Err(write_failure.take().unwrap().1);
         }
         if repaint && now >= repaint_deadline {
-            paused = hidden(state, held.is_some(), &mut counted, &mut repaint_deadline);
-            // Unless a show has just renewed it.
-            if now >= repaint_deadline {
-                // It ends even if shown again while input waited: what was
-                // typed behind that must not go out without it.
-                if !paused {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                // A hidden view may wait for long, but its input does not.
-                refusing |= held.take().is_some();
+            paused = hidden(state, &mut counted, &mut repaint_deadline);
+            // Unless a show has just renewed it. A hidden view may wait for long.
+            if !paused && now >= repaint_deadline {
+                return Err(io::ErrorKind::TimedOut.into());
             }
+        }
+        if repaint && held.as_ref().is_some_and(|(until, _)| now >= *until) {
+            // The repaint goes on, but what is typed behind this input must not
+            // go out without it.
+            held = None;
+            refusing = true;
         }
         if dirty && !repaint && now >= last + interval {
             publish(&mut grid.terminal, size, access, state, wake)?;
@@ -495,7 +494,8 @@ fn run(
             last = now;
         }
         let deadline = [
-            (repaint && (!paused || held.is_some())).then_some(repaint_deadline),
+            (repaint && !paused).then_some(repaint_deadline),
+            held.as_ref().map(|(until, _)| *until),
             write_failure.as_ref().map(|(until, _)| *until),
             (dirty && !repaint).then_some(last + interval),
         ]
@@ -503,7 +503,7 @@ fn run(
         .flatten()
         .min();
         let ready = if repaint { None } else { held.take() };
-        let work = if let Some(work) = ready {
+        let work = if let Some((_, work)) = ready {
             work
         } else if let Some(until) = deadline {
             match pending.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -515,7 +515,7 @@ fn run(
             let Ok(work) = pending.recv() else { break };
             work
         };
-        paused = hidden(state, held.is_some(), &mut counted, &mut repaint_deadline);
+        paused = hidden(state, &mut counted, &mut repaint_deadline);
         match work {
             Work::Wire(Ok(Event::Output(mut bytes))) => {
                 if let Some(mut begun) = start.take() {
@@ -528,6 +528,9 @@ fn run(
                     }
                 } else {
                     grid.terminal.write_stream(&bytes);
+                }
+                if repaint {
+                    repaint_deadline = Instant::now() + REPAINT_TIMEOUT;
                 }
                 dirty = true;
             }
@@ -612,7 +615,8 @@ fn run(
                     Err(not_sent())
                 } else if repaint {
                     if !refusing {
-                        held = Some(Work::Input(input, reply));
+                        let until = Instant::now() + REPAINT_TIMEOUT;
+                        held = Some((until, Work::Input(input, reply)));
                     }
                     continue;
                 } else {
@@ -638,11 +642,13 @@ fn run(
                     ))
                 } else if repaint {
                     if !refusing {
-                        held = Some(Work::PreparePaste {
+                        let until = Instant::now() + REPAINT_TIMEOUT;
+                        let paste = Work::PreparePaste {
                             placed,
                             has_newline,
                             reply,
-                        });
+                        };
+                        held = Some((until, paste));
                     }
                     continue;
                 } else if let Some(why) =

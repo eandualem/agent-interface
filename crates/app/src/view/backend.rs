@@ -16,6 +16,8 @@ pub(crate) trait Backend: Send + Sync {
     }
     fn take_update(&self) -> Option<Update>;
     fn recycle(&self, screens: Vec<Screen>);
+    /// `NotConnected` says that a key or a paste did not arrive whole: what
+    /// waits behind it is refused as well. No scroll or click fails with it.
     fn send_reserved_input(
         &self,
         pane: PaneId,

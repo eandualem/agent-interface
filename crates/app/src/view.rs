@@ -856,6 +856,12 @@ impl TerminalView {
             .or_else(|| self.input_error.clone())
     }
 
+    /// Whether every input it took has been sent or refused.
+    #[cfg(test)]
+    pub(crate) fn input_answered(&self) -> bool {
+        self.input_queue.is_idle()
+    }
+
     #[cfg(test)]
     pub(crate) fn grid_bounds_and_cell(&self) -> Option<(Bounds<Pixels>, Size<Pixels>)> {
         let grid = self.grid.borrow();
@@ -2042,12 +2048,19 @@ pub(crate) fn input_queue<B: Backend + ?Sized + 'static>(
     std::thread::spawn(move || {
         while let Ok((pane, input, reservation)) = pending.recv() {
             // A retired pane is a local rejection, not a failed connection.
-            report(
-                panes
-                    .send_reserved_input(pane, input, Some(Arc::clone(&reservation)))
-                    .err()
-                    .map(|e| e.to_string()),
-            );
+            let failed = panes
+                .send_reserved_input(pane, input, Some(Arc::clone(&reservation)))
+                .err();
+            let kind = failed.as_ref().map(std::io::Error::kind);
+            let said = failed.map(|e| e.to_string());
+            report(said.clone());
+            // What waited behind it may be the rest of a line, and the session
+            // may take input again by now.
+            if kind == Some(std::io::ErrorKind::NotConnected) {
+                while pending.try_recv().is_ok() {
+                    report(said.clone());
+                }
+            }
         }
         let _ = finished.send(());
     });
@@ -3052,6 +3065,8 @@ mod tests {
             pending: Mutex<Option<Update>>,
             sent: Mutex<Vec<(PaneId, Input)>>,
             sent_cv: Condvar,
+            /// What the next input waits for before it is refused.
+            refuses: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
             visible: Mutex<Vec<bool>>,
             sizes: Mutex<Vec<(u16, u16)>>,
             ignore_size_calls: AtomicUsize,
@@ -3080,6 +3095,7 @@ mod tests {
                     })),
                     sent: Mutex::new(Vec::new()),
                     sent_cv: Condvar::new(),
+                    refuses: Mutex::new(None),
                     visible: Mutex::new(Vec::new()),
                     sizes: Mutex::new(Vec::new()),
                     ignore_size_calls: AtomicUsize::new(0),
@@ -3120,6 +3136,13 @@ mod tests {
                 input: Input,
                 _reservation: Option<Arc<InputReservation>>,
             ) -> io::Result<()> {
+                if let Some(released) = self.refuses.lock().unwrap().take() {
+                    let _ = released.recv();
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        remote::NOT_SENT,
+                    ));
+                }
                 let mut guard = self.sent.lock().unwrap();
                 guard.push((pane, input));
                 self.sent_cv.notify_all();
@@ -3337,6 +3360,45 @@ mod tests {
             }
         }
 
+        /// The repaint that a key waited for in vain may be over by the time the
+        /// next one is handed on, so the session alone cannot refuse that. Nor
+        /// may it go out if the person has gone to another tab meanwhile.
+        #[gpui::test]
+        fn what_waits_behind_a_refused_key_is_refused_with_it(cx: &mut TestAppContext) {
+            let outcome = [false, true].map(|hidden| {
+                let backend = TestBackend::with_text(PaneId(1), b"$ ");
+                let (release, released) = std::sync::mpsc::channel();
+                *backend.refuses.lock().unwrap() = Some(released);
+                let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+                assert!(view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx)));
+                vcx.refresh().unwrap();
+                vcx.simulate_keystrokes("a b enter");
+                if hidden {
+                    view.update(vcx, |view, cx| view.hide(cx));
+                }
+                release.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !view.read_with(vcx, |view, _| view.input_answered()) {
+                    assert!(Instant::now() < deadline, "the input was not answered");
+                    std::thread::sleep(Duration::from_millis(1));
+                    vcx.run_until_parked();
+                }
+                let sent = backend.sent.lock().unwrap().len();
+                let message = view.read_with(vcx, |view, _| view.message());
+                // What is typed later is taken again.
+                view.update(vcx, |view, cx| view.show(cx));
+                vcx.simulate_keystrokes("c");
+                backend.wait_sent(1);
+                (sent, message)
+            });
+            let refused = (0, Some(remote::NOT_SENT.to_owned()));
+            assert_eq!(
+                outcome,
+                [refused.clone(), refused],
+                "shown, then hidden: the rest of a line went out without its beginning"
+            );
+        }
+
         #[gpui::test]
         fn a_scroll_that_is_not_taken_leaves_what_is_said_of_typed_input(cx: &mut TestAppContext) {
             let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
@@ -3500,6 +3562,7 @@ mod tests {
                 })),
                 sent: Mutex::new(Vec::new()),
                 sent_cv: Condvar::new(),
+                refuses: Mutex::new(None),
                 visible: Mutex::new(Vec::new()),
                 sizes: Mutex::new(Vec::new()),
                 ignore_size_calls: AtomicUsize::new(0),
@@ -4068,6 +4131,7 @@ mod tests {
                 })),
                 sent: Mutex::new(Vec::new()),
                 sent_cv: Condvar::new(),
+                refuses: Mutex::new(None),
                 visible: Mutex::new(Vec::new()),
                 sizes: Mutex::new(Vec::new()),
                 ignore_size_calls: AtomicUsize::new(0),
