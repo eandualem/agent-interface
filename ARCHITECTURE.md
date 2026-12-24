@@ -231,15 +231,15 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
-| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`, which nothing uses yet), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
+| `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, telling which files and folders changed there (`fsevents`), and child signal-mask reset; narrowly scoped Darwin ACL, FSEvents and signal-mask FFI, no application state |
 | `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
 
-`app` connects the product crates. `store` also depends on `core`, and
-`install` on `release`; the other product libraries do not depend on one
-another. `install` has no GPUI, so the installer tests build it alone. GPUI
+`app` connects the product crates. `store` also depends on `core`, `install`
+on `release`, and on macOS `code` and `code-text` on `native-fs`; the other
+product libraries do not depend on one another. `install` has no GPUI, so the installer tests build it alone. GPUI
 stays inside `app` and terminal-engine types stay inside `term`. The
 dependency constraints are encoded in [`deny.toml`](deny.toml).
 
@@ -2890,7 +2890,8 @@ build-time advisory exception are described below.
   `objc2` 0.6.5 (MIT) were already in the graph through GPUI.
 - **`objc2-core-services` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned
   exactly, macOS only, with only `FSEvents` of the frameworks it covers.
-  `native-fs` hears of changed files through it. With it `native-fs` uses
+  `native-fs` hears of changed files through it, for `crates/code`. With it
+  `native-fs` uses
   `dispatch2` 0.3.1 and `objc2-core-foundation` 0.3.2 (each Zlib OR Apache-2.0
   OR MIT), which were already in the graph through GPUI.
 - **`chrono` 0.4.45:** MIT OR Apache-2.0, pinned exactly with only its `clock`
@@ -3429,15 +3430,16 @@ diff. `diff.orderFile` is left out: it changes only the order of the list.
 nothing else: it reads no file and no difference. Each call names files and
 folders (a folder stands for everything in it), says whether Git's own records
 changed (`git`: a commit, a branch, the index or the rules on what is ignored)
-or that track was lost (`all`). The first call comes when every folder is
-watched; from then on each change is followed by a call that comes after it, so
+or that track was lost (`all`). The first call comes when all of the worktree
+is watched; from then on each change is followed by a call that comes after it, so
 a read begun on that call sees it. Calls are at least 40 ms apart, the first
 follows 40 ms after the change, and changes without a pause do not hold them
 back. A paused `Watch` calls nobody and tells what it missed when it goes on.
 Where `complete()` is false (the first look has not ended, the system watches
-no more folders, or the worktree is gone) the caller has to look by itself;
-going on after a pause tries again. On any system but Linux nothing is watched
-yet, and `complete()` is always false.
+no more, or the worktree is gone) the caller has to look by itself; going on
+after a pause tries again. What is still to be told and still to be asked of Git
+is kept on one desk for each watch (`watch/desk.rs`), and which of Git's own
+files count is in `watch/records.rs`, the same for both systems.
 
 On Linux (`watch/linux.rs`) the kernel reports through `inotify(7)`. All
 watches of the process share one instance and one thread that reads it, since a
@@ -3457,18 +3459,59 @@ written there before. One that may not be read is passed over, and watched when
 its permissions change. Of a repository inside the worktree only its folder is
 watched, for whether it stays one. Of Git's own folders those are watched that
 hold what `repository::stamp` looks at, the index, `info/exclude`, and the
-`HEAD`, its log and the index of each submodule (`watch/records.rs`). Not
+`HEAD`, its log and the index of each submodule. Not
 noticed are writes through a memory map, changes made by another machine on a
 network folder, a changed `core.excludesFile`, and a commit in a submodule whose
 `.git` is a folder of its own or that stands in another submodule. `cargo run
 --release -p agent-interface-code --example watch_bench` measures it on 50,000
 files.
 
-For macOS there is `native-fs`'s `fsevents::Stream` so far, and nothing uses it
-yet. It names the files and folders that changed below its roots, says when
-changes were lost or a root was replaced, and reads no file. The system can leave
-up to eight folders out of it, such as `target/`; whatever else Git ignores is
-for the caller to drop. The library `notify` 9.0.1 (CC0-1.0) was tried beside it
+On macOS each watch has one FSEvents stream over the whole worktree, and over
+Git's folders where they lie elsewhere. `native-fs`'s `fsevents::Stream` names
+the files and folders that changed below its roots, says when changes were lost
+or a root was replaced, and reads no file; `watch/mac.rs` puts it under
+`watch/whole.rs`, which knows nothing of macOS, so that its tests run on Linux
+too with a stream in the test's hand. Its parts:
+
+- `whole/ear.rs` hears the stream, on a thread of the system. It drops what lies
+  in an ignored folder or in another repository and notes the rest, with no look
+  at the disk or at Git. A loss or a replaced root is noted before anything is
+  dropped.
+- `whole/teller.rs` is a thread that lets what was noted gather for 40 ms and
+  tells it. A name Git was asked about before is told without Git, so a slow
+  answer holds up only names that are new.
+- `whole/judge.rs` asks Git, on a thread of its own, which names count and which
+  folders are left out: ignored ones that hold nothing tracked. Of a new folder
+  only the outermost is asked about and told. While the rules or the index
+  change, the folders left out so far stay so until Git has answered, and one
+  that is ignored no more is then named whole. The list of all of them, for which
+  Git walks the worktree, is asked for only at a start and when the rules change.
+- `whole/system.rs` holds the stream. The system leaves out eight folders at
+  most: Git's `objects`, then the ignored ones nearest to the top, such as
+  `target/`; the ear drops what is below the others. A folder keeps its place
+  while it is gone, so a clean and a new build cost nothing. Another set needs
+  another stream, which has not heard what was written just before it began: the
+  new one starts, the old one ends, everything is asked anew, and then one `all`
+  is told.
+  As each brings an `all`, one that only leaves out more folders starts once a
+  minute at most; one that has to hear a folder ignored no more starts at once.
+  If the system refuses the first kind, the stream that runs stays, as the ear
+  drops the rest. If it refuses the second, one that leaves out nothing but
+  Git's `objects` is tried, and only if that is refused too is the watch no
+  longer complete.
+
+A loss is one `all`, with everything asked anew. When a root is moved or replaced
+the watch is not complete until a new stream runs and all was gone through again,
+which ends with one `all`; if the worktree is gone, `all` is told once and the
+next activation tries again. The same holds where no stream can start, and
+`refused()` says why. At most 16 worktrees are watched at a time. A paused watch
+goes on listening and keeps up to 4,096 names, past which it tells `all`. By
+Apple's kernel source a file that a program writes and keeps open is told when it
+is closed, so on a Mac the app also reads an old worktree again when it is shown.
+Not noticed, as on Linux, are another machine's writes on a network folder and a
+changed `core.excludesFile`.
+
+The library `notify` 9.0.1 (CC0-1.0) was tried beside it
 and not taken. Neither missed a change, and neither was steadily told sooner. On
 one Mac (Apple M5, macOS 27.3), each alone, `Stream` took 107 ms of processor
 time for a checkout of 11,000 files and `notify` 184 ms, and for 1,000 ignored
@@ -3621,7 +3664,7 @@ alone says whether the changes are read, and from when on. If something changed
 that no read has seen, `turn::Turn` says when: one read at a time, with a pause
 after each. A read of another pane or of a scan counts as well. If nothing
 changed, a good read stays for as long as the watch is complete, however old it
-is, and where it is not, for 30 s. That holds for the reads the pane itself
+is, and where it is not, and always on a Mac, for 30 s. That holds for the reads the pane itself
 begins: the scan that showing a pane starts goes by age as before, also for the
 worktree that is open. A read that fails while something is written
 changes nothing on screen, and the next one decides; a second failure in a row is
@@ -5999,9 +6042,10 @@ otherwise restrictive ACLs. Opening an existing journal syncs its parent too,
 so an interrupted directory initialization cannot bypass that durability step.
 
 The MIT `native-fs` workspace crate keeps Darwin ACL and FSEvents FFI, and the
-signal-mask reset for processes the app starts, outside the safe app and
-`code-text` crates. On macOS `code-text` uses it to keep the access list of a
-file it writes: it reads, sets and clears a list and refuses nothing itself.
+signal-mask reset for processes the app starts, outside the safe app, `code` and
+`code-text` crates. On macOS `code` hears through it of changed files, and
+`code-text` uses it to keep the access list of a file it writes: it reads, sets
+and clears a list and refuses nothing itself.
 The lists and the reset use the existing MIT/Apache-2.0 `libc` dependency for
 system types; FSEvents adds the one crate `objc2-core-services`. No additional
 service is introduced.
