@@ -692,6 +692,11 @@ impl Browser {
                     if space.profile_id.as_deref() == Some(&connection.identity().profile_id) =>
                 {
                     self.workspace_profiles.remember_name(&item);
+                    if let Some((flow, _)) = &self.profile_flow {
+                        flow.update(cx, |flow, _| {
+                            flow.saved_workspace(&item.profile_id, &space.id)
+                        });
+                    }
                     self.workspace_profiles.bind(space, connection);
                 }
                 // A conflicting save dropped the new workspace, or kept it
@@ -1473,22 +1478,33 @@ impl Browser {
         self.first_run_opened(opened, cx);
     }
 
-    /// New profile opened before this window's library loaded has no
-    /// workspace to show in yet: it takes the first one shown.
+    /// Give New profile a workspace to show in until it has connected: it has
+    /// none when it was opened before this window's library loaded, and the one
+    /// it was opened from may be deleted. It takes the one shown, and in the
+    /// second case the keys with it. Runs before anything drawn asks where it
+    /// shows.
     pub(super) fn home_profile_flow(&mut self, cx: &mut Context<Self>) {
         let Some((flow, _)) = &self.profile_flow else {
             return;
         };
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
+        let Some(model) = self.layout.as_ref().map(|layout| layout.model()) else {
             return;
         };
-        if flow.read(cx).home.is_none() {
-            let home = space.id.clone();
+        let Some(shown) = model.workspace() else {
+            return;
+        };
+        let current = flow.read(cx);
+        if current.connected_profile().is_some() {
+            return;
+        }
+        let deleted = current
+            .home
+            .as_ref()
+            .is_some_and(|home| model.workspaces.iter().all(|space| space.id != *home));
+        if deleted || current.home.is_none() {
+            let home = shown.id.clone();
             flow.update(cx, |flow, _| flow.home = Some(home));
+            self.reset_focus |= deleted;
         }
     }
 
