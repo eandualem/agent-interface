@@ -206,8 +206,15 @@ fn a_pane_shows_nothing_of_the_agent_that_took_its_name_until_a_person_asks(
     assert!(said.contains("was not sent"), "of the key: {said:?}");
     type_terminal_text(&mut lost.vcx, "b");
     pass_a_minute(&mut lost.vcx);
+    // A session that had opened would have its own screen by now, and take keys.
+    type_terminal_text(&mut lost.vcx, "x");
+    let theirs = lost.theirs.clone().unwrap();
+    wait_until(&mut lost.vcx, lost.window, |browser, cx| {
+        let view = browser.terminals[&lost.pane].read(cx).terminal_view();
+        view.unwrap().read(cx).ended() || !typed(&theirs).is_empty()
+    });
     let shown = lost.screen().contains("SOMEONE_ELSE");
-    let got = typed(lost.theirs.as_ref().unwrap());
+    let got = typed(&theirs);
     assert_eq!(
         (shown, got),
         (false, Vec::new()),
