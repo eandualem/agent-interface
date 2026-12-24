@@ -123,13 +123,17 @@ fn a_computer_that_is_ready_shows_nothing_and_starts(cx: &mut gpui::TestAppConte
 fn the_service_restarts_before_the_first_agent_once_the_command_was_run(
     cx: &mut gpui::TestAppContext,
 ) {
-    // The app never runs it: it would leave a file.
-    let command = json!("touch ran-by-the-app && echo done");
     let mut guide = Guide::open(
         "sandbox-restart",
-        Some(lacks(command.clone(), "restart_service")),
+        Some(lacks(json!("one"), "restart_service")),
         cx,
     );
+    // The app never runs it: it would leave a file, wherever it ran.
+    let left = guide.root.join("ran-by-the-app");
+    let command = json!(format!("touch '{}' && echo done", left.display()));
+    guide.answers(lacks(command.clone(), "restart_service"));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert!(guide.shows("sandbox-help"));
     assert!(guide.shows("sandbox-missing-0"));
     assert_eq!(
         guide.copies("sandbox-copy").as_deref(),
@@ -147,7 +151,7 @@ fn the_service_restarts_before_the_first_agent_once_the_command_was_run(
     assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
     assert!(!guide.shows("sandbox-help"));
     assert_eq!(guide.enter()[0], "setup --file");
-    assert!(!guide.root.join("ran-by-the-app").exists());
+    assert!(!left.exists());
 }
 
 #[gpui::test]
@@ -193,6 +197,7 @@ fn a_core_without_the_check_gives_commands_that_run_from_any_terminal(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut guide = Guide::open("sandbox-older", None, cx);
+    assert_eq!(guide.ran(), ["sandbox check"]);
     assert!(!guide.shows("sandbox-help"));
     assert_eq!(guide.enter()[0], "setup --file");
     guide.form.update(guide.cx, |form, cx| {
@@ -223,8 +228,15 @@ fn a_start_before_the_first_answer_waits_for_it(cx: &mut gpui::TestAppContext) {
     guide.form.update_in(guide.cx, |form, window, cx| {
         let connection = form.connection.clone();
         let read = std::mem::replace(&mut form.state, State::Loading);
+        let tool = (form.runtime.take(), form.model.take());
         form.as_guide(false, connection, window, cx);
         form.state = read;
+        (form.runtime, form.model) = tool;
+        // Nothing but that question holds the start back.
+        let asking = std::mem::take(&mut form.sandbox);
+        assert_eq!(form.runtime.as_deref(), Some("claude"));
+        assert!(form.can_start(cx));
+        form.sandbox = asking;
         let ticket = form.ticket.0.clone();
         form.go_on(&ticket, window, cx);
     });
@@ -236,6 +248,7 @@ fn a_start_before_the_first_answer_waits_for_it(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn an_answer_that_cannot_be_read_claims_nothing(cx: &mut gpui::TestAppContext) {
     let mut guide = Guide::open("sandbox-unread", Some(json!({"ready": "perhaps"})), cx);
+    assert_eq!(guide.ran(), ["sandbox check"]);
     assert!(!guide.shows("sandbox-help"));
     assert_eq!(guide.enter()[0], "setup --file");
 }
