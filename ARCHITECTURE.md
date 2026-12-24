@@ -3504,7 +3504,11 @@ goes on listening and keeps up to 4,096 names, past which it tells `all`. By
 Apple's kernel source a file that a program writes and keeps open is told when it
 is closed, so on a Mac the app also reads an old worktree again when it is shown.
 Not noticed, as on Linux, are another machine's writes on a network folder and a
-changed `core.excludesFile`.
+changed `core.excludesFile`. A pull request runs no tests on a Mac, so
+`python3 scripts/watch_on_mac.py` runs those that need one, and measures the
+watch in a process of its own (`watch_bench --mac-run`): the time from each kind
+of change to its call, what an ignored build costs, and what Apple's
+documentation leaves open. It ends by itself within five minutes after the build.
 
 The library `notify` 9.0.1 (CC0-1.0) was tried beside it
 and not taken. Neither missed a change, and neither was steadily told sooner. On
