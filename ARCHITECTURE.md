@@ -185,8 +185,9 @@ the agent's own. An agent's card reads one registration itself; `LiveAgents::jud
 gives its state the same reading, but only while the roster has that registration under
 the name, and a change of the roster alone draws the card anew. Core starts and
 restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
-while the roster has another registration under it. The agents panel lists each agent
-as the home does.
+while the roster has another registration under it. The agents panel and a new pane's
+list place, fold, order and count each agent by the home's state, and take only its mark
+and its word from `known`. Jump lists no agent that the home calls offline.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
@@ -2706,7 +2707,9 @@ Stored HTML is not rewritten; the script changes the page in memory:
   white `main` on a grey body, takes the theme's page. The fills and borders near it
   move up in step, the body behind it at most to a light tint, so that no two
   become one; no text moves. Without such a sheet a fill beyond the body is a raised
-  card. The mapper keeps authored alpha so the browser
+  card. A dark body with darker text, as one that names no text colour, says nothing
+  about the text the document shows: it is read as a light document, from white to
+  black. The mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including
@@ -4594,7 +4597,15 @@ a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
-those shortcuts. The child follows pane bounds, interface zoom, theme and overlay visibility;
+those shortcuts. X gives a key to the window under the pointer, so a page also
+gets an Escape meant for the app, pressed or not. WebKit passes a key its page
+did not use on to the view's parent widget, where `on_unused_escape` hears a
+plain Escape. GPUI then gets it as if the window had, in a turn of its own,
+since it may close the page. WebKit also calls the Escape unused that closes a
+page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
+keypress after it, which makes it used. A page that closes something of its
+own on Escape without preventing the key also leaves the document at the same
+press. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
 until the pane is drawn again, and closing the document destroys it. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display

@@ -61,6 +61,8 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
 body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } main { background: white; } button { font: inherit; margin: 12px; border: 0; padding: 8px; }
 </style></head><body><main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
+<button onclick="window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();this.textContent='ESCAPEKEPT'}},{once:true});this.textContent='ESCAPEREADY'">ESCAPETEST</button>
+<dialog>A dialog</dialog><button onclick="const box=this.previousElementSibling;box.addEventListener('close',()=>this.textContent='DIALOGSHUT');box.showModal();this.textContent='DIALOGOPEN'">DIALOGTEST</button>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p></main><footer><p></p></footer>
 <script>
@@ -185,6 +187,10 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 y = int(word['top']) + int(word['height']) // 2
                 command('xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1')
 
+            def back_in_the_list():
+                seen = {(word.get('text') or '').strip() for word in words()}
+                return 'Renderer' in seen and not seen & {'DOCUMENTREADY', 'Share'}
+
             def sandboxed_processes():
                 # Inspect only this fixture's descendants, without command arguments.
                 parents, web = {}, []
@@ -221,6 +227,27 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             click('Renderer')
             wait_for(lambda: find('DOCUMENTREADY'), 'rendered HTML with translucent background')
             wait_for(lambda: find('ISOLATIONPASSED'), 'native WebRTC restriction and CSP')
+            if SCALE == 100 and DPI == 96:
+                # The pointer rests where it pressed the card, now over the page, so
+                # X gives the key to the page's window and not to the app's.
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'Escape over the page leads back to the list')
+                click('Renderer')
+                click('ESCAPETEST')
+                wait_for(lambda: find('ESCAPEREADY'), 'page that uses one Escape')
+                command('xdotool', 'key', 'Escape')
+                wait_for(lambda: find('ESCAPEKEPT'), 'Escape heard by the page')
+                assert find('ESCAPEKEPT'), 'an Escape the page used closed its Document'
+                click('DIALOGTEST')
+                wait_for(lambda: find('DIALOGOPEN'), 'dialog of the page')
+                command('xdotool', 'key', 'Escape')
+                still_open = 'Document still open after the Escape that closed its dialog'
+                wait_for(lambda: find('DIALOGSHUT'), still_open)
+                assert find('DIALOGSHUT'), still_open
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'Escape after a press in the page leads back to the list')
+                click('Renderer')
+                wait_for(lambda: find('ISOLATIONPASSED'), 'Document opened again')
             sandbox_pids = wait_for(sandboxed_processes, 'sandboxed WebKit process')
             if SCALE == 100 and DPI == 96:
                 native_windows = set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines())
@@ -259,6 +286,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             (OUTPUT / 'result.json').write_text(json.dumps(dict(checks=[
                 'Document API load', 'HTML render', 'authored fill opacity', 'sheet under the text',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
+                *(['Escape from the page, and kept by a page that uses it'] if SCALE == 100 and DPI == 96 else []),
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
