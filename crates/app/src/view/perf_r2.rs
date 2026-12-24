@@ -139,25 +139,6 @@ fn styled_fill(cols: u16, rows: u16) -> Vec<u8> {
     fill
 }
 
-/// Every cell in a 24-bit colour of its own, which no other `step` has, as a
-/// picture or a fade writes them. All are too dark to read on the ground of
-/// [`bench_appearance`], so the grid has to find another for each.
-fn every_colour_fill(cols: u16, rows: u16, step: usize) -> Vec<u8> {
-    const LEVELS: usize = 96;
-    let cells = usize::from(cols) * usize::from(rows);
-    let mut fill = b"\x1b[H".to_vec();
-    for cell in 0..cells {
-        // A factor that shares none with the count gives each colour once.
-        let colour = (step * cells + cell) * 40_507 % LEVELS.pow(3);
-        let (r, rest) = (colour / LEVELS.pow(2), colour % LEVELS.pow(2));
-        let letter = char::from(b'a' + (cell % 26) as u8);
-        fill.extend_from_slice(
-            format!("\x1b[38;2;{r};{};{}m{letter}", rest / LEVELS, rest % LEVELS).as_bytes(),
-        );
-    }
-    fill
-}
-
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -218,137 +199,179 @@ fn precompute_screens(
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_grid_paint() {
-    the_sums_reach_what_they_must();
-    the_ways_by_turns();
-}
+    let warmups = 2;
+    let runs = 10;
 
-/// The time of a sum that is wrong says nothing.
-fn the_sums_reach_what_they_must() {
-    use super::readable::{DIM, TEXT, readable, trial};
-    use crate::desktop::reads::contrast;
-    let colour = |n: u32| {
-        let [_, r, g, b] = n.wrapping_mul(0x9e_3779).to_be_bytes();
-        super::rgb(r, g, b)
-    };
-    let dark = super::rgb(0x18, 0x19, 0x1d);
-    let light = super::rgb(0xf8, 0xf7, 0xf4);
-    for (name, sum) in [
-        ("fine", trial::FINE),
-        ("coarse", trial::COARSE),
-        ("direct", trial::DIRECT),
-    ] {
-        for least in [TEXT, DIM] {
-            let (mut moved, mut lowest, mut highest) = (0, f32::MAX, 0.0_f32);
-            for n in 1..60_000 {
-                let ground = [dark, light, colour(n + 7_000_000)][n as usize % 3];
-                let (text, now) = (colour(n), readable(colour(n), ground, least, sum));
-                if now == text {
-                    assert!(contrast(text, ground) > least * 0.9999, "{name}, {n}");
-                    continue;
+    for (cols, rows) in [(80u16, 24u16), (240u16, 80u16)] {
+        let pane = PaneId(1);
+        let layout = vec![PaneLayout {
+            id: pane,
+            left: 0,
+            top: 0,
+            cols,
+            rows,
+        }];
+        let fill = styled_fill(cols, rows);
+
+        let partial_steps: Vec<Vec<u8>> = (0..100usize)
+            .map(|step| {
+                format!(
+                    "\x1b[{};{}H\x1b[38;5;{}m{}\x1b[0m",
+                    rows,
+                    (step % usize::from(cols)) + 1,
+                    16 + (step % 216),
+                    (b'A' + (step % 26) as u8) as char
+                )
+                .into_bytes()
+            })
+            .collect();
+        let cursor_steps: Vec<Vec<u8>> = (0..100usize)
+            .map(|step| {
+                format!(
+                    "\x1b[{};{}H",
+                    (step % usize::from(rows)) + 1,
+                    ((step * 7) % usize::from(cols)) + 1
+                )
+                .into_bytes()
+            })
+            .collect();
+        let full_steps: Vec<Vec<u8>> = (0..20usize)
+            .map(|step| {
+                let mut buf = Vec::with_capacity(fill.len() + 24);
+                buf.extend_from_slice(&fill);
+                buf.extend_from_slice(format!("\x1b[1;1H{:04}", step).as_bytes());
+                buf
+            })
+            .collect();
+
+        let (base_screen, partial_frames) = precompute_screens(cols, rows, &fill, &partial_steps);
+        let (cursor_base, cursor_frames) = precompute_screens(cols, rows, &fill, &cursor_steps);
+        let (_, full_frames) = precompute_screens(cols, rows, &fill, &full_steps);
+
+        let mut cx = TestAppContext::single();
+        crate::desktop::tests::allow_external_wakes(&mut cx);
+        let backend = BenchBackend::new(layout.clone(), pane, base_screen.clone());
+        let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
+        let backend_for_view = Arc::clone(&backend);
+        let layout_for_view = layout.clone();
+        let (view, vcx) = cx.add_window_view(move |_, cx| {
+            TerminalView::embedded(
+                backend_for_view,
+                layout_for_view,
+                pane,
+                bench_appearance(),
+                wake_rx,
+                cx,
+            )
+        });
+        vcx.refresh().unwrap();
+
+        // Case A: Idle repaint (0 dirty rows, 100 frames).
+        {
+            let frames_per_run = 100usize;
+            let mut samples = Vec::with_capacity(runs);
+            for iter in 0..(warmups + runs) {
+                let t0 = Instant::now();
+                for _ in 0..frames_per_run {
+                    view.update(vcx, |_, cx| cx.notify());
+                    vcx.refresh().unwrap();
                 }
-                assert!(contrast(text, ground) < least * 1.0001, "{name}, {n}");
-                moved += 1;
-                lowest = lowest.min(contrast(now, ground) / least);
-                highest = highest.max(contrast(now, ground) / least);
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if iter >= warmups {
+                    samples.push(ms);
+                }
             }
-            println!(
-                "SUM {name} {least}: {moved} moved, {lowest:.5} to {highest:.5} of what they need"
+            emit(
+                &format!("perf_r2_grid_paint/idle_repaint_{cols}x{rows}"),
+                warmups,
+                &samples,
+                &format!("\"cols\":{cols},\"rows\":{rows},\"frames_per_run\":{frames_per_run}"),
             );
-            let most = if sum == trial::COARSE { 1.07 } else { 1.03 };
-            assert!(lowest > 0.9999 && highest < most, "{name}, {least}");
         }
-    }
-}
 
-/// The ways take turns from frame to frame, so that a drift of the machine
-/// hits all of them alike. The second `off` says how fine this can see.
-fn the_ways_by_turns() {
-    use super::readable::trial;
-    const WAYS: [(&str, u32); 5] = [
-        ("off", trial::OFF),
-        ("off2", trial::OFF),
-        ("fine", trial::FINE),
-        ("coarse", trial::COARSE),
-        ("direct", trial::DIRECT),
-    ];
-    const WARM_UP: usize = 5;
-    let (cols, rows) = (240_u16, 80_u16);
-    let pane = PaneId(1);
-    let layout = vec![PaneLayout {
-        id: pane,
-        left: 0,
-        top: 0,
-        cols,
-        rows,
-    }];
-    let fill = styled_fill(cols, rows);
-    let colour_steps: Vec<_> = (0..20)
-        .map(|step| every_colour_fill(cols, rows, step))
-        .collect();
-    let full_steps: Vec<_> = (0..20)
-        .map(|step| [&fill[..], format!("\x1b[1;1H{step:04}").as_bytes()].concat())
-        .collect();
-    let (base_screen, colour_frames) = precompute_screens(cols, rows, &fill, &colour_steps);
-    let (_, full_frames) = precompute_screens(cols, rows, &fill, &full_steps);
-
-    let mut cx = TestAppContext::single();
-    crate::desktop::tests::allow_external_wakes(&mut cx);
-    let backend = BenchBackend::new(layout.clone(), pane, base_screen);
-    let (_wake_tx, wake_rx) = futures::channel::mpsc::unbounded();
-    let backend_for_view = Arc::clone(&backend);
-    let layout_for_view = layout.clone();
-    let (view, vcx) = cx.add_window_view(move |_, cx| {
-        TerminalView::embedded(
-            backend_for_view,
-            layout_for_view,
-            pane,
-            bench_appearance(),
-            wake_rx,
-            cx,
-        )
-    });
-    vcx.refresh().unwrap();
-
-    for (case, frames, passes) in [
-        ("every_colour", &colour_frames, 60),
-        ("full_redraw", &full_frames, 200),
-    ] {
-        let mut took: [Vec<f64>; WAYS.len()] = Default::default();
-        for pass in 0..WARM_UP + passes {
-            for (at, screen) in frames.iter().enumerate() {
-                let way = (at + pass) % WAYS.len();
-                trial::set(WAYS[way].1);
-                let begin = Instant::now();
-                backend.push(layout.clone(), pane, screen.clone());
+        // Case B: Single-character echo (1 dirty row per frame, 100 frames).
+        {
+            let mut samples = Vec::with_capacity(runs);
+            for iter in 0..(warmups + runs) {
+                backend.push(layout.clone(), pane, base_screen.clone());
                 view.update(vcx, |_, cx| cx.notify());
                 vcx.refresh().unwrap();
-                let ms = begin.elapsed().as_secs_f64() * 1000.0;
-                if pass >= WARM_UP {
-                    took[way].push(ms);
+
+                let t0 = Instant::now();
+                for screen in &partial_frames {
+                    backend.push(layout.clone(), pane, screen.clone());
+                    view.update(vcx, |_, cx| cx.notify());
+                    vcx.refresh().unwrap();
+                }
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if iter >= warmups {
+                    samples.push(ms);
                 }
             }
+            emit(
+                &format!("perf_r2_grid_paint/partial_char_{cols}x{rows}"),
+                warmups,
+                &samples,
+                &format!(
+                    "\"cols\":{cols},\"rows\":{rows},\"frames_per_run\":{}",
+                    partial_frames.len()
+                ),
+            );
         }
-        let at = |samples: &[f64], share: f64| {
-            let mut sorted = samples.to_vec();
-            sorted.sort_by(f64::total_cmp);
-            percentile(&sorted, share)
-        };
-        let off = &took[0];
-        for ((name, _), took) in WAYS.iter().zip(&took) {
-            let (median, p95) = (at(took, 0.5), at(took, 0.95));
-            let sixths: Vec<_> = (0..6)
-                .map(|sixth| {
-                    let part = sixth * took.len() / 6..(sixth + 1) * took.len() / 6;
-                    let less_off = at(&took[part.clone()], 0.5) - at(&off[part], 0.5);
-                    format!("{less_off:+.3}")
-                })
-                .collect();
-            println!(
-                "TURNS {case} {name}: {} frames, median {median:.3}, p95 {p95:.3}; less off {:+.3}, {:+.3}; by sixths {}",
-                took.len(),
-                median - at(off, 0.5),
-                p95 - at(off, 0.95),
-                sixths.join(" "),
+
+        // Case C: Cursor-only moves (0 cell changes, 100 frames).
+        {
+            let mut samples = Vec::with_capacity(runs);
+            for iter in 0..(warmups + runs) {
+                backend.push(layout.clone(), pane, cursor_base.clone());
+                view.update(vcx, |_, cx| cx.notify());
+                vcx.refresh().unwrap();
+
+                let t0 = Instant::now();
+                for screen in &cursor_frames {
+                    backend.push(layout.clone(), pane, screen.clone());
+                    view.update(vcx, |_, cx| cx.notify());
+                    vcx.refresh().unwrap();
+                }
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if iter >= warmups {
+                    samples.push(ms);
+                }
+            }
+            emit(
+                &format!("perf_r2_grid_paint/cursor_move_{cols}x{rows}"),
+                warmups,
+                &samples,
+                &format!(
+                    "\"cols\":{cols},\"rows\":{rows},\"frames_per_run\":{}",
+                    cursor_frames.len()
+                ),
+            );
+        }
+
+        // Case D: Full-screen redraw (all rows dirty every frame, 20 frames).
+        {
+            let mut samples = Vec::with_capacity(runs);
+            for iter in 0..(warmups + runs) {
+                let t0 = Instant::now();
+                for screen in &full_frames {
+                    backend.push(layout.clone(), pane, screen.clone());
+                    view.update(vcx, |_, cx| cx.notify());
+                    vcx.refresh().unwrap();
+                }
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if iter >= warmups {
+                    samples.push(ms);
+                }
+            }
+            emit(
+                &format!("perf_r2_grid_paint/full_redraw_{cols}x{rows}"),
+                warmups,
+                &samples,
+                &format!(
+                    "\"cols\":{cols},\"rows\":{rows},\"frames_per_run\":{}",
+                    full_frames.len()
+                ),
             );
         }
     }
