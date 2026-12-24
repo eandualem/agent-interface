@@ -125,12 +125,7 @@ impl Save {
         }));
         match said {
             Ok(None) => {
-                let shown = OnDisk {
-                    text: self.text.clone(),
-                    damaged: false,
-                    compared: Vec::new(),
-                };
-                state.deal_with(reading, shown);
+                state.deal_with(reading, self.text.clone().into());
                 if let Some(running) = &mut state.save
                     && let Some(next) = running.next.take()
                 {

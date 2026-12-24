@@ -10,6 +10,8 @@ use agent_interface_code_text::{
     open::Open,
     place::Heights,
     rows::{Hunk, Mode},
+    text::Text,
+    unsaved::Disk,
     walk::{Walk, sight::Sight},
 };
 use gpui::{
@@ -18,6 +20,7 @@ use gpui::{
     px,
 };
 
+use super::saving::Saving;
 use crate::desktop::{Copy, SelectAll, design::tokens};
 
 #[cfg(test)]
@@ -78,6 +81,8 @@ enum Wanted {
 pub(super) struct Surface {
     /// Only [`Surface::change`] and the wheel change it.
     open: Open,
+    /// What the disk has beside that.
+    pub(super) saving: Saving,
     /// The columns of the longest line of both texts, once the background has
     /// found it.
     widest: usize,
@@ -136,6 +141,7 @@ impl Surface {
     /// What was not yet found out about the file is left to the background.
     pub(super) fn new(open: Open, cx: &mut Context<Self>) -> Self {
         let mut surface = Self {
+            saving: Saving::new(open.text().clone()),
             open,
             widest: 0,
             jobs: jobs::Jobs::default(),
@@ -176,8 +182,17 @@ impl Surface {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Open, Heights) -> R,
     ) -> R {
+        self.change_by_disk(cx, |open, _, heights| change(open, heights))
+    }
+
+    /// The same where what is known of the disk decides on the change.
+    fn change_by_disk<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Open, &mut Disk, Heights) -> R,
+    ) -> R {
         let (heights, version) = (self.heights(), self.open.text().version());
-        let answer = change(&mut self.open, heights);
+        let answer = change(&mut self.open, &mut self.saving.disk, heights);
         self.follow_drag(version);
         if let Some(lines) = &mut self.lines {
             lines.forget();
@@ -220,6 +235,20 @@ impl Surface {
         if let (Some(wrap), Some(before)) = (&mut self.wrap, &before.wrap) {
             wrap.go_on_from(before);
         }
+    }
+
+    /// The text the person has, and the one of the disk that it was made from.
+    pub(super) fn texts(&self) -> [Text; 2] {
+        [self.open.text().clone(), self.saving.disk.shown()]
+    }
+
+    /// Put something in at the start, as nobody can type yet.
+    #[cfg(test)]
+    pub(super) fn type_in(&mut self, letters: &str, cx: &mut Context<Self>) {
+        self.change(cx, |open, heights| {
+            let cursor = agent_interface_code_text::text::Selection::at(letters.len());
+            open.edit(heights, &[(0..0, letters)], cursor);
+        });
     }
 
     /// How far sideways the last frame was drawn.

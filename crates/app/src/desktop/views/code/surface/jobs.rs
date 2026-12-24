@@ -17,7 +17,12 @@ use std::{
     time::Duration,
 };
 
-use agent_interface_code_text::{columns::widest, diff, open::Arrived, rows::Hunk, text::Text};
+use agent_interface_code_text::{
+    columns::widest,
+    diff,
+    rows::Hunk,
+    unsaved::{self, News, OnDisk, Prepared, Stand},
+};
 use gpui::{Context, Task};
 
 use super::{Surface, seen::Seen, wrap::Measured};
@@ -30,8 +35,8 @@ const FIRST_FRAME: Duration = Duration::from_millis(30);
 pub(super) struct Jobs {
     /// Runs while nothing is drawn yet.
     first_frame: Option<Task<()>>,
-    /// The newest text from the disk, until it is shown.
-    arriving: Option<Text>,
+    /// The newest text of the disk that may be shown, until it is.
+    arriving: Option<(OnDisk, unsaved::Reading)>,
     /// Takes, compares, measures or counts a text. A comparison cannot be
     /// stopped, so there is never another one beside it.
     comparing: Option<Task<()>>,
@@ -108,60 +113,66 @@ impl Surface {
         self.read_colours(cx);
     }
 
-    /// Show what the file holds now. Of several that come while one is taken,
-    /// only the last one is.
-    ///
-    /// Only for a text that holds nothing unsaved: before anybody can type, an
-    /// edit made while a text is prepared has to hand that text back as a
-    /// conflict, instead of having it prepared again and losing the edit.
-    pub(in super::super) fn arrived(&mut self, text: Text, cx: &mut Context<Self>) {
-        self.jobs.arriving = Some(text);
-        self.work(cx);
+    /// Take what came of a read of the file. Its number is from before the read
+    /// began. Of several texts that come while one is prepared, only the last one
+    /// is shown.
+    pub(in super::super) fn news(
+        &mut self,
+        reading: unsaved::Reading,
+        news: News,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving.disk.news(reading, news) {
+            self.weigh();
+            self.work(cx);
+        }
     }
 
-    /// Prepare the text from the disk to be shown. `None` stands for the same
-    /// bytes as before.
-    fn take_text(&mut self, text: Text, cx: &mut Context<Self>) {
+    /// Ask what is to be done about the news. A text may only be shown where
+    /// nothing is unsaved.
+    fn weigh(&mut self) {
+        self.jobs.arriving = match self.saving.disk.weigh(self.open.text()) {
+            Stand::Show(on_disk, reading) if !on_disk.is_damaged() => Some((on_disk, reading)),
+            // Where there is no text to show, whoever holds this view says why.
+            _ => None,
+        };
+    }
+
+    fn prepare(&mut self, (on_disk, reading): (OnDisk, unsaved::Reading), cx: &mut Context<Self>) {
         let (base, left) = (self.open.base().clone(), self.open.left().clone());
-        let before = self.open.text().clone();
-        let version = before.version();
         self.jobs.comparing = Some(cx.spawn(async move |surface, cx| {
-            let taken = text.version();
-            let arrived = cx.background_executor().spawn(async move {
-                (!before.is_same(&text)).then(|| Arrived::new(&base, &left, &text))
-            });
-            let arrived = arrived.await;
+            let prepared = cx
+                .background_executor()
+                .spawn(async move { Prepared::new(&base, &left, on_disk, reading) });
+            let prepared = prepared.await;
             let _ = surface.update(cx, |surface, cx| {
-                // Else it is prepared again, for the text there is by now.
-                if version == surface.open.text().version() {
-                    surface.show_text(taken, arrived, cx);
-                }
+                surface.put_in(prepared, cx);
                 surface.jobs.comparing = None;
                 surface.work(cx);
             });
         }));
     }
 
-    fn show_text(&mut self, version: u64, arrived: Option<Arrived>, cx: &mut Context<Self>) {
-        if let Some(arrived) = arrived {
-            if !self.change(cx, |open, heights| open.arrived(heights, arrived)) {
-                // The reader has moved meanwhile.
-                return;
-            }
+    /// Show a text that was prepared, unless the person has typed or moved
+    /// meanwhile. What follows from that is asked anew.
+    fn put_in(&mut self, prepared: Prepared, cx: &mut Context<Self>) {
+        let is_in = self.change_by_disk(cx, |open, disk, heights| {
+            disk.put_in(open, heights, prepared)
+        });
+        if is_in {
             // Also where it changed no more than a word of a line that was
             // changed before: nobody has looked at that yet.
             self.seen = Seen::No;
         }
-        let arriving = self.jobs.arriving.take();
-        self.jobs.arriving = arriving.filter(|text| text.version() != version);
+        self.weigh();
     }
 
     fn compare(&mut self, cx: &mut Context<Self>) {
         if self.jobs.comparing.is_some() {
             return;
         }
-        if let Some(text) = self.jobs.arriving.clone() {
-            return self.take_text(text, cx);
+        if let Some(arriving) = self.jobs.arriving.clone() {
+            return self.prepare(arriving, cx);
         }
         let version = self.open.text().version();
         let compares = self.open.wants_comparison();

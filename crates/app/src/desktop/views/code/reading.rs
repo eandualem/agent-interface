@@ -5,7 +5,7 @@
 //! repository. Only the base text comes from Git's objects.
 
 use std::{
-    fs,
+    fs, io,
     path::Path,
     sync::{Arc, atomic::AtomicBool},
     time::Instant,
@@ -17,13 +17,15 @@ use agent_interface_code::{
     git,
 };
 use agent_interface_code_text::{
-    reading::{self, Unread},
+    reading::{self, Unread, Working},
     text::Text,
+    unsaved::{News, OnDisk},
 };
 
 const LINK: &str = "This is a link, which Code does not follow";
 const NAME: &str = "This file's name cannot be read";
 const LARGE: &str = "Too large to show here";
+const DAMAGED: &str = "This file is not UTF-8 text";
 pub(super) const EMPTY: &str = "This file is empty";
 
 /// Where the text comes from that a file is compared with.
@@ -62,27 +64,41 @@ impl Base {
 #[derive(Debug)]
 pub(super) enum Answer {
     /// The file. Its base follows, unless that is [`Base::Pending`].
-    Text(Text),
+    Text(OnDisk),
     /// The text to compare it with. `None` if Git cannot give it.
     Base(Option<Text>),
-    /// What to say in place of the text. Nothing follows.
-    Words(String),
+    /// What to say in place of the text, and what that means for somebody who has
+    /// typed in it. Nothing follows.
+    Words(String, News),
 }
 
-/// What is shown of the file already. Of texts with the same bytes only one is
+impl Answer {
+    /// Nobody got as far as to look at the file.
+    pub(super) fn failed(words: impl Into<String>, error: io::Error) -> Self {
+        Self::Words(words.into(), Err(Unread::Failed(error)))
+    }
+}
+
+/// What is known of the file already. Of texts with the same bytes only one is
 /// kept, so that whoever gets them sees by the version whether anything changed,
 /// and never has to compare them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Held {
-    pub(super) text: Option<Text>,
+    /// The one read last, the one the person has and the one of the disk that it
+    /// was made from. The first of them that is the same is kept.
+    pub(super) texts: Vec<Text>,
     /// And where it came from.
     pub(super) base: Option<(Base, Text)>,
 }
 
 impl Held {
-    fn or_new(&self, text: Text) -> Text {
+    fn all(&self) -> Vec<&Text> {
         let base = self.base.as_ref().map(|(_, base)| base);
-        let mut held = self.text.iter().chain(base);
+        self.texts.iter().chain(base).collect()
+    }
+
+    fn or_new(&self, text: Text) -> Text {
+        let mut held = self.all().into_iter();
         held.find(|held| held.is_same(&text))
             .cloned()
             .unwrap_or(text)
@@ -104,15 +120,20 @@ pub(super) fn read(
     if until.is_cancelled() {
         return;
     }
-    let text = match read {
-        Ok(text) => held.or_new(text),
-        Err(words) => return tell(Answer::Words(words)),
+    let read = match read {
+        Ok(read) => read,
+        Err((words, why)) => return tell(Answer::Words(words, Err(why))),
     };
+    let on_disk = OnDisk::new(&read, &held.all());
+    if read.damaged {
+        return tell(Answer::Words(DAMAGED.to_owned(), Ok(on_disk)));
+    }
+    let text = on_disk.text();
     // A file that was emptied still has lines taken out to show, so what is
     // said of an empty one waits for its base.
     let is_empty = text.end() == 0;
     if !is_empty || *base == Base::Pending {
-        tell(Answer::Text(text.clone()));
+        tell(Answer::Text(on_disk.clone()));
     }
     let before = match (base, &held.base) {
         (Base::Pending, _) => return,
@@ -125,7 +146,7 @@ pub(super) fn read(
         }
     };
     let base = before.map(|before| {
-        if before.is_same(&text) {
+        if before.is_same(text) {
             text.clone()
         } else {
             held.or_new(before)
@@ -136,47 +157,52 @@ pub(super) fn read(
     }
     if is_empty {
         if base.as_ref().is_none_or(|base| base.end() == 0) {
-            return tell(Answer::Words(EMPTY.to_owned()));
+            return tell(Answer::Words(EMPTY.to_owned(), Ok(on_disk)));
         }
-        tell(Answer::Text(text));
+        tell(Answer::Text(on_disk));
     }
     tell(Answer::Base(base));
 }
 
-/// The text of the working file, or what to say in its place.
-fn working(worktree: &Path, path: &str, cancel: &AtomicBool) -> Result<Text, String> {
+/// The working file, or what to say in place of its text, and why.
+fn working(worktree: &Path, path: &str, cancel: &AtomicBool) -> Result<Working, (String, Unread)> {
     let data = changes::lstat_inside_worktree(worktree, path).map_err(|error| match error {
-        SafePathError::Symlink => LINK.to_owned(),
+        SafePathError::Symlink => (LINK.to_owned(), Unread::Link),
         // A file can also stand where a folder above this one was.
-        SafePathError::NotFound | SafePathError::NotRegular => missing(worktree, path),
-        SafePathError::InvalidPath if path.contains('\u{FFFD}') => NAME.to_owned(),
-        SafePathError::InvalidPath => failed("invalid path"),
-        SafePathError::Io(error) => failed(error),
+        SafePathError::NotFound | SafePathError::NotRegular => {
+            (missing(worktree, path), Unread::Missing)
+        }
+        SafePathError::InvalidPath if path.contains('\u{FFFD}') => {
+            (NAME.to_owned(), Unread::Outside)
+        }
+        SafePathError::InvalidPath => (failed("invalid path"), Unread::Outside),
+        SafePathError::Io(error) => (failed(&error), Unread::Failed(error)),
     })?;
     if data.is_dir() {
-        if is_other_repository(&worktree.join(path)) {
-            return Err("Another repository's folder".to_owned());
-        }
-        return Err(missing(worktree, path));
+        let words = if is_other_repository(&worktree.join(path)) {
+            "Another repository's folder".to_owned()
+        } else {
+            missing(worktree, path)
+        };
+        return Err((words, Unread::NotAFile));
     }
     if data.len() > git::BIG as u64 {
-        return Err(LARGE.to_owned());
+        return Err((LARGE.to_owned(), Unread::TooLarge));
     }
-    let read = reading::read(worktree, Path::new(path), cancel).map_err(|error| match error {
-        Unread::Link => LINK.to_owned(),
-        Unread::Missing => missing(worktree, path),
-        Unread::Binary => "Not a text file".to_owned(),
-        Unread::TooLarge => LARGE.to_owned(),
-        Unread::NotAFile => failed("not a regular file"),
-        Unread::Outside | Unread::Git => failed("invalid path"),
-        Unread::Failed(error) => failed(error),
-        // Nobody is told.
-        Unread::Cancelled => String::new(),
-    })?;
-    if read.damaged {
-        return Err("This file is not UTF-8 text".to_owned());
-    }
-    Ok(Text::new(&read.text))
+    reading::read(worktree, Path::new(path), cancel).map_err(|why| {
+        let words = match &why {
+            Unread::Link => LINK.to_owned(),
+            Unread::Missing => missing(worktree, path),
+            Unread::Binary => "Not a text file".to_owned(),
+            Unread::TooLarge => LARGE.to_owned(),
+            Unread::NotAFile => failed("not a regular file"),
+            Unread::Outside | Unread::Git => failed("invalid path"),
+            Unread::Failed(error) => failed(error),
+            // Nobody is told.
+            Unread::Cancelled => String::new(),
+        };
+        (words, why)
+    })
 }
 
 /// Whether another repository stands in this folder. That of a submodule which is

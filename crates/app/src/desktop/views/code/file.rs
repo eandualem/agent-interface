@@ -7,17 +7,24 @@
 
 use std::{
     ffi::OsStr,
+    io,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
 use agent_interface_code::turn::Turn;
-use agent_interface_code_text::{colour::Language, open::Open, rows::Mode, text::Text};
+use agent_interface_code_text::{
+    colour::Language,
+    open::Open,
+    rows::Mode,
+    text::Text,
+    unsaved::{News, OnDisk, Reading},
+};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Keystroke, Subscription, Task,
-    prelude::*,
+    App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Keystroke, Subscription,
+    Task, prelude::*,
 };
 
 use super::{
@@ -114,7 +121,7 @@ pub(super) struct File {
     /// when words took its place.
     begin: Begin,
     /// The newest text read. It can still wait for its base.
-    text: Option<Text>,
+    text: Option<OnDisk>,
     /// Of this file or, until this one can be drawn, of the one before.
     shown: Option<View>,
     /// Of this file, until it can be drawn.
@@ -122,6 +129,9 @@ pub(super) struct File {
     /// What stands in place of a text.
     words: Option<String>,
     job: Option<Job>,
+    /// The view there was when the read that runs began, and the number it gave
+    /// for that. It alone is told what the file holds, and once.
+    asked: Option<(EntityId, Reading)>,
     turn: Turn,
     /// The last read of this file gave only words, shown or not.
     read_failed: bool,
@@ -149,6 +159,7 @@ impl File {
             coming: None,
             words: None,
             job: None,
+            asked: None,
             turn: Turn::default(),
             read_failed: false,
             patience: None,
@@ -173,7 +184,7 @@ impl File {
         self.target = Some(target);
         (self.base, self.mode, self.begin, self.next) = (base, mode, begin, None);
         // The reader can come back to a file that has not left the screen yet.
-        self.text = self.current().map(|view| view.text.clone());
+        self.text = self.current().map(|view| view.text.clone().into());
         self.is_slow = false;
         self.patience = Some(cx.spawn(async move |file, cx| {
             cx.background_executor().timer(PATIENCE).await;
@@ -362,6 +373,11 @@ impl File {
         if !self.turn.begin(Instant::now()) {
             return;
         }
+        let view = self.current().map(|view| view.surface.clone());
+        self.asked = view.map(|surface| {
+            let reading = surface.update(cx, |surface, _| surface.saving.disk.reading());
+            (surface.entity_id(), reading)
+        });
         let (tell, mut told) = mpsc::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         self.job = Some(Job {
@@ -374,8 +390,9 @@ impl File {
                     }
                 }
                 // The thread broke down. The next read waits for this one.
-                let words = "Could not read this file".to_owned();
-                let _ = file.update(cx, |file, cx| file.take(Answer::Words(words), cx));
+                let error = io::Error::other("the reader broke down");
+                let answer = Answer::failed("Could not read this file", error);
+                let _ = file.update(cx, |file, cx| file.take(answer, cx));
             }),
         });
         #[cfg(test)]
@@ -384,9 +401,15 @@ impl File {
             return;
         }
         let base = self.base.clone();
+        let view = self.current();
+        let last = self.text.as_ref().map(|read| read.text().clone());
+        let texts = view.map(|view| view.surface.read(cx).texts());
         let held = Held {
-            text: self.text.clone(),
-            base: self.current().and_then(|view| view.base.clone()),
+            texts: last
+                .into_iter()
+                .chain(texts.into_iter().flatten())
+                .collect(),
+            base: view.and_then(|view| view.base.clone()),
         };
         let unread = tell.clone();
         let thread = std::thread::Builder::new().name("code-file".to_owned());
@@ -398,7 +421,7 @@ impl File {
         });
         if let Err(error) = begun {
             let words = format!("Could not read this file: {error}");
-            let _ = unread.unbounded_send(Answer::Words(words));
+            let _ = unread.unbounded_send(Answer::failed(words, error));
         }
     }
 
@@ -410,7 +433,7 @@ impl File {
             self.turn.end(Instant::now());
         }
         let failed_before = self.read_failed;
-        self.read_failed = matches!(answer, Answer::Words(_));
+        self.read_failed = matches!(answer, Answer::Words(..));
         match answer {
             Answer::Text(text) => {
                 self.text = Some(text);
@@ -429,9 +452,10 @@ impl File {
             }
             // It was written meanwhile, so the next read says what is there. If
             // that fails too it is told, or steady writes would hide it.
-            Answer::Words(_)
+            Answer::Words(..)
                 if self.turn.is_behind() && !failed_before && self.line(cx).is_some() => {}
-            Answer::Words(words) => {
+            Answer::Words(words, news) => {
+                self.hand_on(news, cx);
                 if let Some(line) = self.line(cx) {
                     self.begin = Begin::Line(line);
                 }
@@ -442,6 +466,18 @@ impl File {
             self.read_if_due(cx);
         }
         goes_on
+    }
+
+    /// Give what the file holds to the view that was asked before the read began,
+    /// unless another one takes its place. That was made from what was read.
+    fn hand_on(&mut self, news: News, cx: &mut Context<Self>) {
+        let asked = self.asked.take();
+        if let (Some(view), Some((asked, reading))) = (self.current(), asked)
+            && view.surface.entity_id() == asked
+        {
+            view.surface
+                .update(cx, |surface, cx| surface.news(reading, news, cx));
+        }
     }
 
     fn lose_patience(&mut self, cx: &mut Context<Self>) {
@@ -459,9 +495,10 @@ impl File {
 
     /// Bring what was read to the screen, compared with `base` if there is one.
     fn show(&mut self, base: Option<Text>, cx: &mut Context<Self>) {
-        let (Some(target), Some(text)) = (self.target.clone(), self.text.clone()) else {
+        let (Some(target), Some(read)) = (self.target.clone(), self.text.clone()) else {
             return;
         };
+        let text = read.text().clone();
         let mode = self.mode_of(&text, base.as_ref());
         let version = base.as_ref().map(Text::version);
         let base = base.map(|base| (self.base.clone(), base));
@@ -470,15 +507,12 @@ impl File {
             && view.base.as_ref().map(|(_, base)| base.version()) == version
             && view.surface.read(cx).mode() == mode
         {
-            let is_same = view.text.version() == text.version();
             // Without a base, it would be marked against the text before.
-            if is_same || base.is_some() {
-                if !is_same {
-                    view.surface
-                        .update(cx, |surface, cx| surface.arrived(text.clone(), cx));
-                }
+            if view.text.version() == text.version() || base.is_some() {
                 (view.text, view.base) = (text, base);
-                return;
+                // Also the text it has: while a save ran the same news did not
+                // count.
+                return self.hand_on(Ok(read), cx);
             }
         }
         self.bring(target, text, base, mode, cx);

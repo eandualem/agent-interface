@@ -332,17 +332,77 @@ impl Open {
     /// The first ones can put many lines taken out above a cursor that is in
     /// the view, which then goes along with it. No later ones scroll.
     pub fn compared(&mut self, heights: Heights, version: u64, changes: Vec<Hunk>) -> bool {
+        self.count_changes(heights, version, None, changes)
+    }
+
+    /// Count the changes from another base, as after a commit. They are those of
+    /// the text of this version, compared in the background. Returns `false` if
+    /// the text is another one by now.
+    ///
+    /// The text stays as it is, with its colours, its steps, what is selected and
+    /// the line at the top. Folds that were opened close, but for the one the
+    /// cursor is seen in.
+    pub fn rebase(
+        &mut self,
+        heights: Heights,
+        version: u64,
+        base: Text,
+        changes: Vec<Hunk>,
+    ) -> bool {
+        self.count_changes(heights, version, Some(base), changes)
+    }
+
+    fn count_changes(
+        &mut self,
+        heights: Heights,
+        version: u64,
+        base: Option<Text>,
+        changes: Vec<Hunk>,
+    ) -> bool {
         if version != self.text.version() {
             return false;
         }
         let keep = !self.compared && self.placed && self.cursor_in_view(heights);
         let in_sight = self.cursor_in_sight();
+        let below = base.and_then(|base| self.take_base(heights, base));
         self.take_changes(changes, 0, in_sight);
+        if let Some((line, top)) = below {
+            self.scroll_to(heights, self.rows.row_of(line), 0, top);
+        }
         if keep && !self.cursor_in_view(heights) {
             let cursor = self.cursor_part(heights);
             self.move_place(heights, |place, walk| place.show_part(walk, cursor));
         }
         true
+    }
+
+    /// Put another text in the place of the base. Its changes are to come next.
+    ///
+    /// A line taken out that is at the top was one of the base there was. For
+    /// that this gives the next line of the text and how far below the edge it
+    /// starts, or at most the height of the view: what is there stays there.
+    fn take_base(&mut self, heights: Heights, base: Text) -> Option<(usize, f64)> {
+        if self.compared {
+            self.hold_place(heights);
+        }
+        let walk = self.walk(heights);
+        let (top, _) = self.place.at(&walk);
+        let below = match self.rows.row(top) {
+            Some(Row::Removed { change, .. }) => {
+                let line = self.rows.changes()[change].current.start;
+                let row = self.rows.row_of(line);
+                let mut sight = self.place.in_sight(&walk);
+                let found = sight.find(|(part, ..)| part.row >= row);
+                Some((line, found.map_or(heights.view, |(.., top)| top)))
+            }
+            _ => None,
+        };
+        self.base_colours = self.language.map(|language| Coloured::new(language, &base));
+        self.base = base;
+        self.rows.forget_base();
+        // The place in the text of before can be a line taken out as well.
+        (self.counted, self.left) = (None, None);
+        below
     }
 
     /// Make a change of the person, as a step they can take back.
@@ -609,6 +669,8 @@ impl Open {
 
 #[cfg(test)]
 mod broken;
+#[cfg(test)]
+mod rebased;
 
 #[cfg(test)]
 mod tests {

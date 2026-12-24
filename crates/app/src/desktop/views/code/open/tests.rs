@@ -3375,7 +3375,7 @@ fn open_file_is_read_again_in_place_and_keeps_its_line_through_a_store_error(
         open.is_idle() && !Arc::ptr_eq(read, &read_before) && !c.file.read(app).is_idle()
     });
     let text = |marker| agent_interface_code_text::text::Text::new(&make_body(marker));
-    let _ = late.unbounded_send(reading::Answer::Text(text("v3-old")));
+    let _ = late.unbounded_send(reading::Answer::Text(text("v3-old").into()));
     let _ = late.unbounded_send(reading::Answer::Base(Some(text("base"))));
     wait_code_cx(cx, &window, |c, app| {
         c.file.read(app).is_idle()

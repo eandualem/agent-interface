@@ -279,6 +279,22 @@ fn the_thumb_goes_by_the_last_count_and_is_at_an_end_only_where_the_text_is() {
     assert!(open.wants_counting().is_none());
 }
 
+#[test]
+fn the_screen_lines_of_another_base_are_counted_anew() {
+    let mut open = open(&text(40), &(text(40) + "put in\n"), Mode::Changed);
+    let count = |open: &mut Open| {
+        let counted = open.wants_counting().unwrap().count();
+        assert!(open.counted(counted));
+        open.rows().more_above(open.rows().count_rows())
+    };
+    assert_eq!(count(&mut open), 0, "the paragraph is folded away");
+    // Another one was taken out, at the end.
+    let base = Text::new(&(text(40) + &paragraph()));
+    let changes = diff::compare(&base, open.text());
+    assert!(open.rebase(HEIGHTS, open.text().version(), base, changes));
+    assert_eq!(count(&mut open), 24);
+}
+
 /// The cursor is in the view, on the ninth screen line of the first line. Then
 /// three lines taken out come above it.
 #[test]

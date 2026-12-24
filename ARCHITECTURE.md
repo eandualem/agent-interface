@@ -3501,8 +3501,9 @@ comes from is told by the `WorktreeRead` the pane has (`Base::of`): the file as
 it was in the base commit (`agent_interface_code::blob::text_at`), under the
 name it had there, nothing for a new file, and the text itself for one that has
 not changed. Before there is a `WorktreeRead` nobody knows, and the text comes
-alone. Of texts with the same bytes only the one already shown is kept, so
-versions tell what changed.
+alone. Of texts with the same bytes only the one already known is kept, so
+versions tell what changed. Words in place of a text come with the reason, for
+somebody who has typed in it.
 
 `desktop::views::code::file` (`File`) holds what is open and decides what is on
 screen. It knows no repository: `Code::sync_file` tells it the file, the base
@@ -3519,10 +3520,12 @@ is read once at a time (`turn::Turn`, without a pause), so steady writes keep no
 text from the screen: a read goes to its end, and what changed meanwhile asks for
 exactly one more. Only another base gives up the read that runs. When a read
 fails and the file was written meanwhile, its text stays and the next read says
-what is there; a second failure in a row is shown. A newer text
-goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line, or the same screen line of it, and as far
-sideways, and all views of a pane
+what is there; a second failure in a row is shown. The view that is there is asked
+for a number before each read, and what the file holds goes to it with that
+number (`Surface::news`), also if it is the text of the read before: one that
+came while a save ran did not count. So a newer text goes into the same view. A
+newer base or the first one makes a new view at the same line, or the same screen
+line of it, and as far sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
 of what cannot be shown, and the line is kept until there is a text again. They
 also stand in place of a view without one row (`Surface::is_blank`), as of an
@@ -3563,9 +3566,12 @@ changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts, and `surface/pictures.rs` draws pictures to look at
 on macOS.
 
-The background takes the newest text from the disk (`Surface::arrived`), compares
-the text with its base and then looks for its longest line, and beside that
-reads the colours, of the text before those of the base.
+What a read has found goes to `code-text`'s `unsaved`, which the view keeps in
+`views/code/saving.rs`, and only a text that may be shown is prepared for that.
+If something is typed until it is ready, it does not go in. The background
+prepares the newest one, compares the text with its base and then looks for its
+longest line, and beside that reads the colours, of the text before those of the
+base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
 the next one waits for it, while colours stop at once. The first frame waits up
@@ -3676,9 +3682,10 @@ list then, the two change back, but until they have, our file stands at the path
 with the old ones, and whom these let in can read the new text.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
-program writes the file. No view calls it yet, and but for a save nothing in it
-reads the disk: the view hands over what came of each read, and a read that began
-before the one taken last does not count. `Disk` keeps the text that was shown, from which the
+program writes the file. The code view shows by it what the disk has, but nobody
+can type there yet. But for a save nothing in it reads the disk: the view hands
+over what came of each read, and a read that began before the one taken last does
+not count. `Disk` keeps the text that was shown, from which the
 person's was made, and the newest news that nobody has dealt with. From these two
 and the person's text `Disk::weigh` gives the one answer there is:
 
@@ -3692,6 +3699,12 @@ and the person's text `Disk::weigh` gives the one answer there is:
   copy theirs. A file that is not UTF-8 is shown, but asks like one that cannot
   be read: the signs in the place of its broken bytes are never compared with
   what the person typed.
+
+Another base, as after a commit, can take the place of the one there is under a
+text that is open (`Open::rebase`, which no view calls yet). The text, its colours
+and steps, the selection and the line at the top stay. What was kept in lines of
+the old base goes: the folds that were opened, but for the one the cursor is in,
+and the count of its screen lines.
 
 A text is prepared in the background, and `Disk::put_in` shows it if nothing is
 unsaved by then and neither this news nor a newer one was dealt with. It counts
