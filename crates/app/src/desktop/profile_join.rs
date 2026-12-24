@@ -1221,6 +1221,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    mod folder;
     mod no_login_service;
 
     const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";

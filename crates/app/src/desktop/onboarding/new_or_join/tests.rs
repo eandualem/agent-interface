@@ -1,0 +1,511 @@
+//! First run on a computer without a profile, over a fake `agent-interface`
+//! that notes each setup request, and a served profile it may join.
+
+use super::super::*;
+use crate::desktop::{
+    Browser,
+    scenarios::{
+        close_browser, open_browser, reload_layout, route_default_core, select_all_chord,
+        wait_until,
+    },
+    tests::{FakeCore, FakeReply, allow_external_wakes, write_test_script},
+};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
+use serde_json::{Value, json};
+use std::{cell::RefCell, rc::Rc};
+
+/// This computer: its Core, and the profile Core serves here once joined.
+struct Machine {
+    dir: tempfile::TempDir,
+    team: FakeCore,
+    core: PathBuf,
+}
+
+impl Machine {
+    /// One whose service doesn't run, as on a fresh computer.
+    fn fresh() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let team = FakeCore::start("team");
+        route_default_core(&team);
+        let root = dir.path().display();
+        let core = write_test_script(
+            dir.path(),
+            "agent-interface",
+            &format!(
+                r#"#!/bin/sh
+cd '{root}' || exit 9
+case "$1 $2" in
+  'profiles list') cat list 2>/dev/null || exit 3 ;;
+  'profiles show') cat "show-$5" 2>/dev/null || exit 1 ;;
+  'setup --file')
+    cat "$3" >> sent; echo >> sent
+    id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
+    action=$(sed 's/.*"action":"\([a-z_]*\)".*/\1/' "$3")
+    [ -e "$action.answer" ] || exit 1
+    [ -e "$action.list" ] && cp "$action.list" list
+    sed "s/__ID__/$id/g" "$action.answer"; echo
+    exit "$(cat "$action.exit")"
+    ;;
+  *) exit 1 ;;
+esac
+"#
+            ),
+        );
+        Self { dir, team, core }
+    }
+
+    fn write(&self, name: &str, body: &str) {
+        std::fs::write(self.dir.path().join(name), body).unwrap();
+    }
+
+    /// The service runs and lists `profiles`.
+    fn lists(&self, profiles: &[Value]) {
+        for entry in profiles {
+            let id = entry["profile_id"].as_str().unwrap();
+            self.write(&format!("show-{id}"), &entry.to_string());
+        }
+        self.write("list", &json!({ "profiles": profiles }).to_string());
+    }
+
+    /// The team's profile as this computer's Core lists it; `home` says whether
+    /// this computer is its home, and an older Core says nothing.
+    fn team(&self, home: Option<bool>) -> Value {
+        let mut entry = self.team.identity_json();
+        entry["state"] = json!("serving");
+        entry["socket"] = json!(self.team.socket_path());
+        entry["tmux_socket"] = json!(self.dir.path().join("tmux.sock"));
+        entry["credential_reference"] = json!({"type": "socket"});
+        match home {
+            Some(home) => entry["home"] = json!(home),
+            None => drop(entry.as_object_mut().unwrap().remove("home")),
+        }
+        entry
+    }
+
+    /// Setup answers `action` so.
+    fn answers(&self, action: &str, exit: i32, (status, code, retry): Answer, data: &Value) {
+        let line = json!({
+            "schema_version": 4, "request_id": "__ID__", "seq": 3, "type": "result",
+            "action": action, "status": status, "code": code,
+            "message": format!("Core says {code}"), "data": data,
+            "completed_steps": ["preflight"], "retry": retry,
+        });
+        self.write(&format!("{action}.answer"), &line.to_string());
+        self.write(&format!("{action}.exit"), &exit.to_string());
+    }
+
+    /// A join succeeds, and Core then lists `after`. `served` says whether the
+    /// answer names the profile as served here.
+    fn joins(&self, served: bool, after: &[Value]) {
+        let mut profile = self.team(Some(false));
+        profile.as_object_mut().unwrap().remove("state");
+        let data = json!({
+            "core_dir": self.dir.path(), "service_state": "running", "health": "healthy",
+            "profile": if served { profile } else { Value::Null },
+        });
+        self.answers("join_profile", 0, ("completed", "joined", "none"), &data);
+        for entry in after {
+            let id = entry["profile_id"].as_str().unwrap();
+            self.write(&format!("show-{id}"), &entry.to_string());
+        }
+        let list = json!({ "profiles": after }).to_string();
+        self.write("join_profile.list", &list);
+    }
+
+    /// What first run finds here now.
+    fn probe(&self) -> Probe {
+        let found = vec![
+            ("git", PathBuf::from("/usr/bin/git")),
+            ("agent-interface", self.core.clone()),
+        ];
+        let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+        let mut probe = Probe::for_test("/usr/bin:/bin", found, tmux, Core::NotSetUp);
+        probe.ask();
+        probe
+    }
+
+    /// The setup requests sent, in order.
+    fn sent(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.path().join("sent"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn actions(&self) -> Vec<String> {
+        let action = |sent: &Value| sent["action"].as_str().unwrap().to_owned();
+        self.sent().iter().map(action).collect()
+    }
+}
+
+type Answer<'a> = (&'a str, &'a str, &'a str);
+
+/// First run over a new library, on `machine`.
+fn first_run_on(
+    machine: &Machine,
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
+    let library = tempfile::tempdir().unwrap();
+    let source = Err("no standalone tmux source".into());
+    let (window, mut vcx) = open_browser(Some(library.path().to_owned()), source, None, cx);
+    let probe = machine.probe();
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.start_onboarding_with_probe(probe, true, window, cx)
+        })
+        .unwrap();
+    settle(&mut vcx);
+    (library, window, vcx)
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+    }
+}
+
+fn shows(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    cx.simulate_click(at, Modifiers::default());
+    settle(cx);
+}
+
+/// The question, and none of the screens it leads to.
+fn assert_asked(cx: &mut VisualTestContext) {
+    assert!(shows("first-new", cx) && shows("first-join", cx));
+    assert!(!shows("profile-flow-continue", cx) && !shows("join-folder", cx));
+}
+
+/// Paste a code on the Join page, with the profile's work in `folder`.
+fn fill(folder: &std::path::Path, cx: &mut VisualTestContext) {
+    cx.simulate_input(&"e".repeat(400));
+    click("join-folder", cx);
+    cx.simulate_keystrokes(select_all_chord());
+    cx.simulate_input(folder.to_str().unwrap());
+    settle(cx);
+}
+
+#[gpui::test]
+fn joining_makes_no_profile_and_opens_the_joined_one_in_the_starting_workspace(
+    cx: &mut TestAppContext,
+) {
+    // Core names the profile it serves here, or only joined it.
+    for served in [true, false] {
+        let machine = Machine::fresh();
+        machine.joins(served, &[machine.team(Some(false))]);
+        let (library, window, mut vcx) = first_run_on(&machine, cx);
+        let cx = &mut vcx;
+        assert_asked(cx);
+        click("first-join", cx);
+        assert!(shows("join-folder", cx) && !shows("first-new", cx));
+
+        // Without a folder nothing is sent.
+        fill(std::path::Path::new(" "), cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(machine.sent().is_empty());
+
+        let folder = machine.dir.path().join("work/team");
+        cx.simulate_keystrokes(select_all_chord());
+        cx.simulate_input(folder.to_str().unwrap());
+        cx.simulate_keystrokes("enter");
+        wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+
+        let sent = machine.sent();
+        assert_eq!(machine.actions(), ["join_profile"], "served: {served}");
+        assert_eq!(sent[0]["join"]["root"], json!(folder));
+        // Saved, so it is there after a restart too, with nothing opened in it.
+        let saved = reload_layout(library.path());
+        let [only] = saved.workspaces.as_slice() else {
+            panic!("another workspace was made");
+        };
+        assert_eq!(only.profile_id.as_deref(), Some("profile-team"));
+        assert_eq!(only.name, "team");
+        assert!(only.tabs.is_empty());
+        close_browser(window, cx);
+    }
+}
+
+#[gpui::test]
+fn a_new_profile_sends_what_it_always_sent_and_back_asks_again_until_then(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let data = json!({});
+    machine.answers(
+        "initialize",
+        1,
+        ("failed", "database_unavailable", "none"),
+        &data,
+    );
+    let (_library, window, mut vcx) = first_run_on(&machine, cx);
+    let cx = &mut vcx;
+    assert_asked(cx);
+
+    // Enter takes the first, and Back returns while nothing was sent.
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(shows("profile-flow-continue", cx) && !shows("first-join", cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert_asked(cx);
+    click("first-join", cx);
+    assert!(shows("join-folder", cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert_asked(cx);
+    click("first-new", cx);
+    click("first-back", cx);
+    assert_asked(cx);
+    assert!(machine.sent().is_empty());
+
+    click("first-new", cx);
+    cx.simulate_keystrokes("enter");
+    wait_until(cx, window, |_, _| !machine.sent().is_empty());
+    settle(cx);
+    let sent = machine.sent();
+    assert_eq!(
+        sent,
+        [json!({
+            "schema_version": 4, "request_id": sent[0]["request_id"], "action": "initialize",
+            "profile_name": "Personal", "service": "user", "starter_profile": "core-v1",
+        })]
+    );
+
+    // Core was asked: the way back is gone.
+    assert!(!shows("first-back", cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(shows("profile-flow-continue", cx) && !shows("first-join", cx));
+    close_browser(window, cx);
+}
+
+#[gpui::test]
+fn skipping_the_question_sends_nothing_and_leaves_the_workspace_as_it_is(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (library, window, mut vcx) = first_run_on(&machine, cx);
+    let cx = &mut vcx;
+    click("first-skip", cx);
+    wait_until(cx, window, |browser, _| browser.onboarding.is_none());
+    assert!(machine.sent().is_empty());
+    assert!(
+        reload_layout(library.path()).workspaces[0]
+            .profile_id
+            .is_none()
+    );
+    close_browser(window, cx);
+}
+
+/// First run by itself, on `machine`, for the default library.
+fn alone<'a>(
+    machine: &Machine,
+    saved: Option<&str>,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Onboarding>,
+    Rc<RefCell<Vec<String>>>,
+    &'a mut VisualTestContext,
+) {
+    allow_external_wakes(cx);
+    let preferences = Settings {
+        intro_seen: true,
+        setup_profile: saved.map(Into::into),
+        ..Settings::default()
+    };
+    preferences.apply();
+    let (view, cx) = cx.add_window_view(|_, cx| Onboarding::for_test(&preferences, true, cx));
+    let bound = Rc::new(RefCell::new(Vec::new()));
+    let seen = bound.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event, _| {
+            if let Event::Bind(bind) = event {
+                seen.borrow_mut().push(bind.item.profile_id.clone());
+            }
+        })
+        .detach()
+    });
+    let probe = machine.probe();
+    view.update(cx, |view, cx| view.apply_probe(probe, cx));
+    settle(cx);
+    (view, bound, cx)
+}
+
+#[gpui::test]
+fn a_join_cut_off_before_its_workspace_was_saved_goes_on_without_a_guide(cx: &mut TestAppContext) {
+    // The app closed after it saved the profile, or before it heard of it.
+    for saved in [Some("profile-team"), None] {
+        let machine = Machine::fresh();
+        machine.lists(&[machine.team(Some(false))]);
+        let (view, bound, cx) = alone(&machine, saved, cx);
+        assert_eq!(*bound.borrow(), ["profile-team"], "saved: {saved:?}");
+        assert!(!shows("first-join", cx) && !shows("profile-flow-continue", cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.flow.is_none(), "saved: {saved:?}");
+            // Until the workspace is saved, closing now carries on with it.
+            assert!(view.reveal().is_none());
+        });
+        let now = Settings::current();
+        assert_eq!(now.setup_profile.as_deref(), Some("profile-team"));
+        assert!(!now.setup_done);
+        assert!(machine.sent().is_empty());
+    }
+}
+
+/// First run says why the joined profile can't be opened, with both ways on, and
+/// neither asks again nor names a new one.
+fn assert_not_reached(view: &Entity<Onboarding>, cx: &mut VisualTestContext) {
+    assert!(shows("joined-again", cx) && shows("joined-terminals", cx));
+    assert!(!shows("first-join", cx) && !shows("profile-flow-continue", cx));
+    view.read_with(cx, |view, _| {
+        assert!(matches!(view.service, Service::Failed(_)));
+    });
+}
+
+/// Try again, which finds `machine` as it is now.
+fn try_again(view: &Entity<Onboarding>, machine: &Machine, cx: &mut VisualTestContext) {
+    let probe = machine.probe();
+    view.update(cx, |view, cx| {
+        // The check asked for is this one, not one of the test's computer.
+        view.checking = true;
+        view.apply_choice(NeedsChoice::RetryService, cx);
+        view.recheck = false;
+        view.apply_probe(probe, cx);
+    });
+    settle(cx);
+}
+
+#[gpui::test]
+fn a_joined_profile_that_does_not_answer_is_said_with_a_way_on(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let away = || {
+        // Its home is away, so nothing of the profile can be read.
+        machine.team.unroute("GET", "/api/agents");
+        machine.team(Some(false))
+    };
+    let state = |state: &str, code: &str| {
+        json!({
+            "state": state, "profile_id": "profile-team", "display_name": "team",
+            "code": code, "reason": "It isn't served here.", "home": false,
+        })
+    };
+    let (failed, locked) = (
+        state("failed", "start_failed"),
+        state("inactive", "pro_required"),
+    );
+    for (entry, saved) in [
+        (away(), Some("profile-team")),
+        (away(), None),
+        (failed, None),
+        (locked, None),
+    ] {
+        machine.lists(&[entry]);
+        machine.team.unroute("GET", "/api/agents");
+        let (view, bound, cx) = alone(&machine, saved, cx);
+        assert!(bound.borrow().is_empty());
+        assert_not_reached(&view, cx);
+
+        // It is served, and its home is back.
+        machine.lists(&[machine.team(Some(false))]);
+        let agents = FakeReply::ok(json!({ "items": [], "total": 0 }));
+        machine.team.route("GET", "/api/agents", agents);
+        try_again(&view, &machine, cx);
+        assert_eq!(*bound.borrow(), ["profile-team"]);
+        assert!(machine.sent().is_empty());
+    }
+}
+
+#[gpui::test]
+fn after_a_join_no_name_is_asked_for_whatever_core_lists(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    // Joined, but Core serves nothing here yet.
+    machine.joins(false, &[]);
+    let (view, bound, cx) = alone(&machine, None, cx);
+    click("first-join", cx);
+    fill(&machine.dir.path().join("work"), cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_not_reached(&view, cx);
+
+    let other = json!({
+        "state": "failed", "profile_id": "0a1b2c3d4e5f", "display_name": "Work", "home": true,
+    });
+    for list in [vec![], vec![other]] {
+        machine.lists(&list);
+        try_again(&view, &machine, cx);
+        assert_not_reached(&view, cx);
+    }
+    assert!(bound.borrow().is_empty());
+    assert_eq!(machine.actions(), ["join_profile"]);
+}
+
+#[gpui::test]
+fn a_check_that_ends_late_leaves_the_question_and_the_join_page(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (view, _bound, cx) = alone(&machine, None, cx);
+    assert_asked(cx);
+    let late = |machine: &Machine, cx: &mut VisualTestContext| {
+        let probe = machine.probe();
+        view.update(cx, |view, cx| view.apply_probe(probe, cx));
+        settle(cx);
+    };
+    // It finds a profile somebody made meanwhile.
+    machine.lists(&[machine.team(Some(true))]);
+    late(&machine, cx);
+    assert_asked(cx);
+    click("first-join", cx);
+    late(&machine, cx);
+    assert!(shows("join-folder", cx) && !shows("profile-flow-continue", cx));
+}
+
+#[gpui::test]
+fn a_computer_that_has_a_profile_is_not_asked(cx: &mut TestAppContext) {
+    let failed = json!({
+        "state": "failed", "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
+        "reason": "Its database can't be opened.",
+    });
+    let locked = json!({
+        "state": "inactive", "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
+        "code": "pro_required",
+    });
+    let machine = Machine::fresh();
+    let team = |home| machine.team(home);
+    for list in [
+        vec![team(Some(true))],
+        // A Core that doesn't say whose home it is.
+        vec![team(None)],
+        vec![failed],
+        vec![locked],
+    ] {
+        machine.lists(&list);
+        let (view, bound, cx) = alone(&machine, None, cx);
+        assert!(!shows("first-join", cx), "{list:?}");
+        assert!(shows("profile-flow-continue", cx), "{list:?}");
+        // Nothing to go back to.
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!shows("first-join", cx) && !shows("first-back", cx));
+        assert!(view.read_with(cx, |view, _| view.flow.is_some()));
+        assert!(bound.borrow().is_empty());
+    }
+    // One that runs and lists none is asked.
+    machine.lists(&[]);
+    let (_view, _bound, cx) = alone(&machine, None, cx);
+    assert_asked(cx);
+    assert!(machine.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_saved_profile_from_a_core_that_does_not_name_its_home_goes_to_its_guide(
+    cx: &mut TestAppContext,
+) {
+    let machine = Machine::fresh();
+    machine.lists(&[machine.team(None)]);
+    let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
+    assert!(!shows("first-join", cx));
+    assert!(view.read_with(cx, |view, _| view.flow.is_some()));
+    assert!(machine.sent().is_empty());
+}

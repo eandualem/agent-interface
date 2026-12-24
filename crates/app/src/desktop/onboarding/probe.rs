@@ -104,8 +104,14 @@ impl Probe {
             core: Core::NotSetUp,
         };
         // The same executable and PATH a second login shell would find.
-        probe.core = answers(probe.client(), None);
+        probe.ask();
         probe
+    }
+
+    /// Ask the Agent Interface Core this check found how it stands. Blocks for a
+    /// moment; call off the UI thread.
+    pub(super) fn ask(&mut self) {
+        self.core = answers(self.client(), None);
     }
 
     /// A profile client for the Agent Interface Core CLI this check found, with its PATH.

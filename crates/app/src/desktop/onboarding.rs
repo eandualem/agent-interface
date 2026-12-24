@@ -6,6 +6,7 @@
 //! layer fades and the workspace is there.
 
 pub(super) mod install;
+mod new_or_join;
 pub(super) mod probe;
 mod resume;
 pub(super) mod scene;
