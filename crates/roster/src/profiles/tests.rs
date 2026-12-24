@@ -50,12 +50,7 @@ fn serve_replies(
                     break (stream, request);
                 }
                 let body = health(&MINIMUM_CORE.to_string()).to_string();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
+                reply(&mut stream, 200, &body).unwrap();
             };
             requests.push(request);
             let cancelled = hook(at);
@@ -65,12 +60,7 @@ fn serve_replies(
             } else {
                 body.to_string()
             };
-            let written = write!(
-                stream,
-                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            if let Err(error) = written {
+            if let Err(error) = reply(&mut stream, status, &body) {
                 assert!(
                     cancelled
                         && matches!(
@@ -83,6 +73,20 @@ fn serve_replies(
         }
         requests
     })
+}
+
+/// Send one reply in a single write. In pieces, the end of a refusal can meet a
+/// closed socket: its reader needs the status alone and hangs up after it.
+fn reply(
+    stream: &mut std::os::unix::net::UnixStream,
+    status: u16,
+    body: &str,
+) -> std::io::Result<()> {
+    let length = body.len();
+    let whole = format!(
+        "HTTP/1.1 {status} Fixture\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+    );
+    stream.write_all(whole.as_bytes())
 }
 
 /// Accept the next request and read it, lowercased.
@@ -268,6 +272,7 @@ fn served_entry(socket: &str) -> Value {
 
 mod access;
 
+mod browser_handover;
 mod browsers;
 mod commands;
 mod peer_shares;
@@ -276,6 +281,7 @@ mod preview_browser;
 mod ssh;
 mod swarm_access;
 mod swarm_preflight;
+mod swarm_states;
 
 #[test]
 fn connection_agent_controls_reject_invalid_name_and_registration_without_requests() {

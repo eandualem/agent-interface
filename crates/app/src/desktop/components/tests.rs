@@ -29,10 +29,26 @@ struct Parts {
 
 impl Render for Parts {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().p_8().children(
+        div().p_8().flex().flex_col().items_start().children(
             parts(self.ready).map(|(name, part)| part.debug_selector(move || name.into())),
         )
     }
+}
+
+/// Nothing beside a button moves when it goes off: its line is taken from
+/// the padding.
+#[gpui::test]
+fn what_goes_off_keeps_its_size(cx: &mut TestAppContext) {
+    let (shown, cx) = cx.add_window_view(|_, _| Parts { ready: true });
+    let mut sizes = |ready| {
+        shown.update(cx, |shown, cx| {
+            shown.ready = ready;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        parts(ready).map(|(name, _)| (name, cx.debug_bounds(name).unwrap().size))
+    };
+    assert_eq!(sizes(true), sizes(false));
 }
 
 /// Every fill and border of the window with the pointer at `at`.

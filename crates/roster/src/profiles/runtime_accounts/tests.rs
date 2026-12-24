@@ -372,7 +372,9 @@ fn cores_sign_ins_say_where_they_started_and_what_they_did() {
         .collect();
     let (c, server) = served(replies);
     for (case, start, surface, outcome) in &cases {
-        let begun = c.start_account_sign_in(CORES_MACHINE, start).unwrap();
+        let begun = c
+            .start_account_sign_in(CORES_MACHINE, start, false)
+            .unwrap();
         assert_eq!(
             (begun.state, begun.surface, begun.outcome),
             (SignInState::Waiting, Some(*surface), None),
@@ -708,7 +710,8 @@ fn changes_are_sent_as_the_contract_has_them() {
             &Start::New {
                 runtime: "codex".into(),
                 surface: Surface::Usage,
-            }
+            },
+            false,
         )
         .unwrap()
         .next_action,
@@ -720,6 +723,7 @@ fn changes_are_sent_as_the_contract_has_them() {
             runtime: "codex".into(),
             account_id: "b".into(),
         },
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -963,7 +967,7 @@ fn an_agents_sign_in_reads_shared_login_outcomes_and_refusals() {
     assert_eq!(account.other_agents, others);
     assert_eq!(account.running_agents, ["guide", "writer"]);
 
-    let started = c.start_agent_sign_in("guide").unwrap();
+    let started = c.start_agent_sign_in("guide", false).unwrap();
     assert_eq!(
         started.sign_in.registration_id.as_deref(),
         Some(account.registration_id.as_str())
@@ -998,7 +1002,7 @@ fn an_agents_sign_in_reads_shared_login_outcomes_and_refusals() {
         Some(pin.message.as_str()),
         pack["pin_unavailable"]["detail"]["message"].as_str()
     );
-    let Err(Failure::Refused(oob)) = c.start_agent_sign_in("guide") else {
+    let Err(Failure::Refused(oob)) = c.start_agent_sign_in("guide", false) else {
         panic!("out_of_band_unsupported is refused")
     };
     assert_eq!(oob.reason.as_deref(), Some("out_of_band_unsupported"));

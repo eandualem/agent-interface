@@ -92,6 +92,7 @@ struct View {
     base: Option<(Base, Text)>,
     /// It has not one row to draw, and words stand in its place meanwhile.
     is_blank: bool,
+    is_prose: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -108,6 +109,10 @@ pub(super) struct File {
     base: Base,
     /// How a file that has changed is shown.
     mode: Mode,
+    /// Whether the lines of prose are broken to fit the view, and those of all
+    /// other files. Only [`File::wraps`] says which of the two counts.
+    wraps_prose: bool,
+    wraps_code: bool,
     /// The changed file after this one.
     next: Option<Next>,
     /// Where to begin once the file is on screen, and where the reader was
@@ -142,6 +147,8 @@ impl File {
             target: None,
             base: Base::Pending,
             mode: Mode::Whole,
+            wraps_prose: true,
+            wraps_code: false,
             next: None,
             begin: Begin::Line(0),
             text: None,
@@ -236,6 +243,36 @@ impl File {
                 let mode = self.mode_of(&view.text, view.base.as_ref().map(|(_, base)| base));
                 view.surface
                     .update(cx, |surface, cx| surface.set_mode(mode, cx));
+            }
+        }
+    }
+
+    /// Whether the lines of such a file are broken to fit the view. To be asked
+    /// for every new view of a text.
+    fn wraps(&self, is_prose: bool) -> bool {
+        if is_prose {
+            self.wraps_prose
+        } else {
+            self.wraps_code
+        }
+    }
+
+    /// Break the lines of the text on screen to fit the view, or no longer, and
+    /// those of all files of its kind: prose, or anything else.
+    pub(super) fn toggle_wrapping(&mut self, cx: &mut Context<Self>) {
+        let Some(is_prose) = self.shown.as_ref().map(|view| view.is_prose) else {
+            return;
+        };
+        let wraps = !self.wraps(is_prose);
+        if is_prose {
+            self.wraps_prose = wraps;
+        } else {
+            self.wraps_code = wraps;
+        }
+        for view in [&self.shown, &self.coming].into_iter().flatten() {
+            if view.is_prose == is_prose {
+                view.surface
+                    .update(cx, |surface, cx| surface.set_wrapped(wraps, cx));
             }
         }
     }
@@ -516,7 +553,7 @@ impl File {
         let open = Open::new(language, before, text.clone(), mode);
         let surface = cx.new(|cx| {
             let mut surface = Surface::new(open, cx).focused_as(&self.focus);
-            if is_prose {
+            if self.wraps(is_prose) {
                 surface = surface.wrapped(cx);
             }
             surface.set_next(self.next.clone(), cx);
@@ -542,6 +579,7 @@ impl File {
             text,
             base,
             is_blank: false,
+            is_prose,
             _subscriptions: subscriptions,
         });
         // One that is ready at once tells nobody.

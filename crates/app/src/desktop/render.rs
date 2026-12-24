@@ -1064,7 +1064,14 @@ impl Render for Browser {
         } else {
             // It lists only what it can open: none held on another machine.
             let held = self.held_browsers(cx).iter();
-            let here = held.filter(|held| held.elsewhere.is_none()).cloned();
+            // Where a handover stands is the agents panel's to say.
+            let here =
+                held.filter(|held| held.here())
+                    .cloned()
+                    .map(|held| super::held_browsers::Held {
+                        handover: None,
+                        ..held
+                    });
             (self.chooser_browsers(cx), here.collect::<Vec<_>>())
         };
         for (id, (chooser, _)) in &self.new_panes {
@@ -1467,13 +1474,19 @@ impl Render for Browser {
                             true
                         }
                         Some(shortcuts::Command::Jump) => {
-                            // Open under the panel's workspace block.
+                            // Open under the panel's workspace block, as its
+                            // own menu does; folded, the panel draws none.
                             let t = design::tokens();
-                            let below = browser.sidebar_top(window)
-                                + t.size.workspace_tile
-                                + t.size.workspace_block_padding * 2.0
-                                + t.space.s8;
-                            browser.open_jump(point(px(t.space.s12), px(below)), window, cx);
+                            let block = browser.workspace_block_bounds.get();
+                            let below = match block.filter(|_| !browser.railed()) {
+                                Some(drawn) => drawn.bottom() + px(t.space.s4),
+                                None => px(window_controls::caption_height(window, cx)
+                                    + browser.sidebar_top(window)
+                                    + t.size.workspace_tile
+                                    + t.size.workspace_block_padding * 2.0
+                                    + t.space.s8),
+                            };
+                            browser.open_jump(point(px(t.space.s12), below), window, cx);
                             true
                         }
                         _ => false,
@@ -1580,7 +1593,10 @@ impl Render for Browser {
                     .as_ref()
                     .map(|(onboarding, _)| onboarding.clone()),
             )
-            .children(arriving_card)
+            // Its place is in the window, whose own title bar is over this.
+            .children(
+                arriving_card.map(|card| card.mt(px(-window_controls::caption_height(window, cx)))),
+            )
             .children(
                 // Deferred above the panes' own popovers and the image
                 // viewer, which a shortcut opening Settings leaves open.

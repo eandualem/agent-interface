@@ -8,7 +8,7 @@ use crate::{
         design::{colors, tokens},
         name::NameField,
         onboarding::{self, scene},
-        pro,
+        pro, window_controls,
     },
     profiles::{
         Client,
@@ -1017,7 +1017,7 @@ impl Flow {
         let gated = !self.busy && self.needs_pro(cx);
         let opening = gated && self.opening(cx);
         let note = gated.then(|| self.pro_note(cx));
-        let keep = gated.then(|| self.pro_keep(cx));
+        let keep = gated.then_some(pro::copy::KEEP);
         // Not twice: after Pro ended the button itself can say "Sign in".
         let sign_in = !self.first && gated && !opening && self.pro_label(cx) != "Sign in";
         let label = match (&self.busy, &self.stalled) {
@@ -1240,29 +1240,35 @@ impl Flow {
                         .child(meta("Workspace root".into(), c.muted)),
                 )
                 .child(
-                    ui::setup_field(self.root.read(cx).focus.is_focused(window)).child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.root.clone())
-                            .when(empty, |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .h_full()
-                                        .flex()
-                                        .items_center()
-                                        .text_color(c.faint)
-                                        .child("Folder for its work, as a full path"),
-                                )
-                            }),
-                    ),
+                    ui::setup_field(self.root.read(cx).focus.is_focused(window))
+                        .debug_selector(|| "profile-root".into())
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.root.clone())
+                                .when(empty, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .text_color(c.faint)
+                                            .child("Folder for its work, as a full path"),
+                                    )
+                                }),
+                        ),
                 )
             })
-            .children(note.map(|note| div().pt(px(t.space.s16)).child(note)))
+            .children(note.map(|note| {
+                div()
+                    .pt(px(t.space.s12))
+                    .child(note.debug_selector(|| "profile-pro-note".into()))
+            }))
             .child(
                 div()
                     .pt(px(if gated { t.space.s12 } else { t.space.s16 }))
@@ -1275,13 +1281,17 @@ impl Flow {
                                 || (!typed.is_empty() && self.git.computer.is_some()),
                             self.busy || opening,
                         )
+                        .debug_selector(|| "profile-flow-continue".into())
                         .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
                     ),
             )
             .children(keep.map(|keep| {
-                div()
-                    .pt(px(t.space.s10))
-                    .child(meta(keep.into(), c.muted).w_full().text_center())
+                div().pt(px(t.space.s6)).child(
+                    meta(keep.into(), c.muted)
+                        .debug_selector(|| "profile-pro-keep".into())
+                        .w_full()
+                        .text_center(),
+                )
             }))
             .children(self.error.clone().map(|error| {
                 div()
@@ -1290,8 +1300,9 @@ impl Flow {
             }))
             .when(sign_in, |el| {
                 el.child(
-                    div().flex().justify_center().pt(px(t.space.s12)).child(
+                    div().flex().justify_center().pt(px(t.space.s6)).child(
                         ui::text_action("profile-flow-sign-in", "Sign in")
+                            .debug_selector(|| "profile-flow-sign-in".into())
                             .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
                     ),
                 )
@@ -1309,6 +1320,7 @@ impl Flow {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal)))
         } else {
             ui::text_action("profile-flow-cancel", "Cancel")
+                .debug_selector(|| "profile-flow-cancel".into())
                 .on_click(cx.listener(|flow, _, _, cx| flow.close(cx)))
         };
         ui::setup_card(body)
@@ -1840,7 +1852,7 @@ impl Render for Flow {
             (t.space.s16, div().into_any_element())
         } else {
             (
-                ui::setup_top(height),
+                ui::setup_top(height, window_controls::caption_height(window, cx)),
                 scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0).into_any_element(),
             )
         };
@@ -1872,9 +1884,11 @@ fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool 
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::desktop) mod tests {
     use super::*;
 
+    pub(in crate::desktop) mod plans;
+    pub(in crate::desktop) mod title_bar;
     mod workspaces;
 
     #[test]

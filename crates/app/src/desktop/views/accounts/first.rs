@@ -140,7 +140,7 @@ impl Render for FirstSignIn {
                             dialog.close(cx);
                             return true;
                         }
-                        text && dialog.selection.borrow_mut().key(&event.keystroke, cx)
+                        text && dialog.key(&event.keystroke, cx)
                     });
                     if handled {
                         cx.stop_propagation();

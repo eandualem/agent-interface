@@ -1,6 +1,6 @@
 [package]
 name = "agent-interface-native-fs"
-description = "Safe descriptor-based native filesystem checks and child signal-mask reset"
+description = "Safe descriptor-based native filesystem checks, macOS file change events and child signal-mask reset"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,4 +11,10 @@ publish.workspace = true
 workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2.workspace = true
 libc.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-services = { version = "=0.3.2", default-features = false, features = ["std", "dispatch2", "FSEvents"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tempfile.workspace = true

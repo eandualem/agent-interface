@@ -120,6 +120,31 @@ impl Surface {
         self
     }
 
+    /// Whether the lines are broken to fit the view.
+    pub(in super::super) fn is_wrapped(&self) -> bool {
+        self.wrap.is_some()
+    }
+
+    /// Break the lines from now on, or let them go on past the edge. This stays
+    /// the same view: it keeps its text and the steps of Undo, and the line at
+    /// its top.
+    pub(in super::super) fn set_wrapped(&mut self, wraps: bool, cx: &mut Context<Self>) {
+        if wraps == self.is_wrapped() {
+            return;
+        }
+        self.wrap = wraps.then(Wrap::new);
+        self.jobs.measure_again();
+        if wraps {
+            // The next frame says how much room there is.
+            self.across = 0.0;
+        }
+        self.change(cx, |open, _| {
+            if !wraps {
+                open.set_room(None);
+            }
+        });
+    }
+
     /// What is to be measured for the text there is now. `None` in a file whose
     /// lines are not broken.
     pub(super) fn measuring(&self, cx: &Context<Self>) -> Option<Measuring> {

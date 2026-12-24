@@ -1,0 +1,28 @@
+{
+  "development_access": true,
+  "grants": [
+    {"kind": "repository", "repo": "acme/tracker", "access": "read_issues"}
+  ],
+  "swarms": [
+    {"swarm": "checkout-fix", "state": "ending", "members": 4, "members_with_access": 4,
+     "reason": "checkout-fix-coder is working and keeps the folder /work/handbook until its next pause.",
+     "still_has": {"development_access": false, "members": 1, "grants": [
+       {"kind": "folder", "machine": "M1", "path": "/work/handbook", "access": "read"}]},
+     "older_copies": false},
+    {"swarm": "docs-pass", "state": "has_it", "members": 3, "members_with_access": 3,
+     "reason": null, "older_copies": false},
+    {"swarm": "remote-build", "state": "ending", "members": 3, "members_with_access": 0,
+     "reason": "The machine buildbox is away. Its members keep the folder /work/handbook until their next pause after it is back.",
+     "still_has": {"development_access": false, "members": 3, "grants": [
+       {"kind": "folder", "machine": "M2", "path": "/work/handbook", "access": "read"}]},
+     "older_copies": false},
+    {"swarm": "spring-cleaning", "state": "unknown", "members": 3, "members_with_access": 3,
+     "reason": "Made before the update: its members may keep the folder /work/archive, which they may have been given at their start.",
+     "still_has": {"development_access": false, "members": 3, "grants": [
+       {"kind": "folder", "machine": "M1", "path": "/work/archive", "access": "read"}]},
+     "older_copies": true},
+    {"swarm": "weekly-report", "state": "waiting", "members": 3, "members_with_access": 2,
+     "reason": "weekly-report-coder has no session and gets Development Access with its next start.",
+     "older_copies": false}
+  ]
+}

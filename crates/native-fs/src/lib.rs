@@ -1,8 +1,10 @@
-//! Small native bridge: descriptor-based filesystem checks and clearing a
-//! child's signal mask. Owns no application state or file paths.
+//! Small native bridge: descriptor-based filesystem checks, what changes on disk
+//! on a Mac, and clearing a child's signal mask. Owns no application state.
 
 #[cfg(target_os = "macos")]
 pub mod access_list;
+#[cfg(target_os = "macos")]
+pub mod fsevents;
 
 /// Inspect the open descriptor's Darwin extended ACL, without following paths.
 /// Requires explicit filesystem support and a successful security-property

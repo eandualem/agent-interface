@@ -597,6 +597,7 @@ impl NewPane {
                         hold: (held.id.clone(), held.since.clone()),
                         page: None,
                         elsewhere: held.elsewhere.clone(),
+                        handover: None,
                     })
                     .collect(),
             },

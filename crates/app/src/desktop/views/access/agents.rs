@@ -530,6 +530,11 @@ impl Pane {
                 .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg);
         let mut cards = div().flex().flex_shrink_0().flex_col();
         for (heading, folds) in Fold::CARDS {
+            // Then the running ones have it too.
+            let heading = match folds {
+                [Fold::Swarms] if self.follows_swarms(agent) => "ITS SWARMS",
+                _ => heading,
+            };
             let mut card = ui::group_card();
             let mut first = true;
             for &fold in folds {
@@ -552,6 +557,16 @@ impl Pane {
                     };
                 if reading {
                     said = Said::new("Reading…", Summary::Quiet);
+                }
+                // What its running swarms still have, or may have, comes before
+                // what is set. Stacked there is too little room for both beside
+                // the label.
+                let mut warning = match fold {
+                    Fold::Swarms => self.swarm_warning(agent),
+                    _ => None,
+                };
+                if !stacked && let Some(warning) = warning.take() {
+                    said = Said::noted(warning, Summary::Warm, said.value, Summary::Quiet);
                 }
                 let is_open = open == Some(fold);
                 let body = is_open.then(|| match fold {
@@ -581,7 +596,7 @@ impl Pane {
                         .when(!first, |el| {
                             el.border_t(px(t.size.hairline)).border_color(c.line)
                         })
-                        .child(self.fold_head(fold, said, is_open, cx))
+                        .child(self.fold_head(fold, said, warning, is_open, cx))
                         .children(body.map(|body| {
                             // Under the labels too where the pane is too narrow
                             // to spare their column.
@@ -647,11 +662,13 @@ impl Pane {
     }
 
     /// An agent's row as it is closed: its label, what it holds and a note
-    /// on it, and the chevron that opens it in place, closing any other.
+    /// on it, and the chevron that opens it in place, closing any other. A
+    /// `warning` stands below them, over the whole width.
     fn fold_head(
         &self,
         fold: Fold,
         said: Said,
+        warning: Option<&'static str>,
         open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -661,6 +678,50 @@ impl Pane {
             Summary::Quiet => c.muted,
             Summary::Warm => c.accent_text,
         };
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s12))
+            .min_h(px(t.size.card_row))
+            .whitespace_nowrap()
+            .child(
+                ui::text(div().w(px(t.size.access_label)), &t.text.row_selected)
+                    .flex_shrink_0()
+                    .text_color(c.text)
+                    .child(fold.label()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .when(said.mono, |el| el.font_family(t.font.mono.clone()))
+                    .text_color(color(said.tone))
+                    .child(said.value),
+            )
+            // A note gives way to what it notes.
+            .children(said.note.map(|(note, tone)| {
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .flex_shrink(100.)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(color(tone)),
+                    &t.text.status,
+                )
+                .child(note)
+            }))
+            .child(div().flex_1())
+            .child(ui::icon(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                t.size.icon - 2.0,
+                c.muted,
+            ));
         ui::text(
             div()
                 .id(SharedString::from(format!("access-fold-{}", fold.label())))
@@ -670,54 +731,22 @@ impl Pane {
                 .aria_expanded(open)
                 .flex()
                 .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s12))
-                .min_h(px(t.size.card_row))
+                .flex_col()
                 .pl(px(t.space.s16))
                 .pr(px(t.space.s14))
                 .cursor_pointer()
-                .hover(|el| el.bg(colors().hover))
-                .whitespace_nowrap(),
+                .hover(|el| el.bg(colors().hover)),
             &t.text.row,
         )
-        .child(
-            ui::text(div().w(px(t.size.access_label)), &t.text.row_selected)
-                .flex_shrink_0()
-                .text_color(c.text)
-                .child(fold.label()),
-        )
-        .child(
+        .child(line)
+        .children(warning.map(|warning| {
             div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .when(said.mono, |el| el.font_family(t.font.mono.clone()))
-                .text_color(color(said.tone))
-                .child(said.value),
-        )
-        // A note gives way to what it notes.
-        .children(said.note.map(|(note, tone)| {
-            ui::text(
-                div()
-                    .min_w_0()
-                    .flex_shrink(100.)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(color(tone)),
-                &t.text.status,
-            )
-            .child(note)
+                .pb(px(t.space.s8))
+                .whitespace_normal()
+                .text_color(color(Summary::Warm))
+                .debug_selector(|| "access-fold-warning".to_owned())
+                .child(warning)
         }))
-        .child(div().flex_1())
-        .child(ui::icon(
-            if open {
-                "chevron-down"
-            } else {
-                "chevron-right"
-            },
-            t.size.icon - 2.0,
-            c.muted,
-        ))
         .on_click(cx.listener(move |pane, _, window, cx| {
             pane.fold = if pane.fold == Some(fold) {
                 None
@@ -1087,22 +1116,20 @@ impl Pane {
                 let label = format!("Make it {role}");
                 let (name, role) = (placing.agent.clone(), placing.role);
                 confirm = Some(
-                    self.busy(
-                        ui::button_if(
-                            self.sending.is_none(),
-                            "access-role-confirm",
-                            label,
-                            Button::Primary,
-                        )
-                        .h(px(t.size.icon_button))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.send(
-                                "access-role".into(),
-                                Change::Place(name.clone(), role, superior.clone()),
-                                cx,
-                            );
-                        })),
-                    ),
+                    ui::button_if(
+                        self.sending.is_none(),
+                        "access-role-confirm",
+                        label,
+                        Button::Primary,
+                    )
+                    .h(px(t.size.icon_button))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.send(
+                            "access-role".into(),
+                            Change::Place(name.clone(), role, superior.clone()),
+                            cx,
+                        );
+                    })),
                 );
             }
         }
@@ -1285,18 +1312,16 @@ impl Pane {
                 }
                 let (name, mode) = (switching.agent.clone(), switching.mode);
                 confirm = Some(
-                    self.busy(
-                        ui::button_if(
-                            self.sending.is_none(),
-                            "access-mode-confirm",
-                            format!("Switch to {label}"),
-                            Button::Primary,
-                        )
-                        .h(px(t.size.icon_button))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.confirm_switch(name.clone(), mode, cx);
-                        })),
-                    ),
+                    ui::button_if(
+                        self.sending.is_none(),
+                        "access-mode-confirm",
+                        format!("Switch to {label}"),
+                        Button::Primary,
+                    )
+                    .h(px(t.size.icon_button))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.confirm_switch(name.clone(), mode, cx);
+                    })),
                 );
             }
         }
@@ -1510,18 +1535,17 @@ impl Pane {
                     })),
             )
             .child(
-                self.busy(
-                    ui::button_if(
-                        self.sending.is_none(),
-                        "access-revoke-confirm",
-                        "Revoke",
-                        Button::Danger,
-                    )
-                    .h(px(t.size.chip + t.space.s4))
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
-                    })),
-                ),
+                ui::button_if(
+                    self.sending.is_none(),
+                    "access-revoke-confirm",
+                    "Revoke",
+                    Button::Danger,
+                )
+                .debug_selector(|| "access-revoke-confirm".into())
+                .h(px(t.size.chip + t.space.s4))
+                .on_click(ui::fresh_click(cx.listener(move |pane, _, _, cx| {
+                    pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
+                }))),
             ),
         )
     }
@@ -1590,21 +1614,20 @@ impl Pane {
                     )
                 })
                 .child(
-                    self.busy(
-                        ui::button_if(
-                            self.sending.is_none(),
-                            SharedString::from(format!("{id}-submit")),
-                            "Add",
-                            Button::Secondary,
-                        )
-                        .h(px(t.size.icon_button))
-                        .debug_selector(move || format!("{id}-submit"))
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            if pane.submit_add(cx) {
-                                pane.leave_field(window, cx);
-                            }
-                        })),
-                    ),
+                    ui::button_if(
+                        self.sending.is_none()
+                            && !self.add_field.read(cx).value().trim().is_empty(),
+                        SharedString::from(format!("{id}-submit")),
+                        "Add",
+                        Button::Secondary,
+                    )
+                    .h(px(t.size.icon_button))
+                    .debug_selector(move || format!("{id}-submit"))
+                    .on_click(cx.listener(|pane, _, window, cx| {
+                        if pane.submit_add(cx) {
+                            pane.leave_field(window, cx);
+                        }
+                    })),
                 )
             }
         };
@@ -2310,7 +2333,7 @@ fn tick(on: bool) -> Div {
         .justify_center()
         .rounded(px(t.radius.key))
         .border_1()
-        .border_color(if on { c.accent } else { c.line_strong })
+        .border_color(if on { c.accent } else { c.muted })
         .when(on, |el| el.bg(c.accent))
         .children(on.then(|| ui::icon("check", t.size.icon - 4.0, c.on_accent)))
 }
@@ -2347,7 +2370,7 @@ pub(super) fn meta(text: String) -> Div {
 }
 
 /// A repository access level in words.
-fn repository_label(access: RepositoryAccess) -> &'static str {
+pub(super) fn repository_label(access: RepositoryAccess) -> &'static str {
     match access {
         RepositoryAccess::Read => "Read",
         RepositoryAccess::ReadIssues => "Read + issues",
@@ -2479,13 +2502,13 @@ pub(super) enum Fold {
     Other,
     Manages,
     Role,
-    /// What the swarms it starts begin with.
+    /// What its swarms get.
     Swarms,
 }
 
 impl Fold {
     /// An agent's rows on their cards: what it may do as itself and for
-    /// others, what it can reach, and what its swarms begin with, which gives
+    /// others, what it can reach, and what its swarms get, which gives
     /// the agent itself nothing.
     const CARDS: [(&'static str, &'static [Self]); 3] = [
         ("AUTHORITY", &[Self::Role, Self::Manages, Self::Runs]),

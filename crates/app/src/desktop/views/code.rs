@@ -28,6 +28,7 @@ mod file;
 mod files;
 mod first_row;
 mod list;
+mod narrow;
 mod next_file;
 mod open;
 mod reading;
@@ -37,6 +38,7 @@ mod surface;
 mod test_support;
 mod watch;
 mod workers;
+mod worktrees;
 
 use file::{File, Step};
 use list::format_count;
@@ -62,6 +64,12 @@ pub(super) struct Code {
     width: listing::Width,
     reveal: listing::Reveal,
     open: Option<Opened>,
+    /// The person put the files column away, in whatever is open here while the
+    /// pane is wide.
+    files_away: bool,
+    /// The column lies over the code of a narrow pane.
+    files_over: bool,
+    menu: bar::Menu,
     file: Entity<File>,
     /// Last opened worktree per repository (common -> top) while the pane lives.
     last_worktree: HashMap<PathBuf, PathBuf>,
@@ -151,6 +159,9 @@ impl Code {
             width: listing::Width::default(),
             reveal: listing::Reveal::default(),
             open: None,
+            files_away: false,
+            files_over: false,
+            menu: bar::Menu::default(),
             file,
             last_worktree: HashMap::new(),
             worktree_memory: HashMap::new(),
@@ -203,6 +214,8 @@ impl Code {
     /// search, choice, order, and scroll position.
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         self.save_open_memory(cx);
+        self.files_over = false;
+        self.close_menu(cx);
         if self.open.take().is_some() {
             self.file.update(cx, File::clear);
             self.text_selection.borrow_mut().forget();
@@ -210,9 +223,13 @@ impl Code {
         }
     }
 
-    /// Up one level: close an open list menu, or close the open repository back
-    /// to the list. Returns `false` on the plain list.
+    /// Up one level: close an open menu or the files column over the code, or
+    /// close the open repository back to the list. Returns `false` on the plain
+    /// list.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.close_top(false, cx) {
+            return true;
+        }
         if self.list.menu.take().is_some() {
             cx.notify();
             return true;
@@ -250,6 +267,8 @@ impl Code {
                 self.list.reset();
                 self.search.update(cx, |field, cx| field.clear(cx));
                 self.clock = super::Clock::default();
+                self.close_menu(cx);
+                self.close_files_over(cx);
                 cx.notify();
             }
         } else if !was_shown {
@@ -317,6 +336,17 @@ impl Code {
                     code.text_selection.borrow().copy(cx);
                 } else {
                     cx.propagate();
+                }
+            }))
+            // What lies over the code closes first, whatever the text does with
+            // Escape.
+            .capture_key_down(cx.listener(|code, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                let is_escape = key.key == "escape" && !key.modifiers.modified();
+                if is_escape && code.close_top(event.is_held, cx) {
+                    code.focus_file(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
                 }
             }))
             .on_key_down(cx.listener(|code, event: &KeyDownEvent, window, cx| {

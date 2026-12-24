@@ -200,12 +200,16 @@ impl Browser {
                 menu.child(item.text_color(c.faint))
             } else {
                 let ticket = ticket.clone();
-                menu.child(
-                    item.when(danger, |el| el.text_color(c.attention_text))
-                        .on_click(cx.listener(move |browser, _, window, cx| {
-                            browser.agent_action(&ticket, action, window, cx)
-                        })),
-                )
+                let act = cx.listener(move |browser, _: &gpui::ClickEvent, window, cx| {
+                    browser.agent_action(&ticket, action, window, cx)
+                });
+                menu.child(if danger {
+                    // "Stop agent" comes to stand where Stop was.
+                    item.text_color(c.attention_text)
+                        .on_click(ui::fresh_click(act))
+                } else {
+                    item.on_click(act)
+                })
             }
         };
         if agent.state == AgentState::Offline {
@@ -525,7 +529,7 @@ impl Browser {
                     .child(ui::icon(
                         name,
                         t.size.icon_large,
-                        if chosen { c.accent } else { c.text_2 },
+                        if chosen { c.accent_text } else { c.text_2 },
                     ))
                     .on_click(cx.listener(move |browser, _, _, cx| {
                         browser.set_symbol(&ticket, origin.as_ref(), Some(name), cx)

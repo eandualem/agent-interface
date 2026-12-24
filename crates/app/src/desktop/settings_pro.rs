@@ -3,9 +3,10 @@
 //! sign-in every Pro card starts, so it goes on after Settings closes.
 use super::{
     components as ui,
-    design::{colors, tokens},
+    design::{Colors, colors, tokens},
     name::NameField,
     pro::{self, Gate, Load, Phase, Session, Step, copy},
+    reads::{luminance, step_that_reads},
 };
 use agent_interface_roster::pro::{Feature, Plan, Status};
 use gpui::{Context, Div, Entity, Rgba, SharedString, Subscription, Window, div, prelude::*, px};
@@ -88,11 +89,29 @@ fn pill(label: impl Into<SharedString>, fill: Option<Rgba>, color: Rgba) -> Div 
     .child(label.into())
 }
 
+/// The fill and the words of a pill in `ok`. On its own tint `ok` is too weak
+/// in some themes, so the words go toward black on a light page, toward white
+/// on a dark one, until they read: they keep their hue.
+pub(super) fn ok_pill(c: &Colors) -> (Rgba, Rgba) {
+    let fill = Rgba { a: 0.14, ..c.ok };
+    // The pill stands on the plan's card.
+    let ground = ui::over(fill, c.panel);
+    let end = if luminance(c.panel) > luminance(c.text) {
+        gpui::rgb(0x000000)
+    } else {
+        gpui::rgb(0xffffff)
+    };
+    (fill, step_that_reads(c.ok, end, &[(ground, 4.5)]))
+}
+
 /// The plan's name and the pill that says where it stands.
 fn heading(status: &Status, phase: Phase) -> (&'static str, Option<Div>) {
     let c = colors();
     let amber = |label: String| Some(pill(label, Some(c.accent_soft), c.accent_text));
-    let ok = |label: &'static str| Some(pill(label, Some(Rgba { a: 0.14, ..c.ok }), c.ok));
+    let ok = |label: &'static str| {
+        let (fill, words) = ok_pill(c);
+        Some(pill(label, Some(fill), words))
+    };
     match (phase, status.plan) {
         (Phase::Free | Phase::Closed, _) => ("Free", Some(pill("Your plan", None, c.muted))),
         (Phase::Ended, _) => {

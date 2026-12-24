@@ -853,7 +853,6 @@ impl Section {
                             "Retry with same request",
                             ui::Button::Secondary,
                         )
-                        .when(!can_retry, |el| el.opacity(0.5))
                         .when(can_retry, |el| {
                             el.on_click(
                                 cx.listener(|section, _, _, cx| section.retry_pending_replace(cx)),
@@ -1040,7 +1039,6 @@ impl Section {
                 "Check replacement",
                 ui::Button::Secondary,
             )
-            .when(self.replace.saving(), |el| el.opacity(0.5))
             .when(!self.replace.saving(), |el| {
                 el.on_click(cx.listener(|section, _, _, cx| section.run_replace_check(cx)))
             }),
@@ -1145,7 +1143,6 @@ impl Section {
                     format!("Replace {} on {to_name}", preview.agent),
                     ui::Button::Secondary,
                 )
-                .when(!can_execute, |el| el.opacity(0.5))
                 .when(can_execute, |el| {
                     el.on_click(cx.listener(|section, _, _, cx| section.execute_replace(cx)))
                 }),

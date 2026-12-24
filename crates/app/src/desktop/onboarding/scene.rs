@@ -416,6 +416,7 @@ pub(in crate::desktop) fn mark(size: f32, face: Face, shown: f32) -> Div {
     let depth =
         ((size - t.size.setup_mark) / (t.size.scene_mark - t.size.setup_mark)).clamp(0.0, 1.0);
     div()
+        .debug_selector(|| "setup-mark".into())
         .flex_shrink_0()
         .size(px(size))
         .rounded(px(size * 186.0 / ICON_SPAN))

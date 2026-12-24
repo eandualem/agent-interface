@@ -46,6 +46,33 @@ pub(in crate::desktop) fn draws(view: gpui::EntityId) -> usize {
     DRAWS.with_borrow(|draws| draws.get(&view).copied().unwrap_or(0))
 }
 
+std::thread_local! {
+    static PLANS: std::cell::RefCell<Option<gpui::ScrollHandle>> = Default::default();
+}
+
+/// Note the list in which a sign-in asks for a plan, for [`plans_in_sight`].
+pub(in crate::desktop) fn note_plans(list: &gpui::ScrollHandle) {
+    PLANS.set(Some(list.clone()));
+}
+
+/// Forget the list noted: it may be gone from the window by now.
+pub(in crate::desktop) fn forget_plans() {
+    PLANS.set(None);
+}
+
+/// How many plans the list last noted in this test shows, whole or in part.
+/// Pictures ask it: their context can't say where an element was drawn.
+pub(in crate::desktop) fn plans_in_sight() -> usize {
+    PLANS.with_borrow(|list| {
+        let Some(list) = list else { return 0 };
+        let (shown, moved) = (list.bounds(), list.offset().y);
+        (0..)
+            .map_while(|row| list.bounds_for_item(row))
+            .filter(|row| row.top() + moved < shown.bottom() && row.bottom() + moved > shown.top())
+            .count()
+    })
+}
+
 /// One API request captured by [`FakeCore`] (excluding auto-served
 /// `/health`, `/api/profile`, and `/api/stream*` boilerplate requests).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -920,6 +947,8 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             initial_output,
             received,
         } => {
+            // Nobody types for as long as they like. The limit is for requests.
+            let _ = stream.set_read_timeout(None);
             if let Ok(closer) = stream.try_clone() {
                 upgraded_sockets
                     .lock()
@@ -1300,6 +1329,23 @@ fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
 pub(crate) fn allow_external_wakes(cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
     cx.executor().forbid_parking();
+}
+
+/// Whether the button `selector` was last drawn with a fill of its own, as one
+/// that is ready has. One that is off has none, only what it lies on.
+pub(crate) fn is_filled(selector: &'static str, cx: &mut gpui::VisualTestContext) -> bool {
+    let button = cx.debug_bounds(selector).expect(selector);
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let middle = button.center().scale(scale);
+        // What it lies on reaches past its corner.
+        let outside = (button.origin - gpui::point(gpui::px(2.0), gpui::px(2.0))).scale(scale);
+        window.painted_quads().iter().any(|quad| {
+            quad.bounds.contains(&middle)
+                && !quad.bounds.contains(&outside)
+                && quad.background.as_solid().is_some_and(|fill| fill.a > 0.0)
+        })
+    })
 }
 
 /// Shared GPUI test harness mounting a real [`Browser`] backed by an isolated

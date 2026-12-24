@@ -725,6 +725,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             ROOT, env, library, OUT, (W, H)
         ) as ui:
             PANEL = 260
+            # The middle of the bar over an opened repository, in any window.
+            BAR_Y = 75
             missed = []
 
             def require_click(word, shot_name, **kwargs):
@@ -819,6 +821,41 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ui.shot("06-code-slim-choices")
                 ui.key("Escape")
 
+            def turn_files(shot_name):
+                """Picture the open file with the files column put away or, in a
+                narrow pane, laid over it, by the button before the last one of
+                the bar. No word is on it."""
+                button = (ui.size[0] - 64, BAR_Y)
+                ui.click_at(*button)
+                ui.still()
+                ui.shot(shot_name)
+                ui.click_at(*button)
+                ui.still()
+
+            def name_menu(shot_name, x):
+                """Picture the menu of the name in the bar that is at `x` while
+                the files column is away: the worktree's or the open file's."""
+                ui.click_at(x, BAR_Y)
+                ui.still()
+                ui.shot(shot_name)
+                ui.key("Escape")
+                ui.still()
+
+            def wrap_lines(menu_shot, shot_name):
+                """Picture the menu at the end of the bar, and the open file with
+                its lines wrapped by it, or no longer."""
+                button = (ui.size[0] - 33, BAR_Y)
+                for shot in (shot_name, None):
+                    ui.click_at(*button)
+                    ui.still()
+                    if shot:
+                        ui.shot(menu_shot)
+                    if not require_click("Wrap", menu_shot, tries=8, min_x=PANEL):
+                        return
+                    ui.still()
+                    if shot:
+                        ui.shot(shot)
+
             # Back to wide for opened-repository shots (S4) before mutating agents.
             ui.resize(W, H)
             ui.still()
@@ -847,6 +884,16 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ):
                     ui.still()
                     ui.shot("09-code-open-changed")
+                    turn_files("09f-code-files-away")
+                    # 09i, 09j: The worktrees and the changed files from the
+                    #     bar, with the column away.
+                    ui.click_at(ui.size[0] - 64, BAR_Y)
+                    ui.still()
+                    name_menu("09i-code-worktrees-menu", PANEL + 260)
+                    name_menu("09j-code-changed-files-menu", PANEL + 510)
+                    ui.click_at(ui.size[0] - 64, BAR_Y)
+                    ui.still()
+                    wrap_lines("09g-code-menu", "09h-code-lines-wrapped")
 
                     # 09b: Same file scrolled sideways to the right stop so the
                     #      final word of the longest line is visible whole.
@@ -931,11 +978,13 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.resize(1196, 900)
                     ui.still()
                     ui.shot("12-code-open-900")
+                    turn_files("12b-code-files-away-900")
 
-                # 14: Prose, whose lines wrap: its changes, also in two narrow
-                #     panes, then all of it with a selection over the end of a
-                #     line. In a wide pane all of it fits, so the ends (14b and
-                #     14f) are taken in the narrowest.
+                # 14: Prose, whose lines wrap: its changes, also in a pane of
+                #     900 px and in a narrow one, where the files column is away
+                #     (14d) or over the text (14g), then all of it with a
+                #     selection over the end of a line. In a wide pane all of it
+                #     fits, so the ends (14b and 14f) are taken in the narrowest.
                 ui.resize(W, H)
                 ui.still()
                 prose = dict(
@@ -948,12 +997,20 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 if require_click("passage.md", "14-code-prose-changed", **prose):
                     ui.still()
                     ui.shot("14-code-prose-changed")
+                    # 14h: The menu, ticked, as these lines wrap by themselves.
+                    ui.click_at(ui.size[0] - 33, BAR_Y)
+                    ui.still()
+                    ui.shot("14h-code-prose-menu")
+                    ui.key("Escape")
                     ui.resize(1196, 900)
                     ui.still()
                     ui.shot("14c-code-prose-900")
                     ui.resize(980, 820)
                     ui.still()
                     ui.shot("14d-code-prose-slim")
+                    turn_files("14g-code-prose-files-over-slim")
+                    name_menu("14i-code-worktrees-menu-slim", PANEL + 72)
+                    name_menu("14j-code-changed-files-menu-slim", PANEL + 330)
                     ui.key("End")
                     ui.still()
                     ui.shot("14b-code-prose-changed-end")
@@ -986,7 +1043,10 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                         ui.key("End")
                         ui.still()
                         ui.shot("14f-code-prose-all-files-end")
-                        # The next pictures begin among the changes.
+                        # The next pictures begin among the changes. A narrow
+                        # pane has no column to say so in.
+                        ui.resize(W, H)
+                        ui.still()
                         require_click(
                             "Changed",
                             "14f-code-prose-all-files-end",
