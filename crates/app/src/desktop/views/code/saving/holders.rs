@@ -139,7 +139,7 @@ pub(super) fn is_held_by(target: &Target, view: EntityId, cx: &App) -> bool {
 
 /// Whether something is unsaved in this file that none of these views has. What
 /// only the store has goes to who opens the file.
-pub(super) fn is_held_elsewhere(
+pub(in super::super) fn is_held_elsewhere(
     target: &Target,
     mut views: impl Iterator<Item = EntityId>,
     cx: &App,

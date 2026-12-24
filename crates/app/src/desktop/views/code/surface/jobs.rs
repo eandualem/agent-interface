@@ -270,8 +270,9 @@ impl Surface {
         if self.jobs.comparing.is_some() {
             return;
         }
-        if let Some(rebasing) = &self.jobs.rebasing {
-            return self.compare_with(rebasing.base.clone(), cx);
+        let base = self.jobs.rebasing.as_ref().map(|one| one.base.clone());
+        if let Some(base) = base {
+            return self.compare_with(base, cx);
         }
         if let Some(arriving) = self.jobs.arriving.clone() {
             return self.prepare(arriving, cx);
