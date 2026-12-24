@@ -240,44 +240,48 @@ fn screen<W: Way>(sample: &Sample) {
     }
 }
 
-/// Whether the first word in a fence has a colour, by the fence's name.
+/// The colour of the first word in a fence, by the fence's name and by what
+/// it stands in.
 fn fences<W: Way>() {
     let fences = [
-        ("rust", "let a = 1;\n"),
-        ("yaml", "a: 1\n"),
-        ("toml", "a = 1\n"),
-        ("tsx", "const a = <b>c</b>;\n"),
-        ("jsx", "const a = <b>c</b>;\n"),
-        ("shell", "if true; then a; fi\n"),
-        ("md", "# A\n"),
-        ("rust,ignore", "let a = 1;\n"),
+        ("rust", "", "let a = 1;"),
+        ("yaml", "", "a: 1"),
+        ("toml", "", "a = 1"),
+        ("js", "", "const a = 1;"),
+        ("tsx", "", "const a = <b>c</b>;"),
+        ("jsx", "", "const a = <b>c</b>;"),
+        ("shell", "", "if true; then a; fi"),
+        ("md", "", "# A"),
+        ("rust,ignore", "", "let a = 1;"),
+        ("yaml", "> ", "a: 1"),
+        ("yaml", "- ", "a: 1"),
     ];
     let mut state = W::start(Language::Markdown);
-    for (name, code) in fences {
-        seen::<W>(Language::Markdown, &mut state, &format!("```{name}\n"));
-        let coloured = seen::<W>(Language::Markdown, &mut state, code);
-        let has = coloured
-            .0
-            .first()
-            .is_some_and(|(range, _)| range.start == 0);
-        println!("a fence of {name}, {}: {has}", W::NAME);
-        seen::<W>(Language::Markdown, &mut state, "```\n");
+    let mut read = |line: String| seen::<W>(Language::Markdown, &mut state, &line);
+    for (name, mark, code) in fences {
+        // A list is only marked where it starts.
+        let inside = if mark == "- " { "  " } else { mark };
+        read(format!("{mark}```{name}\n"));
+        let coloured = read(format!("{inside}{code}\n"));
+        let mut spans = coloured.0.iter();
+        let first = spans.find(|(range, _)| range.contains(&inside.len()));
+        let class = first.map_or("no colour".into(), |(_, class)| format!("{class:?}"));
+        println!("{mark}```{name}, {}: {class}", W::NAME);
+        read(format!("{inside}```\n"));
+        read("\n".into());
     }
 }
 
-/// How many lines can be read in so many seconds, 200,000 or only 20,000.
-fn affordable<W: Way>(sample: &Sample, seconds: f64) -> usize {
+/// How many lines are read: 200,000, or 20,000 where so many would take over
+/// three seconds.
+fn affordable<W: Way>(sample: &Sample) -> usize {
     let text = sample.text(2_000);
     let took = time(3, || read::<W>(sample.language, &text, |_| {}));
-    if took * 100.0 > seconds * 1e6 {
-        20_000
-    } else {
-        200_000
-    }
+    if took * 100.0 > 3e6 { 20_000 } else { 200_000 }
 }
 
 fn whole<W: Way>(sample: &Sample) {
-    let lines = affordable::<W>(sample, 10.0);
+    let lines = affordable::<W>(sample);
     let text = sample.text(lines);
     let mut took = time(1, || read::<W>(sample.language, &text, |_| {}));
     if took < 2e6 {
@@ -363,7 +367,7 @@ fn held() -> Option<usize> {
 fn memory<W: Way>(sample: &Sample) {
     // More than this is not compared.
     const DISTINCT: usize = 1_000;
-    let text = sample.text(affordable::<W>(sample, 3.0));
+    let text = sample.text(affordable::<W>(sample));
     let before = held();
     let mut states = vec![(0, W::start(sample.language))];
     let mut line = 0;
@@ -594,7 +598,17 @@ fn main() {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let number = |text: &str| -> usize { text.parse().expect("a number") };
     match arguments[..] {
-        [] => PARTS.into_iter().for_each(part),
+        [] => {
+            let took = PARTS.map(|name| {
+                let start = Instant::now();
+                part(name);
+                start.elapsed().as_secs_f64()
+            });
+            println!("\nhow long each part took");
+            for (name, took) in PARTS.iter().zip(took) {
+                println!("{name}: {took:.1} s");
+            }
+        }
         [name] if PARTS.contains(&name) => part(name),
         ["alone", "cold", sample] => cold(&SAMPLES[number(sample)]),
         ["alone", "memory", way, sample] => {
