@@ -1180,6 +1180,7 @@ fn drawn_details_alike(
         queued: a_queued,
         restart: a_restart,
         browser: a_browser,
+        preview_browser: a_preview_browser,
     } = a;
     let agent_interface_roster::AgentDetails {
         registration_id: b_registration_id,
@@ -1205,6 +1206,7 @@ fn drawn_details_alike(
         queued: b_queued,
         restart: b_restart,
         browser: b_browser,
+        preview_browser: b_preview_browser,
     } = b;
     if !(a_registration_id == b_registration_id
         && a_swarm_agent == b_swarm_agent
@@ -1226,7 +1228,8 @@ fn drawn_details_alike(
         && a_held_queue == b_held_queue
         && a_queued == b_queued
         && a_restart == b_restart
-        && a_browser == b_browser)
+        && a_browser == b_browser
+        && a_preview_browser == b_preview_browser)
     {
         return false;
     }

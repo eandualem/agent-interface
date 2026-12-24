@@ -243,6 +243,8 @@ pub(super) struct LocalMachine {
     pub development_access_listed: bool,
     /// Whether it listed `swarm_access_v1` there.
     pub swarm_access_listed: bool,
+    /// Whether it listed `preview_browsers_v1` there.
+    pub preview_browsers_listed: bool,
     pub runtime_skills_listed: bool,
     /// Whether it listed `setup_agent_mode_v1` there.
     pub setup_agent_mode_listed: bool,
@@ -293,6 +295,7 @@ pub(super) fn verify(
         runtime_extras_listed: listed("runtime_extras_v1"),
         development_access_listed: listed("development_access_v1"),
         swarm_access_listed: listed("swarm_access_v1"),
+        preview_browsers_listed: listed("preview_browsers_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
         setup_agent_mode_listed: listed("setup_agent_mode_v1"),
     })

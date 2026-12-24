@@ -63,6 +63,14 @@ pub enum Change {
         /// Its browser as it is now.
         browser: crate::AgentBrowserLink,
     },
+    /// An agent's preview browser opened or closed, from
+    /// `agent.preview_browser.changed`.
+    PreviewBrowser {
+        /// The agent's name.
+        agent: String,
+        /// Its preview browser as it is now.
+        browser: crate::AgentBrowserLink,
+    },
 }
 
 impl Connection {
@@ -81,15 +89,15 @@ impl Connection {
         cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(Change),
     ) -> Result<(), Error> {
-        self.watch_frames(
-            "/api/stream?kinds=agent.state,agent.changed,agent.restart,agent.browser.changed,run.changed,presence,resync",
-            cancel,
-            &mut |kind, data| {
-                if let Some(change) = change(kind, data) {
-                    changed(change);
-                }
-            },
-        )
+        let mut path = "/api/stream?kinds=agent.state,agent.changed,agent.restart,agent.browser.changed,run.changed,presence,resync".to_owned();
+        if self.preview_browsers_listed() {
+            path.push_str(",agent.preview_browser.changed");
+        }
+        self.watch_frames(&path, cancel, &mut |kind, data| {
+            if let Some(change) = change(kind, data) {
+                changed(change);
+            }
+        })
     }
 
     /// Follow this profile's push stream at `path` until `cancel` is stopped,
@@ -201,7 +209,7 @@ fn dispatch_line(
 
 /// What a frame of `kind` with `data` changes; none for a kind that changes
 /// nothing shown. A state or wait that can't be read asks for a read instead.
-fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
+pub(super) fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
     #[derive(Deserialize)]
     struct State {
         agent: String,
@@ -233,6 +241,12 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         #[serde(flatten)]
         browser: crate::AgentBrowserLink,
     }
+    let browser = |of: fn(String, crate::AgentBrowserLink) -> Change| {
+        serde_json::from_slice::<BrowserChanged>(data)
+            .ok()
+            .filter(|changed| !changed.browser.session.is_empty())
+            .map_or(Change::Read, |changed| of(changed.agent, changed.browser))
+    };
     Some(match kind {
         b"hello" | b"run.changed" | b"agent.restart" | b"resync" => Change::Read,
         b"agent.state" => {
@@ -255,13 +269,10 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
             })
         }
         b"presence" => Presence::read(data).map_or(Change::Read, Change::Presence),
-        b"agent.browser.changed" => serde_json::from_slice::<BrowserChanged>(data)
-            .ok()
-            .filter(|changed| !changed.browser.session.is_empty())
-            .map_or(Change::Read, |changed| Change::Browser {
-                agent: changed.agent,
-                browser: changed.browser,
-            }),
+        b"agent.browser.changed" => browser(|agent, browser| Change::Browser { agent, browser }),
+        b"agent.preview_browser.changed" => {
+            browser(|agent, browser| Change::PreviewBrowser { agent, browser })
+        }
         _ => return None,
     })
 }

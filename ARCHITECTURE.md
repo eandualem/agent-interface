@@ -1267,7 +1267,9 @@ on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. An `agent.browser.changed` event carries no registration and
-updates an agent already in the roster by name. A `presence` event (the owner's presence, chosen in the app
+updates an agent already in the roster by name, and so does
+`agent.preview_browser.changed`, which is asked for only from a Core that lists
+`preview_browsers_v1`. A `presence` event (the owner's presence, chosen in the app
 or elsewhere) replaces the roster's presence the same way, unless its `set_at`
 is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
@@ -4200,6 +4202,17 @@ this machine, while it was read. A workspace's Browser panes close when its
 profile changes or becomes unavailable. Agents with no link on record keep
 session-file discovery, though in a workspace with a profile the chooser
 lists no browser until its roster is read.
+
+A sandboxed member of a swarm can have a preview browser from Core, to look at
+the web and at local pages it built. `profiles::preview_browser` reads it from
+`GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in the
+same types, and the ports assigned to the agent (`port_range`, its last port
+included; none while none are assigned). The agents list carries it in short as
+`preview_browser`, beside `browser`: an agent can have both, and a change of one
+leaves the other. All of it needs `preview_browsers_v1` in the profile's
+capabilities; without it the route is not asked, the event is not subscribed to
+and the field in a record is dropped. The app never opens or closes one, and
+shows none yet.
 
 The Browser view is a pane that stays in memory: the library saves it as an
 empty pane, so earlier readers can open the library and the view is not

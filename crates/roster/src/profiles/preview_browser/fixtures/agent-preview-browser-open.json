@@ -1,0 +1,15 @@
+{
+  "agent": "site-coder",
+  "session": "preview_site-coder",
+  "open": true,
+  "window": false,
+  "started_at": "2026-12-20T10:12:00Z",
+  "tabs": 2,
+  "pages": [
+    {"id": "5D1F0A7C3B8E42969E0D7A6B5C4F3E21", "url": "http://127.0.0.1:4310/", "title": "Example site"},
+    {"id": "C7E6B5A4938271605F4E3D2C1B0A9F8E", "url": "https://example.com/", "title": "Example"}
+  ],
+  "devtools": "ws://127.0.0.1:53190/devtools/browser/4c7d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5",
+  "target": "5D1F0A7C3B8E42969E0D7A6B5C4F3E21",
+  "port_range": {"start": 4310, "end": 4319}
+}
