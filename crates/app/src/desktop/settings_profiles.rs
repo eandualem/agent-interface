@@ -405,7 +405,7 @@ fn show_in_browser(
         .or(usual);
     if let Some(handle) = handle {
         let forward =
-            asked.is_some_and(|asked| asked != handle && cx.active_window() == Some(*asked));
+            asked.is_some_and(|asked| asked != handle && asked.is_active(cx) == Some(true));
         let _ = handle.update(cx, |browser, window, cx| {
             if forward {
                 window.activate_window();
