@@ -554,6 +554,7 @@ fn drag_over_file_name_copies_without_opening_and_selection_scales_with_viewport
             user_picked_file: false,
             user_touched: false,
             read: Some(Arc::clone(&read)),
+            read_began: None,
             tree: Some(TreeStanding {
                 of: Arc::clone(&read),
                 tree,
@@ -4050,6 +4051,7 @@ fn perf_scroll_frame_changed_and_all_files(cx: &mut gpui::TestAppContext) {
             user_picked_file: false,
             user_touched: false,
             read: Some(Arc::clone(&read_1k)),
+            read_began: None,
             store_error: None,
             tree: Some(TreeStanding {
                 of: Arc::clone(&read_1k),
@@ -4239,6 +4241,7 @@ fn perf_apply_tree_answer_reveal_10k_folder(cx: &mut gpui::TestAppContext) {
                     user_picked_file: false,
                     user_touched: false,
                     read: Some(Arc::clone(&read_10k)),
+                    read_began: None,
                     store_error: None,
                     tree: None,
                     failed_tree_of: None,
@@ -4353,6 +4356,7 @@ fn perf_apply_tree_answer_replace_50k_tree(cx: &mut gpui::TestAppContext) {
             user_picked_file: false,
             user_touched: false,
             read: Some(Arc::clone(&read_50k)),
+            read_began: None,
             store_error: None,
             tree: Some(TreeStanding {
                 of: Arc::clone(&read_50k),
