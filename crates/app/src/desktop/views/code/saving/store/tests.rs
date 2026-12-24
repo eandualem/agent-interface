@@ -1,0 +1,277 @@
+use std::os::unix::fs::{MetadataExt as _, symlink};
+
+use futures::executor::block_on;
+
+use super::*;
+
+/// So long that only a thread that hangs is not done by then.
+const LONG: Duration = Duration::from_secs(60);
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+/// A folder with a store in it that has written nothing yet.
+fn new() -> (tempfile::TempDir, Store) {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::new(folder.path().join(FOLDER)).unwrap();
+    (folder, store)
+}
+
+fn target(worktree: &str, path: &str) -> Target {
+    Target {
+        worktree: worktree.into(),
+        path: path.to_owned(),
+    }
+}
+
+/// A draft with this text, made from another one.
+fn draft(text: &str) -> Draft {
+    let bytes = format!("code-text draft 1\n0 0 {} 4\n{text}base", text.len());
+    Draft::from_bytes(bytes.as_bytes()).unwrap()
+}
+
+impl Store {
+    /// Put this, and wait for what comes of it.
+    fn puts(&self, target: &Target, text: Option<&str>) -> Outcome {
+        block_on(self.put(target.clone(), text.map(draft))).unwrap()
+    }
+
+    /// Whether the draft of this path has this text.
+    fn has(&self, target: &Target, text: Option<&str>) -> bool {
+        let stored = self.read(target).unwrap();
+        stored.map(|stored| stored.to_bytes()) == text.map(|text| draft(text).to_bytes())
+    }
+
+    fn draft_of(&self, target: &Target) -> PathBuf {
+        self.folder.join(draft_name(target))
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().mode() & 0o777
+}
+
+#[test]
+fn only_the_person_can_read_what_is_stored() {
+    let (_folder, store) = new();
+    let file = target("/w", "a");
+    store.puts(&file, Some("typed")).result.unwrap();
+    let kept = store.keep(&file, Whose::Mine, 0, b"typed").unwrap();
+    assert_eq!(mode(&store.folder), 0o700);
+    assert_eq!(mode(&store.draft_of(&file)), 0o600);
+    assert_eq!(mode(&kept), 0o600);
+}
+
+#[test]
+fn a_draft_comes_back_only_for_its_worktree_and_path() {
+    let (folder, store) = new();
+    let not_text = Target {
+        worktree: OsStr::from_bytes(b"/w\xff\n").into(),
+        path: "a".to_owned(),
+    };
+    let files = [
+        target("/w", "a"),
+        target("/other", "a"),
+        // One after the other these two read the same.
+        target("/w/a", "bc"),
+        target("/w/ab", "c"),
+        not_text,
+    ];
+    for (n, file) in files.iter().enumerate() {
+        store.puts(file, Some(&n.to_string())).result.unwrap();
+    }
+    drop(store);
+    // The app starts again.
+    let store = Store::new(folder.path().join(FOLDER)).unwrap();
+    for (n, file) in files.iter().enumerate() {
+        assert!(store.has(file, Some(&n.to_string())), "{file:?}");
+    }
+    assert!(store.has(&target("/w", "b"), None));
+    let (listed, unreadable) = store.list().unwrap();
+    assert_eq!((listed.len(), unreadable.len()), (files.len(), 0));
+    assert!(files.iter().all(|file| listed.contains(file)));
+}
+
+/// Nobody waits between the puts, nor before the read.
+#[test]
+fn the_newest_draft_of_a_path_wins() {
+    let (_folder, store) = new();
+    let (one, other) = (target("/w", "a"), target("/w", "b"));
+    for n in 0..200 {
+        for file in [&one, &other] {
+            drop(store.put(file.clone(), Some(draft(&n.to_string()))));
+        }
+    }
+    assert!(store.has(&one, Some("199")));
+    assert!(store.has(&other, Some("199")));
+    drop(store.put(one.clone(), Some(draft("more"))));
+    drop(store.put(one.clone(), None));
+    assert!(store.has(&one, None));
+    assert_eq!(store.list().unwrap().0, [other]);
+    assert!(store.wait(LONG));
+}
+
+/// Also one from before the app was started.
+#[test]
+fn a_draft_goes_once_nothing_is_unsaved() {
+    let (folder, store) = new();
+    let file = target("/w", "a");
+    store.puts(&file, Some("typed")).result.unwrap();
+    let store = Store::new(folder.path().join(FOLDER)).unwrap();
+    store.puts(&file, None).result.unwrap();
+    assert!(!store.draft_of(&file).exists());
+    // There is none any more.
+    store.puts(&file, None).result.unwrap();
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_never_lost() {
+    let file = target("/w", "a");
+    let head = |file: &Target| {
+        let (kind, target) = (Kind::Draft, file.clone());
+        String::from_utf8(Head { kind, target }.to_bytes()).unwrap()
+    };
+    let whole = "code-text draft 1\n0 0 5 4\ntypedbase";
+    let cases = [
+        (String::new(), "Broken"),
+        (head(&file), "Broken"),
+        (head(&file) + &whole[..whole.len() - 1], "Broken"),
+        ("agent-interface code 2\nmore".to_owned(), "Newer"),
+        (head(&file) + "code-text draft 2\nmore", "Newer"),
+        (head(&target("/w", "b")) + whole, "Other"),
+    ];
+    for (bytes, why) in cases {
+        let (_folder, store) = new();
+        let place = store.draft_of(&file);
+        ensure_private_dir(&store.folder).unwrap();
+        fs::write(&place, &bytes).unwrap();
+        let unreadable = store.read(&file).unwrap_err();
+        assert_eq!(
+            (format!("{:?}", unreadable.why), &unreadable.file),
+            (why.to_owned(), &place)
+        );
+
+        // Nothing is unsaved: it stays where it is.
+        store.puts(&file, None).result.unwrap();
+        assert_eq!(fs::read_to_string(&place).unwrap(), bytes);
+
+        let outcome = store.puts(&file, Some("new"));
+        outcome.result.unwrap();
+        assert_eq!(fs::read_to_string(outcome.aside.unwrap()).unwrap(), bytes);
+        assert!(store.has(&file, Some("new")), "{bytes}");
+        assert!(store.puts(&file, Some("newer")).aside.is_none());
+    }
+}
+
+/// Nobody knows a path for it, so only the list can tell of it.
+#[test]
+fn a_file_that_does_not_tell_its_path_is_listed_as_such() {
+    let (_folder, store) = new();
+    let (whole, broken) = (target("/w", "a"), target("/w", "b"));
+    store.puts(&whole, Some("typed")).result.unwrap();
+    fs::write(store.draft_of(&broken), "x").unwrap();
+    let (listed, unreadable) = store.list().unwrap();
+    assert_eq!(listed, [whole]);
+    let files: Vec<_> = unreadable.into_iter().map(|one| one.file).collect();
+    assert_eq!(files, [store.draft_of(&broken)]);
+}
+
+#[test]
+fn nothing_is_read_or_written_through_a_link() {
+    let (folder, store) = new();
+    let file = target("/w", "a");
+    store.puts(&file, Some("typed")).result.unwrap();
+    let elsewhere = folder.path().join("elsewhere");
+    fs::rename(store.draft_of(&file), &elsewhere).unwrap();
+    symlink(&elsewhere, store.draft_of(&file)).unwrap();
+    let before = fs::read(&elsewhere).unwrap();
+    let store = Store::new(store.folder.clone()).unwrap();
+    assert!(store.read(&file).is_err());
+    store.puts(&file, Some("new")).result.unwrap();
+    assert!(store.has(&file, Some("new")));
+    assert_eq!(fs::read(&elsewhere).unwrap(), before);
+
+    // The folder itself.
+    let link = folder.path().join("link");
+    symlink(&store.folder, &link).unwrap();
+    let linked = Store::new(link).unwrap();
+    assert!(linked.read(&file).is_err());
+    assert!(linked.puts(&file, Some("newer")).result.is_err());
+    assert!(store.has(&file, Some("new")));
+}
+
+#[test]
+fn a_draft_that_could_not_be_written_is_told_until_one_is() {
+    let (_folder, store) = new();
+    let file = target("/w", "a");
+    // A file stands where the folder is to be.
+    fs::write(&store.folder, "x").unwrap();
+    assert!(store.puts(&file, Some("typed")).result.is_err());
+    assert!(!store.wait(LONG));
+    fs::remove_file(&store.folder).unwrap();
+    store.puts(&file, Some("typed")).result.unwrap();
+    assert!(store.wait(LONG));
+}
+
+#[test]
+fn each_text_that_is_kept_has_a_file_of_its_own() {
+    let (_folder, store) = new();
+    let (file, other) = (target("/w", "a"), target("/other", "a"));
+    let bytes: &[u8] = b"by an agent\xff\n";
+    let keep = |file, whose, at| store.keep(file, whose, at, bytes).unwrap();
+    let first = keep(&file, Whose::Theirs, DAY);
+    // The same once more, at the same time.
+    let second = keep(&file, Whose::Theirs, DAY);
+    let newest = keep(&file, Whose::StartOfTheirs, 2 * DAY);
+    let oldest = keep(&file, Whose::Mine, 0);
+    keep(&other, Whose::Mine, 3 * DAY);
+
+    let (kept, unreadable) = store.kept(Some(&file)).unwrap();
+    assert!(unreadable.is_empty());
+    let files: Vec<_> = kept.iter().map(|kept| &kept.file).collect();
+    assert_eq!(files, [&newest, &second, &first, &oldest]);
+    let said = kept.iter().map(|kept| (kept.whose, kept.at));
+    let expected = [
+        (Whose::StartOfTheirs, 2 * DAY),
+        (Whose::Theirs, DAY),
+        (Whose::Theirs, DAY),
+        (Whose::Mine, 0),
+    ];
+    assert!(said.eq(expected));
+    for kept in &kept {
+        assert_eq!(kept.target, file);
+        assert_eq!(store.text(kept).unwrap(), bytes);
+    }
+    assert_eq!(store.kept(None).unwrap().0.len(), 5);
+
+    store.forget(&kept[0]).unwrap();
+    assert!(!newest.exists() && second.exists());
+    // They are no drafts.
+    assert!(store.has(&file, None));
+    assert!(store.list().unwrap().0.is_empty());
+}
+
+#[test]
+fn what_was_kept_for_30_days_goes() {
+    let (_folder, store) = new();
+    let now = 100 * DAY;
+    let keep = |path, at| {
+        store
+            .keep(&target("/w", path), Whose::Mine, at, b"x")
+            .unwrap()
+    };
+    let old = [keep("a", now - 30 * DAY), keep("b", 0)];
+    // The last one is from before the clock was set back.
+    let young = [keep("a", now - 30 * DAY + 1), keep("b", now + DAY)];
+    let unreadable = store.folder.join(new_name(&target("/w", "a"), KEPT));
+    fs::write(&unreadable, "x").unwrap();
+    store
+        .puts(&target("/w", "a"), Some("typed"))
+        .result
+        .unwrap();
+
+    store.forget_old(now).unwrap();
+    assert!(!old.iter().any(|file| file.exists()));
+    assert!(young.iter().all(|file| file.exists()));
+    assert!(unreadable.exists());
+    assert!(store.has(&target("/w", "a"), Some("typed")));
+}

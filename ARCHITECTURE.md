@@ -3766,6 +3766,19 @@ save, with either text in the file. The stored form starts with a name and a
 number. One with a higher number, and one that is cut short or broken, are two
 errors, and the app keeps the file in both cases.
 
+The app's place for them is `views/code/saving/store.rs`, which the view does not
+use yet: a folder `code-drafts` beside the settings, `0700` with files of `0600`,
+as these texts can hold secrets. There is one draft for each path, and a path is
+the worktree and the path in it. The name of the file is a hash of both, and the
+file says them itself, as bytes, so that all of them are found after a restart.
+`Store::put` never waits. One thread writes, for each path only the newest draft,
+beside the old one and renamed, with file and folder synced. A file that cannot be
+read is never written over or deleted. A new draft moves it aside first, and what
+comes of the `put` says where to. `Store::keep` gives a text a file of its own for
+30 days: what the person gave up for the text of the disk, and what another
+program wrote into a file that had given way. Two copies of the app share the
+folder without a lock, and for one path the last one that writes wins.
+
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save
 that is the whole file: so `OnDisk::new` compares in the background, and `weigh`

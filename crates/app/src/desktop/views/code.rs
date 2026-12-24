@@ -31,6 +31,7 @@ mod next_file;
 mod open;
 mod reading;
 mod repositories;
+mod saving;
 mod surface;
 #[cfg(test)]
 mod test_support;
