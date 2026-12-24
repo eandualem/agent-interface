@@ -612,8 +612,9 @@ fn a_text_that_was_read_during_a_save_is_told_again(cx: &mut TestAppContext) {
     let reader = open(&file, "a", commit("one"), Begin::Line(0), cx);
     tell(&reader, both(&text, &base), cx);
     let view = surface(&file, cx);
-    let save = view.update(cx, |view, cx| {
-        view.type_in("typed ", cx);
+    cx.update(|window, cx| window.focus(&file.focus_handle(cx), cx));
+    cx.simulate_keystrokes("enter x");
+    let save = view.update(cx, |view, _| {
         let [typed, _] = view.texts();
         view.saving.disk.save(&typed).unwrap()
     });

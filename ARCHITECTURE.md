@@ -3594,6 +3594,19 @@ followed on the window, so a release anywhere ends a drag. Held past an edge, it
 scrolls with the next frame, which is asked for only while something still
 moves, the view is drawn and its window is the active one.
 
+Who only reads has no caret, so Space and the arrows scroll and a letter does
+nothing, also right after some lines were selected to be copied. A caret
+(`surface/caret.rs`) comes with a click that selects nothing, when the button is
+released, or with Enter, and goes with Escape or with the focus. Until what is
+typed can be saved only tests get one (`IS_OPEN`). With a caret the text takes
+its keys first (`surface/typing.rs`), and `Code` uses none of those it leaves,
+which are for the input method. The letters of that come through
+`surface/input.rs`, which finds a place counted in UTF-16 units without reading
+what is before it. What is composed is put in as it changes, and all of it is one
+step of Undo. Every change of the person goes through `Surface::type_with`. The
+next frame has the caret in sight: down by `Open::show_cursor`, by no more than
+that takes from less than a view away, and sideways by the shaped text.
+
 A row that stands for hidden lines says how many, and the innermost name that
 goes on in the line after them. A click opens it. It is a click until the
 pointer has moved 4 pixels, and from then on a drag that selects, also if it
@@ -3682,8 +3695,8 @@ list then, the two change back, but until they have, our file stands at the path
 with the old ones, and whom these let in can read the new text.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
-program writes the file. The code view shows by it what the disk has, but nobody
-can type there yet. But for a save nothing in it reads the disk: the view hands
+program writes the file. The code view shows by it what the disk has, but what is
+typed there cannot be saved yet. But for a save nothing in it reads the disk: the view hands
 over what came of each read, and a read that began before the one taken last does
 not count. `Disk` keeps the text that was shown, from which the
 person's was made, and the newest news that nobody has dealt with. From these two

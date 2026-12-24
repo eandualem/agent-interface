@@ -51,6 +51,39 @@ fn top(open: &Open) -> (String, f64) {
     (text, spot.above)
 }
 
+/// An arrow at an edge goes on by one screen line, and only from far away is the
+/// cursor put where the reader looks.
+#[test]
+fn the_cursor_comes_into_sight_no_further_than_it_takes() {
+    let mut open = open("", &text(40), Mode::Whole);
+    let end = open.text().end();
+    let above = |line: usize| line * "above\n".len();
+    // The first one on a screen line of the paragraph.
+    let word = |part: usize| above(20) + part * "w000 w001 w002 w003 ".len();
+    let (third, lowest) = (HEIGHTS.view / 3.0, HEIGHTS.view - HEIGHTS.row);
+    for (byte, wanted) in [
+        (above(9), lowest),
+        (above(10), lowest),
+        // Eleven lines on, of the ten in the view.
+        (word(1), third),
+        (word(3), third + 2.0 * HEIGHTS.row),
+        (word(10), lowest),
+        (word(10) + 5, lowest),
+        (word(1), 0.0),
+        (word(0), 0.0),
+        (above(0), HEIGHTS.head),
+        // Below the last line feed.
+        (end, HEIGHTS.view - HEIGHTS.foot),
+    ] {
+        open.select(HEIGHTS, Selection::at(byte));
+        open.show_cursor(HEIGHTS);
+        let (sight, part) = (open.sight(HEIGHTS), open.cursor_part(HEIGHTS));
+        let line = sight.lines.iter().find(|line| line.part == part);
+        let top = line.map_or(sight.end, |line| Some(line.top)).unwrap();
+        assert!((top - wanted).abs() < 1e-6, "{byte}: {top} for {wanted}");
+    }
+}
+
 /// The view starts in the middle of the paragraph.
 fn read_on(open: &mut Open) -> (String, f64) {
     open.scroll_to(HEIGHTS, 20, 0, 0.0);

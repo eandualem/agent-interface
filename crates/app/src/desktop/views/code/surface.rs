@@ -15,18 +15,20 @@ use agent_interface_code_text::{
     walk::{Walk, sight::Sight},
 };
 use gpui::{
-    Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
-    IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas, div, prelude::*,
-    px,
+    Bounds, Context, CursorStyle, ElementInputHandler, EventEmitter, FocusHandle, Focusable,
+    HitboxBehavior, IntoElement, MouseButton, Pixels, Render, ScrollWheelEvent, Window, canvas,
+    div, prelude::*, px,
 };
 
 use super::saving::Saving;
-use crate::desktop::{Copy, SelectAll, design::tokens};
+use crate::desktop::{Copy, SelectAll, design::tokens, zoom};
 
 #[cfg(test)]
 mod bench;
+mod caret;
 mod element;
 mod fold;
+mod input;
 mod jobs;
 mod lines;
 mod next;
@@ -38,6 +40,7 @@ mod steps;
 mod switch;
 #[cfg(test)]
 mod tests;
+mod typing;
 mod wrap;
 
 pub(super) use next::Next;
@@ -98,6 +101,8 @@ pub(super) struct Surface {
     /// What is selected in the base text, of lines taken out. A selection in
     /// the current text is kept by `open`.
     removed: Option<Range<usize>>,
+    /// `None` for a reader.
+    caret: Option<caret::Caret>,
     drag: Option<select::Drag>,
     /// The file after this one.
     next: Option<Next>,
@@ -135,6 +140,8 @@ struct Frame {
     across: f64,
     /// What a click at the pointer would have done.
     pointed: Option<fold::Button>,
+    /// Where the next letter goes, or what is composed begins, if that is in sight.
+    typed_at: Option<Bounds<Pixels>>,
 }
 
 impl Surface {
@@ -150,6 +157,7 @@ impl Surface {
             lines: None,
             last: Frame::default(),
             removed: None,
+            caret: None,
             drag: None,
             next: None,
             past_edge: None,
@@ -194,6 +202,9 @@ impl Surface {
         let (heights, version) = (self.heights(), self.open.text().version());
         let answer = change(&mut self.open, &mut self.saving.disk, heights);
         self.follow_drag(version);
+        if version != self.open.text().version() {
+            self.mark(None);
+        }
         if let Some(lines) = &mut self.lines {
             lines.forget();
         }
@@ -242,15 +253,6 @@ impl Surface {
         [self.open.text().clone(), self.saving.disk.shown()]
     }
 
-    /// Put something in at the start, as nobody can type yet.
-    #[cfg(test)]
-    pub(super) fn type_in(&mut self, letters: &str, cx: &mut Context<Self>) {
-        self.change(cx, |open, heights| {
-            let cursor = agent_interface_code_text::text::Selection::at(letters.len());
-            open.edit(heights, &[(0..0, letters)], cursor);
-        });
-    }
-
     /// How far sideways the last frame was drawn.
     #[cfg(test)]
     pub(super) fn drawn_across(&self) -> Option<f64> {
@@ -278,10 +280,10 @@ impl Surface {
         }
     }
 
-    /// Whether there is not one row to draw: the text is empty, and no line
-    /// taken out of it is shown.
+    /// Whether there is nothing to draw: the text is empty, no line taken out of
+    /// it is shown, and nobody is typing in it.
     pub(super) fn is_blank(&self) -> bool {
-        self.open.rows().count_rows() == 0
+        self.open.rows().count_rows() == 0 && !self.has_caret()
     }
 
     /// The screen lines of the file as this view has them.
@@ -356,6 +358,13 @@ impl Render for Surface {
                         });
                         if pointed.is_some() {
                             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                        }
+                        let typing = surface.read(cx);
+                        if typing.has_caret() {
+                            let focus = typing.focus.clone();
+                            let input = ElementInputHandler::new(bounds, surface.clone());
+                            // A key that is held writes its letter again.
+                            window.handle_input(&focus, zoom::repeating_input(input), cx);
                         }
                         select::follow_pointer(&surface, &hitbox, window);
                     },

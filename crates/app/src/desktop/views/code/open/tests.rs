@@ -3203,6 +3203,36 @@ fn a_clicked_file_has_the_keyboard_until_escape_leads_back(cx: &mut gpui::TestAp
     super::super::test_core::close_window(&mut visual, window);
 }
 
+/// The pane hears what the text leaves to the input method, and must not use it.
+#[gpui::test]
+fn with_a_caret_every_key_is_for_the_text_until_escape(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    let name = name_in_column("b.rs", &window, &visual);
+    visual.simulate_click(name, gpui::Modifiers::default());
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
+    // Whether it is still open, whether it has a caret, and what is in it.
+    let look = |visual: &mut gpui::VisualTestContext| {
+        let looked = window.read_with(visual, |code, cx| {
+            let file = code.file.read(cx);
+            let text = file.surface().map(|surface| {
+                let [text, _] = surface.read(cx).texts();
+                text.slice(0..text.end()).into_owned()
+            });
+            (code.is_open(), file.has_caret(cx), text.unwrap_or_default())
+        });
+        looked.unwrap()
+    };
+    visual.simulate_keystrokes("enter x space");
+    assert_eq!(look(&mut visual), (true, true, "x fn b() {}\n".to_owned()));
+    visual.simulate_keystrokes("escape y space");
+    assert_eq!(look(&mut visual), (true, false, "x fn b() {}\n".to_owned()));
+    visual.simulate_keystrokes("escape");
+    assert_eq!(look(&mut visual), (false, false, String::new()));
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
 #[gpui::test]
 fn a_name_selected_by_a_double_click_on_its_row_can_be_copied(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

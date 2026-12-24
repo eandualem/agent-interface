@@ -559,6 +559,62 @@ impl Open {
         }
     }
 
+    /// Bring the cursor into sight: from less than a view away by no more than
+    /// that takes, as an arrow goes from line to line, and from further away as
+    /// [`Open::show`] does.
+    pub fn show_cursor(&mut self, heights: Heights) {
+        let cursor = self.cursor_part(heights);
+        let Some(top) = self.top_of_part(heights, &cursor) else {
+            return;
+        };
+        if heights.shows_all(top, cursor.height) {
+            return;
+        }
+        let way = if top < 0.0 {
+            top
+        } else {
+            // In a view lower than the line, its upper edge counts.
+            top.min(top + cursor.height - heights.view)
+        };
+        let moves = self.move_place(heights, |place, walk| {
+            if way.abs() <= heights.view {
+                place.scroll(walk, way);
+            } else {
+                place.show_part(walk, cursor);
+            }
+        });
+        if moves {
+            self.left = None;
+        }
+    }
+
+    /// How far below the edge of the view a screen line starts. Of one that is
+    /// further than a view away it is only said that it is. `None` in a file
+    /// without a row.
+    fn top_of_part(&self, heights: Heights, wanted: &Part) -> Option<f64> {
+        let walk = self.walk(heights);
+        let spot = self.place.spot(&walk)?;
+        let order = |part: &Part| (part.row, part.bytes.start);
+        let mut top = -spot.above;
+        if order(wanted) < order(&spot.part) {
+            for part in walk.up(spot.part) {
+                top -= part.height;
+                if part == *wanted || top < -heights.view {
+                    break;
+                }
+            }
+        } else {
+            // Past the last one is the place below the last line feed.
+            for part in walk.down(spot.part) {
+                if part == *wanted || top > 2.0 * heights.view {
+                    break;
+                }
+                top += part.height;
+            }
+        }
+        Some(top)
+    }
+
     /// Select something, or put the cursor somewhere.
     pub fn select(&mut self, heights: Heights, selection: Selection) {
         self.move_place(heights, Place::settle);

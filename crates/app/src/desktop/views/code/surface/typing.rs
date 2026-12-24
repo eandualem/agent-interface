@@ -1,0 +1,189 @@
+//! What the person does to the text.
+//!
+//! Every change they make goes through [`Surface::type_with`], or takes one back.
+//! With a caret the keys are those of an editor, and all that is a letter is left
+//! to the input method, which brings it here through `input`. Without one they are
+//! those of a reader, in `select`.
+
+use agent_interface_code_text::{
+    indent,
+    motion::Motion,
+    open::Open,
+    typing::{self, Reach},
+    undo::Typed,
+};
+use gpui::{Context, KeyDownEvent, Keystroke, Modifiers, Window};
+
+use super::{Heights, Surface, lines::Side};
+use crate::desktop::shortcuts::command_modifier;
+
+const IS_MAC: bool = cfg!(target_os = "macos");
+
+/// By what a key goes or deletes that is held together with these.
+fn reach(mods: Modifiers) -> Option<Reach> {
+    let (word, line, others) = if IS_MAC {
+        (mods.alt, mods.platform, mods.control)
+    } else {
+        (mods.control, false, mods.alt || mods.platform)
+    };
+    match (word, line) {
+        _ if others => None,
+        (false, false) => Some(Reach::Character),
+        (true, false) => Some(Reach::Word),
+        (false, true) => Some(Reach::Line),
+        (true, true) => None,
+    }
+}
+
+/// Where a key goes. A page has some screen lines.
+fn motion(key: &str, reach: Reach, page: usize) -> Option<Motion> {
+    use Reach::{Character, Line, Word};
+    Some(match (key, reach) {
+        ("left", Character) => Motion::Left,
+        ("left", Word) => Motion::WordLeft,
+        ("left", Line) | ("home", Character) => Motion::LineStart,
+        ("right", Character) => Motion::Right,
+        ("right", Word) => Motion::WordRight,
+        ("right", Line) | ("end", Character) => Motion::LineEnd,
+        ("up", Character) => Motion::Up(1),
+        ("pageup", Character) => Motion::Up(page),
+        ("up", Line) | ("home", Word | Line) => Motion::Start,
+        ("down", Character) => Motion::Down(1),
+        ("pagedown", Character) => Motion::Down(page),
+        ("down", Line) | ("end", Word | Line) => Motion::End,
+        _ => return None,
+    })
+}
+
+impl Surface {
+    /// Make a change of the person where the caret is. Without one there is none.
+    pub(super) fn type_with(&mut self, cx: &mut Context<Self>, typed: impl FnOnce(&Open) -> Typed) {
+        if !self.has_caret() {
+            return;
+        }
+        let typed = typed(&self.open);
+        (self.removed, self.saving.unmade) = (None, None);
+        self.change(cx, |open, heights| open.change(heights, &typed));
+        self.caret_moved(cx);
+    }
+
+    /// Take the last step back, or do it again.
+    fn step(&mut self, again: bool, cx: &mut Context<Self>) {
+        self.removed = None;
+        let made = self.change(cx, |open, heights| match again {
+            true => open.redo(heights),
+            false => open.undo(heights),
+        });
+        self.saving.unmade = made.err();
+        self.caret_moved(cx);
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        // Also of lines taken out, which are not in the text to be cut.
+        self.copy(cx);
+        if !self.selected(Side::Current).is_empty() {
+            self.type_with(cx, |open| {
+                typing::delete_forward(open.text(), open.selection(), Reach::Character)
+            });
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+        if let Some(pasted) = pasted.filter(|pasted| !pasted.is_empty()) {
+            self.type_with(cx, |open| {
+                typing::paste(open.text(), open.selection(), &pasted)
+            });
+        }
+    }
+
+    fn go(&mut self, motion: Motion, extend: bool, cx: &mut Context<Self>) {
+        self.removed = None;
+        self.open.go(self.heights(), motion, extend);
+        self.caret_moved(cx);
+    }
+
+    /// The text hears each key first. What it does not use goes on to those around
+    /// it and then to the input method.
+    pub(super) fn key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let is_used = if self.has_caret() {
+            // The input method uses the keys itself as long as it composes.
+            self.marked().is_none() && self.key_at_caret(key, cx)
+        } else if key.key == "enter" && !key.modifiers.modified() {
+            // One that is still held from opening the file asks for nothing.
+            !event.is_held && self.bring_caret_by_key(window, cx)
+        } else {
+            self.key(key, cx)
+        };
+        if is_used {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Whether the key does something at the caret.
+    fn key_at_caret(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let (name, mods) = (key.key.as_str(), key.modifiers);
+        let others = mods.alt || if IS_MAC { mods.control } else { mods.platform };
+        if command_modifier(mods) && !others {
+            match name {
+                "x" if !mods.shift => self.cut(cx),
+                "v" if !mods.shift => self.paste(cx),
+                "z" => self.step(mods.shift, cx),
+                "y" if !IS_MAC && !mods.shift => self.step(true, cx),
+                "a" | "c" => return self.key(key, cx),
+                _ => return self.key_with_reach(name, mods, cx),
+            }
+            return true;
+        }
+        match name {
+            "f7" => self.key(key, cx),
+            "escape" if !mods.modified() => {
+                self.drop_caret(cx);
+                true
+            }
+            _ => self.key_with_reach(name, mods, cx),
+        }
+    }
+
+    fn key_with_reach(&mut self, name: &str, mods: Modifiers, cx: &mut Context<Self>) -> bool {
+        let Some(reach) = reach(mods) else {
+            return false;
+        };
+        let Heights { row, view, .. } = self.heights();
+        // One of the page before stays in sight.
+        let page = ((view / row) as usize).saturating_sub(1).max(1);
+        if let Some(motion) = motion(name, reach, page) {
+            self.go(motion, mods.shift, cx);
+            return true;
+        }
+        let deletes = match reach {
+            // Where no key goes to the end of a line by itself.
+            Reach::Word if !IS_MAC && mods.shift => Reach::Line,
+            reach => reach,
+        };
+        match (name, reach) {
+            ("backspace", _) => self.type_with(cx, |open| {
+                let (text, selection) = (open.text(), open.selection());
+                open.pairs().delete_back(text, selection, deletes)
+            }),
+            ("delete", _) => self.type_with(cx, |open| {
+                typing::delete_forward(open.text(), open.selection(), deletes)
+            }),
+            ("enter", Reach::Character) => self.type_with(cx, |open| {
+                indent::enter(open.text(), open.syntax(), open.selection())
+            }),
+            ("tab", Reach::Character) => self.type_with(cx, |open| match mods.shift {
+                true => indent::tab_back(open.text(), open.selection()),
+                false => indent::tab(open.text(), open.syntax(), open.selection()),
+            }),
+            _ => return false,
+        }
+        true
+    }
+}

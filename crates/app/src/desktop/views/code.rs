@@ -277,6 +277,10 @@ impl Code {
             key.modifiers.control
         };
         let in_file = self.is_in_file(window, cx);
+        if in_file && self.file.read(cx).has_caret(cx) {
+            // The text had the key first. What it left is for the input method.
+            return;
+        }
         if !in_file && !self.focus.is_focused(window) {
             return;
         } else if key.key == "escape" && !key.modifiers.modified() {

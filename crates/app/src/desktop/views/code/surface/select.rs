@@ -14,8 +14,8 @@ use agent_interface_code_text::{
     wraps,
 };
 use gpui::{
-    ClipboardItem, Context, DispatchPhase, Entity, Hitbox, KeyDownEvent, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
+    ClipboardItem, Context, DispatchPhase, Entity, Hitbox, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
 };
 
 use super::{
@@ -49,6 +49,9 @@ pub(super) struct Drag {
     /// What was pressed, as long as this can be a click on it. Nothing is
     /// selected until then.
     pub(super) button: Option<Button>,
+    /// Where a line of the current text was pressed, as long as this can be a
+    /// click that puts the caret there.
+    pub(super) puts_caret: Option<Point<Pixels>>,
 }
 
 /// What two parts and all between them select.
@@ -195,6 +198,13 @@ impl Surface {
         }
     }
 
+    /// Whether a click there is on the current text, or below it.
+    fn is_text_at(&self, at: Point<Pixels>) -> bool {
+        let sight = self.sight();
+        let line = sight.at(width(at.y - self.last.text.top()));
+        line.is_none_or(|line| matches!(line.on, Row::Same { .. } | Row::Added { .. }))
+    }
+
     pub(super) fn press(
         &mut self,
         event: &MouseDownEvent,
@@ -226,11 +236,14 @@ impl Surface {
             }
             self.select(between(&self.open, &pressed, &pressed), cx);
             self.open.set_side(side);
+            let is_text = by == By::Character && button.is_none();
+            let is_text = is_text && self.is_text_at(event.position);
             self.drag = Some(Drag {
                 from,
                 by,
                 at: event.position,
                 button,
+                puts_caret: is_text.then_some(event.position),
             });
         }
     }
@@ -245,6 +258,8 @@ impl Surface {
                 return;
             }
             drag.button = None;
+            let is_click = |from: &Point<Pixels>| !is_drag(*from, event.position);
+            drag.puts_caret = drag.puts_caret.filter(is_click);
             drag.at = event.position;
             self.reach(window, cx);
             self.go_on_past_edge(window, cx);
@@ -258,6 +273,7 @@ impl Surface {
             by,
             at,
             button: None,
+            ..
         }) = self.drag.clone()
         else {
             return;
@@ -353,6 +369,7 @@ impl Surface {
         let heights = self.heights();
         self.open.select(heights, selection);
         self.removed = removed;
+        self.mark(None);
     }
 
     /// The whole file, also what is folded away.
@@ -400,7 +417,7 @@ impl Surface {
         }
     }
 
-    /// Whether the key does something here.
+    /// Whether the key does something for a reader.
     pub(in super::super) fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let mods = key.modifiers;
         let command = if cfg!(target_os = "macos") {
@@ -454,17 +471,6 @@ impl Surface {
         );
         true
     }
-
-    pub(super) fn key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.key(&event.keystroke, cx) {
-            cx.stop_propagation();
-        }
-    }
 }
 
 /// Follow the pointer wherever it goes while a selection is made. Always, so
@@ -485,7 +491,7 @@ pub(super) fn follow_pointer(surface: &Entity<Surface>, over: &Hitbox, window: &
         if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
             let pointer = code.is_hovered(window).then_some(event.position);
             let _ = released.update(cx, |surface, cx| {
-                surface.release(pointer, cx);
+                surface.release(pointer, window, cx);
                 surface.point(pointer, cx);
             });
         }

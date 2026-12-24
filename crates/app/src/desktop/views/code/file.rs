@@ -310,6 +310,12 @@ impl File {
         view.map(|view| &view.surface)
     }
 
+    /// Whether what is typed goes into the text on screen.
+    pub(super) fn has_caret(&self, cx: &App) -> bool {
+        self.surface()
+            .is_some_and(|surface| surface.read(cx).has_caret())
+    }
+
     /// What is to be said in place of the code.
     pub(super) fn message(&self) -> Option<&str> {
         match &self.shown {

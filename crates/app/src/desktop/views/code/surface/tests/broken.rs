@@ -271,6 +271,9 @@ fn a_click_right_of_a_break_is_not_one_at_the_start_of_the_next_screen_line(
             let head = open.selection().head;
             assert_eq!(open.text().slice(head..head + 4), "w008");
             assert_eq!(open.side(), side, "{words} at {column}");
+            // The caret is drawn there as well.
+            let caret = surface.last.typed_at.unwrap();
+            assert!(caret.top() <= there.y && there.y < caret.bottom());
         });
     }
 }

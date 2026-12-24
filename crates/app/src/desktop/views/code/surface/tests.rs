@@ -28,6 +28,7 @@ use super::{
 };
 
 mod broken;
+mod typing;
 
 const HEIGHTS: Heights = Heights {
     row: 20.0,
@@ -1441,7 +1442,9 @@ fn what_is_typed_while_a_text_of_the_disk_is_prepared_stays(cx: &mut TestAppCont
     let text: String = file(300, Mode::Changed).text().chunks().collect();
     surface.update(cx, |surface, cx| {
         read(&("call();\n".to_owned() + &text), surface, cx);
-        surface.type_in("typed ", cx);
+        surface.change(cx, |open, heights| {
+            open.edit(heights, &[(0..0, "typed ")], Selection::at(6));
+        });
     });
     cx.run_until_parked();
     surface.update(cx, |surface, _| {
