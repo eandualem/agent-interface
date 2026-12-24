@@ -65,6 +65,17 @@ fn a_whole_name_comes_before_a_longer_one_in_fewer_folders() {
 }
 
 #[test]
+fn what_was_typed_in_full_comes_before_all_others() {
+    for (typed, texts) in [
+        // One part is the whole name of the other, up to its ending.
+        ("app log", ["app.log", "App log"]),
+        ("release notes ", ["Release notes 2", "Release notes"]),
+    ] {
+        assert_eq!(found(typed, &texts), [texts[1], texts[0]], "{typed:?}");
+    }
+}
+
+#[test]
 fn a_folder_can_be_left_out_of_a_path() {
     let texts = ["crates/app/src/watch.rs", "crates/code/src/watch.rs"];
     assert_eq!(found("code/watch", &texts), [texts[1]]);
