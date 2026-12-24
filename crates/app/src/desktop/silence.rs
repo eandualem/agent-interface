@@ -76,6 +76,13 @@ impl Silences {
         self.of.get(agent)
     }
 
+    /// Whether the home lists `machine` as out of reach. An agent's old state
+    /// alone does not say so.
+    pub(super) fn out_of_reach(&self, machine: &str) -> bool {
+        let mut machines = self.machines.iter();
+        machines.any(|listed| listed.id == machine && listed.state == MachineState::Offline)
+    }
+
     /// Take in one roster read on the machine `local` at `now`, in epoch seconds.
     /// Whether that changed why nothing is known of any agent.
     pub(super) fn read(&mut self, snapshot: &Snapshot, local: Option<&str>, now: f64) -> bool {

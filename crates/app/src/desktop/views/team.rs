@@ -338,7 +338,12 @@ enum Place {
 /// another one, and its folder.
 fn about(pane: &ViewPane, member: &Member) -> String {
     let status = pane.agents.known(&member.name);
-    let mut state = status.silence.as_ref().unwrap_or(&status.label).clone();
+    let silence = status.silence.clone();
+    // The reason stands in the place of a state, but under a stale one.
+    let (mut state, why) = match silence {
+        Some(silence) if !status.stale => (silence, None),
+        why => (status.label.clone(), why),
+    };
     if status.state == AgentState::Offline {
         let age = since(status.since);
         if !age.is_empty() {
@@ -353,6 +358,7 @@ fn about(pane: &ViewPane, member: &Member) -> String {
         .map(|machine| format!("on {}", pane.agents.machine_display_name(machine)));
     [
         Some(state),
+        why,
         status.line.as_deref().map(line),
         (!member.tags.is_empty()).then(|| member.tags.join(" · ")),
         machine,

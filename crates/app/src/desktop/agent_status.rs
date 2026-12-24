@@ -88,8 +88,8 @@ pub(super) struct Status {
     pub stale: bool,
     /// Sanitized evidence explaining why the state is stale (e.g. report age).
     pub stale_reason: Option<String>,
-    /// Why nothing is known of the agent, in words, where that stands in the
-    /// place of a state: only in [`LiveAgents::known`].
+    /// Why nothing is known of the agent, in words: only in
+    /// [`LiveAgents::known`], in the place of a state or beside a stale one.
     pub silence: Option<String>,
     pub label: String,
     pub since: Option<f64>,
@@ -580,21 +580,28 @@ impl LiveAgents {
 
     /// How the agent `name` is, as far as anybody knows: one that the home lists
     /// as stopped before its machine has said so may run. Its state is then not
-    /// known, and the status says why.
+    /// known, and the status says why. A stale state stays, with the reason
+    /// beside it while the agent's machine is out of reach.
     pub fn known(&self, name: &str) -> Rc<Status> {
         let status = self.get(name);
-        let unproven = matches!(status.state, AgentState::Offline | AgentState::Unknown);
-        let silence = self.silence(name).filter(|_| unproven && !status.stale);
-        let Some(silence) = silence else {
+        let explained = if status.stale {
+            let silences = &self.0.current.borrow().silences;
+            let machine = self.machine(name);
+            machine.is_some_and(|machine| silences.out_of_reach(&machine.id))
+        } else {
+            matches!(status.state, AgentState::Offline | AgentState::Unknown)
+        };
+        let Some(silence) = self.silence(name).filter(|_| explained) else {
             return status;
         };
-        Rc::new(Status {
-            state: AgentState::Unknown,
-            silence: Some(silence.words()),
-            label: AgentState::Unknown.word().into(),
-            since: None,
-            ..(*status).clone()
-        })
+        let mut known = (*status).clone();
+        known.silence = Some(silence.words());
+        if !known.stale {
+            known.state = AgentState::Unknown;
+            known.label = known.state.word().into();
+            known.since = None;
+        }
+        Rc::new(known)
     }
 
     /// Why nothing is known of the agent `name`, which its state does not say:

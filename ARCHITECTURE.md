@@ -176,7 +176,9 @@ opening the terminal. A home may also list such an agent as `unknown`, by
 Plans, the card of what an agent is on, Team and an agent's menu ask
 `LiveAgents::known`, which gives such an agent the state unknown and the pane's
 words for why (`Silence::words`), so none of them calls it stopped or offers to
-start it. The agents panel lists it as the home does.
+start it. A state that Core marks as stale stays as it is, with those words beside it
+only while the home lists the agent's machine as offline: an old report can also be
+the agent's own. The agents panel lists each agent as the home does.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
