@@ -837,7 +837,8 @@ fn the_agents_heading_counts_an_agent_that_asks_with_its_browser(cx: &mut TestAp
     });
     drawn(&mut vcx, "agent-worker");
     let says = |vcx: &mut VisualTestContext| {
-        vcx.refresh().expect("draw the heading");
+        // Drawn before it returns; `vcx.refresh()` leaves it to the next update.
+        vcx.update(|window, _| window.refresh());
         ["agents-all quiet", "agents-1 need you", "agents-2 need you"]
             .into_iter()
             .find(|&heading| vcx.debug_bounds(heading).is_some())
@@ -938,7 +939,8 @@ fn an_agent_that_asks_with_its_browser_is_in_sight(cx: &mut TestAppContext) {
     });
     drawn(&mut vcx, "agent-worker");
     let seen = |vcx: &mut VisualTestContext, all: &[&'static str]| -> Vec<&'static str> {
-        vcx.refresh().expect("draw the agents");
+        // Drawn before it returns; `vcx.refresh()` leaves it to the next update.
+        vcx.update(|window, _| window.refresh());
         let all = all.iter().copied();
         all.filter(|&one| vcx.debug_bounds(one).is_some()).collect()
     };
