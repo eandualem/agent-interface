@@ -622,10 +622,12 @@ impl LiveTerminal {
         self.roster = Some(agents.clone());
         self.follow_machine(&name, cx);
         // One that failed or is old says nothing new.
-        if agents.absent(&name) {
-            self.unlisted = true;
-        } else if agents.registered(&name) == Some(true) {
-            self.unlisted = false;
+        let unlisted =
+            agents.absent(&name) || (self.unlisted && agents.registered(&name) != Some(true));
+        if self.unlisted != unlisted {
+            self.unlisted = unlisted;
+            // What the pane says of its agent's name depends on it.
+            self.redraw(cx);
         }
         self.hear_who_has_the_name(&agents, &name, cx);
         self.note_session(&agents, &name, cx);
