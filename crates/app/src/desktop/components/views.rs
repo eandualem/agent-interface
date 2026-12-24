@@ -1,7 +1,10 @@
 //! Core view chrome: headers, grouped lists, toolbars, footers, chips, meters, and chooser primitives.
 
 use crate::desktop::components::Scrolling as _;
-use gpui::{AnyElement, Div, Rgba, SharedString, Stateful, div, prelude::*, px, relative};
+use gpui::{
+    AnyElement, App, ClickEvent, Div, Rgba, SharedString, Stateful, Window, div, prelude::*, px,
+    relative,
+};
 
 use super::super::design::{colors, tokens};
 use super::{icon, keycap, mix, text, wash};
@@ -55,6 +58,21 @@ pub fn keep_double_click<E: InteractiveElement>(control: E) -> E {
             cx.stop_propagation();
         }
     })
+}
+
+/// What a button does on a click, but not on the second or third of quick ones.
+///
+/// For a button that comes to stand where the one that asked was: the second
+/// press of a double click on the question lands on it, and nobody has answered.
+/// A click by keyboard always counts.
+pub fn fresh_click(
+    listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event: &ClickEvent, window, cx| {
+        if event.click_count() <= 1 {
+            listener(event, window, cx);
+        }
+    }
 }
 
 /// [`view_header`] with `lead`, such as the button that leaves the view,

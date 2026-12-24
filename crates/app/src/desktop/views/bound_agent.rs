@@ -917,19 +917,15 @@ impl Card {
                                     .child(
                                         ui::segment("bound-agent-stop-confirm", "", false)
                                             .debug_selector(|| "bound-agent-stop-confirm".into())
-                                            .on_click(cx.listener(
-                                                |card, event: &gpui::ClickEvent, _, cx| {
-                                                    // It stands where Stop was, so the rest of
-                                                    // a double click there is no answer.
-                                                    if event.click_count() > 1 {
-                                                        return;
-                                                    }
+                                            // It stands where Stop was.
+                                            .on_click(ui::fresh_click(cx.listener(
+                                                |card, _, _, cx| {
                                                     card.run_lifecycle(
                                                         super::TeamAgentAction::Stop,
                                                         cx,
                                                     );
                                                 },
-                                            ))
+                                            )))
                                             // On the label: a segment's hover
                                             // sets its own colour.
                                             .child(
