@@ -920,6 +920,8 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             initial_output,
             received,
         } => {
+            // Nobody types for as long as they like. The limit is for requests.
+            let _ = stream.set_read_timeout(None);
             if let Ok(closer) = stream.try_clone() {
                 upgraded_sockets
                     .lock()
