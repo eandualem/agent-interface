@@ -844,17 +844,26 @@ fn the_agents_heading_counts_an_agent_that_asks_with_its_browser(cx: &mut TestAp
     };
     assert_eq!(says(&mut vcx), Some("agents-all quiet"));
 
-    // It asks with two browsers.
+    // It asks with one on another machine alone.
     let asked = hold(&held, Some("asked"), None);
     let mut away = asked["browser"].clone();
     away["id"] = json!("studio");
     away["name"] = json!("Studio");
     away["machine"] = json!("machine-elsewhere");
     away["machine_name"] = json!("build-box");
+    route(&core, &taken, &[&away]);
+    tell(&core, &taken);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+    });
+    assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    // Then with the one here as well.
     route(&core, &asked, &[&away]);
     tell(&core, &asked);
     wait_until(&mut vcx, window, |browser, cx| {
-        browser.held_browsers(cx).len() == 2
+        let mut held = browser.held_browsers(cx).iter();
+        held.all(|held| held.asking().is_some())
     });
     assert_eq!(says(&mut vcx), Some("agents-1 need you"));
 
@@ -880,6 +889,63 @@ fn the_agents_heading_counts_an_agent_that_asks_with_its_browser(cx: &mut TestAp
             .is_some_and(|state| state.needs_you())
     });
     assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// An agent that asks for the person with its browser is in sight as one that
+/// needs them, whatever its own state: the panel keeps a row of one that is
+/// offline, and the rail marks both and counts only the others with `+`.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agent_that_asks_with_its_browser_is_in_sight(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-in-sight");
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let one = agents["items"][0].clone();
+    agents["items"] = [("worker", "idle"), ("helper", "idle"), ("gone", "offline")]
+        .into_iter()
+        .enumerate()
+        .map(|(at, (name, state))| {
+            let mut agent = one.clone();
+            agent["name"] = json!(name);
+            agent["session"] = json!(name);
+            agent["registration_id"] = json!(format!("{:0>32}", at + 1));
+            agent["state"] = json!(state);
+            agent["online"] = json!(state != "offline");
+            agent["machine"]["id"] = held["browser"]["machine"].clone();
+            agent
+        })
+        .collect();
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let asked = hold(&held, Some("asked"), None);
+    let mut other = asked["browser"].clone();
+    other["id"] = json!("studio");
+    other["name"] = json!("Studio");
+    other["holder"]["agent"] = json!("gone");
+    route(&core, &asked, &[&other]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+    });
+    drawn(&mut vcx, "agent-worker");
+    let seen = |vcx: &mut VisualTestContext, all: &[&'static str]| -> Vec<&'static str> {
+        vcx.refresh().expect("draw the agents");
+        let all = all.iter().copied();
+        all.filter(|&one| vcx.debug_bounds(one).is_some()).collect()
+    };
+    let panel = ["agent-gone"];
+    let rail = [
+        "rail-worker-needs you",
+        "rail-gone-needs you",
+        "rail-others-1",
+    ];
+    let in_panel = seen(&mut vcx, &panel);
+    settings::set_sidebar_collapsed(true);
+    let in_rail = seen(&mut vcx, &rail);
+    assert_eq!((in_panel, in_rail), (panel.to_vec(), rail.to_vec()));
 
     close_browser(window, &mut vcx);
     drop(core);

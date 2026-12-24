@@ -47,7 +47,7 @@ impl Browser {
             return None;
         }
         let (t, c) = (tokens(), colors());
-        let entries = self.listed_agents();
+        let entries = self.listed_agents(cx);
         let observed = self.active_agents().is_some_and(|roster| roster.observed());
         let not_answering = self
             .active_agents()

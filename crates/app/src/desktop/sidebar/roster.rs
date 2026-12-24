@@ -10,17 +10,22 @@ use super::super::{Browser, agent_groups, components::AgentState, design::colors
 impl Browser {
     /// The agents the panel lists, each with its state; none until the
     /// roster is read, or while it cannot be.
-    pub(super) fn listed_agents(&self) -> Option<Vec<(String, AgentState)>> {
+    pub(super) fn listed_agents(&self, cx: &gpui::App) -> Option<Vec<(String, AgentState)>> {
         self.agent_states().map(|states| {
             let mut entries: Vec<_> = states
                 .iter()
                 .map(|(name, state)| (name.clone(), *state))
                 .collect();
             if let Some(agents) = self.active_agents() {
-                // An offline agent whose reviews go on keeps a row to carry
-                // them; other runs have nothing to show under it.
+                // An offline agent whose reviews go on, or whose browser asks
+                // for the person, keeps a row to carry them; other runs have
+                // nothing to show under it.
                 let active_count = entries.len();
-                for name in agents.offline_with_reviews() {
+                let asking = self
+                    .asking_browsers(cx)
+                    .map(|held| held.agent.clone())
+                    .filter(|name| agents.get(name).state == AgentState::Offline);
+                for name in agents.offline_with_reviews().into_iter().chain(asking) {
                     if !states.contains_key(&name)
                         && entries[active_count..]
                             .iter()
@@ -57,11 +62,7 @@ impl Browser {
         };
         // An agent also needs the person while a browser it holds asks for
         // them, whatever is known of its own state.
-        let asking = self
-            .held_browsers(cx)
-            .iter()
-            .filter(|held| held.asking().is_some())
-            .map(|held| held.agent.as_str());
+        let asking = self.asking_browsers(cx).map(|held| held.agent.as_str());
         let needing = entries.map_or(0, |entries| {
             entries
                 .iter()
