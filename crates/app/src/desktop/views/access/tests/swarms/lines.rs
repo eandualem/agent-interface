@@ -39,9 +39,9 @@ fn docs() -> Value {
 const OLDER: &str =
     "What its members were given at their start or one by one stays, whatever is set here.";
 const APPLY: &str = "access-swarm-apply";
-const AGAIN: &str = "Some swarms get this only once it is applied again. Their members then have \
-                     it by their next pause. A folder or Development Access restarts them there, \
-                     with their conversation kept.";
+const AGAIN: &str = "Some swarms get this only once it is applied again. Repositories then count at \
+                     once. A member that needs a folder or Development Access gets it at its next \
+                     pause, restarted with its conversation kept.";
 /// The texts of the swarm `lab` of [`each_state`].
 const LAB: [&str; 5] = [
     "lab",

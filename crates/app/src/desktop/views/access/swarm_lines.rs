@@ -32,9 +32,9 @@ const OLDER: &str =
 
 const APPLY: &str = "access-swarm-apply";
 /// What pressing it does, said wherever it can be pressed.
-const AGAIN: &str = "Some swarms get this only once it is applied again. Their members then have \
-                     it by their next pause. A folder or Development Access restarts them there, \
-                     with their conversation kept.";
+const AGAIN: &str = "Some swarms get this only once it is applied again. Repositories then count at \
+                     once. A member that needs a folder or Development Access gets it at its next \
+                     pause, restarted with its conversation kept.";
 
 /// Whether some of what the list should say can't be told: it is in doubt, or
 /// has an entry whose swarm can't be told.

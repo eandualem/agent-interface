@@ -1822,11 +1822,11 @@ The closed row says the most pressing of these before what is set.
 A swarm that ran before Core counted the setting for running swarms gets it once
 you change it, or choose **Apply again** beside **Running swarms**. That button
 is there while Core says that it would give a swarm more. It sends the setting
-as it is, for all of the agent's swarms at once. Their members have it by their
-next pause. A folder or Development Access restarts them there, with their
-conversation kept; a repository counts at once and restarts nobody. What the
-members of such a swarm were given at their start or one by one stays, whatever
-is set here, and its line says so. It ends with the swarm.
+as it is, for all of the agent's swarms at once. Repositories then count at
+once. A member that needs a folder or Development Access gets it at its next
+pause, restarted with its conversation kept. What the members of such a swarm
+were given at their start or one by one stays, whatever is set here, and its
+line says so. It ends with the swarm.
 
 When Agent Interface Core refuses a change, the row says why, shows what is
 still saved and keeps what you typed. If the agent's access changed elsewhere
