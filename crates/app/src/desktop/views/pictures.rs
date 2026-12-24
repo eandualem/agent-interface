@@ -377,6 +377,7 @@ pub(super) fn lookup<R>(origin_key: &str, f: impl FnOnce(&Lookup<'_>) -> R) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::design::{builtin, set_theme, with_quick};
 
     fn metadata(document: &str, sha256: &str) -> DocumentMetadata {
         serde_json::from_value(serde_json::json!({
@@ -421,6 +422,32 @@ mod tests {
             directory: Some(PathBuf::from("/pictures")),
         };
         assert_eq!(lookup.of(&metadata("doc", &"0".repeat(64))), None);
+    }
+
+    #[test]
+    fn a_picture_is_shown_only_in_the_colours_it_was_taken_in() {
+        let document = metadata("doc", &"0".repeat(64));
+        let shown = || lookup("a", |pictures| pictures.of(&document)).is_some();
+        keep("a", &document, PNG).expect("the picture was not kept");
+        assert!(shown());
+        assert!(with_quick(shown), "a quick view has the theme's pictures");
+
+        set_theme(builtin(true).clone());
+        assert!(!shown(), "a picture taken in Dark shows in Light");
+        set_theme(builtin(false).clone());
+        assert!(shown(), "back in Dark its picture is gone");
+    }
+
+    #[test]
+    fn a_picture_listed_without_its_colours_is_shown_in_any() {
+        // As 0.5.5 wrote it.
+        let list = r#"{"documents":{"a|doc":{"sha256":"0","file":"b-1.png","at":1}}}"#;
+        *lock() = serde_json::from_str(list).unwrap();
+        let document = metadata("doc", "0");
+        for light in [false, true] {
+            set_theme(builtin(light).clone());
+            assert!(lookup("a", |pictures| pictures.of(&document)).is_some());
+        }
     }
 
     #[test]
