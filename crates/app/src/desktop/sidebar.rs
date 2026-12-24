@@ -16,6 +16,7 @@ use super::{
 use ui::AgentState;
 
 mod agents;
+mod browser_rows;
 mod rail;
 mod sections;
 #[cfg(test)]

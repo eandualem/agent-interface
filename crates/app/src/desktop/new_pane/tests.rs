@@ -589,11 +589,12 @@ mod gpui_tests {
     #[gpui::test]
     fn a_browser_held_again_is_not_opened_from_the_row_chosen_before(cx: &mut TestAppContext) {
         let (harness, mut vcx) = Harness::start("np-held", busy_lead_snapshot(vec![]), cx);
-        let held = |since: &str| crate::desktop::site_requests::Held {
+        let held = |since: &str| crate::desktop::held_browsers::Held {
             id: "work".into(),
             name: "Work".into(),
             agent: "lead".into(),
             since: since.into(),
+            elsewhere: None,
         };
         harness
             .window

@@ -1407,6 +1407,11 @@ Chrome**. A page you chose stays the page you watch, as with a clean browser.
 The browser's row in the chooser, and **Watch** below, show the page the
 agent is using, or the page you chose from a row while it is open.
 
+An agent that holds a signed-in browser on another machine has one row for
+it: the browser's name, then **watch on** and the machine's name. The row
+opens nothing here; watch the browser in Agent Interface on that machine. It
+goes when the hold ends, like the others.
+
 **Access**, **Browsers** offers the same view: a browser an agent is using on
 this computer has **Watch** on its card, whether or not the card is open. The
 app asks Agent Interface Core where to watch at the moment you press it. If

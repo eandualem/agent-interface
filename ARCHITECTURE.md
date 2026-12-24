@@ -1216,11 +1216,12 @@ by site for the agents' Browsers rows, but only of a browser whose listed
 `sites_revision` differs from the one last read (or that lists none). Waiting on You shows the same requests from
 `app::desktop::site_requests`, one source per verified profile connection
 that reads them again on `browser.request.changed` and `resync`, and on
-every `browser.changed`. The same source keeps this machine's signed-in
-browsers that agents hold (`GET /api/browsers?machine=`, each with its
-holder and since when), read on those events on their own, whether or not
-the requests can be read, and again shortly after a failed read, for the agents panel, the new-pane chooser and the Browser
-views watching them. The pane applies each reply as Agent Interface Core returns
+every `browser.changed`. The same source keeps the signed-in browsers that
+agents hold on every machine of the profile (one `GET /api/browsers`, each
+with its machine, its holder and since when), read on those events on their
+own, whether or not the requests can be read, and again shortly after a failed
+read, for the agents panel, the new-pane chooser and the Browser views
+watching them. The pane applies each reply as Agent Interface Core returns
 it and reads again; it never changes anything ahead of Core's answer, leaves
 authority checks to Agent Interface Core rather than client-side role filters, renders
 Core-reported machine names or IDs instead of synthetic local host labels,
@@ -4174,7 +4175,11 @@ the list unknown it draws one row as before, and with no page one
 `Browser` row. A signed-in browser an agent holds on this machine is listed
 the same way from `pages` and `target` of `GET /api/browsers/{id}`, each row
 named by its page and then the browser, with one row by the browser's name
-while its pages are unknown or it has none. Its DevTools endpoint is read
+while its pages are unknown or it has none. One held on another machine has a
+single row, with its name and the machine's, that opens nothing, as its
+endpoint is on that machine's loopback: its detail and pages are never read,
+and the new-pane chooser, which lists what it can open, leaves it out. The
+DevTools endpoint of one held here is read
 from that route at each open and never kept across holds: a reply is used
 only when it is that browser, on this machine, in the hold asked for
 (`holder.since`), which a row or chooser entry carries from when it was
