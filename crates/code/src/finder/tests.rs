@@ -59,10 +59,21 @@ fn every_part_has_to_be_there_and_each_counts() {
 }
 
 #[test]
-fn a_part_can_reach_over_words_and_folders() {
-    let texts = ["src/renew_pane.rs", "src/a_new_pane.rs", "new/pane.rs"];
+fn a_whole_name_comes_before_a_longer_one_in_fewer_folders() {
+    let texts = ["src/search_bench.rs", "src/app/search.rs"];
+    assert_eq!(found("search", &texts), [texts[1], texts[0]]);
+}
+
+#[test]
+fn a_folder_can_be_left_out_of_a_path() {
+    let texts = ["crates/app/src/watch.rs", "crates/code/src/watch.rs"];
+    assert_eq!(found("code/watch", &texts), [texts[1]]);
+}
+
+#[test]
+fn a_part_can_reach_over_words() {
+    let texts = ["src/renew_pane.rs", "src/a_new_pane.rs"];
     assert_eq!(found("new_p", &texts), [texts[1], texts[0]]);
-    assert_eq!(found("new/p", &texts), [texts[2]]);
 }
 
 #[test]
