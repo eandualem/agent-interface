@@ -1,0 +1,158 @@
+# For the branch check/video-stand-in alone; it never lands. It shows
+# scripts/video-stand-in.py on Linux, and on macOS packages this commit's app and opens it there.
+# Every Action is pinned by full commit SHA, with its tag and licence beside it.
+name: Video stand-in
+
+on:
+  push:
+    branches: [check/video-stand-in]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  ZIG_VERSION: 0.15.2
+  LIBGHOSTTY_VT_SYS_CPU: baseline
+  LIBGHOSTTY_VT_SYS_OPTIMIZE: ReleaseSafe
+
+jobs:
+  # It waits for no Mac: one may come late or not at all.
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - uses: ./.github/actions/linux-packages
+        with:
+          set: video-stand-in
+          arguments: >-
+            ffmpeg tmux pkg-config gstreamer1.0-tools gstreamer1.0-libav
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xauth xfwm4 xdotool x11-utils
+            x11-xserver-utils imagemagick dbus dbus-x11 tesseract-ocr tesseract-ocr-eng
+            libegl1 libgl1-mesa-dri mesa-vulkan-drivers apparmor-profiles bubblewrap xdg-dbus-proxy
+      - name: Prepare distribution sandbox support
+        run: |
+          if ! timeout 5 bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all -- /bin/true; then
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            .native/zig-cache
+            .zig-cache
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
+      - name: Build the app and the reader's check, and make the clips meanwhile
+        run: |
+          mkdir -p check-out
+          python3 -B scripts/video-stand-in.py --serve-only --clips "$PWD/clips" --seconds 20 \
+            --log check-out/reader-requests.txt > ready.json 2> check-out/reader-stand-in.txt &
+          python3 scripts/prepare-native.py
+          cargo build --workspace --locked --bins --example stand-in-reader
+      - name: The reader over the stand-in
+        run: |
+          for _ in $(seq 60); do [ -s ready.json ] && break; sleep 1; done
+          target/debug/examples/stand-in-reader ready.json
+          pid=$(python3 -c 'import json; print(json.load(open("ready.json"))["pid"])')
+          folder=$(python3 -c 'import json; print(json.load(open("ready.json"))["environment"]["HOME"])')
+          kill -TERM "$pid"
+          for _ in $(seq 100); do kill -0 "$pid" 2> /dev/null || break; sleep 0.1; done
+          if kill -0 "$pid" 2> /dev/null || [ -e "$folder" ]; then echo "something is left"; exit 1; fi
+          grep -c 'stopped by the app' check-out/reader-requests.txt
+      - name: The app over the stand-in
+        if: success() || failure()
+        run: |
+          sudo apt-get remove -y gstreamer1.0-libav > /dev/null
+          dpkg-query -W 'libwebkit2gtk-4.1-0' 'libgstreamer1.0-0' 'gstreamer1.0-*'
+          gst-inspect-1.0 | grep -iE 'h264|aac' || true
+          xvfb-run -a -s '-screen 0 1440x900x24 -noreset' dbus-run-session -- python3 -B check/linux_app.py
+      - name: The Document's own video again, with gstreamer1.0-libav
+        if: success() || failure()
+        env:
+          CHECK_OUT: check-out/with-libav
+        run: |
+          # From what the step above kept: the runner's own lists may be weeks old.
+          mkdir -p ~/apt-archives/partial ~/apt-lists/partial
+          sudo apt-get install -y --no-download -o Dir::Cache::Archives="$HOME/apt-archives" -o Dir::State::Lists="$HOME/apt-lists" gstreamer1.0-libav > /dev/null
+          gst-inspect-1.0 | grep -iE 'h264|aac' || true
+          xvfb-run -a -s '-screen 0 1440x900x24 -noreset' dbus-run-session -- python3 -B check/linux_app.py document
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: video-stand-in-linux
+          path: check-out/
+          retention-days: 3
+
+  # The app of this very commit, as a person downloads it, with the script that opens it.
+  package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup component add rust-docs
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22, Apache-2.0 OR MIT
+        with:
+          tool: cargo-about@0.9.2
+      - name: Package optimized native app
+        run: python3 scripts/package.py
+      - name: Put together what a person downloads
+        run: |
+          mkdir -p video-check/crates/core/src
+          cp dist/*.tar.gz dist/*.sha256 video-check/
+          cp -R scripts video-check/scripts
+          cp crates/core/src/lib.rs video-check/crates/core/src/
+          ls -lR video-check | head -40
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        with:
+          name: video-check
+          path: video-check/
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2, MIT
+        with:
+          name: video-check
+          path: video-check
+      - name: Get ffmpeg, and tmux for the app's shells
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install --quiet ffmpeg tmux
+          ffmpeg -version | head -1; tmux -V
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu; /usr/bin/python3 --version
+      - name: The packaged app over the stand-in
+        run: python3 -u -B check/mac_app.py "$PWD/video-check/agent-interface-aarch64-apple-darwin.tar.gz"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: video-stand-in-macos
+          path: check-out/
+          retention-days: 3
