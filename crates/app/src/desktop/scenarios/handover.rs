@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
 use agent_interface_roster::profiles::browsers::Detail;
@@ -21,7 +21,7 @@ use crate::desktop::{
     Browser,
     held_browsers::following::Pause,
     quick::Quick,
-    tests::{FakeCore, FakeReply},
+    tests::{FakeCore, FakeReply, draws},
     views::WatchBrowser,
 };
 
@@ -130,6 +130,28 @@ fn lists(core: &FakeCore) -> usize {
     let asked = core.requests();
     let lists = asked.iter().filter(|asked| asked.path == "/api/browsers");
     lists.count()
+}
+
+/// Until the window has drawn nothing for a while, though it was not asked to
+/// refresh, which would draw everything.
+#[track_caller]
+fn settle(vcx: &mut VisualTestContext, window: WindowHandle<Browser>) {
+    let browser = window.entity(vcx).expect("the window").entity_id();
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    let (mut before, mut quiet) = (draws(browser), Instant::now());
+    while quiet.elapsed() < Duration::from_millis(300) {
+        assert!(Instant::now() < deadline, "the window never came to rest");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        vcx.run_until_parked();
+        let now = draws(browser);
+        if now != before {
+            (before, quiet) = (now, Instant::now());
+        }
+        thread::yield_now();
+    }
 }
 
 /// Tell the app that the hold changed.
@@ -359,24 +381,30 @@ fn a_refused_window_leaves_the_view_on_its_page(cx: &mut TestAppContext) {
     drop(dir);
 }
 
-/// A view opened where the browser runs no longer looks for it by itself:
-/// nothing else tells the app, or draws the window.
+/// A view whose browser goes away looks for it by itself: the window is at
+/// rest by then, and nothing else tells the app or draws it.
 #[gpui::test]
 fn a_view_that_cannot_reach_its_browser_finds_where_it_runs(cx: &mut TestAppContext) {
     // Without a stream of events the held list is read once.
     let (core, held) = core_with_hold("handover-lost");
-    let [gone, runs] = dead(["gone", "runs"]);
+    let [runs] = dead(["runs"]);
     route(&core, &hold(&held, None, Some(&runs)), &[]);
+    // The system takes the view's connection here, and nothing answers on it:
+    // the view connects until this is dropped, for two seconds at most.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = silent.local_addr().expect("its port").port();
+    let gone = format!("ws://127.0.0.1:{port}/devtools/browser/gone");
     let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     wait_until(&mut vcx, window, |browser, cx| {
         browser.held_browsers(cx).len() == 1
     });
+    settle(&mut vcx, window);
     let read = lists(&core);
 
     let watch = WatchBrowser {
         id: ID.to_owned(),
         name: "Signed-in browser".to_owned(),
-        endpoint: gone,
+        endpoint: gone.clone(),
         session: None,
         since: held["holder"]["since"].as_str().map(str::to_owned),
         pages: None,
@@ -387,25 +415,33 @@ fn a_view_that_cannot_reach_its_browser_finds_where_it_runs(cx: &mut TestAppCont
             browser.watch_browser(core.profile_id(), &watch, window, cx);
         })
         .expect("watch the held browser");
+    settle(&mut vcx, window);
+    // Where the browser is watched, and whether each view of it lost it.
     let key = format!("named-browser:{}/{ID}", core.profile_id());
-    let deadline = Instant::now() + SCENARIO_TIMEOUT;
-    loop {
-        // Never `refresh`, which would draw what nothing asked to draw.
-        vcx.run_until_parked();
-        let (at, lost) = window
-            .read_with(&vcx, |browser, cx| {
+    let stands = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, cx| {
                 let at = browser.watched_browsers.get(&key);
-                let mut views = browser.browser_views.values();
-                let lost = views.any(|view| view.read(cx).unreachable());
+                let views = browser.browser_views.values();
+                let lost: Vec<bool> = views.map(|view| view.read(cx).unreachable()).collect();
                 (at.map(|watched| watched.endpoint.clone()), lost)
             })
-            .expect("read the watched browser");
+            .expect("read the watched browser")
+    };
+    assert_eq!(stands(&vcx), (Some(gone), vec![false]), "it still connects");
+
+    drop(silent);
+    let deadline = Instant::now() + SCENARIO_TIMEOUT;
+    loop {
+        // Nothing else: this draws only what the app itself asks to draw.
+        vcx.run_until_parked();
+        let (at, lost) = stands(&vcx);
         if at.as_ref() == Some(&runs) {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "still at {at:?}, out of reach: {lost}"
+            "still at {at:?}, out of reach: {lost:?}"
         );
         thread::yield_now();
     }
@@ -448,7 +484,8 @@ fn an_opening_with_an_older_answer_does_not_leave_the_view_at_rest(cx: &mut Test
     // Nothing listens at the endpoint, so the list's one reading is used up.
     open(&mut vcx);
     wait_until(&mut vcx, window, |browser, cx| goes_on(browser, cx, 0));
-    vcx.run_until_parked();
+    // No other read of the record is left to take the older answer.
+    settle(&mut vcx, window);
     let asked = window
         .read_with(&vcx, |browser, _| browser.last_ask())
         .expect("the last reading");

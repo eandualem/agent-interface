@@ -82,9 +82,9 @@ impl Browser {
         self.followed_browsers.holds.remove(key);
     }
 
-    /// The browser watched as `key` is opened anew. What the opening read of
-    /// its record may be older than what is known here, so the record is read
-    /// once more for a view that rests or can't reach its browser.
+    /// The browser watched as `key` is opened anew. The opening reads its record
+    /// too, and may be answered with an older one than is known here, so the
+    /// record is read once more for a view that rests or can't reach its browser.
     pub(in crate::desktop) fn follow_anew(&mut self, key: &str) {
         if let Some(now) = self.followed_browsers.holds.get_mut(key) {
             now.read = 0;
