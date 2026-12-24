@@ -320,6 +320,7 @@ fn the_stream_goes_on_after_the_last_change_that_was_read() {
     let hello = "event: hello\ndata: {\"cursor\":\"first\"}\n\n";
     let change = "id: second\nevent: peer.connections.changed\ndata: {}\n\n";
     let second = || Some("second".to_owned());
+    assert_eq!(watch(None, hello), (None, Some("first".to_owned()), 1));
     assert_eq!(
         watch(None, &format!("{hello}{change}")),
         (None, second(), 2)
