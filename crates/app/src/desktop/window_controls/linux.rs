@@ -4,7 +4,9 @@
 //! client decorations. WSLg's XWM does not advertise that combination, but it
 //! honors Motif decoration hints. Our opaque frame has no external shadow.
 
-use gpui::{App, Window};
+use std::{cell::RefCell, collections::HashMap};
+
+use gpui::{App, Global, Window, WindowId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
     connection::Connection,
@@ -85,20 +87,33 @@ impl Caption {
     }
 }
 
-pub(super) fn caption(window: &mut Window, cx: &mut App) -> bool {
-    let state = window.use_state(cx, |window, _| match Caption::new(window) {
-        Ok(caption) => Some(caption),
-        Err(error) => {
-            tracing::warn!(event = "client_caption_unavailable", %error);
-            None
-        }
-    });
-    state.update(cx, |caption, _| {
-        if let Some(caption) = caption {
-            caption.theme(crate::desktop::design::is_light());
-            true
-        } else {
-            false
-        }
-    })
+/// Each window's caption, or `None` where the app can't own it. It is kept for
+/// the window, not for the view that asks: more than one does.
+#[derive(Default)]
+struct Captions(RefCell<HashMap<WindowId, Option<Caption>>>);
+impl Global for Captions {}
+
+pub(super) fn caption(window: &Window, cx: &mut App) -> bool {
+    if !cx.has_global::<Captions>() {
+        cx.set_global(Captions::default());
+        // Its connection to the X server closes with the window.
+        cx.on_window_closed(|cx, id| {
+            cx.global::<Captions>().0.borrow_mut().remove(&id);
+        })
+        .detach();
+    }
+    let mut captions = cx.global::<Captions>().0.borrow_mut();
+    let caption = captions
+        .entry(window.window_handle().window_id())
+        .or_insert_with(|| match Caption::new(window) {
+            Ok(caption) => Some(caption),
+            Err(error) => {
+                tracing::warn!(event = "client_caption_unavailable", %error);
+                None
+            }
+        });
+    if let Some(caption) = caption.as_mut() {
+        caption.theme(crate::desktop::design::is_light());
+    }
+    caption.is_some()
 }

@@ -201,7 +201,7 @@ RUNS = sorted([run(1, CORE, "python3", SWEEP, 600, 581), run(2, CORE, "cargo", [
 BROWSERS = [dict(id="signed-in", name="Signed-in browser", machine=LOCAL, machine_name=MNAME, opens_at="https://google.com/", is_default=True, sites_revision=4,
                  signed_in_to=["google.com", "youtube.com", "claude.ai", "dash.example.com"], state="given", agents=3, holder=None),
             dict(id="github", name="GitHub", machine=LOCAL, machine_name=MNAME, opens_at="https://github.com/", is_default=False, sites_revision=None,
-                 signed_in_to=["github.com"], state="nobody", agents=1, holder=None)]
+                 signed_in_to=["github.com"], state="in_use", agents=1, holder=dict(agent=None, since=ago(14), tabs=4))]
 SITES = [dict(host="dash.example.com", agents=["atlas", "harbor", SITE], allow_all_agents=False), dict(host="mail.example.com", agents=["atlas"], allow_all_agents=False),
          dict(host="claude.ai", agents=[], allow_all_agents=True)]
 BSESS = {"signed-in": [(CORE, 262, 228), ("atlas", 47, 30), (SITE, 250, 190)], "github": [(CORE, 1510, 1440)]}
@@ -519,7 +519,8 @@ def answer(path, q, served):
     if path == "/api/browsers":
         return 200, dict(items=BROWSERS)
     if len(p) == 3 and p[:2] == ["api", "browsers"]:
-        return next(((200, dict(browser=b, sites=SITES, sites_revision=b["sites_revision"])) for b in BROWSERS if b["id"] == p[2]), (404, {}))
+        return next(((200, dict(browser=b, sites=SITES, sites_revision=b["sites_revision"],
+                                  signed_in_to=[dict(domain=site, account=site, note=None) for site in b["signed_in_to"]])) for b in BROWSERS if b["id"] == p[2]), (404, {}))
     if len(p) == 4 and p[:2] == ["api", "browsers"] and p[3] == "sessions":
         items = [dict(id=i, agent=who, started_at=ago(a), ended_at=ago(z), tabs=3, waited=0, summary="")
                  for i, (who, a, z) in sorted(enumerate([] if empty("activity") else BSESS.get(p[2], [])), key=lambda s: s[1][1])]  # newest first
@@ -778,6 +779,8 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     click("All", tries=3)
                 if click("Browsers", tries=3):
                     shot(v, "browsers-tab")
+                    scroll(20)
+                    shot(v, "browsers-tab-end")
                     click("Agents", tries=3)
 
             def tabs(*names):

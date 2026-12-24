@@ -4,6 +4,10 @@
 //! the text with its base and then looks for the longest line, the other reads
 //! the colours. Each does one job at a time, and an answer for a text that has
 //! changed meanwhile is dropped.
+//!
+//! Where lines are broken to fit the view, nobody asks for the longest one. The
+//! first of the two measures characters of other fonts instead, and counts the
+//! screen lines for the thumb, as soon as a frame has said how wide the view is.
 
 use std::{
     sync::{
@@ -16,7 +20,7 @@ use std::{
 use agent_interface_code_text::{columns::widest, diff, open::Arrived, rows::Hunk, text::Text};
 use gpui::{Context, Task};
 
-use super::{Surface, seen::Seen};
+use super::{Surface, seen::Seen, wrap::Measured};
 
 /// How long the first frame waits for the background: less than an eye sees,
 /// and enough for most files.
@@ -28,14 +32,21 @@ pub(super) struct Jobs {
     first_frame: Option<Task<()>>,
     /// The newest text from the disk, until it is shown.
     arriving: Option<Text>,
-    /// Takes, compares or measures a text. A comparison cannot be stopped, so there
-    /// is never another one beside it.
+    /// Takes, compares, measures or counts a text. A comparison cannot be
+    /// stopped, so there is never another one beside it.
     comparing: Option<Task<()>>,
     reading: Option<Reading>,
     /// The columns of the longest line of the base text, which never changes.
     base: Option<usize>,
     /// The version of the text that was measured last.
     measured: Option<u64>,
+}
+
+impl Jobs {
+    /// The font is another one, or something else is to be measured.
+    pub(super) fn measure_again(&mut self) {
+        self.measured = None;
+    }
 }
 
 /// The colours of a text that are being read. It stops when this is dropped.
@@ -82,11 +93,12 @@ impl Surface {
             .into_iter()
             .flatten();
         // How far the lines go only matters to a view that begins sideways: it
-        // would be drawn past their ends, or jump back to their start.
+        // would be drawn past their ends, or jump back to their start. How wide
+        // characters are says where lines are broken.
         let is_measured = self.jobs.measured == Some(self.open.text().version());
         self.open.is_compared()
             && !colours.any(|colours| colours.wants_reading())
-            && (self.across == 0.0 || is_measured)
+            && (self.across == 0.0 && self.wrap.is_none() || is_measured)
     }
 
     /// Begin what is to be done for the text there is now, unless that waits
@@ -154,7 +166,7 @@ impl Surface {
         let version = self.open.text().version();
         let compares = self.open.wants_comparison();
         if !compares && self.jobs.measured == Some(version) {
-            return;
+            return self.count(cx);
         }
         let (base, text) = (self.open.base().clone(), self.open.text().clone());
         let measured = self.jobs.base;
@@ -171,12 +183,55 @@ impl Surface {
                     return;
                 }
             }
+            let Ok(measuring) = surface.update(cx, |surface, cx| surface.measuring(cx)) else {
+                return;
+            };
+            if let Some(measuring) = measuring {
+                let measured = cx.background_executor();
+                let measured = measured.spawn(async move { measuring.measure() }).await;
+                let _ = surface.update(cx, |surface, cx| {
+                    surface.take_measured(version, measured, cx);
+                });
+                return;
+            }
             let columns = cx.background_executor().spawn(async move {
                 let base = measured.unwrap_or_else(|| widest(&base));
                 (base, widest(&text))
             });
             let columns = columns.await;
             let _ = surface.update(cx, |surface, cx| surface.take_widest(version, columns, cx));
+        }));
+    }
+
+    /// Take how wide characters are, also if the text is another one by now.
+    fn take_measured(&mut self, version: u64, measured: Measured, cx: &mut Context<Self>) {
+        self.jobs.comparing = None;
+        if let Some(wrap) = &mut self.wrap
+            && wrap.take(measured)
+            && version == self.open.text().version()
+        {
+            self.jobs.measured = Some(version);
+            cx.notify();
+        }
+        self.work(cx);
+    }
+
+    /// Count the screen lines, if they are not known for this text and room.
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let Some(counting) = self.open.wants_counting() else {
+            return;
+        };
+        self.jobs.comparing = Some(cx.spawn(async move |surface, cx| {
+            let counted = cx.background_executor();
+            let counted = counted.spawn(async move { counting.count() }).await;
+            let _ = surface.update(cx, |surface, cx| {
+                surface.jobs.comparing = None;
+                // Only the thumb goes by it, so no line has to be read again.
+                if surface.open.counted(counted) {
+                    cx.notify();
+                }
+                surface.work(cx);
+            });
         }));
     }
 
@@ -199,7 +254,9 @@ impl Surface {
     ) {
         self.jobs.comparing = None;
         self.jobs.base = Some(base);
-        if version == self.open.text().version() {
+        // Where the lines are broken by now, the widths of the characters are
+        // still to be measured.
+        if version == self.open.text().version() && !self.is_wrapped() {
             self.jobs.measured = Some(version);
             self.widest = base.max(text);
             // The line that was the longest can be gone. What the last frame

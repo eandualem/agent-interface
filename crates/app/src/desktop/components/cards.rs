@@ -751,11 +751,13 @@ pub fn setup_footer(first: bool, current: SetupStep, action: impl IntoElement) -
     setup_actions().child(steps).child(action)
 }
 
-/// Where a first-run screen's column starts in a window `height` tall: centred
-/// on the tallest screen, but never under the title bar.
-pub fn setup_top(height: f32) -> f32 {
+/// How far under its stage's top a first-run screen's column starts: in a
+/// window `height` tall it is centred on the tallest screen, but never under
+/// the title bar. The stage starts under a title bar the app draws itself,
+/// `caption` tall, so the column stands at the same place with it.
+pub fn setup_top(height: f32, caption: f32) -> f32 {
     let t = tokens();
-    ((height - t.size.setup_stage) / 2.0).max(t.size.titlebar + t.space.s12)
+    ((height - t.size.setup_stage) / 2.0).max(t.size.titlebar + t.space.s12) - caption
 }
 
 /// A first-run screen: the app's mark, a title and a line, centred in one

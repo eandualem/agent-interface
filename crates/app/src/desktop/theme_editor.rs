@@ -349,7 +349,7 @@ impl ThemeEditor {
         let selected = self.text.selection();
         let colour = |kind: Option<Kind>| match kind {
             Some(Kind::Key) => c.info,
-            Some(Kind::String) => c.green,
+            Some(Kind::String) => c.code_string,
             Some(Kind::Number) => c.code,
             Some(Kind::Literal) => c.violet,
             Some(Kind::Punct) => c.muted,

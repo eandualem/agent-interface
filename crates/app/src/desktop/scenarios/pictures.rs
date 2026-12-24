@@ -9,20 +9,25 @@
 //! Each view is a test of its own, so `scenarios::pictures::usage` draws one and
 //! the whole set is drawn in parallel. `THEME` chooses a theme, `dark` by
 //! default. Pages and the terminals of this machine are not drawn: they need a
-//! web view and tmux.
+//! web view and tmux. Only macOS draws them; other platforms compile them, so
+//! that a mistake here shows without a Mac.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+mod plans;
+
+use std::{path::PathBuf, time::Duration};
 
 use agent_interface_model::{Attachment, Direction, Feed, View, ViewKind};
 use gpui::{AppContext as _, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use serde_json::{Value, json};
 
+use self::plans::{Plans, Question, draw_anew, first_size};
 use super::{
     core_terminals::drop_file, register_app_actions, route_default_core, seed_library,
     test_shell_environment,
 };
 use crate::desktop::{
-    Browser, icons,
+    Browser,
+    profile_management::flow::tests::title_bar::{waiting_for_pro, waits_with_the_offer},
     quick::Quick,
     settings,
     tests::{FakeCore, FakeReply},
@@ -41,6 +46,10 @@ enum Shown {
     Quick(Quick),
     Stopped(&'static str),
     Remote(Remote),
+    /// A sign-in that asks which of the account's plans to use.
+    Plans(Plans),
+    /// New profile's name screen while it waits for Pro, with the offer.
+    WaitsForPro,
 }
 
 /// The terminal of an agent on another machine: open, lost after its screen
@@ -133,16 +142,37 @@ fn list_unreported(core: &FakeCore) {
     core.route("GET", "/api/agents", FakeReply::ok(agents));
 }
 
+/// Bind the window's workspace to `core`. Returns whether its agents are known
+/// yet: a view opened before that has no data, and gets none later.
+fn bound(browser: &mut Browser, core: &FakeCore) -> bool {
+    if browser.quick_connection().is_none() {
+        let model = browser.layout.as_ref().expect("a library").model();
+        let space = model.workspaces[0].clone();
+        browser.workspace_profiles.bind(&space, core.connection());
+    }
+    browser.active_agents().is_some()
+}
+
+#[cfg(target_os = "macos")]
+fn headless() -> HeadlessAppContext {
+    HeadlessAppContext::with_platform(
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        std::sync::Arc::new(crate::desktop::icons::Assets),
+        gpui_platform::current_headless_renderer,
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn headless() -> HeadlessAppContext {
+    panic!("pictures are drawn on macOS")
+}
+
 /// The folder `PICTURES` names, and an app that draws without a screen, in
 /// the theme `THEME` names.
 fn studio() -> (PathBuf, HeadlessAppContext) {
     let out = PathBuf::from(std::env::var_os("PICTURES").expect("PICTURES names a folder"));
     std::fs::create_dir_all(&out).unwrap();
-    let mut cx = HeadlessAppContext::with_platform(
-        Arc::new(gpui_apple::AppleTextSystem::new()),
-        Arc::new(icons::Assets),
-        gpui_platform::current_headless_renderer,
-    );
+    let mut cx = headless();
     cx.allow_parking();
     settings::Settings {
         theme: std::env::var("THEME").unwrap_or_else(|_| "dark".into()),
@@ -177,6 +207,7 @@ fn settle<V: gpui::Render + 'static>(
 /// Draw the view `build` makes, alone in a window `width` by `height`, into
 /// the folder `PICTURES` names. `step` runs before each frame, to press what
 /// the picture needs once it is there.
+#[cfg(target_os = "macos")]
 pub(in crate::desktop) fn draw<V: gpui::Render + 'static>(
     name: &str,
     (width, height): (f32, f32),
@@ -212,6 +243,20 @@ fn picture(name: &str, shown: Shown) {
         Shown::Remote(Remote::Undelivered { beside: false }) => (1440.0, 72, false),
         _ => (1440.0, 72, true),
     };
+    let (width, height) = match shown {
+        Shown::Plans(plans) => plans.window(),
+        Shown::WaitsForPro => first_size(),
+        _ => (width, 900.0),
+    };
+    let mut question = match shown {
+        Shown::Plans(plans) => plans.question(&core),
+        Shown::WaitsForPro => {
+            let dir = tempfile::tempdir().unwrap();
+            let (core, made) = waiting_for_pro("pictures-pro", dir.path());
+            Question::in_new_profile(made, core, dir)
+        }
+        _ => Default::default(),
+    };
     if let Shown::Remote(remote) = &shown {
         let refusal = match remote {
             Remote::Lost(refusal) | Remote::Never(refusal) => Some(*refusal),
@@ -243,7 +288,7 @@ fn picture(name: &str, shown: Shown) {
     seed_library(dir.path(), &[("Workspace", Some(core.profile_id()), true)]);
     let directory = dir.path().to_owned();
     let window = cx
-        .open_window(size(px(width), px(900.0)), |_, cx| {
+        .open_window(size(px(width), px(height)), |_, cx| {
             cx.new(|cx| {
                 let mut browser = Browser {
                     source: Some(Err("no terminals in pictures".into())),
@@ -259,15 +304,11 @@ fn picture(name: &str, shown: Shown) {
         .unwrap();
     let mut opened = false;
     settle(window, &mut cx, |browser, window, cx| {
-        if opened || browser.loading || browser.saving {
+        if opened || browser.loading || browser.saving || !bound(browser, &core) {
             return;
         }
         let model = browser.layout.as_ref().expect("a library").model();
-        let (space, pane) = (
-            model.workspaces[0].clone(),
-            model.pane().unwrap().id.clone(),
-        );
-        browser.workspace_profiles.bind(&space, core.connection());
+        let pane = model.pane().unwrap().id.clone();
         let attach = |browser: &mut Browser, agent: &str| {
             let agent = Attachment {
                 remote_profile: Some(core.profile_id().to_owned()),
@@ -296,9 +337,19 @@ fn picture(name: &str, shown: Shown) {
             }
             Shown::Stopped(agent) => attach(browser, agent),
             Shown::Remote(_) => attach(browser, ELSEWHERE),
+            Shown::Plans(_) | Shown::WaitsForPro => question.open(browser, &core, window, cx),
         };
     });
     assert!(opened, "{name} did not open");
+    if let Shown::Plans(plans) = shown {
+        for key in plans.keys() {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)
+            })
+            .unwrap();
+            settle(window, &mut cx, |_, _, _| {});
+        }
+    }
     if let Shown::Remote(Remote::Unreported) = shown {
         list_unreported(&core);
         core.stop_remote_terminal(ELSEWHERE);
@@ -383,12 +434,24 @@ fn picture(name: &str, shown: Shown) {
         cx.advance_clock(Duration::from_secs(2));
         settle(window, &mut cx, |_, _, _| {});
     }
+    draw_anew(window, &mut cx);
     let file = out.join(format!("{name}.png"));
     cx.capture_screenshot(window.into())
         .unwrap()
         .save(&file)
         .unwrap();
     println!("{}", file.display());
+    // Saved first: a picture that fails can be looked at.
+    if let Shown::Plans(plans) = shown {
+        plans.check(name);
+    }
+    if let Shown::WaitsForPro = shown {
+        let waits = window.update(&mut cx, |browser, _, cx| {
+            let flow = browser.profile_flow.as_ref();
+            flow.is_some_and(|(flow, _)| waits_with_the_offer(flow.read(cx), cx))
+        });
+        assert!(waits.unwrap(), "{name} has no offer of Pro");
+    }
     window
         .update(&mut cx, |browser, window, cx| {
             browser.stop_reader(cx);
@@ -404,7 +467,7 @@ fn picture(name: &str, shown: Shown) {
 macro_rules! pictures {
     ($($name:ident: $shown:expr,)*) => {$(
         #[test]
-        #[ignore = "draws a picture to look at; checks nothing"]
+        #[ignore = "draws a picture to look at, on macOS"]
         fn $name() {
             picture(stringify!($name), $shown);
         }
@@ -417,6 +480,10 @@ pictures! {
     decisions: Shown::Quick(Quick::Decisions),
     team: Shown::Quick(Quick::Team),
     usage: Shown::Quick(Quick::Usage),
+    usage_plans: Shown::Plans(Plans::Usage),
+    new_profile_plans: Shown::Plans(Plans::FiftyLong),
+    new_profile_three_plans: Shown::Plans(Plans::Three),
+    new_profile_waits_for_pro: Shown::WaitsForPro,
     activity: Shown::Quick(Quick::Activity),
     access: Shown::Quick(Quick::Access),
     stopped: Shown::Stopped("reviewer"),

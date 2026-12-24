@@ -1600,6 +1600,7 @@ pub(super) fn article(name: &str) -> &'static str {
 /// A sign-in dialog's title.
 pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
     match action.state {
+        SignInState::Waiting if action.next_action == NextAction::ChoosePlan => "Choose a plan",
         SignInState::Waiting if action.url.is_some() => "Finish in your browser",
         SignInState::SignedIn => "Signed in",
         SignInState::Failed => "The sign-in failed",
@@ -1613,6 +1614,7 @@ pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
 /// alone.
 pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
     match (action.state, action.next_action) {
+        (SignInState::Waiting, NextAction::ChoosePlan) => which_plan("This account"),
         (SignInState::Waiting, _) if action.url.is_none() => {
             format!("Starting {runtime}'s sign-in…")
         }
@@ -1638,7 +1640,9 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
                  the code it shows you back here."
             ),
         },
-        (SignInState::Waiting, NextAction::None) => format!("Waiting for {runtime}…"),
+        (SignInState::Waiting, NextAction::None) => {
+            format!("Waiting for {runtime}…")
+        }
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
         (SignInState::SignedIn, _) => "Signed in.".into(),
         (SignInState::Failed, _) => sign_in_failed(action, action.account_id.is_some()),
@@ -1648,17 +1652,35 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
     }
 }
 
-/// Said when a renewal or existing-account sign-in fails verification.
+/// Asks which of `account`'s plans to sign in with.
+pub(super) fn which_plan(account: &str) -> String {
+    format!("{account} has more than one plan. Choose the one to sign in with.")
+}
+
+/// Said while whether Core has the plan chosen isn't known.
+pub(super) const PLAN_UNANSWERED: &str = "Checking whether your choice arrived\u{2026}";
+
+/// Said when Core can't take the plan chosen, and asks on.
+pub(super) const PLAN_REFUSED: &str = "That plan can't be used here. Choose another one.";
+
+/// Said when a renewal or existing-account sign-in fails verification and
+/// Core gives no message.
 pub(super) const VERIFICATION_FAILED_RENEW: &str = "Couldn\u{2019}t verify this sign-in. Nothing \
     was replaced. Your previous login is still saved.";
 
-/// Failure message for a sign-in; `replacing` is true when renewing an
-/// existing account, so `verification_failed` reassures that nothing was
-/// replaced.
+/// Failure message for a sign-in, Core's own where it gives one; `replacing`
+/// is true when renewing an existing account, so `verification_failed` then
+/// says that the login it had is kept.
 pub(super) fn sign_in_failed(action: &SignIn, replacing: bool) -> String {
     match action.error.as_ref() {
         Some(error) if error.code == "verification_failed" && replacing => {
-            VERIFICATION_FAILED_RENEW.into()
+            let message = error.message.trim();
+            if message.is_empty() {
+                return VERIFICATION_FAILED_RENEW.into();
+            }
+            let ended = message.ends_with(['.', '!', '?', '\u{2026}']);
+            let stop = if ended { "" } else { "." };
+            format!("{message}{stop} Your previous login is still saved.")
         }
         Some(error) if !error.message.trim().is_empty() => error.message.trim().to_owned(),
         Some(error) if error.code == "identity_unrecorded" => {

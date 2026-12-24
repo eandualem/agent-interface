@@ -763,12 +763,12 @@ fn action(
     }
     let under_way = tree.pane.team_actions_in_flight.contains(&name);
     Some(
-        ui::button_if(
+        ui::button_frame(
             !under_way,
             format!("plans-resume-{}", plan.author_id),
-            if under_way { "Resuming…" } else { "Resume" },
             ui::Button::Quiet,
         )
+        .child(if under_way { "Resuming…" } else { "Resume" })
         .on_click(cx.listener(move |pane, _, _, cx| {
             cx.stop_propagation();
             let action = TeamAgentAction::Start { resume: true };

@@ -603,7 +603,7 @@ fn card(entity: &Entity<CommandRequests>, request: &Arc<Request>, cx: &App) -> D
                 });
             })
         } else {
-            button.opacity(colors().pane_dim)
+            ui::button_off(button, ui::Button::Secondary)
         };
         card = card.child(group.child(button));
     }

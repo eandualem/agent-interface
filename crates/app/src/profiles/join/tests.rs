@@ -1,10 +1,8 @@
 use super::*;
-use agent_interface_roster::profiles::setup::join::Start;
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt};
 
 const JOIN: &str = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72";
-const HOME: &str = "8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a";
 
 /// A `agent-interface` that records each request and answers with `answer`, exiting
 /// with `exit`.
@@ -37,12 +35,7 @@ fn result(action: &str, status: &str, code: &str, retry: &str, data: serde_json:
 }
 
 fn join(client: &Client) -> Join {
-    let start = Start::Headless {
-        profile_id: "1a2b3c4d5e6f".into(),
-        home: HOME.into(),
-        addresses: Vec::new(),
-    };
-    Join::new(client, Request::join(JOIN, &start).unwrap())
+    Join::new(client, Request::join(JOIN, "join-code").unwrap())
 }
 
 #[test]

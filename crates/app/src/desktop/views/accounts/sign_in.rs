@@ -17,12 +17,13 @@ use crate::desktop::components::Scrolling as _;
 use crate::desktop::{
     components::{self as ui, Button},
     design::{colors, tokens},
+    giving_up::{self, Cancel, Held, Reply},
     name::{NameEvent, NameField},
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, AgentAccount, AgentSignIn, CodeFormat, Failure, NextAction, Outcome, SignIn,
+        Account, AgentAccount, AgentSignIn, CodeFormat, Failure, NextAction, Outcome, Plan, SignIn,
         SignInState, Snapshot, Start, Surface,
     },
 };
@@ -32,6 +33,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+mod plan;
 #[cfg(test)]
 mod tests;
 
@@ -73,6 +75,8 @@ pub(super) struct Choice {
     labels: Vec<String>,
     /// Why it can't be signed in to here, when it can't.
     pub(super) unavailable: Option<String>,
+    /// Whether its sign-in can ask which of the account's plans to use.
+    choose_plan: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -221,6 +225,8 @@ pub(super) struct Dialog {
     /// They asked before Core had said which sign-in it began: it is
     /// cancelled as soon as it has.
     leaving: bool,
+    /// The answer to the last start, until Core has given it.
+    asked: Option<Reply>,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
     unconfirmed: bool,
     /// Whether a start whose answer was lost began isn't known.
@@ -257,6 +263,8 @@ pub(super) struct Dialog {
     keys: Option<gpui::FocusHandle>,
     /// The page last opened in the browser.
     opened: Option<String>,
+    /// The plan chosen, where Core asks for one.
+    plan: plan::Choosing,
     _poll: Option<Task<()>>,
 }
 
@@ -466,16 +474,29 @@ impl Dialog {
             return;
         };
         let connection = self.connection.clone();
+        let choose_plan = confirmed.can_choose_plan();
         self.busy = true;
         self.adopted = false;
         self.note = None;
         self.unsure = false;
         self.stage = Stage::Starting;
-        let (asked, confirmed_on) = (connection.clone(), confirmed.machine.clone());
+        let reply = Reply::asked();
+        self.asked = Some(reply.clone());
+        let answered = reply.clone();
         let started = cx.background_executor().spawn(async move {
-            let started = connection.start_agent_sign_in(&agent)?;
+            let started = match connection.start_agent_sign_in(&agent, choose_plan) {
+                Ok(started) => started,
+                Err(failure) => {
+                    answered.answered(None);
+                    return Err(failure);
+                }
+            };
             if answers(&started, &confirmed) {
-                return Ok::<_, Failure>(Ok(started.sign_in));
+                let action = started.sign_in;
+                let ours = action.state == SignInState::Waiting;
+                answered
+                    .answered(ours.then(|| cancel(&connection, &confirmed.machine, &action.id)));
+                return Ok::<_, Failure>(Ok(action));
             }
             // One begun for another account is not left to run unseen. It
             // is cancelled where Core says it began, which may not be the
@@ -487,6 +508,7 @@ impl Dialog {
                     .is_ok(),
                 _ => false,
             };
+            answered.answered(None);
             Ok(Err(if cancelled {
                 Stray::Cancelled
             } else {
@@ -495,12 +517,8 @@ impl Dialog {
         });
         cx.spawn(async move |this, cx| {
             let started: Result<_, Failure> = started.await;
-            if this.upgrade().is_none() {
-                if let Ok(Ok(action)) = started
-                    && action.state == SignInState::Waiting
-                {
-                    abandon(&asked, &confirmed_on, &action.id);
-                }
+            // Given up with the dialog: whoever did had it cancelled.
+            if !reply.take() {
                 return;
             }
             let _ = this.update(cx, |dialog, cx| {
@@ -541,8 +559,9 @@ impl Dialog {
         runtime: Option<String>,
         scoped: bool,
         window: &Window,
-        cx: &gpui::App,
+        cx: &mut Context<Self>,
     ) -> Self {
+        giving_up::on_quit(cx, Self::give_up);
         Self {
             selection: Default::default(),
             copied: None,
@@ -571,6 +590,7 @@ impl Dialog {
             adopted: false,
             cancelling: false,
             leaving: false,
+            asked: None,
             unconfirmed: false,
             finished: false,
             unanswered: false,
@@ -587,6 +607,7 @@ impl Dialog {
             declined: false,
             keys: window.focused(cx),
             opened: None,
+            plan: Default::default(),
             _poll: None,
         }
     }
@@ -922,25 +943,34 @@ impl Dialog {
     /// instead of starting another.
     fn start(&mut self, start: Start, cx: &mut Context<Self>) {
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
-        let (asked, on) = (connection.clone(), machine.clone());
         let new = matches!(start, Start::New { .. });
         let remote = !self.here();
+        let choose_plan = self
+            .choices
+            .iter()
+            .any(|choice| Some(&choice.runtime) == self.runtime.as_ref() && choice.choose_plan);
         self.busy = true;
         self.adopted = false;
         self.note = None;
         self.unsure = false;
         self.stage = Stage::Starting;
+        let reply = Reply::asked();
+        self.asked = Some(reply.clone());
+        let answered = reply.clone();
         let started = cx.background_executor().spawn(async move {
-            let (result, recovered) = match connection.start_account_sign_in(&machine, &start) {
-                Err(failure) if maybe_started(&failure, &start) => (
-                    recover(&connection, &machine, !remote, &start).ok_or(failure),
-                    true,
-                ),
-                started => (started, false),
-            };
-            let abandonable = result
+            let (result, recovered) =
+                match connection.start_account_sign_in(&machine, &start, choose_plan) {
+                    Err(failure) if maybe_started(&failure, &start) => (
+                        recover(&connection, &machine, !remote, &start).ok_or(failure),
+                        true,
+                    ),
+                    started => (started, false),
+                };
+            let ours = result
                 .as_ref()
-                .is_ok_and(|action| can_abandon_start(&start, &machine, remote, recovered, action));
+                .ok()
+                .filter(|action| can_abandon_start(&start, &machine, remote, recovered, action));
+            answered.answered(ours.map(|action| cancel(&connection, &machine, &action.id)));
             // An explicit `runtime_unsupported` refusal on a new remote start
             // (`503 unavailable` on current Core, `422 invalid_request` on older
             // peers) proves no sign-in began. A spoofed `422 unavailable` stays
@@ -962,16 +992,12 @@ impl Dialog {
                         if entry.runtime == *runtime && !entry.state.ended())
                     })
                 });
-            (result, recovered, abandonable, unsupported, pending)
+            (result, recovered, unsupported, pending)
         });
         cx.spawn(async move |this, cx| {
-            let (started, recovered, abandonable, unsupported, pending) = started.await;
-            if this.upgrade().is_none() {
-                if abandonable
-                    && let Ok(action) = started
-                {
-                    abandon(&asked, &on, &action.id);
-                }
+            let (started, recovered, unsupported, pending) = started.await;
+            // Given up with the dialog: whoever did had it cancelled.
+            if !reply.take() {
                 return;
             }
             let _ = this.update(cx, |dialog, cx| {
@@ -1048,7 +1074,9 @@ impl Dialog {
             | self.note.take().is_some();
         let had_action = match &mut self.stage {
             Stage::Running(action) => {
-                action.url.take().is_some() | action.user_code.take().is_some()
+                action.url.take().is_some()
+                    | action.user_code.take().is_some()
+                    | !std::mem::take(&mut action.plans).is_empty()
             }
             _ => false,
         };
@@ -1380,7 +1408,10 @@ impl Dialog {
         let action = self.under_way()?;
         if action.state != SignInState::Waiting
             || self.challenge_blocked()
-            || action.next_action == NextAction::None
+            || matches!(
+                action.next_action,
+                NextAction::ChoosePlan | NextAction::None
+            )
             || self.unanswered
             || self.cancelling
             || self.unconfirmed
@@ -1715,30 +1746,13 @@ impl Dialog {
                         }
                         dialog.take(action, cx);
                     }
-                    Err(failure) if missing(&failure) => dialog.lose(cx),
-                    Err(failure) if completed(&failure) => {
-                        dialog.finished = true;
-                        dialog.clear_challenge(cx, false);
-                        dialog.unreachable = false;
-                    }
-                    Err(Failure::Refused(refusal))
-                        if refusal.reason.as_deref() == Some("sign_in_expired") =>
-                    {
-                        dialog.unreachable = false;
-                        dialog.take(
-                            SignIn {
-                                state: SignInState::Expired,
-                                next_action: NextAction::None,
-                                url: None,
-                                user_code: None,
-                                ..action
-                            },
-                            cx,
-                        );
-                    }
                     // The next beat reads where it stands; a code Core may
                     // have taken holds the next until then.
                     Err(failure) => {
+                        if dialog.ended_by(&failure, &action, cx) {
+                            cx.notify();
+                            return;
+                        }
                         // Core moved past the code, or may have taken it.
                         dialog.unanswered = lost(&failure)
                             || matches!(&failure, Failure::Refused(refusal)
@@ -1755,6 +1769,35 @@ impl Dialog {
             });
         })
         .detach();
+    }
+
+    /// Take that Core refused a code or a plan because the sign-in is over.
+    /// Returns whether it is.
+    fn ended_by(&mut self, failure: &Failure, action: &SignIn, cx: &mut Context<Self>) -> bool {
+        if missing(failure) {
+            self.lose(cx);
+        } else if completed(failure) {
+            self.finished = true;
+            self.clear_challenge(cx, false);
+            self.unreachable = false;
+        } else if matches!(failure, Failure::Refused(refusal)
+            if refusal.reason.as_deref() == Some("sign_in_expired"))
+        {
+            self.unreachable = false;
+            self.take(
+                SignIn {
+                    state: SignInState::Expired,
+                    next_action: NextAction::None,
+                    url: None,
+                    user_code: None,
+                    ..action.clone()
+                },
+                cx,
+            );
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Who uses the new account. Offered only once a read shows it and it
@@ -1848,9 +1891,12 @@ impl Dialog {
         self.stop_typing(cx);
         self.note = None;
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
-        let cancelled = cx
-            .background_executor()
-            .spawn(async move { connection.cancel_account_sign_in(&machine, &id) });
+        let held = Held::hold();
+        let cancelled = cx.background_executor().spawn(async move {
+            let cancelled = connection.cancel_account_sign_in(&machine, &id);
+            drop(held);
+            cancelled
+        });
         cx.spawn(async move |this, cx| {
             let cancelled = cancelled.await;
             let _ = this.update(cx, |dialog, cx| {
@@ -1887,6 +1933,19 @@ impl Dialog {
         })
         .detach();
     }
+    /// Nothing shows the dialog any more, or the app quits: a sign-in still
+    /// starting or waiting for the owner is cancelled, once.
+    fn give_up(&mut self) {
+        if let Some(reply) = self.asked.take() {
+            reply.give_up();
+        }
+        if let Some(id) = self.abandon_id() {
+            let cancel = cancel(&self.connection, self.machine(), id);
+            self.cancelling = true;
+            giving_up::cancel_in_background(cancel);
+        }
+    }
+
     /// The sign-in ID to cancel if the dialog drops without being closed:
     /// only a waiting sign-in this dialog started directly.
     fn abandon_id(&self) -> Option<&str> {
@@ -1911,9 +1970,7 @@ impl Drop for Dialog {
     /// One whose code was given, one adopted from a running renewal, or one
     /// whose cancel was asked for, is left.
     fn drop(&mut self) {
-        if let Some(id) = self.abandon_id() {
-            abandon(&self.connection, self.machine(), id);
-        }
+        self.give_up();
     }
 }
 
@@ -1961,12 +2018,12 @@ fn can_abandon_start(
     action.runtime == runtime && action.registration_id.is_none() && machine_ok && account_ok
 }
 
-/// Cancel a sign-in no dialog shows. Unconfirmed, it ends as it expires.
-fn abandon(connection: &Connection, machine: &str, id: &str) {
+/// Cancels a sign-in no dialog shows. Unconfirmed, it ends as it expires.
+fn cancel(connection: &Connection, machine: &str, id: &str) -> Cancel {
     let (connection, machine, id) = (connection.clone(), machine.to_owned(), id.to_owned());
-    std::thread::spawn(move || {
+    Box::new(move || {
         let _ = connection.cancel_account_sign_in(&machine, &id);
-    });
+    })
 }
 
 /// Whether Core's two answers name the same sign-in: the agent, where it
@@ -2089,6 +2146,7 @@ fn choices(snapshot: &Snapshot, name: &str, local: bool) -> Vec<Choice> {
             labels: pool.items.iter().map(|a| a.label.clone()).collect(),
             unavailable: (!pool.can_sign_in(local))
                 .then(|| words::sign_in_blocked(pool, name, local)),
+            choose_plan: pool.can_choose_plan(),
         })
         .collect()
 }
@@ -2096,14 +2154,18 @@ fn choices(snapshot: &Snapshot, name: &str, local: bool) -> Vec<Choice> {
 /// Generic protocol validation for a waiting sign-in prompt, independent of
 /// which CLI produced it.
 fn valid_prompt(action: &SignIn) -> bool {
+    let page = action.url.as_deref().is_some_and(web_page);
     action.state == SignInState::Waiting
-        && action.url.as_deref().is_some_and(web_page)
         && match action.next_action {
-            NextAction::OpenUrl | NextAction::PasteIntoApp => true,
-            NextAction::EnterOnSite => action
-                .user_code
-                .as_ref()
-                .is_some_and(|code| !code.trim().is_empty()),
+            NextAction::OpenUrl | NextAction::PasteIntoApp => page,
+            NextAction::EnterOnSite => {
+                page && action
+                    .user_code
+                    .as_ref()
+                    .is_some_and(|code| !code.trim().is_empty())
+            }
+            // Chosen in the dialog, with no page.
+            NextAction::ChoosePlan => true,
             NextAction::None => false,
         }
 }
@@ -2386,7 +2448,6 @@ impl Dialog {
                         Button::Primary,
                     )
                     .debug_selector(|| "sign-in-continue".into())
-                    .when(!can, |el| el.opacity(c.pane_dim))
                     .when(can, |el| {
                         el.on_click(cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)))
                     })
@@ -2470,11 +2531,7 @@ impl Dialog {
                 .rounded(px(t.radius.row))
                 .border(px(t.size.hairline))
                 .border_color(if picked { c.focus } else { c.line_strong })
-                .child(ui::icon(
-                    if picked { "circle-check" } else { "circle" },
-                    t.size.icon,
-                    if picked { c.accent_text } else { c.muted },
-                ))
+                .child(circle(picked))
                 .child(
                     div()
                         .flex_1()
@@ -2651,6 +2708,7 @@ impl Dialog {
         // until Core confirms it, it is not said to be cancelled.
         let expired = !self.finished && self.lapsed();
         let cancelling = (self.cancelling || self.unconfirmed) && !action.state.ended() && !expired;
+        let asked = self.plans().is_some();
         let action = if (self.gone
             || expired
             || self.finished
@@ -2663,7 +2721,11 @@ impl Dialog {
                 // A missing reply cannot extend a challenge's deadline.
                 state: if expired || self.gone {
                     SignInState::Expired
-                } else if self.finished || self.unanswered {
+                } else if self.finished
+                    || self.unanswered
+                    // Not asked for where it can't be answered now.
+                    || (plan::asks(action) && !asked && !cancelling)
+                {
                     SignInState::SigningIn
                 } else {
                     action.state
@@ -2692,6 +2754,8 @@ impl Dialog {
             vec!["It is no longer under way.".into()]
         } else if cancelling {
             vec!["Waiting for Agent Interface Core to confirm.".into()]
+        } else if self.unanswered && !expired && action.next_action == NextAction::ChoosePlan {
+            vec![words::PLAN_UNANSWERED.into()]
         } else if unconfirmed || action.state == SignInState::SignedIn {
             self.signed_in_lines(action, runtime)
         } else if action.state == SignInState::Failed {
@@ -2699,6 +2763,8 @@ impl Dialog {
                 action,
                 self.renewal_account.is_some() || action.account_id.is_some(),
             )]
+        } else if asked && self.renewal_account.is_some() {
+            vec![words::which_plan(&self.name)]
         } else {
             vec![words::sign_in_body(action, runtime)]
         };
@@ -2721,6 +2787,8 @@ impl Dialog {
                 (!self.gone
                     && !cancelling
                     && !unconfirmed
+                    // They give their room to the plans.
+                    && !asked
                     && (!action.state.ended() || action.state == SignInState::SignedIn))
                     .then(|| self.steps(action, runtime)),
             )
@@ -2751,7 +2819,8 @@ impl Dialog {
                         )
                     })
             }))
-            .child(
+            // The account's box gives its room to the plans too.
+            .children((!asked).then(|| {
                 div()
                     .flex()
                     .flex_col()
@@ -2779,8 +2848,8 @@ impl Dialog {
                                 cx,
                             ),
                         ),
-                    ),
-            );
+                    )
+            }));
         if self.wants_code() {
             if let Some(code) = &self.picked {
                 let send = code.clone();
@@ -2818,7 +2887,6 @@ impl Dialog {
                                         "Send code",
                                         Button::Primary,
                                     )
-                                    .when(self.busy, |el| el.opacity(c.pane_dim))
                                     .when(!self.busy, |el| {
                                         el.on_click(cx.listener(move |dialog, _, _, cx| {
                                             dialog.send_code(send.clone(), cx)
@@ -2829,6 +2897,7 @@ impl Dialog {
                 );
             } else if let Some((field, _)) = &self.typing {
                 let field = field.clone();
+                let ready = !self.busy && !field.read(cx).value().trim().is_empty();
                 let hint = match self.action().and_then(|action| action.code_format) {
                     Some(CodeFormat::CodeOrCallbackUrl) => "Code or address from the page",
                     _ => "Code from the page",
@@ -2846,13 +2915,12 @@ impl Dialog {
                         )
                         .child(
                             ui::button_if(
-                                !self.busy,
+                                ready,
                                 "sign-in-send-typed",
                                 "Send code",
                                 Button::Primary,
                             )
-                            .when(self.busy, |el| el.opacity(c.pane_dim))
-                            .when(!self.busy, |el| {
+                            .when(ready, |el| {
                                 el.on_click(cx.listener(move |dialog, _, _, cx| {
                                     let code = field.read(cx).value().trim().to_owned();
                                     dialog.send_code(code, cx)
@@ -2874,6 +2942,7 @@ impl Dialog {
                 ));
             }
         }
+        card = card.children(self.plan_question(cx));
         let links = ui::text(
             div().flex().flex_wrap().items_center().gap(px(t.space.s14)),
             &t.text.meta,
@@ -2918,7 +2987,11 @@ impl Dialog {
                     "Can't reach Agent Interface Core to follow the sign-in. Trying again.".into(),
                 )
             }))
-            .children(self.note.clone().map(|text| warning(self, cx, text)))
+            .children(
+                self.note
+                    .clone()
+                    .map(|text| warning(self, cx, text).debug_selector(|| "sign-in-note".into())),
+            )
             .when(ended, |el| {
                 el.child(
                     buttons().child(
@@ -2990,6 +3063,21 @@ fn warning(view: &Dialog, cx: &mut Context<Dialog>, text: String) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     ui::text(div().text_color(c.attention_text), &t.text.meta)
         .child(selection::text(view, &text, cx))
+}
+
+/// The circle of a row to choose, checked on the one `picked`. It stands level
+/// with the first line of the row's text.
+fn circle(picked: bool) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let (icon, color) = if picked {
+        ("circle-check", c.accent_text)
+    } else {
+        ("circle", c.muted)
+    };
+    ui::text(div().flex_shrink_0().flex().items_center(), &t.text.row)
+        .child(ui::icon(icon, t.size.icon, color))
+        // Text without a word is as tall as a line.
+        .child("")
 }
 
 fn buttons() -> gpui::Div {

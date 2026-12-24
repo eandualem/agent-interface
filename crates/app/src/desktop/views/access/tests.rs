@@ -8,6 +8,7 @@ mod extras;
 mod swarms;
 
 use super::*;
+use crate::desktop::tests::is_filled;
 use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
     wait_until,
@@ -2291,6 +2292,41 @@ fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
     h.finish();
 }
 
+/// A change's reply has no endpoint. The one read before it is that hold's
+/// alone, so the reply of the next hold does not take it over.
+#[gpui::test]
+fn a_changes_reply_keeps_no_endpoint_of_an_earlier_hold(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-next-hold");
+    let endpoint = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let detail = pane.browsing.detail.as_ref().expect("its detail");
+                detail.devtools.clone()
+            })
+            .unwrap()
+    };
+    let read = endpoint(&h);
+    assert!(read.is_some());
+    let mut reply: Value = serde_json::from_str(BROWSER_DETAIL_FIXTURE).unwrap();
+    reply["devtools"] = Value::Null;
+    let replied = |h: &mut AccessHarness, reply: &Value| {
+        let detail = serde_json::from_value(reply.clone()).unwrap();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.browsed("access-browser-check", detail, None, cx);
+            })
+            .unwrap();
+    };
+    replied(&mut h, &reply);
+    assert_eq!(endpoint(&h), read, "in the same hold");
+    for holder in ["/browser/holder/since", "/holder/since"] {
+        *reply.pointer_mut(holder).unwrap() = json!("2026-11-27T10:20:00Z");
+    }
+    replied(&mut h, &reply);
+    assert_eq!(endpoint(&h), None, "in the next hold");
+    h.finish();
+}
+
 #[gpui::test]
 fn refused_browser_delete_keeps_inline_confirmation_error(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-del-refused");
@@ -2450,6 +2486,89 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
         })
         .unwrap();
 
+    h.finish();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_double_click_on_remove_browser_only_asks(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::scenarios::press;
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-delete-twice");
+    // As wide as at the default window size, and tall enough for the card.
+    h.visual.simulate_resize(gpui::size(px(750.0), px(3000.0)));
+    draw_window(&mut h.visual);
+    let cursor = h.core.request_cursor();
+
+    let at = h.visual.debug_bounds("access-browser-remove").unwrap();
+    let at = at.center();
+    press(&mut h.visual, at, 1);
+    let answer = h.visual.debug_bounds("access-browser-delete-it").unwrap();
+    assert!(answer.contains(&at), "the answer stands under the press");
+    press(&mut h.visual, at, 2);
+
+    let sent = h.core.requests().split_off(cursor);
+    assert!(
+        sent.iter().all(|request| request.method != "DELETE"),
+        "the browser was removed: {sent:?}"
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending, None);
+            assert!(pane.browsing.deleting.contains_key("youtube"));
+        })
+        .unwrap();
+    h.finish();
+}
+
+/// The question open under the grant above closes with the first press, so
+/// the row pressed moves up and its own question comes to stand there.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_double_click_on_a_grants_mark_only_asks(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::scenarios::press;
+    let mut h = AccessHarness::open_with(cx, "revoke-twice", r#"{"items":[]}"#, |agents| {
+        let grants = agents["items"][0]["execution_access"]["grants"]
+            .as_array_mut()
+            .unwrap();
+        let mut lower = grants[0].clone();
+        lower["id"] = json!("019c0000000070008000000000000009");
+        lower["grant"]["path"] = json!("/home/user/notes");
+        grants.insert(1, lower);
+    });
+    h.open_fold(agents::Fold::Folders);
+    let upper = h
+        .visual
+        .debug_bounds("access-folder-5f2c9e0d1b7a4e38-/home/user/data-remove")
+        .unwrap();
+    h.visual
+        .simulate_click(upper.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    let cursor = h.core.request_cursor();
+
+    let at = h
+        .visual
+        .debug_bounds("access-folder-5f2c9e0d1b7a4e38-/home/user/notes-remove")
+        .unwrap()
+        .center();
+    press(&mut h.visual, at, 1);
+    let answer = h.visual.debug_bounds("access-revoke-confirm").unwrap();
+    assert!(answer.contains(&at), "the answer stands under the press");
+    press(&mut h.visual, at, 2);
+
+    let sent = h.core.requests().split_off(cursor);
+    assert!(
+        sent.iter().all(|request| request.method != "DELETE"),
+        "the grant was revoked: {sent:?}"
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending, None);
+            assert_eq!(
+                pane.revoking.as_deref(),
+                Some("019c0000000070008000000000000009")
+            );
+        })
+        .unwrap();
     h.finish();
 }
 
@@ -3080,6 +3199,31 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     assert!(row.size.height > px(tokens().size.group_row));
     assert!((row.center().y - gear.center().y).abs() <= px(1.0));
     assert!((row.right() - gear.right() - px(tokens().space.s8)).abs() <= px(1.0));
+    h.finish();
+}
+
+/// Its press does nothing with an empty field, nor with blanks alone.
+#[gpui::test]
+fn add_is_off_until_something_is_typed(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open(cx, "access-add-empty", r#"{"items":[]}"#);
+    h.open_fold(agents::Fold::Folders);
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.start_add(Adding::Folder(Access::Read), window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    for (typed, ready) in [("", false), (" ", false), ("/srv", true)] {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.set_add_field(typed, cx))
+            .unwrap();
+        h.visual.run_until_parked();
+        assert_eq!(
+            is_filled("access-add-folder-submit", &mut h.visual),
+            ready,
+            "after {typed:?}"
+        );
+    }
     h.finish();
 }
 
@@ -4064,7 +4208,7 @@ fn a_check_says_its_day_after_midnight_without_a_new_read() {
         detail: Some(detail),
         ..Default::default()
     };
-    let drawn = |now: &str| age_digest(None, &browsing, &at(now));
+    let drawn = |now: &str| age_digest(None, &browsing, &HashMap::new(), &at(now));
     assert_eq!(drawn("2026-11-27T12:00:00Z"), drawn("2026-11-27T23:59:00Z"));
     assert_ne!(drawn("2026-11-27T23:59:00Z"), drawn("2026-11-28T00:01:00Z"));
 }
@@ -4075,7 +4219,17 @@ impl AccessHarness {
     /// Core serves as `detail`, with the agents' requests listed.
     fn open_default_browser(cx: &mut gpui::TestAppContext, label: &str, detail: &str) -> Self {
         let held: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
-        let list = json!({ "items": [held["browser"]] }).to_string();
+        Self::open_listed_browser(cx, label, detail, &held["browser"])
+    }
+
+    /// As [`Self::open_default_browser`], with `listed` in Core's list.
+    fn open_listed_browser(
+        cx: &mut gpui::TestAppContext,
+        label: &str,
+        detail: &str,
+        listed: &Value,
+    ) -> Self {
+        let list = json!({ "items": [listed] }).to_string();
         let mut h = Self::open(cx, label, &list);
         h.core.route(
             "GET",
@@ -4114,6 +4268,157 @@ impl AccessHarness {
         });
         draw_window(&mut self.visual);
     }
+}
+
+/// What a browser is signed in to offers opening it, also where Core keeps
+/// its sites, but not while an agent is using it.
+#[gpui::test]
+fn the_signed_in_part_opens_the_browser_unless_an_agent_uses_it(cx: &mut gpui::TestAppContext) {
+    let line = "access-browser-sign-in";
+    let mut h = AccessHarness::open_default_browser(cx, "browser-held", DEFAULT_HELD_FIXTURE);
+    assert!(h.visual.debug_bounds(line).is_none());
+    h.finish();
+
+    let mut free: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    assert!(free["sites_revision"].is_u64());
+    free["browser"]["state"] = json!("given");
+    free["browser"]["holder"] = Value::Null;
+    // The list says that an agent took it since its detail was read.
+    let mut h = AccessHarness::open_default_browser(cx, "browser-taken", &free.to_string());
+    assert!(h.visual.debug_bounds(line).is_none());
+    h.finish();
+
+    let listed = free["browser"].clone();
+    let mut h = AccessHarness::open_listed_browser(cx, "browser-free", &free.to_string(), &listed);
+    let opens = format!("{DEFAULT_PATH}/window");
+    h.core.enqueue("POST", &opens, FakeReply::ok(&free));
+    let at = h.visual.debug_bounds(line).expect("it can be opened here");
+    let cursor = h.core.request_cursor();
+    h.visual
+        .simulate_click(at.center(), gpui::Modifiers::none());
+    drive_until_request(&h.core, &mut h.visual, cursor, "POST", &opens, TEST_TIMEOUT);
+    h.finish();
+}
+
+/// Two browsers taken back one after the other, while the list still shows
+/// both holds: neither is offered or sent again, as Core would end whatever
+/// hold is there by then. The next hold of one can be taken back.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_browser_taken_back_stays_so_while_another_is(cx: &mut gpui::TestAppContext) {
+    const FIRST: &str = "access-browser-take-back-instagram";
+    const SECOND: &str = "access-browser-take-back-youtube";
+    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    list["items"][1]["holder"] = list["items"][0]["holder"].clone();
+    list["items"][1]["state"] = json!("in_use");
+    let since = "2026-11-27T10:12:00Z";
+    assert_eq!(list["items"][0]["holder"]["since"], since);
+    let mut h = AccessHarness::open(cx, "browsers-taken-back", &list.to_string());
+    let hold = |id: &str| format!("/api/browsers/{id}/hold");
+    for (id, name) in [("instagram", "Instagram"), ("youtube", "YouTube")] {
+        let detail = browser_detail_for(id, name, "in_use", "https://example.com/");
+        h.core.route(
+            "GET",
+            &format!("/api/browsers/{id}"),
+            FakeReply::ok(&detail),
+        );
+        h.core.route(
+            "DELETE",
+            &hold(id),
+            FakeReply::ok(json!({"revocation": "confirmed"})),
+        );
+    }
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.settle();
+    let offered = |h: &mut AccessHarness| {
+        [FIRST, SECOND].map(|button| h.visual.debug_bounds(button).is_some())
+    };
+    assert_eq!(offered(&mut h), [true, true]);
+    let take_back = |h: &mut AccessHarness, id: &str, since: &str| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| pane.take_back(id, since, cx))
+            .unwrap();
+        h.settle();
+    };
+    let sent = |h: &AccessHarness| {
+        let asked = h.core.requests().into_iter();
+        let ended = asked.filter(|asked| asked.method == "DELETE");
+        ended.map(|asked| asked.path).collect::<Vec<_>>()
+    };
+
+    take_back(&mut h, "instagram", since);
+    take_back(&mut h, "youtube", since);
+    assert_eq!(offered(&mut h), [false, false], "offered once more");
+    take_back(&mut h, "instagram", since);
+    assert_eq!(sent(&h), [hold("instagram"), hold("youtube")]);
+
+    let next = "2026-11-27T10:20:00Z";
+    list["items"][0]["holder"]["since"] = json!(next);
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    assert_eq!(offered(&mut h), [true, false], "its next hold");
+    take_back(&mut h, "instagram", next);
+    assert_eq!(sent(&h).len(), 3);
+    h.finish();
+}
+
+/// The person's own use of a browser is ended on its row, which else would
+/// keep it from every agent, and once: Core would end the next agent's.
+#[gpui::test]
+fn done_ends_the_persons_own_use_of_a_browser(cx: &mut gpui::TestAppContext) {
+    let mut mine: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    mine["browser"]["holder"]["agent"] = Value::Null;
+    let listed = mine["browser"].clone();
+    let mut h = AccessHarness::open_listed_browser(cx, "browser-done", &mine.to_string(), &listed);
+    let hold = format!("{DEFAULT_PATH}/hold");
+    h.core.enqueue(
+        "DELETE",
+        &hold,
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    let button = "access-browser-take-back-signed-in-browser";
+    let done = h
+        .visual
+        .debug_bounds(button)
+        .expect("one's own use can be ended");
+    let cursor = h.core.request_cursor();
+    h.visual
+        .simulate_click(done.center(), gpui::Modifiers::none());
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &hold,
+        TEST_TIMEOUT,
+    );
+    // Core still lists the hold in the read that follows.
+    h.settle();
+    assert!(h.visual.debug_bounds(button).is_none());
+    let since = listed["holder"]["since"].as_str().unwrap();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back(DEFAULT_ID, since, cx);
+            assert!(pane.sending.is_none());
+
+            let browser = &mut pane.model.as_mut().unwrap().browsers.items[0];
+            let holder = browser.holder.as_mut().unwrap();
+            holder.agent = Some("writer".into());
+            holder.since = "2026-11-27T10:20:00Z".into();
+            pane.keep_browser();
+            pane.take_back(DEFAULT_ID, since, cx);
+            assert!(pane.sending.is_none());
+        })
+        .unwrap();
+    h.finish();
 }
 
 #[gpui::test]
@@ -6458,8 +6763,8 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
     });
     h.window
         .read_with(&h.visual, |pane, _| {
-            let (_, _, why) = pane.browsing.unwatched.as_ref().unwrap();
-            assert_eq!(*why, browsers::NOTHING_TO_WATCH);
+            let (_, _, found) = pane.browsing.unwatched.as_ref().unwrap();
+            assert_eq!(*found, browsers::Unwatched::NoEndpoint);
         })
         .unwrap();
     assert_eq!(watched.borrow().len(), 1);
@@ -6552,7 +6857,7 @@ fn watch_reads_a_holds_endpoint_at_the_press_and_says_why_it_cannot_be_watched(
             holder.as_mut().unwrap().agent = None;
             // The take-back above is over: a hold being taken back is not
             // watched.
-            pane.browsing.taking_back = None;
+            pane.browsing.taking_back.clear();
             pane.watch_browser("instagram", &since, cx);
             pane.keep_browser();
         })
@@ -6803,15 +7108,29 @@ fn a_hold_whose_take_back_was_refused_can_be_watched_again(cx: &mut gpui::TestAp
 
 #[test]
 fn a_watch_that_could_not_be_read_says_so_over_an_older_detail_without_an_endpoint() {
-    use browsers::{NOTHING_TO_WATCH, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    use browsers::{NOTHING_TO_WATCH, Unwatched, WATCH_NOT_READ, WATCHED_ELSEWHERE, why_unwatched};
+    let not_read = Some(Unwatched::NotRead);
     assert_eq!(
-        why_unwatched(true, true, Some(WATCH_NOT_READ)),
+        why_unwatched(true, false, true, not_read),
         Some(WATCH_NOT_READ)
     );
-    assert_eq!(why_unwatched(true, true, None), Some(NOTHING_TO_WATCH));
-    assert_eq!(why_unwatched(true, false, None), None);
     assert_eq!(
-        why_unwatched(false, true, Some(WATCH_NOT_READ)),
+        why_unwatched(true, false, true, None),
+        Some(NOTHING_TO_WATCH)
+    );
+    assert_eq!(why_unwatched(true, false, false, None), None);
+    assert_eq!(
+        why_unwatched(false, false, true, not_read),
         Some(WATCHED_ELSEWHERE)
     );
+}
+
+/// What Watch found stays, so its words follow the hold: the person takes the
+/// browser's window after the press, or gives it back.
+#[test]
+fn a_hold_without_an_endpoint_says_whether_the_person_has_its_window_now() {
+    use browsers::{NOTHING_TO_WATCH, Unwatched, WITH_THE_PERSON, why_unwatched};
+    let said = |with_person| why_unwatched(true, with_person, false, Some(Unwatched::NoEndpoint));
+    assert_eq!(said(true), Some(WITH_THE_PERSON));
+    assert_eq!(said(false), Some(NOTHING_TO_WATCH));
 }

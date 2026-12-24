@@ -12,6 +12,7 @@ use agent_interface_roster::{
             AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
             CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
             Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
+            swarm_states::Known,
         },
         browsers::{
             self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
@@ -38,9 +39,12 @@ mod development;
 mod extras;
 mod github;
 mod model;
+mod preflight;
 mod restart;
 mod scope;
 mod ssh;
+mod state_row;
+mod swarm_lines;
 mod swarms;
 #[cfg(test)]
 mod tests;
@@ -114,7 +118,7 @@ enum Change {
     /// Allow an agent one of its CLI's extras, or not.
     RuntimeExtra(String, Extra, bool),
     DevelopmentAccess(String, bool),
-    /// All of what the swarms an agent starts from now on begin with.
+    /// All of an agent's Swarm access.
     SwarmAccess(String, SwarmAccess),
     Mode(String, Mode),
     /// Whether an unsandboxed agent skips its CLI's permission prompts.
@@ -295,9 +299,12 @@ pub(super) struct Pane {
     bulk: Option<bulk::Bulk>,
     restart: restart::State,
     notice: Option<Notice>,
-    /// Why the last change to what an agent's swarms begin with was refused,
+    /// Why the last change to an agent's Swarm access was refused,
     /// with that agent.
     swarm_error: Option<(String, String)>,
+    /// What a new member of each agent's swarms gets, as far as the person
+    /// asked, by the agent's name.
+    swarm_checks: HashMap<String, preflight::Check>,
     /// Agent whose DELETE grant produced the active `Revocation pending` notice,
     /// cleared automatically once a fresh detail read confirms revocation cleared.
     revocation_notice_agent: Option<String>,
@@ -678,6 +685,7 @@ impl Pane {
             restart: restart::State::default(),
             notice: None,
             swarm_error: None,
+            swarm_checks: HashMap::new(),
             revocation_notice_agent: None,
             reg_mismatch_reread: None,
             suppress_add_changes: 0,
@@ -944,7 +952,12 @@ impl Pane {
                     && (changed
                         || small(pane) != before
                         || pane.drawn_ages
-                            != Some(age_digest(pane.model.as_ref(), &pane.browsing, &now)))
+                            != Some(age_digest(
+                                pane.model.as_ref(),
+                                &pane.browsing,
+                                &pane.swarm_checks,
+                                &now,
+                            )))
                 {
                     cx.notify();
                 }
@@ -1139,7 +1152,9 @@ impl Pane {
                 // Recheck same-name detail context registration before merging.
                 // Never recursively re-read detail against a still-old overview:
                 // invalidate the obsolete record and refresh overview once.
+                // Another agent's record says nothing of this one's.
                 if let Ok(ref rec) = record
+                    && rec.name == name
                     && let Some(Some(expected_reg)) = current.as_ref()
                     && rec.restart_context.as_deref().is_some_and(|ctx| {
                         !ctx.registration_id.is_empty() && ctx.registration_id != *expected_reg
@@ -1217,6 +1232,7 @@ impl Pane {
                         // What runs may have changed since the last record.
                         if let Some(model) = model {
                             model.forget_launch_settings(&name);
+                            model.doubt_swarms(&name);
                         }
                         if pane.selected.as_deref() == Some(name.as_str()) {
                             pane.record_retry = current.map(|reg| (name.clone(), reg));
@@ -1269,9 +1285,12 @@ impl Pane {
         }
     }
 
-    /// Both settings depend on the machine and can change without a new revision.
+    /// The first two depend on the machine, and what running swarms have on
+    /// their members: all can change without a new revision.
     fn has_launch_settings(&self) -> bool {
-        self.connection.runtime_extras_listed() || self.connection.development_access_listed()
+        self.connection.runtime_extras_listed()
+            || self.connection.development_access_listed()
+            || self.connection.swarm_access_running_listed()
     }
 
     fn settings_missing(&self, name: &str) -> bool {
@@ -1283,6 +1302,8 @@ impl Pane {
                     || (self.connection.development_access_listed()
                         && agent.access.development_access.is_none())
                     || (self.swarm_access_shown(agent) && agent.access.swarm_access.is_none())
+                    || (self.follows_swarms(agent)
+                        && agent.access.swarm_states.known != Known::Read)
             })
     }
 
@@ -1454,6 +1475,7 @@ impl Pane {
             if !mismatch_held
                 && (refresh_ssh
                     || self.restart.is_refreshing(agent)
+                    || self.swarms_unsettled(agent)
                     || restart::needs_detail_refresh(agent, pending_rev))
                 && !to_read.contains(&agent.name)
             {
@@ -1665,7 +1687,7 @@ impl Pane {
             _ => record_for.clone(),
         };
         let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
-        // What the change would have an agent's swarms begin with.
+        // The Swarm access that the change would give an agent.
         let swarms_sent = match &change {
             Change::SwarmAccess(_, to) => Some(to.clone()),
             _ => None,
@@ -2904,12 +2926,13 @@ fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
 }
 
 /// A digest of the labels the pane draws from the time now: a browser's
-/// last use, a session's "today" or "yesterday", and the day of a check, a
-/// hold, a wait or a request. A poll that changes no record still draws when
-/// one of them changed.
+/// last use, a session's "today" or "yesterday", the day of a check, a hold,
+/// a wait or a request, and the age of what a new swarm member gets. A poll
+/// that changes no record still draws when one of them changed.
 fn age_digest(
     model: Option<&model::Model>,
     browsing: &browsers::Browsing,
+    swarm_checks: &HashMap<String, preflight::Check>,
     now: &chrono::DateTime<chrono::FixedOffset>,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -2946,6 +2969,9 @@ fn age_digest(
         for session in detail.recent.iter().chain(&browsing.older) {
             browsers::when(&session.started_at, now).hash(&mut digest);
         }
+    }
+    for check in swarm_checks.values() {
+        check.age().hash(&mut digest);
     }
     digest.finish()
 }
@@ -3375,8 +3401,14 @@ impl Pane {
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_swarm_checks();
         let now = chrono::Local::now().fixed_offset();
-        self.drawn_ages = Some(age_digest(self.model.as_ref(), &self.browsing, &now));
+        self.drawn_ages = Some(age_digest(
+            self.model.as_ref(),
+            &self.browsing,
+            &self.swarm_checks,
+            &now,
+        ));
         super::selection::blocks(self, cx, |cx| self.content(cx))
             .child(super::selection::events(cx))
     }

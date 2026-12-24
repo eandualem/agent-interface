@@ -227,8 +227,7 @@ impl Render for Form {
                     .gap(px(t.space.s12))
                     .pt(px(t.space.s6))
                     .child(
-                        ui::button("setup-choice-submit", start, ui::Button::Primary)
-                            .when(!ready, |el| el.opacity(0.5).cursor_default())
+                        ui::button_if(ready, "setup-choice-submit", start, ui::Button::Primary)
                             .on_click(cx.listener(move |form, _, _, cx| form.submit(&ticket, cx))),
                     )
                     .child(
@@ -789,15 +788,17 @@ impl Form {
                 }
             })
         {
-            body = body.child(div().flex().justify_end().child(
-                ui::text_action("recheck-tools", "Check again").on_click(cx.listener(
-                    |form, _, _, cx| {
-                        if !form.finished && !form.busy(cx) {
-                            form.recheck_tools(cx);
-                        }
-                    },
-                )),
-            ));
+            body = body.child(
+                div().flex().justify_end().child(
+                    ui::text_action("recheck-tools", "Check again")
+                        .debug_selector(|| "recheck-tools".into())
+                        .on_click(cx.listener(|form, _, _, cx| {
+                            if !form.finished && !form.busy(cx) {
+                                form.recheck_tools(cx);
+                            }
+                        })),
+                ),
+            );
         }
         if matches!(self.state, State::Unchecked(_)) {
             body = body.child(
@@ -925,13 +926,15 @@ impl Form {
                     .pt(px(t.space.s10))
                     .child(note(problem.into(), true).w_full().text_center())
             }));
-        let skip = ui::text_action("setup-choice-back", self.skip).on_click(cx.listener(
-            |form, _, _, cx| {
+        let back = self.first || !busy;
+        let skip = ui::text_action_if(back, "setup-choice-back", self.skip)
+            .when(!back, |el| el.opacity(colors().pane_dim))
+            .debug_selector(|| "setup-choice-back".into())
+            .on_click(cx.listener(|form, _, _, cx| {
                 if form.first || !form.busy(cx) {
                     form.finish(Event::Back, cx)
                 }
-            },
-        ));
+            }));
         let expected = ticket.clone();
         div()
             .id("guide-choices")

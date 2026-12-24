@@ -3,11 +3,13 @@
 //! stream says the requests or a browser changed, with Sign in, Decline,
 //! and Done or Cancel on the owner's sign-in for each. Waiting on You draws
 //! them with [`card`]; Access › Browsers answers them too. The same reads
-//! keep which of this machine's signed-in browsers an agent holds, so each is
+//! keep which signed-in browsers agents hold, on every machine, so each is
 //! listed under its agent.
 use super::{
     components as ui,
     design::{colors, tokens},
+    handover_requests::Handovers,
+    held_browsers::{Held, held},
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
@@ -32,23 +34,8 @@ const READ_AGAIN: Duration = Duration::from_secs(5);
 
 /// What one read returns: the open requests, the owner's sign-ins for
 /// those being signed in, by request ID, whether every one of those
-/// sign-ins could be read, the names of other machines asking, and this
-/// machine's browsers that agents hold, none when they could not be read.
+/// sign-ins could be read, and the names of other machines asking.
 type Read = Result<(Vec<Request>, HashMap<String, SignIn>, bool, Machines), Error>;
-
-/// A signed-in browser on this machine that an agent holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Held {
-    /// The browser, by ID.
-    pub id: String,
-    /// Its name.
-    pub name: String,
-    /// The agent holding it.
-    pub agent: String,
-    /// Since when, as the service gives it: what tells one hold from the
-    /// next.
-    pub since: String,
-}
 
 /// Machine names by ID.
 type Machines = HashMap<String, String>;
@@ -101,10 +88,12 @@ pub(super) struct SiteRequests {
     pub notes: HashMap<String, String>,
     /// Whether the last read worked; none before the first.
     pub current: Option<bool>,
-    /// This machine's signed-in browsers that agents hold, by name.
+    /// The signed-in browsers that agents hold, on every machine, by name.
     pub held: Vec<Held>,
     /// Whether `held` was ever read.
     pub held_read: bool,
+    /// Whether the last read of `held` worked; none before the first.
+    pub held_current: Option<bool>,
     /// Reads begun so far, and the one of them `held` is from: a read begun
     /// after a hold was seen elsewhere says whether that hold is still there.
     pub asked: u64,
@@ -113,9 +102,11 @@ pub(super) struct SiteRequests {
     sending: HashSet<String>,
     /// The names of other machines asking, by ID.
     machines: Machines,
+    /// Handing the held browsers over to the person and back.
+    pub handovers: Handovers,
     /// Answers made; a read begun before the latest is read again.
-    answered: u64,
-    service: Connection,
+    pub(super) answered: u64,
+    pub(super) service: Connection,
     alive: agent_interface_roster::StreamCancel,
     reading: bool,
     dirty: bool,
@@ -193,10 +184,12 @@ impl SiteRequests {
             current: None,
             held: Vec::new(),
             held_read: false,
+            held_current: None,
             asked: 0,
             held_as_of: 0,
             sending: HashSet::new(),
             machines: HashMap::new(),
+            handovers: Handovers::default(),
             answered: 0,
             service,
             alive,
@@ -247,11 +240,16 @@ impl SiteRequests {
     /// event follows a hold that already changed. A list that is the same
     /// is told of too: it may be the one a watch waits for.
     fn read_held(&mut self, held: Option<Vec<Held>>, asked: u64, cx: &mut Context<Self>) {
+        let current = held.is_some();
+        if self.held_current.replace(current) != Some(current) {
+            cx.notify();
+        }
         let Some(held) = held else {
             return self.read_again(cx);
         };
         self.held_as_of = asked;
         self.held_read = true;
+        self.handovers.listed(&self.held, &held);
         self.held = held;
         cx.notify();
     }
@@ -294,7 +292,7 @@ impl SiteRequests {
         }
     }
 
-    fn read_again(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_again(&mut self, cx: &mut Context<Self>) {
         self._read_again = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(READ_AGAIN).await;
             let _ = this.update(cx, |requests, cx| requests.refresh(cx));
@@ -430,42 +428,6 @@ fn read(c: &Connection) -> Read {
     Ok((open, sign_ins, whole, machines))
 }
 
-/// This machine's signed-in browsers that agents hold, by name; none when
-/// they cannot be read. Only one on this machine can be watched: Core gives
-/// the owner its Chrome's endpoint on that machine's loopback.
-fn held(c: &Connection) -> Option<Vec<Held>> {
-    let local = &c.identity().installation_id;
-    let browsers = match c.browsers(Some(local)) {
-        Ok(browsers) => browsers,
-        // A service without browsers, or one that doesn't show them to this
-        // app, has none held here.
-        Err(Error::Unsupported | Error::Refused(403 | 404)) => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    // An entry that could not be read may be a hold: without it the list
-    // does not say that one ended.
-    if browsers.incomplete {
-        return None;
-    }
-    let mut held: Vec<Held> = browsers
-        .items
-        .into_iter()
-        // Asked for this machine's only; one of another is never listed.
-        .filter(|browser| &browser.machine == local)
-        .filter_map(|browser| {
-            let holder = browser.holder?;
-            Some(Held {
-                agent: holder.agent?,
-                since: holder.since,
-                id: browser.id,
-                name: browser.name,
-            })
-        })
-        .collect();
-    held.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-    Some(held)
-}
-
 /// The card's heading: who asks for which site.
 /// What the owner does in a sign-in's Chrome `window` before Done, by the
 /// platform of that Chrome's machine: on macOS Done itself asks that Chrome
@@ -497,6 +459,28 @@ pub(super) fn heading(request: &Request) -> String {
     } else {
         format!("{} asks to use {}", request.agent, request.host)
     }
+}
+
+/// The card of something an agent asks: `heading`, and where and when beside it.
+pub(super) fn headed_card(heading: String, asked: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::info_card().child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(t.space.s8))
+            .child(
+                // Whole, so two requests for long hosts that differ at
+                // their ends tell apart.
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(c.text)
+                    .child(heading),
+            )
+            .child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(asked)),
+    )
 }
 
 /// An agent's request for a site: who asks for what and why, when, and
@@ -608,26 +592,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
             request.agent, request.host
         )
     };
-    ui::info_card()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(t.space.s8))
-                .child(
-                    // Whole, so two requests for long hosts that differ
-                    // at their ends tell apart.
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(c.text)
-                        .child(heading(request)),
-                )
-                .child(
-                    ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(asked),
-                ),
-        )
+    headed_card(heading(request), asked)
         .children(
             (!request.reason.trim().is_empty())
                 .then(|| meta(format!("\u{201c}{}\u{201d}", request.reason.trim()))),
@@ -639,7 +604,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
         .children(requests.notes.get(&request.id).map(|note| {
             ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
         }))
-        .children(answers.map(|el| el.when(sending, |el| el.opacity(0.5))))
+        .children(answers)
 }
 
 #[cfg(test)]
@@ -733,11 +698,11 @@ mod tests {
             "/api/browser-requests?state=open",
             FakeReply::raw(200, REQUESTS),
         );
-        core.route_prefix(
-            "GET",
-            "/api/browsers?machine=",
-            FakeReply::ok(json!({ "items": [held["browser"], studio["browser"]] })),
-        );
+        // One read finds what is held anywhere, another who signs in on the
+        // request's machine.
+        let listed = FakeReply::ok(json!({ "items": [held["browser"], studio["browser"]] }));
+        core.route("GET", "/api/browsers", listed.clone());
+        core.route_prefix("GET", "/api/browsers?machine=", listed);
         core.route(
             "GET",
             "/api/browsers/signed-in-browser",
@@ -762,6 +727,8 @@ mod tests {
                     name: "Signed-in browser".into(),
                     agent: "writer".into(),
                     since: held["browser"]["holder"]["since"].as_str().unwrap().into(),
+                    elsewhere: None,
+                    handover: None,
                 }]
             );
         });
@@ -784,9 +751,9 @@ mod tests {
         // A list with an entry that cannot be read does not say a hold
         // ended: what was held stays.
         let browsers = |items: Value| {
-            core.route_prefix(
+            core.route(
                 "GET",
-                "/api/browsers?machine=",
+                "/api/browsers",
                 FakeReply::ok(json!({ "items": items })),
             );
         };

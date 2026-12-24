@@ -8,12 +8,15 @@
 
 mod access;
 mod core_terminals;
+mod ended_code;
+mod handover;
 mod input_and_resize;
 mod moved_agents;
-#[cfg(target_os = "macos")]
 pub(in crate::desktop) mod pictures;
+mod preview_browser;
 mod reconnecting;
 mod roster_redraw;
+mod setup_in_front;
 mod silent_machine;
 mod standalone;
 mod waiting_and_profiles;
@@ -404,6 +407,51 @@ fn wait_for_request_matching(
             );
         }
         thread::yield_now();
+    }
+}
+
+/// Press and let go there, as the `clicks`th of quick presses in one place.
+#[cfg(debug_assertions)]
+pub(super) fn press(vcx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, clicks: usize) {
+    vcx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        modifiers: gpui::Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: clicks,
+        first_mouse: false,
+    });
+    vcx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        modifiers: gpui::Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: clicks,
+    });
+    vcx.run_until_parked();
+    vcx.refresh().expect("draw after a press");
+}
+
+/// Whether the tab shows only its focused pane.
+#[cfg(debug_assertions)]
+pub(super) fn is_expanded(window: WindowHandle<Browser>, vcx: &VisualTestContext) -> bool {
+    window
+        .read_with(vcx, |browser, _| {
+            browser.layout.as_ref().unwrap().model().focus_mode()
+        })
+        .expect("read browser")
+}
+
+/// Two quick presses on the free part of a pane's header expand it, and two
+/// more bring the others back.
+#[cfg(debug_assertions)]
+pub(super) fn assert_free_part_expands(
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    at: gpui::Point<gpui::Pixels>,
+) {
+    for expanded in [true, false] {
+        press(vcx, at, 1);
+        press(vcx, at, 2);
+        assert_eq!(is_expanded(window, vcx), expanded);
     }
 }
 

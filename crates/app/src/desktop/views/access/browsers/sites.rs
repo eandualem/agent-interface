@@ -71,13 +71,11 @@ impl Pane {
                         Button::Primary,
                     ));
                     // Not while a new browser's sheet hides the cards.
-                    line.child(if self.browsing.new.is_some() {
-                        button.opacity(c.pane_dim)
-                    } else {
-                        self.busy(button).on_click(
+                    line.child(button.when(self.browsing.new.is_none(), |el| {
+                        el.on_click(
                             cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
                         )
-                    })
+                    }))
                     .child(self.busy(
                         ui::text_action_if(ready, decline_key.clone(), "Decline").on_click(
                             cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
@@ -250,31 +248,25 @@ impl Pane {
                 .gap(px(t.space.s8))
                 .child(div().flex_1())
                 .child(
-                    self.busy(
-                        small(ui::button_if(
-                            self.sending.is_none(),
-                            format!("access-browser-cancel-sign-in-{}", sign_in.id),
-                            "Cancel",
-                            Button::Secondary,
-                        ))
-                        .on_click(
-                            cx.listener(move |pane, _, _, cx| pane.cancel_sign_in(&cancel, cx)),
-                        ),
-                    ),
+                    small(ui::button_if(
+                        self.sending.is_none(),
+                        format!("access-browser-cancel-sign-in-{}", sign_in.id),
+                        "Cancel",
+                        Button::Secondary,
+                    ))
+                    .on_click(cx.listener(move |pane, _, _, cx| pane.cancel_sign_in(&cancel, cx))),
                 )
                 .when(!unknown, |el| {
                     el.child(
-                        self.busy(
-                            small(ui::button_if(
-                                self.sending.is_none(),
-                                format!("access-browser-done-{}", sign_in.id),
-                                "Done",
-                                Button::Primary,
-                            ))
-                            .on_click(cx.listener(
-                                move |pane, _, _, cx| pane.complete(&done_sign_in, alone, cx),
-                            )),
-                        ),
+                        small(ui::button_if(
+                            self.sending.is_none(),
+                            format!("access-browser-done-{}", sign_in.id),
+                            "Done",
+                            Button::Primary,
+                        ))
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.complete(&done_sign_in, alone, cx)
+                        })),
                     )
                 }),
         );
@@ -464,15 +456,13 @@ impl Pane {
                         ),
                     )
                     .child(
-                        self.busy(
-                            small(ui::button_if(
-                                self.sending.is_none(),
-                                "access-browser-add-site-go",
-                                "Sign in",
-                                Button::Primary,
-                            ))
-                            .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx))),
-                        ),
+                        small(ui::button_if(
+                            self.sending.is_none(),
+                            "access-browser-add-site-go",
+                            "Sign in",
+                            Button::Primary,
+                        ))
+                        .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx))),
                     ),
             )
             .child(meta(

@@ -959,3 +959,233 @@ fn a_narrow_panel_keeps_the_machine_an_agent_runs_on(cx: &mut gpui::TestAppConte
     assert_eq!(tags(220), whole);
     harness.close(&mut vcx);
 }
+
+/// An agent's row under the pointer makes room for its options, which lie over
+/// nothing of the machine it runs on, and has that room back afterwards.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agents_options_lie_over_nothing_of_its_machine(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::design::tokens;
+    use agent_interface_roster::{AgentDetails, Machine, MachineState, ProfileMachine, Swarm};
+    use gpui::{point, px};
+    let machine = "linux-build-box-of-the-office";
+    let mut snapshot = agent_interface_roster::Snapshot {
+        machines: vec![ProfileMachine {
+            id: "machine-away".into(),
+            name: machine.into(),
+            home: None,
+            state: MachineState::Offline,
+            joined_at: None,
+            last_seen: None,
+            version: None,
+        }],
+        machines_read: true,
+        // Its member keeps the offline agent that started it in the list.
+        swarms: vec![Swarm {
+            name: "docs".into(),
+            initiator: "lead".into(),
+            members: vec!["writer".into()],
+            integration: None,
+        }],
+        ..Default::default()
+    };
+    for (agent, state) in [
+        ("away", "idle"),
+        ("lead", "offline"),
+        ("writer", "idle"),
+        ("reviewer", "waiting_for_human"),
+    ] {
+        snapshot.states.insert(agent.into(), state.into());
+        snapshot.details.insert(
+            agent.into(),
+            AgentDetails {
+                machine: Some(Machine {
+                    id: "machine-away".into(),
+                    name: machine.into(),
+                }),
+                state_source: (state != "waiting_for_human").then(|| "stale".into()),
+                ..AgentDetails::default()
+            },
+        );
+    }
+    let (harness, mut vcx) =
+        crate::desktop::tests::BrowserHarness::start(Some("agent-options"), true, snapshot, cx);
+    let (size, space) = (&tokens().size, &tokens().space);
+    // What a row has after its words while the pointer is elsewhere: its
+    // padding, and the chevron of one that folds.
+    let plain = space.s10;
+    let folds = space.s6 + (size.icon_button - space.s2) + space.s10;
+    let rows = [
+        (
+            "agent-away",
+            "agent-line-agent-away",
+            "machine-agent-away",
+            "agent-options-agent-away",
+            plain,
+        ),
+        (
+            "agent-lead",
+            "agent-line-agent-lead",
+            "machine-agent-lead",
+            "agent-options-agent-lead",
+            folds,
+        ),
+        (
+            "agent-docs/writer",
+            "agent-line-agent-docs/writer",
+            "machine-agent-docs/writer",
+            "agent-options-agent-docs/writer",
+            plain,
+        ),
+    ];
+    let elsewhere = point(px(1200.0), px(600.0));
+    for panel in [size.panel_min, size.panel_width] {
+        crate::desktop::settings::set_sidebar_width(panel as u32);
+        for (row, line, tag, options, after) in rows {
+            let mut to = |at| {
+                vcx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+                settle(&mut vcx);
+                [row, line, tag].map(|part| vcx.debug_bounds(part).expect(part))
+            };
+            let [row_at, line_at, tag_at] = to(elsewhere);
+            assert_eq!(
+                row_at.right() - line_at.right(),
+                px(after),
+                "{row} keeps room at {panel} without the pointer"
+            );
+            let [row_over, line_over, tag_over] = to(row_at.center());
+            let options = vcx.debug_bounds(options).expect(options);
+            // The line cuts off what runs past its end.
+            let shown = tag_over.right().min(line_over.right());
+            assert!(
+                shown <= options.left(),
+                "{row} at {panel}: {options:?} lies over its machine, shown to {shown:?}"
+            );
+            assert!(
+                row_over.contains(&options.origin) && row_over.contains(&options.bottom_right()),
+                "{row} at {panel}: {options:?} is not inside {row_over:?}"
+            );
+            vcx.simulate_mouse_move(elsewhere, None, gpui::Modifiers::none());
+            settle(&mut vcx);
+            assert_eq!(vcx.debug_bounds(tag), Some(tag_at), "{row} at {panel}");
+        }
+    }
+    // The mark of an agent that needs the person stands before the line that
+    // gives way, so it stays whole and in its place in the narrowest panel.
+    crate::desktop::settings::set_sidebar_width(size.panel_min as u32);
+    settle(&mut vcx);
+    let row = vcx.debug_bounds("agent-reviewer").unwrap();
+    let mark = vcx.debug_bounds("agent-state-agent-reviewer").unwrap();
+    assert_eq!(mark.size.width, px(size.agent_symbol));
+    assert!(row.contains(&mark.origin) && row.contains(&mark.bottom_right()));
+    vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+    settle(&mut vcx);
+    let line = vcx.debug_bounds("agent-line-agent-reviewer").unwrap();
+    let options = vcx.debug_bounds("agent-options-agent-reviewer").unwrap();
+    assert!(line.right() <= options.left(), "its options are there");
+    assert_eq!(vcx.debug_bounds("agent-state-agent-reviewer"), Some(mark));
+    harness.close(&mut vcx);
+}
+
+/// The options stay when a press on the row's own chevron takes the list past
+/// seven rows or back, which draws it in another way under a still pointer.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agents_options_stay_when_its_chevron_takes_the_list_past_seven(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::desktop::design::tokens;
+    use gpui::{Modifiers, point, px};
+    let mut snapshot = agent_interface_roster::Snapshot {
+        swarms: vec![agent_interface_roster::Swarm {
+            name: "docs".into(),
+            initiator: "lead".into(),
+            members: vec!["writer".into()],
+            integration: None,
+        }],
+        ..Default::default()
+    };
+    // The one at work comes first.
+    snapshot.states.insert("lead".into(), "busy".into());
+    snapshot.states.insert("writer".into(), "idle".into());
+    for agent in 0..6 {
+        snapshot
+            .states
+            .insert(format!("agent-{agent:02}"), "idle".into());
+    }
+    let (harness, mut vcx) =
+        crate::desktop::tests::BrowserHarness::start(Some("agent-fold"), true, snapshot, cx);
+    settle(&mut vcx);
+    let (size, space) = (&tokens().size, &tokens().space);
+    let row = vcx.debug_bounds("agent-lead").unwrap();
+    let chevron = point(
+        row.right() - px(space.s6 + (size.icon_button - space.s2) / 2.0),
+        row.center().y,
+    );
+    vcx.simulate_mouse_move(chevron, None, Modifiers::none());
+    settle(&mut vcx);
+    // Nine rows with its swarm and member, seven without, and nine again.
+    for long in [true, false, true] {
+        let drawn = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.agents_list_virtual)
+            .unwrap();
+        assert_eq!(drawn, long, "the chevron folds and opens");
+        let row = vcx.debug_bounds("agent-lead").unwrap();
+        assert!(row.contains(&chevron), "the row stays under the pointer");
+        let line = vcx.debug_bounds("agent-line-agent-lead").unwrap();
+        let options = vcx.debug_bounds("agent-options-agent-lead");
+        assert!(
+            options.is_some_and(|options| line.right() <= options.left()),
+            "no options with the pointer on the row, long list {long}: {options:?}, {line:?}"
+        );
+        vcx.simulate_click(chevron, Modifiers::none());
+        settle(&mut vcx);
+    }
+    harness.close(&mut vcx);
+}
+
+/// The options stay through their own press, also when the pointer moves a
+/// little, or leaves the row and comes back, before it is let go. With so many
+/// agents that the list draws only the rows in sight, as it does past seven.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_press_on_an_agents_options_that_moves_a_little_opens_its_menu(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let mut snapshot = agent_interface_roster::Snapshot::default();
+    // The one at work comes first.
+    snapshot.states.insert("worker".into(), "busy".into());
+    for agent in 0..8 {
+        snapshot
+            .states
+            .insert(format!("agent-{agent:02}"), "idle".into());
+    }
+    let (harness, mut vcx) =
+        crate::desktop::tests::BrowserHarness::start(Some("agent-menu"), true, snapshot, cx);
+    settle(&mut vcx);
+    let row = vcx.debug_bounds("agent-worker").unwrap().center();
+    vcx.simulate_mouse_move(row, None, Modifiers::none());
+    settle(&mut vcx);
+    let at = vcx
+        .debug_bounds("agent-options-agent-worker")
+        .unwrap()
+        .center();
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    let at = at + point(px(2.0), px(1.0));
+    for to in [at, point(px(1200.0), px(600.0)), at] {
+        vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        settle(&mut vcx);
+    }
+    vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    harness
+        .window
+        .read_with(&vcx, |browser, _| {
+            assert!(browser.agents_list_virtual, "the list is the long one");
+            let menu = browser.agent_menu.as_ref().expect("its menu is open");
+            assert_eq!(menu.name, "worker");
+        })
+        .unwrap();
+    harness.close(&mut vcx);
+}

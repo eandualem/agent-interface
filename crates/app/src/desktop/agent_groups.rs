@@ -5,11 +5,11 @@ use std::collections::{HashMap, HashSet};
 
 use agent_interface_roster::{
     Machine, MachineState, ProfileMachine, Swarm,
-    profiles::setup::one_line,
+    profiles::{browsers::handover::HandoverState, setup::one_line},
     views::{epoch_seconds, now},
 };
 
-use super::agent_status::AgentState;
+use super::{agent_status::AgentState, own_browsers::OwnKind};
 
 /// A review run under the agent that started it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,30 +30,52 @@ pub(super) struct Review {
 pub(super) struct Started {
     /// Its active reviews.
     pub reviews: Vec<Review>,
-    /// Its browser's rows: each page's label and id, or one row without a
-    /// page while its pages are unknown; empty without a browser.
-    pub browsers: Vec<(String, Option<String>)>,
-    /// The rows of the signed-in browsers it holds: each one's label, the
-    /// hold (the browser's ID and since when) and its page's id, or one row
-    /// without a page for a browser whose pages are unknown.
-    pub held: Vec<(String, (String, String), Option<String>)>,
+    /// The rows of its own browsers: one for each page, or one for a
+    /// browser whose pages are unknown; empty without a browser.
+    pub browsers: Vec<OwnRow>,
+    /// The rows of the signed-in browsers it holds: one for each page, or
+    /// one for a browser whose pages are unknown.
+    pub held: Vec<HeldRow>,
+}
+
+/// A row of one of an agent's own browsers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OwnRow {
+    /// Which of them.
+    pub kind: OwnKind,
+    /// What it says.
+    pub label: String,
+    /// Its page's id; none while its pages are unknown.
+    pub page: Option<String>,
+}
+
+/// A row of a signed-in browser an agent holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct HeldRow {
+    /// What it says.
+    pub label: String,
+    /// The hold: the browser's ID and since when.
+    pub hold: (String, String),
+    /// Its page's id; none while its pages are unknown.
+    pub page: Option<String>,
+    /// The machine it is on, by name, when that is not this one.
+    pub elsewhere: Option<String>,
+    /// Where its handover to the person stands, on the browser's first row.
+    pub handover: Option<HandoverState>,
 }
 
 impl Started {
-    /// Whether it has a browser of either kind.
+    /// Whether it has a browser of any kind.
     fn browses(&self) -> bool {
         !self.browsers.is_empty() || !self.held.is_empty()
     }
 
-    /// How many browsers it has: its own, and each signed-in one it holds,
-    /// whatever their pages.
+    /// How many browsers it has: each of its own, and each signed-in one it
+    /// holds, whatever their pages.
     fn browser_count(&self) -> usize {
-        let held: HashSet<&str> = self
-            .held
-            .iter()
-            .map(|(_, (id, _), _)| id.as_str())
-            .collect();
-        usize::from(!self.browsers.is_empty()) + held.len()
+        let held: HashSet<&str> = self.held.iter().map(|row| row.hold.0.as_str()).collect();
+        let own: HashSet<OwnKind> = self.browsers.iter().map(|row| row.kind).collect();
+        own.len() + held.len()
     }
 }
 
@@ -67,6 +89,16 @@ pub(super) struct Counts {
     pub members_working: bool,
     pub members_need_you: bool,
     pub browsers: usize,
+}
+
+/// Which of an agent's browsers a row is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BrowserOf {
+    /// Its own of this kind.
+    Own(OwnKind),
+    /// A signed-in one in the hold of this ID and since when, which tells
+    /// it from a later hold of the same browser.
+    Held(String, String),
 }
 
 /// One item of an agent's glance counts.
@@ -147,17 +179,19 @@ pub(super) enum Row {
         index: usize,
         review: Review,
     },
-    /// A page of the browser of `agent`, or of the member `agent` of
-    /// `swarm`, or the browser itself while its pages are unknown.
+    /// A page of a browser of `agent`, or of the member `agent` of `swarm`,
+    /// or the browser itself while its pages are unknown.
     Browser {
         agent: String,
         swarm: Option<String>,
         label: String,
         page: Option<String>,
-        /// The hold of a signed-in browser, as its ID and since when, which
-        /// tells it from a later hold of the same browser; none for its own
-        /// browser.
-        named: Option<(String, String)>,
+        browser: BrowserOf,
+        /// The machine of a signed-in browser, by name, when that is not
+        /// this one: it is watched there and opens nothing here.
+        elsewhere: Option<String>,
+        /// Where a signed-in browser's handover to the person stands.
+        handover: Option<HandoverState>,
     },
     /// A swarm under its expanded initiator, with every member for its tab.
     Swarm {
@@ -384,7 +418,7 @@ enum Urgency {
     Away,
 }
 
-/// The reviews, then the browser's pages, of `agent`.
+/// The reviews, then the browsers' pages, of `agent`.
 fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: Started) {
     rows.extend(
         started
@@ -398,30 +432,24 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
                 review,
             }),
     );
-    rows.extend(
-        started
-            .browsers
-            .into_iter()
-            .map(|(label, page)| Row::Browser {
-                agent: agent.to_owned(),
-                swarm: swarm.map(str::to_owned),
-                label,
-                page,
-                named: None,
-            }),
-    );
-    rows.extend(
-        started
-            .held
-            .into_iter()
-            .map(|(label, hold, page)| Row::Browser {
-                agent: agent.to_owned(),
-                swarm: swarm.map(str::to_owned),
-                label,
-                page,
-                named: Some(hold),
-            }),
-    );
+    rows.extend(started.browsers.into_iter().map(|own| Row::Browser {
+        agent: agent.to_owned(),
+        swarm: swarm.map(str::to_owned),
+        label: own.label,
+        page: own.page,
+        browser: BrowserOf::Own(own.kind),
+        elsewhere: None,
+        handover: None,
+    }));
+    rows.extend(started.held.into_iter().map(|held| Row::Browser {
+        agent: agent.to_owned(),
+        swarm: swarm.map(str::to_owned),
+        label: held.label,
+        page: held.page,
+        browser: BrowserOf::Held(held.hold.0, held.hold.1),
+        elsewhere: held.elsewhere,
+        handover: held.handover,
+    }));
 }
 
 /// Offline agents whose running swarms still have a listed member. Listing
@@ -648,19 +676,31 @@ mod tests {
             name: "Remote".into(),
             presence: MachinePresence::Offline { last_seen: None },
         };
+        let own = |kind, label: &str, page: Option<&str>| OwnRow {
+            kind,
+            label: label.into(),
+            page: page.map(Into::into),
+        };
         let started = |name: &str| match name {
             "zeta" => Started {
                 reviews: vec![review("rev-1", true, true)],
-                browsers: vec![("Chrome".into(), None)],
+                browsers: vec![own(OwnKind::Clean, "Chrome", None)],
                 held: Vec::new(),
             },
             "sw-coder" => Started {
                 reviews: vec![review("rev-2", true, true), review("research", true, false)],
                 browsers: vec![
-                    ("Docs".into(), Some("PAGE1".into())),
-                    ("example.com".into(), Some("PAGE2".into())),
+                    own(OwnKind::Clean, "Docs", Some("PAGE1")),
+                    own(OwnKind::Clean, "example.com", Some("PAGE2")),
+                    own(OwnKind::Preview, "Example app", Some("PAGE1")),
                 ],
-                held: vec![("Work".into(), ("work".into(), "T1".into()), None)],
+                held: vec![HeldRow {
+                    label: "Work".into(),
+                    hold: ("work".into(), "T1".into()),
+                    page: None,
+                    elsewhere: Some("Remote".into()),
+                    handover: None,
+                }],
             },
             _ => Started::default(),
         };
@@ -716,8 +756,8 @@ mod tests {
         assert_eq!(counts.reviews, 1); // only `review: true && running: true`
         assert_eq!(counts.members, 1); // `sub-lead` stayed top-level, so only `sw-coder` folded
         assert!(counts.members_need_you);
-        // The member's own browser and the signed-in one it holds.
-        assert_eq!(counts.browsers, 2);
+        // The member's own two browsers and the signed-in one it holds.
+        assert_eq!(counts.browsers, 3);
 
         // Expanded `alpha` yields: Agent -> Swarm -> Member(short="coder") -> Reviews -> Browser.
         assert!(matches!(&rows[1], Row::Swarm { name, .. } if name == "sw"));
@@ -733,9 +773,12 @@ mod tests {
         assert!(
             matches!(&rows[6], Row::Browser { label, page: Some(page), .. } if label == "example.com" && page == "PAGE2")
         );
-        // Then the signed-in browser it holds, by its name.
         assert!(
-            matches!(&rows[7], Row::Browser { agent, label, page: None, named: Some((id, _)), .. } if agent == "sw-coder" && label == "Work" && id == "work")
+            matches!(&rows[7], Row::Browser { label, browser: BrowserOf::Own(OwnKind::Preview), .. } if label == "Example app")
+        );
+        // Then the signed-in browser it holds, by its name, with its machine.
+        assert!(
+            matches!(&rows[8], Row::Browser { agent, label, page: None, browser: BrowserOf::Held(id, _), elsewhere: Some(machine), .. } if agent == "sw-coder" && label == "Work" && id == "work" && machine == "Remote")
         );
 
         // Collapsing swarm hides its members and their children.

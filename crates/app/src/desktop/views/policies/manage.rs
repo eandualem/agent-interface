@@ -475,11 +475,12 @@ pub(super) fn controls(pane: &ViewPane, mode: &Mode, cx: &mut Context<ViewPane>)
             )
             .child(
                 ui::button("policy-discard", "Discard", ui::Button::Danger)
+                    .debug_selector(|| "policy-discard".into())
                     .h(px(t.size.button - t.space.s4))
                     .px(px(t.space.s10))
-                    .on_click(
-                        cx.listener(|pane, _, window, cx| pane.leave_policy_mode(window, cx)),
-                    ),
+                    .on_click(ui::fresh_click(cx.listener(|pane, _, window, cx| {
+                        pane.leave_policy_mode(window, cx)
+                    }))),
             ),
         Mode::Edit(editor) if matches!(editor.state, Save::Pending) => {
             bar.child("Saving and checking…")
@@ -487,6 +488,7 @@ pub(super) fn controls(pane: &ViewPane, mode: &Mode, cx: &mut Context<ViewPane>)
         Mode::Edit(editor) => bar
             .child(
                 quiet("policy-cancel", "Cancel")
+                    .debug_selector(|| "policy-cancel".into())
                     .on_click(cx.listener(|pane, _, window, cx| pane.cancel_policy(window, cx))),
             )
             .when(

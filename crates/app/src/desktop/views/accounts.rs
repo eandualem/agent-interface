@@ -2812,7 +2812,7 @@ impl Pane {
 
     pub(super) fn selection_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
         if let Some((dialog, _)) = &self.sign_in {
-            return dialog.update(cx, |dialog, cx| dialog.selection.borrow_mut().key(key, cx));
+            return dialog.update(cx, |dialog, cx| dialog.key(key, cx));
         }
         self.selection.borrow_mut().key(key, cx)
     }
