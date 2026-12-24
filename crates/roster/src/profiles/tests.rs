@@ -272,6 +272,7 @@ mod browsers;
 mod commands;
 mod peer_shares;
 mod peers;
+mod preview_browser;
 mod ssh;
 mod swarm_access;
 
