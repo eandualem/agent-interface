@@ -526,6 +526,13 @@ impl Browser {
                             runs.filter(|_| waiting.is_none()),
                         )),
                 )
+                // The counts can be out of sight; that one of its browsers is
+                // asked for never is.
+                .children(
+                    counts.browsers_ask.then(|| {
+                        super::needs_you_mark().debug_selector(|| format!("agent-asks-{id}"))
+                    }),
+                )
                 .child(options)
                 .children(chevron)
                 // Only this window's pad's notes land here.

@@ -1448,8 +1448,8 @@ some sites may sign you out; the app says so before the button that does it.
   the **AGENTS** heading counts it, the open view says so under its header with
   the agent's reason, and [Waiting on You](#waiting-on-you) lists it. Press
   **Open window** in either place. The agent is listed with those that need
-  you, also while it is offline; folded, it shows this in its count of
-  browsers, and the narrow rail marks it and says which browser it asks for.
+  you, also while it is offline; its row ends with the same mark, folded too,
+  and the narrow rail marks it and says which browser it asks for.
 - **Without being asked**, press **Take over** in the view's header, then
   **Open window**, or **Not now** to leave it.
 - **While you have the window**, the agent's row says **with you** and the view

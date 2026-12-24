@@ -978,6 +978,54 @@ fn an_agent_that_asks_with_its_browser_is_in_sight(cx: &mut TestAppContext) {
     drop(dir);
 }
 
+/// What a folded agent's row counts gives way first, its browsers too, so the
+/// needs-you mark at the row's end says that it asks with one of them: whole,
+/// beside its machine at the usual width as in the narrowest panel.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_folded_agents_row_shows_whole_that_it_asks(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-folded");
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let mut worker = agents["items"][0].clone();
+    worker["machine"] = json!({ "id": "machine-elsewhere", "name": "build-box" });
+    worker["state"] = json!("idle");
+    worker["background"] = Value::Null;
+    agents["items"] = json!([worker]);
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let mut asked = hold(&held, Some("asked"), None);
+    asked["browser"]["machine"] = json!("machine-elsewhere");
+    asked["browser"]["machine_name"] = json!("build-box");
+    route(&core, &asked, &[]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    drawn(&mut vcx, "browser-asked");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.folded_agents.insert("worker".into());
+            cx.notify();
+        })
+        .expect("fold the agent");
+    let size = &tokens().size;
+    for width in [size.panel_width, size.panel_min] {
+        settings::set_sidebar_width(width as u32);
+        vcx.update(|window, _| window.refresh());
+        assert!(vcx.debug_bounds("browser-asked").is_none(), "not folded");
+        assert!(vcx.debug_bounds("machine-agent-worker").is_some());
+        let row = vcx.debug_bounds("agent-worker").expect("its row");
+        let mark = vcx
+            .debug_bounds("agent-asks-agent-worker")
+            .unwrap_or_else(|| panic!("nothing in the row says that it asks, at {width}"));
+        assert!(
+            mark.left() >= row.left() && mark.right() <= row.right(),
+            "the mark {mark:?} is cut by its row {row:?}"
+        );
+    }
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
 /// The row of a swarm member's browser is the narrowest there is: in the
 /// narrowest panel it still shows, whole, that the agent asks.
 #[gpui::test]
