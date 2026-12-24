@@ -5,6 +5,7 @@
 use super::{
     components as ui,
     design::{colors, tokens},
+    giving_up,
     name::{NameEvent, NameField},
     pro,
     profile_management::Back,
@@ -26,22 +27,10 @@ use gpui::{
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
-
-/// Closed pages' cancellations whose first attempt hasn't finished.
-static GIVING_UP: AtomicUsize = AtomicUsize::new(0);
-
-/// Wait, at most `limit`, for closed pages' cancellations to make their
-/// first attempt, so quitting doesn't cut them off before they start.
-pub(super) fn settle_cancellations(limit: Duration) {
-    let deadline = Instant::now() + limit;
-    while GIVING_UP.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 
 /// How often a join is asked again when this machine's service can't be
 /// found to follow it.
@@ -119,8 +108,6 @@ pub(super) struct Pane {
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
     sender: mpsc::UnboundedSender<(u64, Update)>,
-    /// Gives a join in progress up when the app quits.
-    _quitting: gpui::Subscription,
     _released: gpui::Subscription,
     /// The field a join code is typed in, made when the page asks for one.
     code: Option<(gpui::Entity<NameField>, gpui::Subscription)>,
@@ -172,6 +159,7 @@ impl Pane {
             }
         })
         .detach();
+        giving_up::on_quit(cx, Self::give_up_in_background);
         Self {
             client,
             stage: Stage::Asking,
@@ -186,11 +174,6 @@ impl Pane {
             retry: None,
             live: Arc::new(AtomicBool::new(true)),
             sender,
-            _quitting: cx.on_app_quit(|pane: &mut Self, _| {
-                pane.give_up_in_background();
-                settle_cancellations(Duration::from_secs(3));
-                async {}
-            }),
             code: None,
             started: None,
             pro: None,
@@ -215,8 +198,8 @@ impl Pane {
         if self.join_live()
             && let Some(join) = self.join.take()
         {
-            GIVING_UP.fetch_add(1, Ordering::AcqRel);
-            std::thread::spawn(move || abandon(&join));
+            let held = giving_up::Held::hold();
+            std::thread::spawn(move || abandon(&join, held));
         }
     }
 
@@ -678,16 +661,15 @@ impl Pane {
 }
 
 /// Give `join` up for a page that closed: send the cancellation until it is
-/// answered, a few times at most.
-fn abandon(join: &Join) {
-    for attempt in 0..ABANDON_TRIES {
-        let first = attempt == 0;
+/// answered, a few times at most. Quitting waits for the first attempt, which
+/// is what `held` is for.
+fn abandon(join: &Join, held: giving_up::Held) {
+    let mut held = Some(held);
+    for _ in 0..ABANDON_TRIES {
         let answered = join
             .run(Action::Cancel, &|| true, &mut |_| {})
             .is_ok_and(|event| !matches!(event.outcome, Some(Outcome::Other) | None));
-        if first {
-            GIVING_UP.fetch_sub(1, Ordering::AcqRel);
-        }
+        drop(held.take());
         if answered {
             return;
         }

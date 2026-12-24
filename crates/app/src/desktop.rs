@@ -30,6 +30,7 @@ mod ended_code;
 mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
+mod giving_up;
 mod icons;
 mod join_requests;
 mod jump;

@@ -5118,13 +5118,31 @@ back only once no join is in progress, and never closes Settings over one: nor
 does a press outside Settings, Close, or Settings moving to another window.
 A page closed with a join in progress, by Back again, another Settings tab,
 Settings' close button or the window, sends the cancellation from a thread of
-its own a few times. Quitting
-the app, or closing its last window, first waits up to three seconds for those
-cancellations' first attempt. After a broken stream, the page asks again once
+its own a few times, and quitting waits for the first attempt (below). After a
+broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. The page asks for
 nothing on the local network; first run alone sends `discover_profiles`, to
 have a Core from before `start_service` start its service.
+
+### What quitting gives up
+
+A join, an account's sign-in and a sign-in to Pro wait for a person, so one
+nobody is left to finish is cancelled at Core: once, also when the app quits,
+which waits for that up to three seconds, for everything together
+(`desktop/giving_up.rs`). What it waits for is counted, from before a request
+is sent: a start in flight, and the first attempt of a cancel. With nothing
+counted, quitting waits for nothing.
+
+The answer to a start goes through one lock (`Reply`) before the interface
+hears of it. The interface takes it over there, or it is given up there, by
+Cancel, by the dialog that goes or by quitting; then it is cancelled, by the
+thread that asked if Core had not answered yet, and nothing comes of it.
+Whether an answer is ours to cancel is decided by the thread that asked, as
+before: not a renewal found again after a lost reply, nor one that no longer
+waits. The page, the dialogs and Pro's session say what they give up
+(`on_quit`): one `on_app_quit` hook asks them all, then waits. A sign-in whose
+code was given, or is being checked, is left to finish.
 
 ### Where profile terminals start
 
