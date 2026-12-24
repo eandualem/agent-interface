@@ -1465,9 +1465,10 @@ this computer has **Watch** on its card, whether or not the card is open. The
 app asks Agent Interface Core where to watch at the moment you press it. If
 the browser has nothing to show yet, the card says **Nothing to watch yet**
 beside **Watch**; press it again a little later. While you have the browser's
-window, it says **You have its window**. A browser an agent holds on
-another machine says **Watch it on its own machine** instead: it can be
-watched only in the app running there.
+window, it says **You have its window**: give it back with **Done** in its view
+or in Waiting on You, as **Take it back** here ends the agent's hold instead. A
+browser an agent holds on another machine says **Watch it on its own machine**
+instead: it can be watched only in the app running there.
 
 ## Connections
 
