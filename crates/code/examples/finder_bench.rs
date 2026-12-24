@@ -1,7 +1,8 @@
 //! Compares ways to find a name or a path by a few letters. First the place
 //! each gives the wanted answer in twenty real searches, 14 for a file of this
-//! repository and 6 in Jump. Then the time and the memory one search takes
-//! among 1,000, 50,000 and 200,000 paths.
+//! repository and 6 in Jump. Then the same for files nobody chose: every sixth
+//! of this repository, typed in three ways. Then the time and the memory one
+//! search takes among 1,000, 50,000 and 200,000 paths.
 
 use std::{hint::black_box, path::Path, process::Command, time::Instant};
 
@@ -133,15 +134,17 @@ fn main() {
     // The app has the paths from the tree, which puts folders before files.
     let tree = FileTree::from_paths(listed.clone());
     let by_tree: Vec<_> = tree.files().collect();
-    for (order, files) in [("Git", by_git), ("the tree", by_tree)] {
+    for (order, files) in [("Git", &by_git), ("the tree", &by_tree)] {
         println!("{} files in the order of {order}", files.len());
         places(FILE_SEARCHES, |find, typed| {
-            let found = find(typed, &files);
+            let found = find(typed, files);
             found.into_iter().map(|at| files[at]).collect()
         });
     }
     println!("Jump");
     places(JUMP_SEARCHES, jump);
+    println!("every sixth file in the order of the tree");
+    unchosen(&by_tree);
 
     for (count, runs) in SIZES {
         let tree = FileTree::from_paths(made(count));
@@ -200,6 +203,51 @@ fn places<'a>(searches: &[Search], hits: impl Fn(Find, &str) -> Vec<&'a str>) {
             }
         }
         println!();
+    }
+}
+
+/// Print how well each way finds every sixth of `files`, typed as a person may
+/// who knows the name, the folder too, or the folder above that one.
+fn unchosen(files: &[&str]) {
+    let (mut names, mut folders, mut above) = (Vec::new(), Vec::new(), Vec::new());
+    for &file in files.iter().step_by(6) {
+        let mut steps = file.rsplit('/');
+        let name = steps.next().expect("a name");
+        // Up to the first point, so none for a name that begins with one.
+        let short = name.split('.').next().filter(|short| !short.is_empty());
+        let (folder, higher) = (steps.next(), steps.next());
+        if let Some(short) = short {
+            names.push((short.to_owned(), file));
+        }
+        if let Some(folder) = folder {
+            folders.push((format!("{folder}/{name}"), file));
+        }
+        if let (Some(higher), Some(short)) = (higher, short) {
+            above.push((format!("{higher}/{short}"), file));
+        }
+    }
+    for (what, searches) in [
+        ("name without its ending", names),
+        ("folder/name", folders),
+        ("folder above/name without its ending", above),
+    ] {
+        println!("  {what}, {} files", searches.len());
+        for (way, find) in WAYS {
+            let (mut first, mut near, mut missed, mut hits) = (0, 0, 0, 0);
+            for (typed, wanted) in &searches {
+                let found = find(typed, files);
+                hits += found.len();
+                match found.iter().position(|&at| files[at] == *wanted) {
+                    Some(at) => {
+                        first += usize::from(at == 0);
+                        near += usize::from(at < 3);
+                    }
+                    None => missed += 1,
+                }
+            }
+            let hits = hits as f64 / searches.len() as f64;
+            println!("    {way}: first {first}, within 3 {near}, missed {missed}, {hits:.1} found");
+        }
     }
 }
 
