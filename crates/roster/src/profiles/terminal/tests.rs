@@ -310,6 +310,18 @@ fn worker(cols: u16, rows: u16) -> Open<'static> {
     }
 }
 
+/// A service may say more of what it opened than the app reads.
+#[test]
+fn an_opened_terminal_may_name_its_machine_and_registration() {
+    let opened = serde_json::json!({
+        "type": "opened", "agent": "worker", "access": "type", "cols": 80, "rows": 24,
+        "machine_id": "5f2c9e0d1b7a4e38",
+        "registration_id": "0123456789abcdef0123456789abcdef",
+    });
+    let read = serde_json::from_value::<Frame>(opened);
+    assert!(matches!(read, Ok(Frame::Opened { cols: 80, .. })));
+}
+
 /// The kind of error that comes of an open the service answers with `wire`.
 fn refused_with(wire: String) -> io::ErrorKind {
     use agent_interface_test_support::unix_http;
