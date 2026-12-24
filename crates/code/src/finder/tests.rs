@@ -40,7 +40,7 @@ fn of_equally_good_ones_the_one_in_fewer_folders_is_first() {
     let tree = FileTree::from_paths(paths.map(str::to_owned).to_vec());
     let texts: Vec<_> = tree.files().collect();
     assert_eq!(texts, [paths[1], paths[2], paths[0]]);
-    assert_eq!(found("cargo.toml", &texts), paths);
+    assert_eq!(found("cargo", &texts), paths);
     assert_eq!(found("", &texts), texts);
 }
 
