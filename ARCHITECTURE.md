@@ -5113,8 +5113,9 @@ The banner's field for a one-time code goes as its sign-in ends, often while
 the rest of a code is still being typed. `desktop/ended_code.rs` then holds the
 keys on a focus of its own, drawn in the window's body wherever the banner is:
 shortcuts work, and what is typed goes to no terminal that connects, no finder
-and no field. It is not given up unasked. A shortcut acts from it as from the
-panel, and a press gives the keys to what it lands on.
+and no field. A shortcut or a press acts from it as from the panel. What happens
+by itself takes the keys neither from the field nor from there: a terminal that
+connects, or New profile as its agent is up, which closes and goes to the agent.
 
 ### Joining a profile from this machine
 
@@ -5166,6 +5167,11 @@ A broken stream asks once and is followed again after a growing wait, up to 30
 seconds; with no service folder to follow, the page asks every five seconds. A
 request that gets no answer is asked again five seconds later, since a step the
 stream already showed is not shown again.
+Where no login service can run, as in WSL without systemd, Core answers a join
+with `service_unavailable` and `new_request`: nothing began, so the join ends
+with Core's own sentence, which says how to start its service, and **Start
+again** sends a new request. That holds also where Cancel or Back was pressed
+before the answer came: there is nothing to cancel.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
@@ -5177,13 +5183,31 @@ back only once no join is in progress, and never closes Settings over one: nor
 does a press outside Settings, Close, or Settings moving to another window.
 A page closed with a join in progress, by Back again, another Settings tab,
 Settings' close button or the window, sends the cancellation from a thread of
-its own a few times. Quitting
-the app, or closing its last window, first waits up to three seconds for those
-cancellations' first attempt. After a broken stream, the page asks again once
+its own a few times, and quitting waits for the first attempt (below). After a
+broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. The page asks for
 nothing on the local network; first run alone sends `discover_profiles`, to
 have a Core from before `start_service` start its service.
+
+### What quitting gives up
+
+A join, an account's sign-in and a sign-in to Pro wait for a person, so one
+nobody is left to finish is cancelled at Core: once, also when the app quits,
+which waits for that up to three seconds, for everything together
+(`desktop/giving_up.rs`). What it waits for is counted, from before a request
+is sent: a start in flight, and the first attempt of a cancel. With nothing
+counted, quitting waits for nothing.
+
+The answer to a start goes through one lock (`Reply`) before the interface
+hears of it. The interface takes it over there, or it is given up there, by
+Cancel, by the dialog that goes or by quitting; then it is cancelled, by the
+thread that asked if Core had not answered yet, and nothing comes of it.
+Whether an answer is ours to cancel is decided by the thread that asked, as
+before: not a renewal found again after a lost reply, nor one that no longer
+waits. The page, the dialogs and Pro's session say what they give up
+(`on_quit`): one `on_app_quit` hook asks them all, then waits. A sign-in whose
+code was given, or is being checked, is left to finish.
 
 ### Where profile terminals start
 
@@ -5841,12 +5865,12 @@ recovery.
 New profile runs as two screens across its workspace's content area: name, then
 its orchestrator. It shows in one workspace only: the one it was opened from,
 and once it has connected to its profile the one made for that, which it knows
-by its ID from the save that made it (`Flow::shows_in`), for as long as that is
-on this profile: Change profile keeps the ID. Another workspace on the same
-profile shows its own content. If the workspace it was opened from is
-deleted before that, in this window or another, it goes on in the one shown
-then, with what was typed. Once the profile's own workspace is gone, it is not
-shown over another one.
+by its ID from before the save that makes it (`Flow::workspace_proposed`), for
+as long as that is on this profile: Change profile keeps the ID. Another
+workspace on the same profile shows its own content. If the workspace it was
+opened from is deleted before that, in this window or another, it goes on in
+the one shown then, with what was typed. Once the profile's own workspace is
+gone, it is not shown over another one.
 While its workspace is shown, the screen has the keyboard as a pane would:
 `Flow::focus_handle` names what takes it, the screen's field or, where a sign-in
 or a wait shows none, the screen itself. It is given when the workspace is shown

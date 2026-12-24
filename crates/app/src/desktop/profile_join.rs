@@ -5,6 +5,7 @@
 use super::{
     components as ui,
     design::{colors, tokens},
+    giving_up,
     name::{NameEvent, NameField},
     pro,
     profile_management::Back,
@@ -26,22 +27,10 @@ use gpui::{
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
-
-/// Closed pages' cancellations whose first attempt hasn't finished.
-static GIVING_UP: AtomicUsize = AtomicUsize::new(0);
-
-/// Wait, at most `limit`, for closed pages' cancellations to make their
-/// first attempt, so quitting doesn't cut them off before they start.
-pub(super) fn settle_cancellations(limit: Duration) {
-    let deadline = Instant::now() + limit;
-    while GIVING_UP.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 
 /// How often a join is asked again when this machine's service can't be
 /// found to follow it.
@@ -119,8 +108,6 @@ pub(super) struct Pane {
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
     sender: mpsc::UnboundedSender<(u64, Update)>,
-    /// Gives a join in progress up when the app quits.
-    _quitting: gpui::Subscription,
     _released: gpui::Subscription,
     /// The field a join code is typed in, made when the page asks for one.
     code: Option<(gpui::Entity<NameField>, gpui::Subscription)>,
@@ -172,6 +159,7 @@ impl Pane {
             }
         })
         .detach();
+        giving_up::on_quit(cx, Self::give_up_in_background);
         Self {
             client,
             stage: Stage::Asking,
@@ -186,11 +174,6 @@ impl Pane {
             retry: None,
             live: Arc::new(AtomicBool::new(true)),
             sender,
-            _quitting: cx.on_app_quit(|pane: &mut Self, _| {
-                pane.give_up_in_background();
-                settle_cancellations(Duration::from_secs(3));
-                async {}
-            }),
             code: None,
             started: None,
             pro: None,
@@ -215,8 +198,8 @@ impl Pane {
         if self.join_live()
             && let Some(join) = self.join.take()
         {
-            GIVING_UP.fetch_add(1, Ordering::AcqRel);
-            std::thread::spawn(move || abandon(&join));
+            let held = giving_up::Held::hold();
+            std::thread::spawn(move || abandon(&join, held));
         }
     }
 
@@ -678,16 +661,15 @@ impl Pane {
 }
 
 /// Give `join` up for a page that closed: send the cancellation until it is
-/// answered, a few times at most.
-fn abandon(join: &Join) {
-    for attempt in 0..ABANDON_TRIES {
-        let first = attempt == 0;
+/// answered, a few times at most. Quitting waits for the first attempt, which
+/// is what `held` is for.
+fn abandon(join: &Join, held: giving_up::Held) {
+    let mut held = Some(held);
+    for _ in 0..ABANDON_TRIES {
         let answered = join
             .run(Action::Cancel, &|| true, &mut |_| {})
             .is_ok_and(|event| !matches!(event.outcome, Some(Outcome::Other) | None));
-        if first {
-            GIVING_UP.fetch_sub(1, Ordering::AcqRel);
-        }
+        drop(held.take());
         if answered {
             return;
         }
@@ -1160,16 +1142,17 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
                 .unwrap_or_else(|| "Agent Interface Core couldn't go on.".into());
             // Only a failure that rules out sending the request again ends
             // the join; one that says nothing yet keeps it going.
-            let unsettled = matches!(
-                event.code.as_deref(),
-                Some("service_unavailable" | "outcome_unknown")
-            );
+            let (code, retry) = (event.code.as_deref(), event.retry.as_deref());
+            // No login service can run here: the join never began, so nothing
+            // is left to cancel either, and the message says how to start
+            // Core before a new request. No cancellation is answered so.
+            let not_begun = (code, retry) == (Some("service_unavailable"), Some("new_request"));
             let final_failure = event.status == "failed"
-                && matches!(event.retry.as_deref(), Some("none" | "new_request"))
-                && !unsettled;
-            if cancelling {
+                && matches!(retry, Some("none" | "new_request"))
+                && !matches!(code, Some("service_unavailable" | "outcome_unknown"));
+            if cancelling && !not_begun {
                 Err(format!("Not cancelled yet: {message}").into())
-            } else if final_failure {
+            } else if not_begun || final_failure {
                 ended("Couldn't join", message)
             } else {
                 Err(message.into())
@@ -1219,6 +1202,8 @@ fn fingerprint(value: &str) -> impl IntoElement {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    mod no_login_service;
 
     const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";
 
@@ -1353,11 +1338,23 @@ exit $(/bin/cat "$exit_file")
 
     /// Paste a code as long as Core writes one, and join with it.
     fn join_by_code(pane: &Entity<Pane>, cx: &mut gpui::VisualTestContext) {
+        join_by_code_and(pane, |_, _| {}, cx);
+    }
+
+    /// [`join_by_code`], with `meanwhile` done before Core has answered.
+    fn join_by_code_and(
+        pane: &Entity<Pane>,
+        meanwhile: impl FnOnce(&mut Pane, &mut Context<Pane>),
+        cx: &mut gpui::VisualTestContext,
+    ) {
         cx.refresh().unwrap();
         cx.run_until_parked();
         let field = pane.read_with(cx, |view, _| view.code.as_ref().unwrap().0.clone());
         field.update(cx, |field, cx| field.set_value(&"e".repeat(1_480), cx));
-        pane.update_in(cx, |view, _, cx| view.start_code(cx));
+        pane.update_in(cx, |view, _, cx| {
+            view.start_code(cx);
+            meanwhile(view, cx);
+        });
         cx.refresh().unwrap();
         cx.run_until_parked();
     }

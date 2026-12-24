@@ -105,6 +105,26 @@ fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
     }
 }
 
+/// Core starts no service for a join where no login service can run, and asks
+/// for a new request once it was started another way. A cancellation is only
+/// ever sent again as it was.
+#[test]
+fn a_join_without_a_login_service_takes_a_new_request() {
+    let request = by_code();
+    let answer = |action: &str, code: &str| {
+        result(action, "action_required", code, "new_request", json!({}))
+    };
+    let join = answer("join_profile", "service_unavailable");
+    assert_eq!(
+        outcome(&request, Action::Join, &join).unwrap(),
+        Outcome::Other
+    );
+    let cancel = answer("cancel_join_profile", "service_unavailable");
+    assert!(outcome(&request, Action::Cancel, &cancel).is_err());
+    let unknown = answer("join_profile", "outcome_unknown");
+    assert!(outcome(&request, Action::Join, &unknown).is_err());
+}
+
 #[test]
 fn reads_cores_result_fixtures() {
     let request = by_code();

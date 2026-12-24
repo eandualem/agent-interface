@@ -444,14 +444,17 @@ impl Browser {
             let Some((space, tab, pane)) = shown else {
                 return false;
             };
+            // Setup comes here by itself: a one-time code keeps the keys.
+            let takes = !self.code_has_keys(window, cx);
             if let Some(layout) = self.layout.as_mut() {
                 let model = layout.model_mut();
                 if model.choose_workspace(&space) && model.choose_tab(&tab) {
                     model.choose_pane(&pane);
-                    let focused = self.terminals.get(&pane).is_some_and(|terminal| {
-                        terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
-                    });
-                    if !focused {
+                    let focused = takes
+                        && self.terminals.get(&pane).is_some_and(|terminal| {
+                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+                        });
+                    if takes && !focused {
                         self.terminal_to_focus = Some(pane);
                     }
                 }

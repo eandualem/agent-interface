@@ -492,17 +492,24 @@ impl Flow {
     pub fn shows_in(&self, space: &agent_interface_model::Workspace) -> bool {
         match self.connected_profile() {
             Some(profile) => {
-                space.profile_id.as_deref() == Some(profile)
-                    && self.own.as_ref().is_none_or(|own| *own == space.id)
+                space.profile_id.as_deref() == Some(profile) && self.own.as_ref() == Some(&space.id)
             }
             None => self.home.as_ref() == Some(&space.id),
         }
     }
 
-    /// `workspace` was saved with `profile`. The first one of its profile is
-    /// its own; a later one is not.
-    pub fn saved_workspace(&mut self, profile: &str, workspace: &str) {
-        if self.own.is_none() && self.connected_profile() == Some(profile) {
+    /// `workspace` is about to be saved with `profile`, beside those in
+    /// `layout`. It is this profile's own unless that is there already: a
+    /// later one changes nothing, and one whose save came to nothing is
+    /// replaced by the next.
+    pub fn workspace_proposed(
+        &mut self,
+        profile: &str,
+        workspace: &str,
+        layout: &agent_interface_model::Layout,
+    ) {
+        let there = |own: &String| layout.workspaces.iter().any(|space| space.id == *own);
+        if self.connected_profile() == Some(profile) && !self.own.as_ref().is_some_and(there) {
             self.own = Some(workspace.to_owned());
         }
     }

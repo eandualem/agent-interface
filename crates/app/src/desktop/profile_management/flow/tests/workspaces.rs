@@ -15,6 +15,15 @@ struct Guide {
 
 impl Guide {
     fn open(label: &str, cx: &mut gpui::TestAppContext) -> Self {
+        Self::open_after(label, |_, _| {}, cx)
+    }
+
+    /// [`Self::open`], with `meanwhile` done before the profile is made.
+    fn open_after(
+        label: &str,
+        meanwhile: impl FnOnce(&BrowserHarness, &mut gpui::VisualTestContext),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let server = FakeCore::start(label);
@@ -44,6 +53,7 @@ impl Guide {
             flow.git.open = false;
         });
         vcx.simulate_input("Staging");
+        meanwhile(&harness, &mut vcx);
         vcx.simulate_keystrokes("enter");
         let mut guide = Self {
             server,
@@ -119,6 +129,36 @@ fn the_guide_covers_the_workspace_it_made_and_no_other_of_its_profile(
     assert_eq!(guide.here(), (true, true));
     press_workspace(3, &mut guide.vcx);
     guide.assert_beside("Second", &profile);
+    guide.close();
+}
+
+/// The save of its workspace meets another window's change to the same name,
+/// and drops the workspace: it is made again, under another ID.
+#[gpui::test]
+fn the_guide_shows_in_the_workspace_made_again_after_a_conflict(cx: &mut gpui::TestAppContext) {
+    let guide = Guide::open_after(
+        "flow-conflict",
+        |harness, cx| {
+            let path = harness.dir.path();
+            let mut store = agent_interface_store::Store::open_existing_writable(path).unwrap();
+            let mut base = store.load().unwrap();
+            let mut model = base.model().clone();
+            model.workspaces[0].name = "Theirs".into();
+            assert!(!store.save(&mut base, &model).unwrap().conflict);
+            harness
+                .window
+                .update(cx, |browser, _, _| {
+                    let model = browser.layout.as_mut().unwrap().model_mut();
+                    model.workspaces[0].name = "Ours".into();
+                })
+                .unwrap();
+        },
+        cx,
+    );
+    // It is shown and has the keys, as `open_after` checks.
+    let spaces = guide.harness.reload_model().workspaces;
+    assert_eq!(spaces.len(), 2);
+    assert_eq!(spaces[0].name, "Theirs", "the saves did not conflict");
     guide.close();
 }
 

@@ -12,8 +12,8 @@ use super::views;
 use super::{
     APP_ID, Browser, ClosePane, CloseTab, CloseWindow, Copy, DetachSession, NewProfile, NewWindow,
     OpenLibrary, OpenSettings, PrivacyPolicy, Quit, SelectAll, TermsOfService, design, drafts,
-    earlier_folders, icons, layout_edit, notes, onboarding, pro, profile_join, settings,
-    settings_window, shortcuts, terms, workspace_profiles, zoom,
+    earlier_folders, icons, layout_edit, notes, onboarding, pro, settings, settings_window,
+    shortcuts, terms, workspace_profiles, zoom,
 };
 
 /// Open the native workspace window and connect its saved, existing sessions.
@@ -180,9 +180,6 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             });
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
-                    // A Join page closed with the last window gives its join
-                    // up; let that start before the app ends.
-                    profile_join::settle_cancellations(std::time::Duration::from_secs(3));
                     cx.quit();
                 }
             })
