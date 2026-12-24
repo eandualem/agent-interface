@@ -392,11 +392,17 @@ impl Pane {
                     head = head.child(format!("{n} waiting"));
                 }
                 head = head.children(waits);
-                if !signing_in(browser, detail) {
+                let window = format!("access-browser-window-{id}");
+                if self.browsing.is_showing(&id) {
+                    let selector = format!("access-browser-opening-{id}");
+                    head = head.child(
+                        small(ui::busy_button(window, "Opening…")).debug_selector(move || selector),
+                    );
+                } else if !signing_in(browser, detail) {
                     head = head.child(
                         small(ui::icon_label_button_if(
                             free,
-                            SharedString::from(format!("access-browser-window-{id}")),
+                            window,
                             "arrow-up-right",
                             "Open it yourself",
                             // The first thing to do with the card open.
@@ -464,6 +470,10 @@ impl Pane {
         }
         let keep_id = browser.id.clone();
         let delete_id = browser.id.clone();
+        let removing = self
+            .browsing
+            .ordered(|change| matches!(change, BrowserChange::Delete(id) if *id == browser.id));
+        let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
         let error = self
             .browsing
             .deleting
@@ -485,22 +495,30 @@ impl Pane {
                             browser.name
                         )))
                         .child(
-                            ui::button("access-browser-keep-it", "Keep", Button::Secondary)
-                                .h(px(t.size.chip + t.space.s4))
-                                .on_click(cx.listener(move |pane, _, _, cx| {
+                            // It can't be kept any more once it is removed.
+                            small(ui::button_if(
+                                !removing,
+                                "access-browser-keep-it",
+                                "Keep",
+                                Button::Secondary,
+                            ))
+                            .when(!removing, |el| {
+                                el.on_click(cx.listener(move |pane, _, _, cx| {
                                     pane.browsing.deleting.remove(&keep_id);
                                     cx.notify();
-                                })),
+                                }))
+                            }),
                         )
-                        .child(
-                            ui::button_if(
+                        .child(if removing {
+                            small(ui::busy_button("access-browser-delete-it", "Removing…"))
+                        } else {
+                            small(ui::button_if(
                                 self.browser_free(&browser.id),
                                 "access-browser-delete-it",
                                 "Remove",
                                 Button::Danger,
-                            )
+                            ))
                             .debug_selector(|| "access-browser-delete-it".into())
-                            .h(px(t.size.chip + t.space.s4))
                             .on_click(ui::fresh_click(cx.listener(move |pane, _, _, cx| {
                                 if !pane.browser_free(&delete_id) {
                                     return;
@@ -509,8 +527,8 @@ impl Pane {
                                     *err = None;
                                 }
                                 pane.order(BrowserChange::Delete(delete_id.clone()), None, cx);
-                            }))),
-                        ),
+                            })))
+                        }),
                 )
                 .children(error.map(super::super::inline_error)),
         )
@@ -879,7 +897,11 @@ impl Pane {
                     add_line(
                         free,
                         "access-browser-sign-in",
-                        "Open it to sign in to another site",
+                        if self.browsing.is_showing(&id) {
+                            "Opening…"
+                        } else {
+                            "Open it to sign in to another site"
+                        },
                     ),
                 )
                 .debug_selector(|| "access-browser-sign-in".into())
@@ -892,6 +914,7 @@ impl Pane {
     /// What its holder may do: keep to its sites, and stop before the last
     /// button.
     fn limits(&self, detail: &Detail, cx: &mut Context<Self>) -> Div {
+        let t = tokens();
         let policies = &detail.policies;
         let keep = Policies {
             keep_on_sites: !policies.keep_on_sites,
@@ -914,20 +937,36 @@ impl Pane {
         let fresh = self.browsing.detail_fresh;
         let free = self.browser_free(id);
         let switch = |key: &'static str, on: bool, changed: Policies| {
-            if !fresh {
-                return ui::switch(key, on)
-                    .cursor_default()
-                    .opacity(colors().pane_dim);
-            }
-            let id = id.clone();
-            resting_unless(
-                free,
+            // Both limits are sent whole, so the switch pressed is the one
+            // that would send the same again.
+            let saving = self.browsing.ordered(|change| {
+                matches!(
+                    change,
+                    BrowserChange::Policies(of, sent, _) if of == id && *sent == changed
+                )
+            });
+            let switch = if fresh {
+                let id = id.clone();
+                resting_unless(
+                    free,
+                    ui::switch(key, on)
+                        .debug_selector(move || key.into())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.set_policies(id.clone(), changed.clone(), revision, cx);
+                        })),
+                )
+            } else {
                 ui::switch(key, on)
-                    .debug_selector(move || key.into())
-                    .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.set_policies(id.clone(), changed.clone(), revision, cx);
-                    })),
-            )
+                    .cursor_default()
+                    .opacity(colors().pane_dim)
+            };
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(t.space.s8))
+                .children(saving.then(|| meta("Saving…".into())))
+                .child(switch)
         };
         part(
             "Limits",
@@ -1129,7 +1168,9 @@ impl Pane {
             head = head
                 .child(div().size(px(t.size.dot)).rounded_full().bg(c.ok))
                 .child("Its Chrome opens in its own window")
-                .child(
+                .child(if self.browsing.is_showing(&browser_id) {
+                    small(ui::busy_button("access-browser-show", "Opening…"))
+                } else {
                     small(ui::button_if(
                         free,
                         "access-browser-show",
@@ -1146,8 +1187,8 @@ impl Pane {
                             draft_id = Some(new.draft_id);
                         }
                         pane.order(BrowserChange::Show(browser_id.clone()), draft_id, cx);
-                    })),
-                );
+                    }))
+                });
         }
         let intro = if made {
             "Sign in there to whatever your agents should use. Sites appear below as you sign in. \
@@ -1755,7 +1796,7 @@ pub(super) fn item() -> Div {
 }
 
 /// A limit: what it is, what it does, and its switch.
-fn limit(label: &'static str, note: String, switch: Stateful<Div>) -> Div {
+fn limit(label: &'static str, note: String, switch: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     // The note wraps: one says what sharing the browser's sign-ins means.
     item()

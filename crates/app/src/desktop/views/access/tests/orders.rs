@@ -270,3 +270,44 @@ fn a_late_answer_closes_no_card_opened_since(cx: &mut gpui::TestAppContext) {
     assert_eq!(open.as_deref(), Some("youtube"));
     h.finish();
 }
+
+/// Core can take two minutes to open a browser's window, and can end without
+/// knowing whether its machine did. The first is said from the press on, the
+/// second at the browser, which is read again.
+#[gpui::test]
+fn a_window_says_that_it_opens_and_that_core_does_not_know(cx: &mut gpui::TestAppContext) {
+    const OPENS: &str = "/api/browsers/signed-in-browser/window";
+    const NOT_KNOWN: &str = "Agent Interface Core did not say in time whether this was done. \
+                             Check what the browser shows here before you try again.";
+    let mut free: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    free["browser"]["state"] = json!("given");
+    free["browser"]["holder"] = Value::Null;
+    free["holder"] = Value::Null;
+    let listed = free["browser"].clone();
+    let mut h = AccessHarness::open_listed_browser(cx, "orders-window", &free.to_string(), &listed);
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
+    draw_window(&mut h.visual);
+    h.core.enqueue(
+        "POST",
+        OPENS,
+        FakeReply::refused(
+            504,
+            "outcome_unknown",
+            "The machine did not answer in time.",
+        ),
+    );
+    let cursor = h.core.request_cursor();
+    press(&mut h, "access-browser-sign-in");
+    let opening = h.drawn("access-browser-opening-signed-in-browser");
+    h.settle();
+    assert_eq!(sent(&h, cursor), [OPENS]);
+    let said = words_in(&mut h, "access-refused-signed-in-browser");
+    let requests = h.core.requests();
+    let mut since = requests.iter().skip_while(|r| r.path != OPENS);
+    let read_again = since.any(|r| r.method == "GET" && r.path == DEFAULT_PATH);
+    assert_eq!(
+        (opening, said, read_again),
+        (true, vec![NOT_KNOWN.to_owned()], true)
+    );
+    h.finish();
+}

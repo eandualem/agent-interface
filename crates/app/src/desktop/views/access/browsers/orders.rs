@@ -5,7 +5,13 @@
 use super::super::refusal;
 use super::*;
 use crate::desktop::views::selection;
-use agent_interface_roster::profiles::{Connection, access::Failure};
+use agent_interface_roster::profiles::{Connection, Error, access::Failure};
+
+/// What the person reads of an order that may have been carried out: Core
+/// gave no answer in time, or could not tell. Still true once a read shows
+/// how it went.
+const NOT_KNOWN: &str = "Agent Interface Core did not say in time whether this was done. \
+                         Check what the browser shows here before you try again.";
 
 /// A change to a named browser, by its ID.
 #[derive(Clone, Debug)]
@@ -410,6 +416,10 @@ impl Pane {
             (BrowserChange::Site(id, ..), Failure::StaleSites) => {
                 self.browsing.forget_detail(id);
                 refusal(Failure::StaleSites)
+            }
+            (_, Failure::Connection(Error::Unavailable)) => NOT_KNOWN.to_owned(),
+            (_, Failure::Refused(refused)) if refused.code == "outcome_unknown" => {
+                NOT_KNOWN.to_owned()
             }
             (_, failure) => refusal(failure),
         };

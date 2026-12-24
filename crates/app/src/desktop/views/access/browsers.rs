@@ -269,6 +269,11 @@ impl Browsing {
         }) || self.taking_back.get(id).is_some_and(|taken| taken == since)
     }
 
+    /// Whether the window of the browser `id` is being opened.
+    pub fn is_showing(&self, id: &str) -> bool {
+        self.ordered(|change| matches!(change, BrowserChange::Show(shown) if shown == id))
+    }
+
     /// Whether Done or Cancel of the sign-in `id` is on its way.
     pub fn is_finishing(&self, id: &str) -> bool {
         self.ordered(|change| {

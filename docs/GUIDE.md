@@ -1817,7 +1817,9 @@ machine's other browsers rest and say **Waits for** the browser it is busy with.
 You can still change browsers on other machines and what your agents may do. If
 Agent Interface Core refuses, the browser's card, or the agent's request, says
 why until you try again there. When another window, agent or computer keeps the
-machine busy, it asks you to try again shortly.
+machine busy, it asks you to try again shortly. If Agent Interface Core can't
+say in time whether something was done, that is said there too: check what the
+browser shows before you try again.
 
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
