@@ -1,0 +1,67 @@
+# For the branch check/video-linux-trial alone; it never lands. It tries whether WebKitGTK
+# plays an agent's MP4 while GTK is turned as the app turns it.
+# Every Action is pinned by full commit SHA, with its tag and licence beside it.
+name: Video on Linux, a trial
+
+on:
+  push:
+    branches: [check/video-linux-trial]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: ./.github/actions/linux-packages
+        with:
+          set: video-linux-trial
+          arguments: >-
+            ffmpeg pkg-config libwebkit2gtk-4.1-dev fonts-dejavu-core
+            xvfb xauth xfwm4 x11-utils imagemagick dbus dbus-x11 bubblewrap xdg-dbus-proxy
+            pulseaudio pulseaudio-utils gstreamer1.0-tools gstreamer1.0-libav libegl1 libgl1-mesa-dri apparmor-profiles
+      - name: Prepare distribution sandbox support
+        run: |
+          if ! timeout 5 bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all -- /bin/true; then
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+      - name: Build the trial, and make the clips meanwhile
+        run: |
+          mkdir -p trial-out
+          python3 -B scripts/video-stand-in.py --serve-only --clips "$PWD/clips" --seconds 60 \
+            --log trial-out/requests.txt > ready.json 2> trial-out/stand-in.txt &
+          cargo build --release --locked -p agent-interface-video-trial
+          for _ in $(seq 120); do [ -s ready.json ] && break; sleep 1; done
+          cat trial-out/stand-in.txt; ls -l clips
+      - name: What the page decodes without and with gstreamer1.0-libav
+        run: |
+          trial() { xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json "$@"; }
+          sudo apt-get remove -y gstreamer1.0-libav > /dev/null
+          dpkg-query -W 'libwebkit2gtk-4.1-0' 'libgstreamer1.0-0' 'gstreamer1.0-*'
+          trial trial-out/without can short 16
+          # From what the step above kept: the runner's own lists may be weeks old.
+          mkdir -p ~/apt-archives/partial ~/apt-lists/partial
+          sudo apt-get install -y --no-download -o Dir::Cache::Archives="$HOME/apt-archives" -o Dir::State::Lists="$HOME/apt-lists" gstreamer1.0-libav > /dev/null
+          trial trial-out/with can short 16
+      - name: The blob, in three loops
+        if: success() || failure()
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/blob blob short 16 4 own
+      - name: The file's own address, which this WebKit should refuse
+        if: success() || failure()
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/stream stream short 16
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: always()
+        with:
+          name: video-linux-trial-ubuntu
+          path: trial-out/
+          retention-days: 3

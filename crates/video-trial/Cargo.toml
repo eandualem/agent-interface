@@ -1,0 +1,24 @@
+[package]
+name = "agent-interface-video-trial"
+description = "A trial of one MP4 in WebKitGTK, with GTK turned as the app turns it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "video-trial"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+# No GPUI, so that it builds fast. All of it is in the app's own graph already.
+[target.'cfg(target_os = "linux")'.dependencies]
+agent-interface-roster = { path = "../roster" }
+gdkx11 = "=0.18.2"
+gtk = "=0.18.2"
+serde_json.workspace = true
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+wry = { version = "=0.57.1", default-features = false, features = ["os-webview", "x11"] }
