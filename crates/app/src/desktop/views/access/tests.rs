@@ -4373,20 +4373,19 @@ fn a_browser_taken_back_stays_so_while_another_is(cx: &mut gpui::TestAppContext)
     h.finish();
 }
 
-/// The hold pressed on can be over before Core hears of it, and the next one
-/// begun. Core is told which was meant, ends neither and says so; the one that
-/// stands is shown with its own button, and nothing is sent for it.
-// `debug_bounds` is recorded only with debug assertions.
+/// Instagram's Take it back.
 #[cfg(debug_assertions)]
-#[gpui::test]
-fn taking_back_a_hold_that_is_over_ends_no_other(cx: &mut gpui::TestAppContext) {
-    const BUTTON: &str = "access-browser-take-back-instagram";
-    const REFUSED: &str = "Another agent holds this browser by now.";
-    let core = FakeCore::start_listing(
-        "browser-take-back-over",
-        &["browser_release_expected_holder_v1"],
-    );
-    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+const TAKE_BACK: &str = "access-browser-take-back-instagram";
+
+/// The browsers as listed, on a Core that is told which hold a take-back is
+/// of, and where Instagram's can be pressed.
+#[cfg(debug_assertions)]
+fn open_with_a_hold(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+) -> (AccessHarness, Value, gpui::Bounds<gpui::Pixels>) {
+    let core = FakeCore::start_listing(label, &["browser_release_expected_holder_v1"]);
+    let list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
     let mut h = AccessHarness::open_on(cx, core, &list.to_string(), |_| {});
     let detail = browser_detail_for("instagram", "Instagram", "in_use", "https://example.com/");
     h.core
@@ -4397,7 +4396,48 @@ fn taking_back_a_hold_that_is_over_ends_no_other(cx: &mut gpui::TestAppContext) 
         })
         .unwrap();
     h.settle();
-    let button = h.visual.debug_bounds(BUTTON).expect("its hold can end");
+    let button = h.visual.debug_bounds(TAKE_BACK).expect("its hold can end");
+    (h, list, button)
+}
+
+/// A press begun on one hold's Take it back and let go once the next hold
+/// stands there takes back neither.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_press_on_take_it_back_never_ends_the_next_hold(cx: &mut gpui::TestAppContext) {
+    let (mut h, mut list, button) = open_with_a_hold(cx, "browser-take-back-pressed");
+    let (at, left) = (button.center(), gpui::MouseButton::Left);
+    h.visual
+        .simulate_mouse_down(at, left, gpui::Modifiers::none());
+
+    list["items"][0]["holder"]["since"] = json!("2026-11-27T10:20:00Z");
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    let next = h.visual.debug_bounds(TAKE_BACK).expect("the next hold's");
+    assert!(next.contains(&at), "{next:?} is not where the press began");
+    h.visual
+        .simulate_mouse_up(at, left, gpui::Modifiers::none());
+    h.settle();
+    let asked = h.core.requests();
+    assert!(
+        asked.iter().all(|asked| asked.method != "DELETE"),
+        "the next hold was taken back"
+    );
+    h.finish();
+}
+
+/// The hold pressed on can be over before Core hears of it, and the next one
+/// begun. Core is told which was meant, ends neither and says so; the one that
+/// stands is shown with its own button, and nothing is sent for it.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn taking_back_a_hold_that_is_over_ends_no_other(cx: &mut gpui::TestAppContext) {
+    const REFUSED: &str = "Another agent holds this browser by now.";
+    let (mut h, mut list, button) = open_with_a_hold(cx, "browser-take-back-over");
 
     // The next agent has it before the press arrives.
     let since = list["items"][0]["holder"]["since"].clone();
@@ -4423,7 +4463,7 @@ fn taking_back_a_hold_that_is_over_ends_no_other(cx: &mut gpui::TestAppContext) 
         [json!({ "expected_holder_since": since })],
         "sent once, for the hold pressed on"
     );
-    assert!(h.visual.debug_bounds(BUTTON).is_some());
+    assert!(h.visual.debug_bounds(TAKE_BACK).is_some());
     h.window
         .read_with(&h.visual, |pane, _| {
             let holder = pane.model.as_ref().unwrap().browsers.items[0]
