@@ -542,7 +542,9 @@ to repeat the edit; failed saves offer Retry or Discard.
 Workspace and tab selection, pane expansion, and attachment-window selection
 are local to each native window. Header double-click and the pane shortcut toggle
 expansion for the selected tab without changing the saved split tree; Escape
-restores that tab. Each tab retains its own expansion during navigation and shared
+restores that tab. The pane's card notes the second press of a double click on its
+way down and expands on its way back up, unless a control in the header ended it
+(`ui::keep_double_click`). Each tab retains its own expansion during navigation and shared
 library refreshes. The schema-v2 root `focus` flag still seeds only the initially
 selected tab; other tabs start unexpanded in a new window. Ordinary-shell identities belong to the saved
 library. Closing a native window detaches its clients without issuing
@@ -3425,6 +3427,28 @@ and is cancelled through its `Until`, which is looked at before each file, for
 each MB and after each find. `cargo run --release -p agent-interface-code
 --example search_bench` measures it on 50,000 files.
 
+`finder::rank` says which of many names or paths a person means by a few
+letters, the best first. What is typed is parted at every space and `/`, and
+each part has to be in the text, capital or small, so a folder between two
+others can be left out. A part counts most at the start of the file's name,
+then at the start of a word in it, then elsewhere in it, and after that in the
+same three steps for the whole path. The steps of all parts are added up, and a
+text typed in full comes before all others. Of equally good ones those come
+first whose whole name was typed, with or without its ending, then those in
+fewer folders, since the tree lists a folder's files after its folders, and then
+it is the order given. `desktop::jump` gives it each of its groups alone, in the
+order the group has with nothing typed. An agent is `machine/name` there and
+Access is `Browsers/Access`, so both words find it and the name counts first. No
+view goes to a file with it yet. `cargo run --release -p agent-interface-code
+--example finder_bench` compares it with what Jump did before: by twenty
+searches, by every file of this repository typed in three ways, and among up to
+200,000 paths. The library `frizbee` 0.13.0 (MIT) was tried there too and not
+taken: it forgives `shorcuts` and finds New workspace by `new ws`, but its
+letters may stand apart, so `set` put four others before Settings in Jump, and
+with a folder left out the file came first less often. Among 200,000 paths `rank`
+takes a median of 12 to 31 ms, so a list that long has to be ranked off the
+interface thread.
+
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
@@ -3460,8 +3484,8 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `workers`, `watch`, `files`, `file`, `next_file`, `reading`, and
-`surface`) is state of the pane, with a memory per repository (the worktree last
+`list`, `open`, `workers`, `watch`, `bar`, `files`, `file`, `next_file`, `reading`,
+and `surface`) is state of the pane, with a memory per repository (the worktree last
 open) and per worktree (mode, file, line, open folders). The pane shows what
 `Repositories` holds: only the store decides which answer is newer, by one number
 shared by all reads and by the repository the changes were read against
@@ -3564,11 +3588,12 @@ A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
 in place of a text (`desktop::views::code::next_file`). It chooses that file as a
 click does, gives it the keyboard and begins at its first change, or at the last
-one after a step back. Under Changed, an open file whose changes were taken back
-leads on from where its row would be: the files Git tracks come first, then the new
-ones, both by path. The files column scrolls to its row only if that is out of
-sight. `Code::sync_file` names the file after the open one, so the name follows
-the `WorktreeRead`.
+one after a step back. An open file that has not changed, or not any more, leads on
+from where its row would be: the files Git tracks come first, then the new ones,
+both by path. Where no file is open, a step leads to the first row, and one back to
+the last. The files column scrolls to its row only if that is out of sight.
+`Code::sync_file` names the file after the open one, so the name follows the
+`WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
 reader's place `code-text` keeps. A frame is one element: it paints the screen
@@ -3627,6 +3652,9 @@ comes back.
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
 view, and past the last or first one ask for another file (`NextFile`,
 `PreviousFile`). Going back from within a long change leads to its start first.
+The arrows in the bar (`desktop::views::code::bar`) make the same steps
+(`File::step`) and give the file the keyboard. They are there while the changes have
+rows, unless an error or a worktree that is gone stands in place of every file.
 The reader is at the change last gone to until they scroll, and then at the last
 one that starts in the upper four tenths of the view or above it. `Moved` says
 which, after a frame in which that or the number of changes is another. `Seen`
@@ -4383,6 +4411,28 @@ tell the page's scale, so a page of a 2x browser that is hidden when the view
 opens fills a pane both wider and taller than the page (1440x900 points)
 until its first live frame, larger than its own size and, on a 2x screen,
 slightly soft.
+
+Chrome answers every start of the screencast with a frame, also of a page that
+stands still. `stream::owed` holds it to that: when a start has brought no frame
+that can be shown within five seconds, the page is silent. On macOS the page of
+a minimised or hidden Chrome window is. The wait begins when a start is sent and
+goes on through further starts and an immediate new connection, so that quick
+restarts don't put its end off. It ends when a frame that came after the last
+start is put in the view's slot, not when one arrives, since an outdated or
+unreadable one is never shown. While Chrome calls the page hidden, or a frame
+lies in the slot because the view is not painting, the time does not count, and
+a page out of reach owes nothing until the next start. The view then says that
+the browser sends no picture, or, over the last one, **View only** and **Refresh
+failed**, and the client drops the person's input as on a hidden page, until the
+view draws a new frame. While it is silent the client starts the screencast
+again every five seconds, since a page that can be drawn again but stands still
+sends nothing by itself, and the input that would start it is dropped. Before
+that no request is sent for this: the client starts the screencast at a rest, at
+the input that ends it and at a new address anyway. A known limit: a page that
+rests on a good picture and then stops at the same address is found only by the
+next input or resize, so that first click is still sent; typing without a pause
+puts the rest off, so those keys are sent until about six seconds after the last
+one; and a browser that answers with an old picture is not found at all.
 
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
