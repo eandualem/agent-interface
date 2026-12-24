@@ -1,7 +1,13 @@
 //! An open pane stays with its agent when Agent Interface Core starts it on
 //! another machine.
 
-use std::{sync::Mutex, time::Instant};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 use agent_interface_model::Attachment;
 use agent_interface_roster::{AgentDetails, Snapshot};
@@ -10,6 +16,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHand
 use serde_json::{Value, json};
 
 use super::core_terminals::{pass_a_minute, terminal_opens};
+use super::reconnecting::lose_the_session;
 use super::{
     bind_workspace, close_browser,
     core_terminals::{drop_file, drop_files},
@@ -25,6 +32,9 @@ use crate::desktop::{
 
 const AGENTS_FIXTURE: &str =
     include_str!("../../../../roster/src/profiles/access/fixtures/agents.json");
+
+/// Where the file `note.txt` is sent for the worker.
+const NOTE: &str = "/api/agents/worker/files?name=note.txt";
 
 /// Serve a roster in which `worker` runs on `machine`, or is offline there.
 pub(super) fn place_worker(core: &FakeCore, machine: &str, state: &str) {
@@ -502,6 +512,97 @@ impl Away {
         core.enable_remote_terminal("worker", "type", 80, 20, b"SOMEONE_ELSE".to_vec());
     }
 
+    /// Drop a file on the session, and give whether it was taken, what the pane
+    /// says of it and whether Core was sent it.
+    fn drop_note(&mut self) -> (bool, Option<String>, bool) {
+        let copy = json!({"path": "/copy/note.txt", "bytes": 3, "media_type": "text/plain"});
+        self.core.route("POST", NOTE, FakeReply::json(201, copy));
+        let taken = self.drop_file_named("note.txt");
+        let said = said(self.window, &self.vcx, &self.pane);
+        self.wait_for_next_read();
+        (taken, said, self.notes_sent() > 0)
+    }
+
+    fn drop_file_named(&mut self, name: &str) -> bool {
+        let file = self.dir.path().join(name);
+        std::fs::write(&file, b"abc").unwrap();
+        let position = self
+            .window
+            .read_with(&self.vcx, |browser, cx| {
+                let view = browser.terminals[&self.pane].read(cx).terminal_view();
+                let grid = view.unwrap().read(cx).grid_bounds_and_cell();
+                grid.unwrap().0.center()
+            })
+            .unwrap();
+        self.vcx
+            .simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
+        self.vcx
+            .update(|window, cx| drop_file(window, cx, position, &file))
+    }
+
+    /// How often Core was sent the note.
+    fn notes_sent(&self) -> usize {
+        let sent = self.core.requests();
+        sent.iter().filter(|request| request.path == NOTE).count()
+    }
+
+    /// Show another tab in its place.
+    fn hide(&mut self) {
+        let (window, vcx) = (self.window, &mut self.vcx);
+        let other = window
+            .update(vcx, |browser, window, cx| {
+                let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+                assert!(proposed.add_tab(Some("Other".into()), "/".into(), true));
+                let other = proposed.tab().unwrap().id.clone();
+                browser.save_edit((base, proposed), window, cx);
+                other
+            })
+            .unwrap();
+        wait_for_save(window, vcx);
+        window
+            .update(vcx, |browser, _, cx| {
+                let layout = browser.layout.as_mut().unwrap();
+                assert!(layout.navigate_mut(|model| model.choose_tab(&other)));
+                cx.notify();
+            })
+            .unwrap();
+        wait_until(vcx, window, |browser, cx| {
+            !browser.terminals[&self.pane].read(cx).is_shown()
+        });
+    }
+
+    /// Hidden, it loses its session, and the next one too before that sent a
+    /// screen or a roster was read. After that no session opens, and the roster
+    /// says that `worker` runs on `machine`, as the agent `registered`.
+    fn lose_two_sessions_unread(&mut self, machine: &str, registered: Option<&str>) {
+        self.hide();
+        let listed = worker_listed(&self.core, machine, "busy", registered);
+        let read = self.core.enqueue_held("GET", "/api/agents", listed);
+        list_worker(&self.core, machine, "busy", registered);
+        read.wait_arrived();
+        self.vcx.run_until_parked();
+        let core = &self.core;
+        core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+        end_session(self.window, &mut self.vcx, &self.pane, || {
+            core.end_remote_terminal("connection_lost");
+        });
+        wait_until(&mut self.vcx, self.window, |browser, cx| {
+            let terminal = browser.terminals[&self.pane].read(cx);
+            terminal.error().is_none() && !terminal.is_connecting()
+        });
+        let refused = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+        lose_the_session(
+            core,
+            self.window,
+            &mut self.vcx,
+            &self.pane,
+            "connection_lost",
+            (refused, "The machine is away."),
+        );
+        read.release();
+        self.wait_for_next_read();
+    }
+
     fn wait_for_next_read(&mut self) {
         let read = |browser: &Browser| browser.active_agents().unwrap().observed_at();
         let before = self
@@ -604,37 +705,83 @@ fn a_file_dropped_on_a_live_session_never_goes_to_another_agent_of_its_name(
     let mut away = Away::open("moved-renamed-drop", cx);
     focus_terminal_pane(away.window, &mut away.vcx, &away.pane);
     away.rename("second-machine");
-    away.core.route(
-        "POST",
-        "/api/agents/worker/files?name=note.txt",
-        FakeReply::json(
-            201,
-            json!({"path": "/copy/note.txt", "bytes": 3, "media_type": "text/plain"}),
-        ),
-    );
-    let file = away.dir.path().join("note.txt");
-    std::fs::write(&file, b"abc").unwrap();
-    let position = away
-        .window
-        .read_with(&away.vcx, |browser, cx| {
-            let view = browser.terminals[&away.pane].read(cx).terminal_view();
-            let grid = view.unwrap().read(cx).grid_bounds_and_cell();
-            grid.unwrap().0.center()
-        })
-        .unwrap();
-    away.vcx
-        .simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
-    let taken = away
-        .vcx
-        .update(|window, cx| drop_file(window, cx, position, &file));
-    let said = said(away.window, &away.vcx, &away.pane);
-    away.wait_for_next_read();
-    let sent = away.core.requests();
-    let sent = sent.iter().any(|request| request.path.contains("/files?"));
+    let (taken, said, sent) = away.drop_note();
     assert!(!sent, "sent to the other agent");
     assert!(!taken, "said to be on its way");
     assert!(said.is_some_and(|said| said.contains("File not sent")));
     close_browser(away.window, &mut away.vcx);
+}
+
+/// Nor does it go to the agent itself once that runs on another machine, where
+/// the session it was dropped on could not read it.
+#[gpui::test]
+fn a_file_dropped_on_a_live_session_never_goes_to_another_machine(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-drop", cx);
+    focus_terminal_pane(away.window, &mut away.vcx, &away.pane);
+    place_worker(&away.core, "second-machine", "busy");
+    wait_until(&mut away.vcx, away.window, |browser, _| {
+        let machine = browser.active_agents().unwrap().machine("worker");
+        machine.is_some_and(|at| at.id == "second-machine")
+    });
+    let (taken, said, sent) = away.drop_note();
+    assert!(!sent, "sent to the other machine");
+    assert!(!taken, "said to be on its way");
+    assert!(said.is_some_and(|said| said.contains("File not sent")));
+    close_browser(away.window, &mut away.vcx);
+}
+
+/// Core can be busy with a file for a while. It is sent once more only if the
+/// roster still says then what it said when the file was dropped.
+#[gpui::test]
+fn a_file_is_not_sent_once_more_when_its_agent_changed_meanwhile(cx: &mut TestAppContext) {
+    use crate::view::files::Route;
+    for changes in [false, true] {
+        let mut away = Away::open("moved-renamed-again", cx);
+        focus_terminal_pane(away.window, &mut away.vcx, &away.pane);
+        let asked = Arc::new(AtomicBool::new(false));
+        let seen = asked.clone();
+        away.core.route_fn("POST", NOTE, move |_| {
+            if seen.swap(true, Ordering::SeqCst) {
+                let copy =
+                    json!({"path": "/copy/note.txt", "bytes": 3, "media_type": "text/plain"});
+                return FakeReply::json(201, copy);
+            }
+            FakeReply::refused(503, "unavailable", "Busy.")
+        });
+        let connection = Arc::new(away.core.connection());
+        let view = away
+            .window
+            .read_with(&away.vcx, |browser, cx| {
+                let terminal = browser.terminals[&away.pane].read(cx);
+                terminal.terminal_view().unwrap()
+            })
+            .unwrap();
+        // The roster names another agent once the file was sent.
+        view.update(&mut away.vcx, |view, _| {
+            view.route_files(move |_| Route::Upload {
+                connection: connection.clone(),
+                agent: "worker".into(),
+                registration: if changes && asked.load(Ordering::SeqCst) {
+                    "another-registration".into()
+                } else {
+                    "own-registration".into()
+                },
+                mode: None,
+                machine: None,
+            });
+        });
+        assert!(away.drop_file_named("note.txt"));
+        wait_until(&mut away.vcx, away.window, |_, cx| {
+            !view.read(cx).transferring()
+        });
+        let said = said(away.window, &away.vcx, &away.pane);
+        assert_eq!(away.notes_sent(), if changes { 1 } else { 2 });
+        assert_eq!(
+            said.is_some_and(|said| said.contains("No paths were pasted")),
+            changes
+        );
+        close_browser(away.window, &mut away.vcx);
+    }
 }
 
 /// A session found under a name that nobody is listed under may be another
@@ -772,24 +919,8 @@ fn a_pane_leaves_a_session_of_its_name_to_a_person_while_no_roster_is_read(
 #[gpui::test]
 fn a_hidden_pane_keeps_no_screen_of_the_machine_its_agent_left(cx: &mut TestAppContext) {
     let mut away = Away::open("moved-hidden", cx);
+    away.hide();
     let (core, window, vcx, pane) = (&away.core, away.window, &mut away.vcx, &away.pane);
-    let other = window
-        .update(vcx, |browser, window, cx| {
-            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
-            assert!(proposed.add_tab(Some("Other".into()), "/".into(), true));
-            let other = proposed.tab().unwrap().id.clone();
-            browser.save_edit((base, proposed), window, cx);
-            other
-        })
-        .unwrap();
-    wait_for_save(window, vcx);
-    window
-        .update(vcx, |browser, _, cx| {
-            let layout = browser.layout.as_mut().unwrap();
-            assert!(layout.navigate_mut(|model| model.choose_tab(&other)));
-            cx.notify();
-        })
-        .unwrap();
     place_worker(core, "second-machine", "busy");
     wait_until(vcx, window, |browser, cx| {
         let machine = browser.active_agents().unwrap().machine("worker");
@@ -814,6 +945,40 @@ fn a_hidden_pane_keeps_no_screen_of_the_machine_its_agent_left(cx: &mut TestAppC
     assert!(!terminal_screen_text(window, vcx, pane).contains("ON_THE_FIRST"));
     read.release();
     close_browser(window, vcx);
+}
+
+/// A session that ends before it has sent its screen leaves the one before it on
+/// the pane. That one is still of the machine it came from.
+#[gpui::test]
+fn a_pane_knows_the_machine_of_its_last_screen_over_a_session_without_one(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-unread-machine", cx);
+    away.lose_two_sessions_unread("second-machine", None);
+    let core = &away.core;
+    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    pass_a_minute(&mut away.vcx);
+    wait_until(&mut away.vcx, away.window, |browser, cx| {
+        let terminal = browser.terminals[&away.pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    let screen = terminal_screen_text(away.window, &away.vcx, &away.pane);
+    assert!(!screen.contains("ON_THE_FIRST"), "over the second's keys");
+    close_browser(away.window, &mut away.vcx);
+}
+
+/// Nor does the pane forget over such a session which agent is its own.
+#[gpui::test]
+fn a_pane_knows_its_agent_over_a_session_that_ended_before_a_roster_was_read(
+    cx: &mut TestAppContext,
+) {
+    let mut away = Away::open("moved-unread-renamed", cx);
+    away.lose_two_sessions_unread("first-machine", Some("another-registration"));
+    let before = terminal_opens(&away.core);
+    away.serve_someone_else();
+    pass_a_minute(&mut away.vcx);
+    assert_eq!(terminal_opens(&away.core), before, "by itself");
+    let screen = terminal_screen_text(away.window, &away.vcx, &away.pane);
+    assert!(!screen.contains("SOMEONE_ELSE"));
+    close_browser(away.window, &mut away.vcx);
 }
 
 /// The roster says that the name changed hands also while it does not know the

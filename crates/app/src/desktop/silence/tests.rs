@@ -90,6 +90,27 @@ fn an_agent_listed_by_default_has_stopped_only_once_its_machine_was_heard_since(
     assert_eq!(home.read(DEFAULT, (ONLINE, 5)), UNREPORTED);
 }
 
+/// The request for the machines can fail beside the one for the agents. Then
+/// nothing says yet that the machine was heard, nor that it is the home.
+#[test]
+fn an_agent_listed_by_default_has_not_stopped_while_no_machines_were_read() {
+    let mut home = Home::new();
+    for _ in 0..2 {
+        let unread = home.roster(DEFAULT, None);
+        assert_eq!(home.take(&unread), UNREPORTED);
+    }
+    assert_eq!(home.read(DEFAULT, (ONLINE, 1)), UNREPORTED);
+
+    // What a machine reported itself needs no list of them.
+    let mut home = Home::new();
+    let unread = home.roster(("offline", "push"), None);
+    assert_eq!(home.take(&unread), None);
+    // Nor does an agent of this machine.
+    home.machine = "this-machine";
+    let unread = home.roster(DEFAULT, None);
+    assert_eq!(home.take(&unread), None);
+}
+
 #[test]
 fn an_agent_whose_machine_said_that_it_stopped_stays_stopped() {
     let mut home = Home::with_a_stopped_worker();
