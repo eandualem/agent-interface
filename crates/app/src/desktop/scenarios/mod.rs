@@ -19,6 +19,7 @@ mod roster_redraw;
 mod setup_in_front;
 mod silent_machine;
 mod standalone;
+mod taken_name;
 mod waiting_and_profiles;
 mod workspace_views;
 

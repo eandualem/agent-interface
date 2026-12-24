@@ -666,7 +666,7 @@ fn a_pane_whose_agent_exited_waits_for_the_roster_before_it_says_so(cx: &mut Tes
 
 /// Let the open terminal print 60 more lines, which push its first screen and
 /// 40 of them above its 20 rows.
-fn print_older_lines(
+pub(super) fn print_older_lines(
     core: &FakeCore,
     window: WindowHandle<Browser>,
     vcx: &mut VisualTestContext,
