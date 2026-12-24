@@ -1184,6 +1184,8 @@ impl Sheets {
                     s.show_anchor(sheet.clone(), cx);
                 }
             }
+            // Only the code view has files to save.
+            ConversationEvent::Save => {}
         })
     }
     /// Select the cells a message points at, opening their tab first.
@@ -1426,6 +1428,7 @@ impl Sheets {
         Some(ConversationAnchor {
             revision_id: Some(open.record.revision_id.to_string()),
             sheet,
+            code: None,
             label: self.anchor(open),
         })
     }

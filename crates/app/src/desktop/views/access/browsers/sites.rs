@@ -3,7 +3,8 @@
 //! waiting to hold it.
 
 use super::render::{
-    add_line, agent_chip, agent_name, card_frame, item, note_line, part, removable_chip,
+    add_line, agent_chip, agent_name, beside_name, card_frame, item, note_line, part,
+    removable_chip,
 };
 use super::*;
 use agent_interface_roster::profiles::browsers::{SignInState, Waiter};
@@ -34,20 +35,14 @@ impl Pane {
                 .map(|at| format!(" · {at}"))
                 .unwrap_or_default();
             let decline_key = format!("access-request-decline-{}", request.id);
-            // Grows with a host that wraps.
             let mut line = item()
-                .h_auto()
-                .min_h(px(t.size.browser_line))
                 .child(ui::agent_mark(&request.agent, t.space.s20))
                 .child(agent_name(&request.agent))
                 // Whole, so two requests for long hosts that differ at
                 // their ends tell apart.
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(format!("{asks}{at}")),
+                    beside_name(div().child(format!("{asks}{at}")))
+                        .debug_selector(|| format!("access-request-asks-{}", request.id)),
                 )
                 .when(!self.on_this_machine(Some(&request.machine)), |el| {
                     el.children(
@@ -56,16 +51,25 @@ impl Pane {
                             model::machine_name(model, &request.machine),
                             None,
                         )
-                        .map(ui::machine_chip),
+                        .map(|label| {
+                            super::super::machine_chip(&request.id, &request.machine, label)
+                        }),
                     )
                 });
+            let about = About::Request(request.id.clone());
             line = match request.state {
                 RequestState::SigningIn => line.child(meta("You are signing in".into())),
                 _ => {
                     let (sign, decline) = (request.id.clone(), request.id.clone());
-                    let ready = self.sending.is_none();
-                    let sign_key = format!("{SIGN_IN_REQUEST}{sign}");
-                    let button = if self.sending.as_ref() == Some(&sign_key) {
+                    let ready = self.is_free(&about, cx);
+                    let orders = self.orders.read(cx);
+                    // Not for its machine's orders, which can take minutes.
+                    let declines = !orders.is_ordered(&about);
+                    let opening = orders.ordered(
+                        |change| matches!(change, BrowserChange::SignIn(id) if *id == sign),
+                    );
+                    let sign_key = format!("access-request-sign-in-{sign}");
+                    let button = if opening {
                         let selector = format!("access-request-opening-{sign}");
                         small(ui::busy_button(sign_key, "Opening…"))
                             .debug_selector(move || selector)
@@ -74,21 +78,33 @@ impl Pane {
                         let offered = self.browsing.new.is_none();
                         small(ui::button_if(
                             offered && ready,
-                            sign_key,
+                            sign_key.clone(),
                             "Sign in",
                             Button::Primary,
                         ))
+                        .debug_selector(move || sign_key)
                         .when(offered, |el| {
                             el.on_click(
                                 cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
                             )
                         })
                     };
-                    line.child(button).child(self.busy(
-                        ui::text_action_if(ready, decline_key.clone(), "Decline").on_click(
-                            cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
-                        ),
-                    ))
+                    line.children(self.waits(&about, cx)).child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s10))
+                            .child(button)
+                            .child(resting_unless(
+                                declines,
+                                ui::text_action_if(declines, decline_key.clone(), "Decline")
+                                    .debug_selector(move || decline_key)
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.decline(&decline, cx)
+                                    })),
+                            )),
+                    )
                 }
             };
             lines = lines.child(line);
@@ -99,6 +115,10 @@ impl Pane {
                         .pb(px(t.space.s6)),
                 );
             }
+            lines = lines.children(
+                self.refused_line(&about, cx)
+                    .map(|line| line.pl(px(t.space.s20 + t.space.s10)).pb(px(t.space.s6))),
+            );
         }
         Some(
             card_frame("access-browser-requests")
@@ -191,7 +211,15 @@ impl Pane {
                             sign_in.id
                         ))))
                     })
-                    .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title)),
+                    .child(
+                        // It wraps: the site can be long.
+                        ui::text(
+                            div().flex_1().min_w_0().text_color(c.text),
+                            &t.text.row_selected,
+                        )
+                        .debug_selector(|| "access-sign-in-title".into())
+                        .child(title),
+                    ),
             )
             .child(meta(body))
             .when(!unknown, |el| {
@@ -233,7 +261,7 @@ impl Pane {
                     )
                     .on_click(cx.listener(move |pane, _, _, cx| {
                         // As sent, while Done is on its way.
-                        if pane.browsing.pending_done.as_ref() == Some(&id) {
+                        if pane.orders.read(cx).is_finishing(&id) {
                             return;
                         }
                         let done = pane.browsing.done_for(&browser, &id);
@@ -247,6 +275,7 @@ impl Pane {
         if let Some(error) = done.and_then(|done| done.error.clone()) {
             card = card.child(super::super::inline_error(error));
         }
+        let free = self.browser_free(&sign_in.browser, cx);
         let (done_sign_in, cancel) = (sign_in.clone(), sign_in.id.clone());
         let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
         card = card.child(
@@ -257,7 +286,7 @@ impl Pane {
                 .child(div().flex_1())
                 .child(
                     small(ui::button_if(
-                        self.sending.is_none(),
+                        free,
                         format!("access-browser-cancel-sign-in-{}", sign_in.id),
                         "Cancel",
                         Button::Secondary,
@@ -267,7 +296,7 @@ impl Pane {
                 .when(!unknown, |el| {
                     el.child(
                         small(ui::button_if(
-                            self.sending.is_none(),
+                            free,
                             format!("access-browser-done-{}", sign_in.id),
                             "Done",
                             Button::Primary,
@@ -293,6 +322,7 @@ impl Pane {
         let drawn = detail.sites_revision?;
         let browser = &detail.browser;
         let fresh = self.sites_editable();
+        let free = self.browser_free(&browser.id, cx);
         let mut lines = div().flex().flex_col().gap(px(t.space.s4));
         for site in &detail.sites {
             let id = browser.id.clone();
@@ -303,9 +333,10 @@ impl Pane {
             };
             let nobody = site.agents.is_empty() && !site.allow_all_agents;
             let remove = (!nobody && fresh).then(|| {
-                self.busy(
+                resting_unless(
+                    free,
                     ui::text_action_if(
-                        self.sending.is_none(),
+                        free,
                         format!("access-site-remove-{}-{drawn}", site.host),
                         "Remove access",
                     )
@@ -319,8 +350,6 @@ impl Pane {
             // their ends.
             lines = lines.child(
                 item()
-                    .h_auto()
-                    .min_h(px(t.size.browser_line))
                     .child(ui::icon("globe", t.size.icon, c.muted))
                     .child(
                         ui::text(
@@ -366,10 +395,11 @@ impl Pane {
                             site.allow_all_agents,
                         );
                         let switch = if fresh {
-                            self.busy(switch)
-                                .on_click(cx.listener(move |pane, _, _, cx| {
+                            resting_unless(free, switch).on_click(cx.listener(
+                                move |pane, _, _, cx| {
                                     pane.set_site(&id, toggled.clone(), drawn, cx)
-                                }))
+                                },
+                            ))
                         } else {
                             switch.cursor_default().opacity(c.pane_dim)
                         };
@@ -395,19 +425,22 @@ impl Pane {
         ))
     }
 
+    /// Whether this machine's signed-in browser has a card before it is made.
+    /// Only from a Core that keeps sites, which lists requests.
+    pub(super) fn offers_first_site(&self, model: &model::Model) -> bool {
+        let mut items = model.browsers.items.iter();
+        let made = items.any(|b| b.is_default && self.on_this_machine(Some(&b.machine)));
+        !made && model.browsers_read && model.requests.is_some() && self.browsing.new.is_none()
+    }
+
     /// This machine's signed-in browser before it is made: "Add a site"
-    /// makes it. Only from a Core that keeps sites, which lists requests.
+    /// makes it.
     pub(super) fn first_site_card(
         &self,
         model: &model::Model,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let made = model
-            .browsers
-            .items
-            .iter()
-            .any(|b| b.is_default && self.on_this_machine(Some(&b.machine)));
-        if made || !model.browsers_read || model.requests.is_none() || self.browsing.new.is_some() {
+        if !self.offers_first_site(model) {
             return None;
         }
         Some(
@@ -417,7 +450,12 @@ impl Pane {
                 div()
                     .flex()
                     .flex_col()
-                    .child(item().child("None on this machine yet."))
+                    .child(
+                        item()
+                            .child(div().flex_1().child("None on this machine yet."))
+                            .children(self.carries_out(THIS_MACHINE, cx)),
+                    )
+                    .children(self.refused_line(&About::Browser(THIS_MACHINE.to_owned()), cx))
                     .child(self.add_site_line(THIS_MACHINE, cx)),
             )),
         )
@@ -434,6 +472,7 @@ impl Pane {
             .as_ref()
             .filter(|(adding, _)| adding == id);
         let id = id.to_owned();
+        let about = About::Browser(id.clone());
         let Some((_, error)) = open else {
             return div().child(
                 add_line(true, "access-browser-add-site", "Add a site").on_click(
@@ -443,7 +482,11 @@ impl Pane {
         };
         let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
         // The address as sent: one typed since is not what Chrome opens at.
-        let opening = self.browsing.pending_site_draft == Some(self.browsing.site_draft);
+        let opening = self.orders.read(cx).under_way().any(|order| {
+            let pressed = self.browsing.pressed.get(&order.number);
+            matches!(order.change, BrowserChange::AddSite(..))
+                && pressed.is_some_and(|pressed| pressed.draft == Some(self.browsing.site_draft))
+        });
         let cancel = ui::text_action_if(!opening, "access-browser-add-site-close", "Cancel");
         div()
             .flex()
@@ -453,33 +496,45 @@ impl Pane {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(t.space.s8))
+                    .gap_x(px(t.space.s8))
+                    .gap_y(px(t.space.s6))
                     .child(
                         ui::field_frame(false)
                             .flex_1()
+                            .min_w(px(t.size.access_label))
                             .h(px(t.size.chip + t.space.s4))
                             .child(hinted(&self.site_field, "https://site.com/sign-in", cx)),
                     )
-                    .child(if opening {
-                        cancel.opacity(colors().pane_dim)
-                    } else {
-                        cancel.on_click(
-                            cx.listener(|pane, _, window, cx| pane.close_add_site(window, cx)),
-                        )
-                    })
-                    .child(if opening {
-                        small(ui::busy_button("access-browser-add-site-go", "Opening…"))
-                            .debug_selector(|| "access-browser-add-site-opening".into())
-                    } else {
-                        small(ui::button_if(
-                            self.sending.is_none(),
-                            "access-browser-add-site-go",
-                            "Sign in",
-                            Button::Primary,
-                        ))
-                        .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx)))
-                    }),
+                    .children(self.waits(&about, cx))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(if opening {
+                                cancel.opacity(colors().pane_dim)
+                            } else {
+                                cancel.on_click(cx.listener(|pane, _, window, cx| {
+                                    pane.close_add_site(window, cx)
+                                }))
+                            })
+                            .child(if opening {
+                                small(ui::busy_button("access-browser-add-site-go", "Opening…"))
+                                    .debug_selector(|| "access-browser-add-site-opening".into())
+                            } else {
+                                small(ui::button_if(
+                                    self.is_free(&about, cx),
+                                    "access-browser-add-site-go",
+                                    "Sign in",
+                                    Button::Primary,
+                                ))
+                                .debug_selector(|| "access-browser-add-site-go".into())
+                                .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx)))
+                            }),
+                    ),
             )
             .child(meta(
                 "Chrome opens at this address for you to sign in. Done adds its site.".into(),
@@ -512,6 +567,8 @@ impl Pane {
     ) -> Div {
         let t = tokens();
         let fresh = matches!(pick, Pick::Done { .. }) || self.sites_editable();
+        // Choosing for a sign-in's Done sends nothing until Done.
+        let ready = matches!(pick, Pick::Done { .. }) || self.browser_free(&browser.id, cx);
         let mut row = div().flex().flex_wrap().items_center().gap(px(t.space.s6));
         // The agent that asked, and those a site keeps, are not the card's
         // to take out.
@@ -529,12 +586,7 @@ impl Pane {
         for agent in chosen.iter().filter(|a| !fixed.contains(&a.as_str())) {
             let id = SharedString::from(format!("{key}-agent-{agent}"));
             row = row.child(if fresh {
-                let chip = removable_chip(id, agent);
-                // Choosing for a sign-in's Done sends nothing until Done.
-                let chip = match &pick {
-                    Pick::Site { .. } => self.busy(chip),
-                    Pick::Done { .. } => chip,
-                };
+                let chip = resting_unless(ready, removable_chip(id, agent));
                 let (pick, agent) = (pick.clone(), agent.clone());
                 chip.on_click(
                     cx.listener(move |pane, _, _, cx| pane.pick(&pick, &agent, false, cx)),
@@ -571,10 +623,13 @@ impl Pane {
         };
         // Core takes the added names as the agents they name when the
         // change arrives, so only from a fresh read of the agents.
-        let has_choices = fresh && model.overview_fresh && !candidates.is_empty();
+        let has_choices = ready && fresh && model.overview_fresh && !candidates.is_empty();
         row.child(self.with_menu(
             menu,
-            add_line(has_choices, SharedString::from(pick.add_key()), label),
+            resting_unless(
+                ready,
+                add_line(has_choices, SharedString::from(pick.add_key()), label),
+            ),
             has_choices,
             |cx| {
                 candidates
@@ -610,7 +665,7 @@ impl Pane {
         };
         match pick {
             Pick::Done { browser, sign_in } => {
-                if self.browsing.pending_done.as_ref() == Some(sign_in) {
+                if self.orders.read(cx).is_finishing(sign_in) {
                     return;
                 }
                 let done = self.browsing.done_for(browser, sign_in);
@@ -660,7 +715,7 @@ impl Pane {
                     .child(meta(format!("{}.", at + 1)).w(px(t.space.s20)))
                     .child(ui::agent_mark(agent, t.space.s20))
                     .child(agent_name(agent))
-                    .child(meta(since).flex_1().min_w_0()),
+                    .child(beside_name(meta(since))),
             );
         }
         if let Some(note) = idle_note(detail, now) {
@@ -714,7 +769,6 @@ fn all_agents_line(browser: &Browser, host: &str, switch: Stateful<Div>) -> Div 
     )
     .unwrap_or_else(|| "this machine".into());
     item()
-        .h_auto()
         .min_h(px(t.size.browser_band))
         .child(
             div()

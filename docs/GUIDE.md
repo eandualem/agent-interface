@@ -1004,8 +1004,9 @@ seen. **No report from its machine yet** means that Agent Interface Core has
 restarted and that machine has not reported the agent since, which can take a
 minute or so. In both cases nobody knows
 whether the agent runs, so the pane does not call it stopped.
-If Agent Interface Core refuses the access, or fails
-five times in a row to open the terminal, the pane shows the reason and waits for
+If Agent Interface Core fails five times in a row to
+open the terminal, the pane shows the reason and goes on trying; **Open again** tries
+at once. If it refuses the access, the pane shows the reason and waits for
 **Open again**. On a machine that is not the profile's home, it does so whenever
 its access ended, also in a new pane or window for the same agent, and no terminal
 of another machine opens before the home answers. When Agent Interface Core moves an
@@ -1144,8 +1145,9 @@ or use its **⋯** button, for **Open remote terminal**, **Restart (new session)
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
 **Resume** and **Start new** when it is offline. When its machine is out of reach,
 or has not reported it since Agent Interface Core restarted, nobody knows whether it
-runs: the menu says so and does not offer to start it. The Team view can group
-agents by **Machine**, and Jump shows each agent's state and machine.
+runs: its mark in the list is a question mark, and the menu says so and does not offer
+to start it. The Team view can group agents by **Machine**, and Jump shows each agent's
+state and machine.
 
 An offline machine can still have a running agent. If the agent's menu
 offers **Stop**, once you confirm it the app shows **Stopping** with the
@@ -1185,9 +1187,9 @@ Once this machine has joined, **Open** with the profile's name shows the profile
 workspace, and makes one if there is none yet: choose there which of its agents, or
 which terminal or view, to open first.
 
-The page follows the join and says how it ended: joined, not approved, lapsed,
-cancelled, or why it couldn't join. **Cancel**, or leaving the page with
-**Back**, gives a join in progress up, as closing Settings with its close
+The page follows the join and says how it ended: joined, already joined before,
+not approved, lapsed, cancelled, or why it couldn't join. **Cancel**, or leaving
+the page with **Back**, gives a join in progress up, as closing Settings with its close
 button or closing the window does. Esc or a click outside Settings leaves a
 join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there
@@ -1774,10 +1776,14 @@ is unknown, **Access** reports it as unknown (never as stopped or unchanged)
 and hides **Restart now**.
 
 **Manages** is what the agent may do for others:
-whether it manages no agents, a team of named agents (added and removed
-there), or the whole profile, and the ten capabilities, each with Agent Interface
-Core's sentence on what it lets this agent do. A capability can be switched
-only once that sentence has been read.
+whether it manages no agents, a team, or the whole profile, and the ten
+capabilities, each with Agent Interface Core's sentence on what it lets this
+agent do. A capability can be switched only once that sentence has been read.
+A team lists the agents added to it by hand, which can be removed there. From
+an Agent Interface Core that tells who is in a team because they stand below the
+agent, these follow, marked **by its place**, and each swarm below it has one line
+with how many agents it is. To take an agent out that is in by its place, change
+**Answers to** under its **Role**; a swarm's agents leave when the swarm ends.
 
 The toolbar's chips narrow the list, each with how many agents it keeps:
 **All**, **Manage others** (those set to manage their team or every agent),
@@ -1820,12 +1826,30 @@ limits after its card was drawn, a switch there is not made: the card shows
 the limits as they are now and says so, and you switch again if you still
 want to.
 
+A machine does one thing at a time for its browsers, and opening a sign-in or
+taking a browser back can take minutes. Until it is done, the buttons of that
+machine's other browsers rest and say **Waits for** the browser it is busy with.
+You can still change browsers on other machines and what your agents may do. If
+Agent Interface Core refuses, the browser's card, or the agent's request, says
+why until you try again there. When another window, agent or computer keeps the
+machine busy, it asks you to try again shortly. If Agent Interface Core can't
+say in time whether something was done, that is said there too: check what the
+browser shows before you try again.
+
+You can close **Access** meanwhile. If something about a browser wasn't done, or
+its machine hasn't confirmed that its Chrome stopped, the status row counts it
+beside **Access** until you have seen it. **Access** then opens on its browsers,
+where the browser's card says it until you try again there or close **Access**.
+What is said of an agent's request also stands in
+[Waiting on You](#waiting-on-you).
+
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
 whether to keep them on its sites, and **Save browser**. **Discard** signs out
-and deletes that Chrome, and a browser left signing in offers **Finish signing
-in** on its card later.
+and deletes that Chrome, unless it was saved in another window or on another
+computer meanwhile: then it only closes the card. A browser left signing in
+offers **Finish signing in** on its card later.
 
 ### Give an agent's swarms tools and folders
 
@@ -2279,7 +2303,8 @@ Interface Core keeps for you. A bar at the top of the Workspace pane switches be
 **Documents** and **Sheets**; the grid button at its left, or Escape at a
 view's top level, returns the pane to the new-pane chooser. An opened document
 or sheet has its own bar instead: **Documents** or **Sheets** at its left goes
-back to the list, then its title and writer, then its controls. In a pane
+back to the list, then its title and writer, then its controls. Escape goes
+back to the list too, unless the document's page uses that key itself. In a pane
 narrower than 900 points the way back is its arrow alone and the writer is
 left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
@@ -2342,13 +2367,14 @@ GitHub, where repository access under **Access** applies instead.
 Each decision card says who asks and what it is about, then the question. The
 first card is open; choose a card's top line to open or fold it. A folded card
 keeps its question and one line of its outline, and a check once it has an
-answer. An open card shows, in order, what the agent wrote: its outline, its
-background, and the options, each with what the agent says it sets in motion;
-the recommended one says so. Choose an option, write a note, or both; a note
-alone is your own answer. Choosing an option again clears it. Enter in a note
-starts a new line. Under the background are the plan item your answer
-unblocks (choose it to open that agent's plan) and **Sources the agent had**:
-documents and sheets open in a pane, responses in **Responses**, and issues
+answer. An open card shows, in order, what the agent wrote: its outline, the
+documents it linked to (choose one to open it in a pane), its background, and
+the options, each with what the agent says it sets in motion; the recommended
+one says so. Choose an option, write a note, or both; a note alone is your own
+answer. Choosing an option again clears it. Enter in a note starts a new line.
+A note takes text only: the card says so when you paste a picture into it.
+Under the background are the plan item your answer unblocks (choose it to open
+that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these
 away, and **More context** brings them back. Your answers stay.
 
@@ -2529,7 +2555,7 @@ Interface Core does not keep still disappear when you close the pane or quit
 the app. A message never changes the authored record.
 
 **Local draft recovery** saves your in-progress text in three places. Those are
-the chat box beside Documents and Sheets and in a recorded conversation
+the chat box beside Documents, Sheets and Code and in a recorded conversation
 opened from Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
@@ -3127,10 +3153,49 @@ An agent can write a file while you type in it. Without unsaved changes its text
 into the view as in any other file. With some, nothing of either is written over, and
 a line below the text asks what is to happen: **Keep mine** goes on with yours, and
 your next save puts it in the place of the other, while **Use the new text** shows the
-one on the disk and keeps yours for 30 days. If the file was deleted meanwhile you can
-copy your text or discard it. If a file cannot be saved, the line says why, and **Try
-again** saves it once the reason is gone. A text over 16 MB is not saved, as Code could
-not open it again: the line says how much has to go.
+one on the disk and keeps yours for 30 days. If the file was deleted meanwhile, **Save it
+again** makes a new one with your text. It never takes the place of anything that is
+there by then, and nobody else can read it until you change that. You can also copy your
+text or discard it. If a file cannot be saved, the line says why, and **Try again** saves
+it once the reason is gone. A text over 16 MB is not saved, as Code could not open it
+again: the line says how much has to go.
+
+To ask an agent about the code, select some of it, or click the number of a line or
+drag over several, and press Cmd+L (Ctrl+L on Linux), or choose **Chat** at the end of
+the top bar. The chat opens beside the code, or over it in a pane narrower than 500
+points. What your message is about stands above the message box: "render.rs, lines
+40–52", or "render.rs, old lines 40–52" for lines that were taken out. With nothing
+selected it is about the file. It stays so when you select something else, until you
+press Cmd+L again. Write your question and press Enter. **Escape** closes the chat, and
+the keys are in the code again. Where the chat lies over the code, the arrows, the files
+button and the menus of the top bar close it too, so that you see what they do.
+
+What a message was about stands above it in the chat. Click that to go back there: the
+file opens at the first of the lines, also where they are folded away. Old lines are shown
+where they were taken out, or where they are back, as long as the file is still compared
+with the same commit; otherwise the file opens at its top. The numbers are those from when
+you asked, so once the file has changed other text can stand there. Where the chat lies
+over the code, it closes for this.
+
+Under an answer, **Changed** names the files that the agent says it changed, up to 12 of
+them. Click one to open it at its first change; one that is open already stays where it is.
+
+The agent reads the file on the disk. While it has unsaved changes, line 40 can be
+another line there, so your message is about the file only, and **Save** above the
+message box saves it and points at the lines. Old lines need no save.
+
+Each worktree has its own chat. Agent Interface Core says who is asked: an agent that
+works in the worktree, the coordinator of its swarm or the main agent. If it names
+nobody, choose one above the message box. To ask another agent of the worktree, click the
+name at the top of the chat and choose one there too: this message and the next ones go
+to that agent. After a restart of the app this still holds for a message you have not
+sent, and else the one that Agent Interface Core names is asked again.
+
+What you write is kept while Agent Interface Core does not answer, and can be sent once
+it does. Your messages carry the path, the line numbers and the commit, and Agent
+Interface Core is told the worktree's folder and branch, and once Git no longer has the
+worktree, that it is gone. The text of a file is never sent. Where Agent Interface Core on
+this computer cannot keep such chats yet, there is no **Chat**.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
 this. It is there as long as something is in it. Click a file under **Unsaved

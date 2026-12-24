@@ -185,8 +185,9 @@ the agent's own. An agent's card reads one registration itself; `LiveAgents::jud
 gives its state the same reading, but only while the roster has that registration under
 the name, and a change of the roster alone draws the card anew. Core starts and
 restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
-while the roster has another registration under it. The agents panel lists each agent
-as the home does.
+while the roster has another registration under it. The agents panel and a new pane's
+list place, fold, order and count each agent by the home's state, and take only its mark
+and its word from `known`. Jump lists no agent that the home calls offline.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
@@ -213,8 +214,9 @@ known and differ was it the agent's machine that is stopping, and the pane goes 
 trying as at the home. Otherwise, and for every run view, the refusal is final.
 An open answered with 502, 503 or 504 found the home or the agent's machine out of
 reach or too slow, and is tried again. One answered with 500 failed in the service
-itself: it is tried again too, but after five in a row the pane says what the
-service said and waits for a person. Any other outcome starts that count anew.
+itself, as while its database is away: it is tried again too, with the same growing
+wait, and after five in a row the pane also says what the service said, with
+**Open again**, until one opens. Any other outcome starts that count anew.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
@@ -920,7 +922,15 @@ calling `tokens()` and `colors()` as before, and a theme switch repaints every
 window. The cost is that each distinct theme applied stays in memory until
 the app quits, a few kilobytes each; the editor applies only on save. Terminals
 take their colours and font from the theme when they are created and when
-appearance changes, never per cell. Files are saved atomically, and a theme
+appearance changes, never per cell. They take a see-through colour as it is seen
+on the pane; local ones tell their programs that ground too. What a cell's text
+lacks in contrast with its ground is made up where the grid builds a row
+(`view/readable.rs`), by look-ups in place of powers and without a memo, which
+would not help where every colour is new. The cells, what is copied and the
+accessibility tree stay as they are. The rule adds 1.7 ms to a frame of 29 ms
+with a new colour in every cell, and 0.01 ms to a full redraw of 1.4 ms in a few
+colours: medians at 240x80 in a release build, frames with and without the rule
+alternating in one loop. Files are saved atomically, and a theme
 that fails to read leaves Dark in use with the reason shown in Settings.
 The Appearance picker keeps each readable theme’s resolved colours and light
 or dark type together. It refreshes those previews on opening Settings and
@@ -963,8 +973,12 @@ ID, decision notes with non-empty text plus pending decision batch replays
 (including option-only siblings), and live connection `Form::Revise` notes. All
 other fields—including setup briefs, secrets, tokens, codes, identities,
 `Form::Connect`, one-line inputs, terminals, and browser views—do not opt in
-and never reach disk. Drafts live beside desktop settings in one owner-only
-(`0600`) atomic file per `profile_id` inside a `0700` directory
+and never reach disk. A discussion about code is keyed by a hash of its worktree's
+Git directory and folder, as text is taken before Core has given it an ID, and its
+drafts lie in a file of their own (`drafts::code_store`), so that an app from before
+them still reads the others. Such a draft also keeps its place: the file's path in the
+worktree, the lines, their side and commit, never what stands there. Drafts live
+beside desktop settings in one owner-only (`0600`) atomic file per `profile_id` inside a `0700` directory
 (`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,
 storing only current text and minimal recovery metadata (monotonic per-profile
 `edit_gen`, original revision and anchor metadata, and basename-only
@@ -1065,6 +1079,10 @@ route: a grant, a revocation by grant ID, a capability, one of the CLI's
 extras (`PUT /api/agents/{name}/extras/{category}`), the target scope,
 confinement and its skip-prompts flag, placement, and a bulk edit of several
 agents (`POST /api/access/bulk`, answered per agent). The
+target scope of a team names everyone in it (`agents`) and, from a Core that
+tells, those who are in because they stand below the agent (`placed`, swarm
+members too). Core refuses to take these out by hand, so the pane offers no way
+to; without the field nobody is in by place. Neither list is cut short. The
 selected agent's own record (`GET /api/agents/{name}/access`) adds what the
 list omits: Core's sentence for each capability, the mode's warning, and
 `restart_context` alongside nullable `live_unsandboxed_skip_prompts` and
@@ -1320,10 +1338,45 @@ top card until it is saved or discarded. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
-which the card shows (unless a newer read is already shown) with a notice,
-naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. **Take it back** ends the hold it
-was pressed on (`DELETE /api/browsers/{id}/hold`), which has to be listed still.
+which the card shows (unless a newer read is already shown) with a line that
+the switch was not made. A stale refusal it can't read
+leaves those limits waiting for a fresh read. Orders to the browsers, their
+sign-ins and the site requests don't share the lock of the changes to agents.
+Agent Interface Core gives the browsers of one machine one order at a time, and
+can take minutes for one, longer than a view, a window or a connection may last.
+So `app::desktop::browser_orders` keeps them, one `BrowserOrders` for each
+profile as reached from this machine (`profile_id` and `installation_id`), for
+as long as the app runs: at most one order for each machine, the holds taken
+back, which are over however long a list read before shows them, and what is
+left to say. It only holds data: an order goes over the connection it was
+pressed with, and every list of browsers or requests that Access or
+`site_requests` reads whole tells it what is gone. Access, in any window, and
+Waiting on You send through it and draw from it, so an order pressed in one is
+under way in all. Orders to two machines, and a change to an agent, run side by
+side. Declining a request doesn't take its machine's turn (`DELETE
+/api/browser-requests/{id}` changes only Agent Interface Core's own record), so
+it goes by the request: it waits for an order about that request alone, such as
+its **Sign in**, and nothing else waits for it. The machine's other browsers and
+requests rest meanwhile and say **Waits for** the one it is about, whose card
+says in its head what is being done. Every view takes an answer into what it
+shows. Only the pane it was pressed in (`views/access/browsers/orders.rs`) knows
+the draft it was sent from, and closes that; it opens a card only if the person
+opened none since the press, and never touches the notice on top, which belongs
+to the agents' changes. A refusal, or a take-back that the machine has not
+confirmed, stands in the form it was sent from while that is drawn, else on the
+browser's card or the request's line, until the next order there. The new
+browser's sheet stands for its browser's card and says the same; why a browser
+was not made is the sheet's own. Those about a browser that nobody has seen are
+counted beside Access in the status row, and Access then opens on its browsers;
+a request's are not, as the request is counted beside Decisions. What was seen
+is dropped when Access closes, and what is said of a browser once a whole list
+no longer has it. That a machine is busy with another client's order is a
+refusal like any other: Core's words are shown and nothing is sent again.
+Without an answer in time, or with `outcome_unknown`, the order may still have
+been carried out: the same place then says that this is not known, but for a
+site added always the browser's card, as its line is not drawn while a sign-in
+is under way. **Take it back** ends the hold it was pressed on (`DELETE
+/api/browsers/{id}/hold`), which has to be listed still.
 With `browser_release_expected_holder_v1` in the profile's capabilities it
 carries that hold's start as Core gave it (`expected_holder_since`), so Core
 answers `409 conflict` and ends nothing once another hold stands: the view says
@@ -1406,9 +1459,10 @@ selection while those reads finish. Agent Usage refreshes every 15 seconds.
 Skill previews keep their 256 KiB limit.
 
 The service also pushes agent state changes on `GET /api/stream`, as
-Server-Sent Events. `Connection::watch_with_cancel` follows that stream on a worker of its
-own. An `agent.state` (state, reason, since and the issue the agent works
-on) or `agent.changed` (what an agent waits on, its background counts and its
+Server-Sent Events. One reader (`Frames` in `profiles/stream.rs`) takes every such
+stream of the service apart, and a line or a frame's data over 64 KiB ends the stream.
+`Connection::watch_with_cancel` follows this one on a worker of its own.
+An `agent.state` (state, reason, since and the issue the agent works on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. An `agent.browser.changed` event carries no registration and
@@ -1798,9 +1852,13 @@ spanning them, which can hide page between them) is cut out of it
 `Surface::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
 a `hitTest:` override on macOS, an X11 bounding and input shape on Linux), so
 the rest of the page stays live and the panel or menu shows and takes the
-pointer where it lies over the page. Opening a bar menu releases the page's
-focus (`Surface::release_focus`) so Escape and reader keys stay with the menu,
-and a press on the visible page (`ViewEvent::Focus`) closes any open bar menu.
+pointer where it lies over the page. A tooltip is cut out of the pages it
+reaches in the frame that draws it: every tooltip's card is made with
+`components::over_pages`, which notes where it lies as GPUI lays it out, and
+the window hands that to its pages (`Surface::cut_tip`) as it paints. Opening
+a bar menu releases the page's focus (`Surface::release_focus`) so Escape and
+reader keys stay with the menu, and a press on the visible page
+(`ViewEvent::Focus`) closes any open bar menu.
 In a document pane narrower than `conversation_width + conversation_page_min`,
 an open conversation covers the pane on `surface` without a resize handle and
 uses the same per-frame cutout (`Room::chat` united with `Room::menu` in
@@ -2135,6 +2193,72 @@ no record, so its conversation finds its identity on the first read: the
 current provider, then the `artifact_id` that `/api/skills` or `/api/policies`
 lists for its source path. Without a maintainer, a message names the agent the
 person chose.
+
+A conversation about code (`roster::conversations::code`) belongs to a worktree. Core
+is told of it, by its machine, Git directory, folder, branch and name, when somebody
+first asks there (`PUT /api/code/worktrees`), and answers with the ID of its
+conversation, always the same one. That the profile's Core keeps such conversations it
+says by `code_conversations_v1`. A joined machine cannot say it, so there the list of
+worktrees is asked for first, and a 404 means that it does not. A message names a file,
+or lines of it with the commit they are counted in, and never has text of a file.
+`conversation/code.rs` is the view's part. The worktree is registered when the panel
+is first open, and again every 5 seconds until Core answers. Until then, and while the
+worktree's folder is gone, nothing is sent, retried or redelivered (`is_held_back`), but
+the message box takes and keeps text. The repository can list a worktree whose folder is
+gone until it is read again, so `Repositories::is_worktree_gone` keeps what the last reads
+of the worktree itself have found. The place is that of the next message only, and
+comes back with one taken back to edit. An agent the person chose is kept by its ID and
+gets the message though another is responsible by then; once it takes part no more, the
+person chooses again. The choice lies in the draft, so after a restart it holds for text that
+was not sent. The agents to choose from are shown while nobody is responsible, or once the
+name in the header is pressed and as long as there is another one (`is_choosing`). Then
+Escape puts them away first, wherever the keys are in the conversation, and the
+conversation only with a second press, not while the key is held.
+
+Once Git has a worktree no more, Core is told that as well
+(`DELETE /api/code/worktrees/{id}`), for each one whose conversation the pane still has,
+also if another is open by then (`Code::tell_of_removed`). That goes by the last read
+of the repository. It waits while that failed or the folder of any worktree is away, as Git can
+list that one under another path, and it leaves out the main worktree, which is not always
+listed. Core is told once, and if it does not answer, again with the next read that brings
+something new. What was said there can still be read. If the worktree comes back, it is
+registered again before anything is sent, also where Core did not answer, as it can have
+heard it. One that is removed while the app is closed, or once the pane has let its
+conversation go, is not told.
+
+`views/code/asking.rs` has the conversations of a pane, one for each worktree that
+somebody asked about there, made by the first press of the key or the pill. Until then
+nothing is registered or read. Only the open worktree's reads Core. `File::chosen` says
+what is asked about, by the file on screen and not by the one still to come: its path,
+the lines selected and the commit at `HEAD`, or for lines taken out the base commit and
+the path the file had there. It is taken as somebody asks and does not follow the
+selection. As the agent reads the disk, lines of a text with unsaved changes are only
+offered. `Code::follow_place` takes them back once the file named is typed in, and names
+those selected by then once it is saved. Text written before keeps its place where the
+panel is opened without new lines. The body measures the room that the panel leaves,
+which the files column goes by, and the bar goes by the pane. Nothing is typed into code
+that the panel covers: `Code::focus_file`, through which every control gives the file the
+keys, closes it, and in a pane that becomes too narrow for both the message box takes
+them.
+
+A click on what a sent message points at leads back there (`Code::go_to_place`), with the
+keys left in the conversation unless that lies over the code. For lines taken out, whose
+message has the path before the changes, the file that came from it is opened, and the
+changes alone are shown if they still count from the same commit. `File::point_at` keeps
+the place until the changes of the file are known, as no fold can open before: a text that
+is there sooner is shown from the line on, and goes there once more with its marks, also
+if the reader has scrolled meanwhile. An old line is gone to only in the base text it was
+counted in, or in the current one if the file is as it was in that commit again. In any
+other the file begins at its top. The `changed_files` of an agent's message lead there in
+the same way, as places without lines. A file that such a place opens begins at its first
+change, as after a step to the next file, and one that is open already stays where it is.
+
+An open conversation is drawn with every frame of the code beside it. With 200 messages
+in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it
+(release build, the median of 200 frames on a GitHub runner). So it costs 1.1 ms, a tenth
+over the 1 ms allowed for it. Holding it with `cached()` saves nothing: its pane is a
+cached view itself, and GPUI draws all that is in one anew when it draws that one. A
+thread that is cheaper to draw would help, beside documents and sheets as well.
 
 `roster::conversations::Client` owns a verified connection and one artifact's
 kind and ID; `roster::feedback::Client` owns a connection and the original
@@ -2599,7 +2723,9 @@ Stored HTML is not rewritten; the script changes the page in memory:
   white `main` on a grey body, takes the theme's page. The fills and borders near it
   move up in step, the body behind it at most to a light tint, so that no two
   become one; no text moves. Without such a sheet a fill beyond the body is a raised
-  card. The mapper keeps authored alpha so the browser
+  card. A dark body with darker text, as one that names no text colour, says nothing
+  about the text the document shows: it is read as a light document, from white to
+  black. The mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including
@@ -2812,7 +2938,8 @@ build-time advisory exception are described below.
   bound values; serialization writes the initial database through an open file handle.
 - **`libc` 0.2.191:** Unix constants for nonblocking configuration reads in the app,
   the existing process integration, and resident-memory readings in
-  the terminal tests and the benchmark; `native-fs` uses its system types.
+  the terminal tests and the benchmark; `native-fs` uses its system types, and
+  on a Mac the bench of `crates/code`'s watch its clock and counters.
   MIT OR Apache-2.0.
 - **`wry` 0.57.1:** system WebKit child views for HTML Documents on macOS
   and Linux, pinned exactly. MIT OR Apache-2.0.
@@ -3572,11 +3699,30 @@ the watch is not complete until a new stream runs and all was gone through again
 which ends with one `all`; if the worktree is gone, `all` is told once and the
 next activation tries again. The same holds where no stream can start, and
 `refused()` says why. At most 16 worktrees are watched at a time. A paused watch
-goes on listening and keeps up to 4,096 names, past which it tells `all`. By
-Apple's kernel source a file that a program writes and keeps open is told when it
-is closed, so on a Mac the app also reads an old worktree again when it is shown.
-Not noticed, as on Linux, are another machine's writes on a network folder and a
-changed `core.excludesFile`.
+goes on listening and keeps up to 4,096 names, past which it tells `all`. What a
+program writes to a file it keeps open is told only once the file is closed: seen
+on a Mac (macOS 27.3), 53 ms after it was closed, and so it stands in Apple's
+kernel source. So on a Mac the app also reads an old worktree again when it is
+shown. A name with `é` is told as the disk has it, with the `é` as one character
+or as two. Git, as it is set up on a Mac, names it with one either way, so an open
+file whose name has two on the disk follows only after the next read of the
+changes; this last is read in the code, not seen. Not noticed, as on Linux, are
+another machine's writes on a network folder and a changed `core.excludesFile`. A
+pull request runs no tests on a Mac, so `python3 scripts/watch_on_mac.py` runs
+those that need one, and measures the watch in a process of its own (`watch_bench
+--mac-run`): the time from each kind of change to its call, what an ignored build
+costs, and what Apple's documentation leaves open. It ends by itself within five
+minutes after the build.
+
+It gave these numbers on one Mac (Apple silicon, macOS 27.3), in a worktree of
+10,000 tracked files in 200 folders. Times are medians of 3 to 10 turns, from the
+end of a change to the watch's call; reading and drawing come on top. With the
+Mac quiet an edit took 49 ms if Git was asked about the file before, else 74 ms;
+`git add` 44 ms and `git commit` 39 ms, each with one run of Git and no `all`; a
+file in a folder just deleted and made again 58 to 65 ms, and with every core
+busy 85 to 110 ms. While a build wrote into `target/` an edit took 66 ms. 5,000
+files written into `target/`, and two idle seconds, cost 0.0 ms of processor time
+and no run of Git. The process, which does nothing but watch, held 3 MB.
 
 The library `notify` 9.0.1 (CC0-1.0) was tried beside it
 and not taken. Neither missed a change, and neither was steadily told sooner. On
@@ -3983,6 +4129,10 @@ whole file, nor before the first comparison.
 `Surface::first_line` says which one is there, to come back to it in another view
 of the file. This and `Surface::go_to_change` can be asked for right after the
 file was opened: the last of them waits for the changes and the first frame.
+`Surface::point_at` does as `Surface::go_to_line` for a line that somebody asked to see,
+of either text, and opens the fold that hides it. One that is only come back to opens
+none. It puts the line itself at the top, where `Surface::go_to_line` shows what was taken
+out above the first one, and waits also while the text is compared with another base.
 
 `Surface::set_mode` changes between the changes alone and the whole file. The
 change last gone to, or else the line four tenths down the view, stays at its
@@ -4033,6 +4183,19 @@ the file system cannot exchange two names, saving is refused. `Written` also say
 when the folder could not be synced, so that the old text can be back after a
 power failure, and which name could not be removed.
 
+A file that is gone is made anew only when the person says so (`write/anew.rs`). The
+text goes into a new file in the folder here too, which nobody else can open, and is
+synced. Then a rename that replaces nothing gives it the name. If something has that
+name by then it stays, and the answer says what it is, as with any change by another
+program. If the rename is said to have failed, what counts is the name our file has. No
+folder is made: that it is missing is an error and not news of the file, or nobody would
+hear why nothing was saved. Of the old file one thing is known, whether its owner could
+run it when it was read last. So the new one has the mode `0700` or `0600` and the group
+of any new file, and one that held secrets does not come back open to others. Where the
+folder of a Mac hands on an access list it is refused. Once our file has its name it is
+not taken away again: if the folder was moved just then, the text counts as not saved,
+and the file is where the folder went.
+
 What stays open: a program that writes into the old file during or after the last
 look at it loses that. The name of our new file, `.saving-` and two numbers, is
 taken to be ours; after a crash such a file can lie beside the live one, and Git
@@ -4059,7 +4222,8 @@ the one answer there is:
 - It has another text and something is unsaved: the person is asked. They type on
   meanwhile, and answer with `Disk::keep_mine` or `Disk::use_new`.
 - It is gone or cannot be read: with nothing unsaved there is no text to show,
-  else the person is told, and has no choice but to wait for another text or to
+  else the person is told. One that is gone they can have made anew with their text
+  (`Disk::save_anew`). Else there is no choice but to wait for another text or to
   copy theirs. A file that is not UTF-8 is shown, but asks like one that cannot
   be read: the signs in the place of its broken bytes are never compared with
   what the person typed.
@@ -4105,6 +4269,12 @@ text is read, written or compared.
   like the text that was shown: they can have typed that back while the other was
   being written. If the file then has the person's text or the one shown, that is
   settled, and any other text asks.
+
+`Disk::save_anew` begins a save like any other but for its first write, which makes the
+file. It begins only if the file is still gone as far as is known. A text that is to be
+saved meanwhile is written into the new file by an exchange. Nothing is stored of the
+person's answer: after a crash the draft finds the new file with their text, or finds
+that it is still gone.
 
 While a save runs no news counts, and after each one, however it ended, the file
 is to be read once more (`Disk::wants_read`). Nor does a read count that began
@@ -4236,7 +4406,9 @@ once.
 
 `saving/strip.rs` says one thing at a time below the text. To use the new text or to
 discard theirs, `Store::keep` writes theirs first. If they have typed on by then, it
-is written anew before the new text goes in, and nothing is discarded.
+is written anew before the new text goes in, and nothing is discarded. Where the file is
+gone the reason why the last save failed stands below the question, as the question is
+there again after the next read.
 
 `saving/shelf.rs` is the choice **Not saved** in the list of repositories, so that no
 text is on the disk to which nothing leads: of a file that was deleted, of a worktree
@@ -4462,7 +4634,15 @@ a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
-those shortcuts. The child follows pane bounds, interface zoom, theme and overlay visibility;
+those shortcuts. X gives a key to the window under the pointer, so a page also
+gets an Escape meant for the app, pressed or not. WebKit passes a key its page
+did not use on to the view's parent widget, where `on_unused_escape` hears a
+plain Escape. GPUI then gets it as if the window had, in a turn of its own,
+since it may close the page. WebKit also calls the Escape unused that closes a
+page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
+keypress after it, which makes it used. A page that closes something of its
+own on Escape without preventing the key also leaves the document at the same
+press. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
 until the pane is drawn again, and closing the document destroys it. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display

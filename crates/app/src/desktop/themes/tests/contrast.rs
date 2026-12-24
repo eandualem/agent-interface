@@ -87,6 +87,7 @@ const SHAPES: &str = "
     faint | added line, removed line | 2.9 | pane
     faint | panel | 2.4 | pane, lifted, quick
     faint | menu | 2.4 | pane
+    cursor | terminal ground | 3.0 | pane
 ";
 
 /// A thing under the pointer against the same at rest, a chosen one against
@@ -141,32 +142,6 @@ const KEPT: &str = "
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.47
 ";
 
-/// Faults the bundled themes still have. A fix takes its pairs out.
-const NOT_YET: &str = "
-    catppuccin-latte muted: selected 3.49, added line 4.13
-    catppuccin-latte muted: removed line 4.10
-    catppuccin-latte text_2: selected 4.45, added word 4.27, removed word 4.23
-    github-dark hover: surface 1.01
-    gruvbox-dark attention_text: tint in status row 3.15
-    nord attention_text: tint in status row 3.47
-    nord text_2: added word 4.14
-    one-dark muted: menu 4.15, added line 3.53, removed line 3.91
-    one-dark muted: added word 2.63
-    one-dark selected text: selection 4.30
-    one-dark text_2: menu row 4.46, added word 3.35, removed word 3.88
-    one-light muted: status row 3.48
-    solarized-dark muted: menu 4.38, added line 4.01
-    solarized-dark selected: hover 1.02
-    solarized-dark selected text: selection 3.25
-    solarized-dark text_2: added word 3.88
-    solarized-light muted: surface 4.30, selected 3.40, status row 3.34
-    solarized-light muted: added line 3.73, removed line 3.78
-    solarized-light text: selected 4.36, status row 4.28, tab well hover 4.30, window chosen 4.30
-    solarized-light text: tab well chosen 4.09, segment chosen 4.34, status row hover 3.85
-    solarized-light text_2: selected 4.36, status row 4.28, tab well hover 4.30, added word 3.88
-    solarized-light text_2: removed word 3.91
-";
-
 /// A token's colour, or a ground made of several, as it is seen.
 fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
     let foot = mix(c.chrome, c.accent, c.chrome_fade);
@@ -205,6 +180,7 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "code_number" => c.code_number,
         "terminal text" => terminal.text,
         "terminal ground" => terminal.background,
+        "cursor" => terminal.cursor,
         "selected text" => terminal.selection_text,
         "selection" => terminal.selection,
         "foot" => foot,
@@ -298,8 +274,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
 #[test]
 fn every_shipped_theme_shows_its_words_and_shapes_where_they_are_drawn() {
     let mut named = BTreeMap::new();
-    let lists = [KEPT, NOT_YET];
-    for line in lists.iter().flat_map(|list| list.trim().lines()) {
+    for line in KEPT.trim().lines() {
         let (colour, grounds) = line.trim().split_once(": ").expect(line);
         for ground in grounds.split(", ") {
             let (ground, value) = ground.rsplit_once(' ').expect(line);

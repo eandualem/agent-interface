@@ -43,7 +43,9 @@ group and token names below:
 - Without `extends`, a theme extends Dark. Without `name`, it is named after
   its file's id.
 - Anything left out comes from the extended theme, except a colour that
-  [follows from others](#colours-made-from-others) the theme sets. `type` (`"dark"` or
+  [follows from others](#colours-made-from-others) the theme sets. When an update
+  changes a bundled theme's colours, a theme over it takes the new ones wherever it
+  sets none itself; a copy made with **Customize…** sets them all. `type` (`"dark"` or
   `"light"`) is inherited too, so a theme over Light is light unless it sets
   `"type": "dark"`; it tells web views and window captions which kind of
   theme it is.
@@ -208,6 +210,11 @@ background. Dark's 16 ANSI colours are Ghostty's defaults, with the app's own
 background, cursor and selection colours, and Light is Tomorrow, darkened so
 the default text and the red, green, yellow, blue, magenta and cyan colours
 (normal and bright) reach at least 4.5:1 against that background.
+
+Text that a program draws in a colour with less than 4.5:1 on its ground, or
+3:1 where the program asks for dim text, is shown a little lighter or darker,
+just as far as it needs to be read. That holds in every theme; colours that
+read already are shown exactly as the theme or the program has them.
 
 ### Fonts and type (`font`, `text`)
 

@@ -1313,31 +1313,35 @@ impl Browser {
 
     /// What the status row counts beside `kind`: the decisions, the
     /// machines asking to join and the agents asking for a site, a command or
-    /// your help in a browser that wait on you, the unread responses, or what the accounts need of you.
+    /// your help in a browser that wait on you, the unread responses, what the
+    /// accounts need of you, or the browsers of which Access has something to
+    /// say that you haven't seen.
     pub(super) fn quick_count(&self, kind: Quick, cx: &gpui::App) -> usize {
         let Some(counts) = &self.quick.counts else {
             return 0;
         };
+        let space = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace());
+        let sites = space
+            .and_then(|space| self.site_requests.get(&space.id))
+            .filter(|(key, _, _)| *key == counts.owner)
+            .map(|(_, requests, _)| requests.read(cx));
         match kind {
             Quick::Decisions => {
-                let space = self
-                    .layout
-                    .as_ref()
-                    .and_then(|layout| layout.model().workspace());
                 let joining = space
                     .and_then(|space| self.join_requests.get(&space.id))
                     .filter(|(key, _, _)| *key == counts.owner)
                     .map_or(0, |(_, requests, _)| requests.read(cx).waiting.len());
-                let asking = space
-                    .and_then(|space| self.site_requests.get(&space.id))
-                    .filter(|(key, _, _)| *key == counts.owner)
-                    .map_or(0, |(_, requests, _)| requests.read(cx).count());
+                let asking = sites.map_or(0, |requests| requests.count());
                 let commands = space
                     .and_then(|space| self.command_requests.get(&space.id))
                     .filter(|(key, _, _)| *key == counts.owner)
                     .map_or(0, |(_, requests, _)| requests.read(cx).count());
                 counts.open + joining + asking + commands
             }
+            Quick::Access => sites.map_or(0, |requests| requests.orders.read(cx).unseen()),
             Quick::Responses => counts.unread(),
             Quick::Usage => counts.attention.get(),
             _ => 0,

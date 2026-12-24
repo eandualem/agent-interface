@@ -129,7 +129,7 @@ impl Surface {
         true
     }
 
-    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+    pub(in super::super) fn save(&mut self, cx: &mut Context<Self>) {
         self.saving.save(self.open.text(), cx);
     }
 
@@ -140,6 +140,11 @@ impl Surface {
                 // Not if another text has come since that was drawn: they are asked
                 // about that one then.
                 self.saving.disk.keep_mine(&mut self.open, number);
+                self.settle(cx);
+            }
+            Act::SaveAnew => {
+                self.saving.save_anew(self.open.text(), cx);
+                // The question is answered.
                 self.settle(cx);
             }
             Act::UseNew => self.saving.choose(Choice::UseNew, self.open.text(), cx),

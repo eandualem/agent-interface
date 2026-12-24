@@ -469,6 +469,8 @@ pub(super) struct Surface {
     over: Option<Bounds<Pixels>>,
     /// The open bar menu's outer rectangle for this frame, united with `over`.
     menu: Option<Bounds<Pixels>>,
+    /// The tooltip shown over the window, wherever it lies.
+    pub(super) tip: Option<Bounds<Pixels>>,
     /// The page's size and the part of it cut out, from its top-left, as
     /// last applied.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -714,6 +716,16 @@ impl Surface {
         self.apply_hole();
     }
 
+    /// Cut the `tip` shown over the window in this frame out of the page,
+    /// where it lies over it. Told as the window paints, after its panes.
+    pub fn cut_tip(&mut self, tip: Option<Bounds<Pixels>>) {
+        if self.tip != tip {
+            self.tip = tip;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            self.apply_hole();
+        }
+    }
+
     /// Record the open bar menu's rectangle for this frame, releasing page
     /// focus when a menu opens so Escape and reader keys stay with it.
     pub fn set_menu(&mut self, menu: Option<Bounds<Pixels>>) {
@@ -745,13 +757,13 @@ impl Surface {
         let scale = self.scale;
         // The cut is made against the rounded page's size: a page sized again
         // needs it again, even with the hole where it was.
-        let cut = self.cut_bounds().and_then(|over| {
-            let over = Bounds::new(
+        let native = |over: Bounds<Pixels>| {
+            Bounds::new(
                 gpui::point(over.origin.x * scale, over.origin.y * scale),
                 gpui::size(over.size.width * scale, over.size.height * scale),
-            );
-            page_hole(page, over)
-        });
+            )
+        };
+        let cut = hole_with_tip(page, self.cut_bounds().map(native), self.tip.map(native));
         if self.hole == cut && !self.stale {
             return;
         }
@@ -1102,6 +1114,8 @@ impl Surface {
                     // A parked page's late notice must not take focus.
                     .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_notice(Notice::Focus); } } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
+                #[cfg(target_os = "linux")]
+                let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
                 let builder = if let Some(script) = figure_script {
                     builder.with_initialization_script(script)
                 } else {
@@ -1114,6 +1128,30 @@ impl Surface {
                 #[cfg(target_os = "linux")]
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
+                #[cfg(target_os = "linux")]
+                on_unused_escape(&view, {
+                    let handle = window.window_handle();
+                    let context = cx.to_async();
+                    let parked = self.parked.clone();
+                    move || {
+                        let parked = parked.clone();
+                        // The app may close this view, so only after WebKit's
+                        // own call; a late key must not act on another tab.
+                        context
+                            .spawn(async move |cx| {
+                                if !parked.get() {
+                                    let escape = gpui::Keystroke {
+                                        key: "escape".into(),
+                                        ..Default::default()
+                                    };
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        window.dispatch_keystroke(escape, cx)
+                                    });
+                                }
+                            })
+                            .detach();
+                    }
+                });
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
@@ -1214,6 +1252,20 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
     CARDS.with(|cards| {
         cards.borrow_mut().insert(key, inside);
     });
+}
+
+/// What [`page_hole`] cuts out of `page` for what lies `over` it and for the
+/// `tip` shown in the window: the one rectangle spanning both. A tip beside
+/// the page widens no cut.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn hole_with_tip(
+    page: Bounds<Pixels>,
+    over: Option<Bounds<Pixels>>,
+    tip: Option<Bounds<Pixels>>,
+) -> Option<(gpui::Size<Pixels>, Bounds<Pixels>)> {
+    let tip = tip.filter(|tip| page_hole(page, *tip).is_some());
+    let over = over.into_iter().chain(tip).reduce(|a, b| a.union(&b))?;
+    page_hole(page, over)
 }
 
 /// The rounded page's size and the part of it cut out by `over`, relative to
@@ -1410,6 +1462,46 @@ fn configure_linux(
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
     Ok(())
+}
+
+/// Runs at a page's start, before any listener of its own. WebKit closes an
+/// open dialog or popover on Escape but calls the key unused, so
+/// `on_unused_escape` would hear it too. WebKit sends a keypress next, and one
+/// prevented makes the key used. A page can only keep its Escape with this, as
+/// it can by preventing the key; it tells the app nothing.
+#[cfg(target_os = "linux")]
+const DIALOG_KEEPS_ESCAPE: &str = "{
+  let closes = false;
+  addEventListener('keydown', (event) => {
+    closes = event.key === 'Escape' && (document.querySelector('dialog:modal') !== null
+      || [...document.querySelectorAll(':popover-open')].some((open) => open.popover !== 'manual'));
+  }, true);
+  addEventListener('keypress', (event) => {
+    if (closes && event.key === 'Escape') event.preventDefault();
+  }, true);
+}";
+
+/// Call `on_escape` for each plain Escape the page in `view` leaves unused. X
+/// gives a key to the window under the pointer, so a page also gets those meant
+/// for the app. WebKit passes one its page did not use to the view's parent,
+/// inside a call of its own: `on_escape` must not drop the view.
+#[cfg(target_os = "linux")]
+fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
+    use gtk::gdk::{ModifierType as M, keys::constants::Escape};
+    use gtk::prelude::WidgetExt;
+    use wry::WebViewExtUnix;
+    let Some(parent) = view.webview().parent() else {
+        return;
+    };
+    parent.connect_key_press_event(move |_, event| {
+        let modifiers =
+            M::SHIFT_MASK | M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK;
+        if event.keyval() != Escape || event.state().intersects(modifiers) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        on_escape();
+        gtk::glib::Propagation::Stop
+    });
 }
 
 /// The top of `page`, a snapshot of a view `shown` units wide, as a PNG at
@@ -1800,6 +1892,35 @@ mod tests {
         assert_eq!(surface.cut_bounds(), Some(over));
         surface.over = None;
         assert_eq!(surface.cut_bounds(), None);
+    }
+
+    #[test]
+    fn a_tip_is_cut_out_of_the_page_it_reaches_and_of_no_other() {
+        use gpui::{point, px, size};
+
+        let hole = |x, y, w, h| {
+            let hole = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+            Some((size(px(600.), px(800.)), hole))
+        };
+        let page = Bounds::new(point(px(700.), px(60.)), size(px(600.), px(800.)));
+        let menu = Bounds::new(point(px(1200.), px(60.)), size(px(80.), px(100.)));
+        // From a pane's header at the left, over the page's top left corner.
+        let reaching = Bounds::new(point(px(660.), px(40.)), size(px(240.), px(70.)));
+        let beside = Bounds::new(point(px(100.), px(400.)), size(px(240.), px(70.)));
+        assert_eq!(hole_with_tip(page, None, None), None);
+        assert_eq!(
+            hole_with_tip(page, None, Some(reaching)),
+            hole(0., 0., 200., 50.)
+        );
+        assert_eq!(hole_with_tip(page, None, Some(beside)), None);
+        assert_eq!(
+            hole_with_tip(page, Some(menu), Some(beside)),
+            hole(500., 0., 80., 100.)
+        );
+        assert_eq!(
+            hole_with_tip(page, Some(menu), Some(reaching)),
+            hole(0., 0., 580., 100.)
+        );
     }
 
     #[test]

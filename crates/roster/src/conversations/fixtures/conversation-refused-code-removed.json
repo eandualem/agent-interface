@@ -1,0 +1,5 @@
+{
+  "result": "refused",
+  "error": "worktree_removed",
+  "message": "This worktree no longer exists. Its conversation can still be read."
+}

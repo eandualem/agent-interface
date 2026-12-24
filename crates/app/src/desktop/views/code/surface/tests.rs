@@ -1076,6 +1076,19 @@ fn a_line_to_go_to_waits_and_the_last_call_counts(cx: &mut TestAppContext) {
     assert_eq!(go_to(0), 0);
 }
 
+#[gpui::test]
+fn a_line_to_be_seen_is_at_the_top_itself_and_from_its_start(cx: &mut TestAppContext) {
+    let base = Text::new(&"let old = 0;\n".repeat(80));
+    let text = Text::new(&"let new = 1;\n".repeat(100));
+    let (surface, cx) = shown(compared(base, text, Mode::Changed), cx);
+    surface.update(cx, |surface, cx| {
+        surface.across = 50.0;
+        surface.point_at(0, false, cx);
+        let (row, _) = surface.open.place().at(&surface.walk());
+        assert_eq!((row, surface.across), (80, 0.0));
+    });
+}
+
 /// Show the file the other way.
 fn switch(surface: &Entity<Surface>, cx: &mut VisualTestContext) {
     surface.update(cx, |surface, cx| {

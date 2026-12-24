@@ -1,5 +1,6 @@
 //! Saving, with real files and with others at work between its steps.
 
+mod anew;
 mod left;
 
 use std::{

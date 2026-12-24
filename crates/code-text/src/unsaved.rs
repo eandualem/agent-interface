@@ -41,6 +41,8 @@ pub struct OnDisk {
     /// The file is not UTF-8, so some signs stand for bytes that are none. It
     /// is never typed in and never written back.
     damaged: bool,
+    /// The owner may run the file.
+    is_executable: bool,
     /// The versions of texts this one was compared with, and whether they read
     /// the same.
     compared: Vec<(u64, bool)>,
@@ -63,6 +65,7 @@ impl OnDisk {
         Self {
             compared: compared.collect(),
             damaged: working.damaged,
+            is_executable: working.is_executable,
             text,
         }
     }
@@ -93,6 +96,7 @@ impl From<Text> for OnDisk {
         Self {
             text,
             damaged: false,
+            is_executable: false,
             compared: Vec::new(),
         }
     }
@@ -131,7 +135,7 @@ pub enum Question {
     /// Another program has written this text. [`Disk::keep_mine`] and
     /// [`Disk::use_new`] are the answers.
     Changed(OnDisk, Reading),
-    /// The file is gone.
+    /// The file is gone. [`Disk::save_anew`] makes it anew.
     Gone,
     /// It cannot be read any more or is not UTF-8. Nobody knows what a save
     /// would write over, so there is no answer to this but another text.
@@ -188,6 +192,8 @@ struct State {
     dealt: Reading,
     /// The read that began last, or the save that ended last.
     last: Reading,
+    /// The owner could run the file when it was read last. Not in a [`Draft`].
+    is_executable: bool,
     /// A save ended without a word on what the disk holds, or this comes from a
     /// [`Draft`]. What the person has stays theirs until that is known, also
     /// where it reads like the text that was shown: the one they had when the
@@ -241,6 +247,13 @@ impl State {
         }
     }
 
+    fn hear(&mut self, reading: Reading, news: News) {
+        if let Ok(on_disk) = &news {
+            self.is_executable = on_disk.is_executable;
+        }
+        self.news = Some((reading, news.map_err(Arc::new)));
+    }
+
     /// Let the news go that waits. It counts as dealt with, or a read that is
     /// older would be taken after it, also one from before the last save ended.
     fn drop_news(&mut self) {
@@ -255,6 +268,7 @@ impl Disk {
     pub fn new(shown: OnDisk) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
+                is_executable: shown.is_executable,
                 shown,
                 news: None,
                 dealt: Reading(0),
@@ -300,7 +314,7 @@ impl Disk {
         if state.save.is_some() || reading <= taken || matches!(news, Err(Unread::Cancelled)) {
             return false;
         }
-        state.news = Some((reading, news.map_err(Arc::new)));
+        state.hear(reading, news);
         state.wants_read = false;
         true
     }

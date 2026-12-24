@@ -5,22 +5,26 @@ the panel's usual width and at its narrowest, each with the list at its top and
 at its end, where the pointer rests on a swarm member's row; then with the
 agents that ask folded, and as the rail, the pointer on one of them. Or a handover:
 the open view of a browser and Waiting on You, from the agent that asks to the
-window given back.
+window given back. Or Access while the service takes its time to take a browser
+back: what the others of its machine say meanwhile, and one whose machine is busy;
+then the answer once Access is closed, counted beside it and said in it; and the
+sheet of a browser made and not saved yet, at both widths of the window.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 held.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
-VIEW: - for the rows, or handover. HOLDS is all there is to change for another
+VIEW: - for the rows, handover or waits. HOLDS is all there is to change for another
 case. HOME, XDG and tmux are private to this run; the service is a stand-in,
 which answers a step of a handover as the service does and prints what it was
 sent, and the browsers in the views are those of chrome.py.
 """
-import http.server, json, sys, tempfile, time
+import http.server, json, sys, tempfile, threading, time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
-if len(sys.argv) < 4 or sys.argv[3] not in ("-", "handover"):
+if len(sys.argv) < 4 or sys.argv[3] not in ("-", "handover", "waits"):
     sys.exit(__doc__)
-ROOT, OUT, HANDOVER = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3] == "handover"
+ROOT, OUT, VIEW = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+HANDOVER = VIEW == "handover"
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -31,6 +35,7 @@ from linux_smoke import DEFAULT_MACHINE, prepare_profile_env, send_json, start_u
 from window import open_window, window_manager
 
 USUAL, NARROWEST = 270, 140  # the panel's widths
+SMALLEST = 640  # the smallest a window gets
 ROW = 31  # from one row of the list to the next
 HERE = dict(id=DEFAULT_MACHINE, name="laptop")
 BUILD = dict(id="b" * 64, name="build-box")
@@ -61,14 +66,33 @@ def ago(seconds):
 
 
 SINCE, ASKED = ago(600), ago(240)
-SENT = []  # the steps of a handover the service was sent, by path
+SENT = []  # what the service was sent, by path
+DRAWN = threading.Event()  # the pictures of an order under way are taken
+REQUESTS = []
+if VIEW == "waits":
+    # The first is taken back for as long as the pictures take. The second waits
+    # for it, on the same machine, as the request does. The third's machine is
+    # busy with somebody else's order. `listed` and `read` are more of what the
+    # list and its own record say of a browser.
+    HOLDS = [
+        dict(agent="atlas", on=HERE, browser="Studio", pages=["Drafts"]),
+        dict(agent="harbor", on=HERE, browser="Travel bookings", pages=["Timetable"],
+             listed=dict(is_default=True, sites_revision=1, signed_in_to=["trains.example.com"]),
+             read=dict(sites_revision=1, sites=[dict(host="trains.example.com", agents=["harbor"], allow_all_agents=False)],
+                       signed_in_to=[dict(domain="trains.example.com", account="trains.example.com", note=None)],
+                       devtools="ws://127.0.0.1:9222/devtools/browser/travel")),
+        dict(agent="scout", on=BUILD, browser="Reports",
+             refuses="the browsers of its machine are busy with another request: try again shortly"),
+    ]
+    REQUESTS = [dict(id="request-1", agent="atlas", machine=HERE["id"], url="https://news.example.com/", host="news.example.com",
+                     reason="Read the comments on the last post.", created_at=ASKED, state="pending", reauth=False)]
 
 
 def agent(hold):
     name = hold["agent"]
     own = dict(preview_browser=preview(hold)) if "preview" in hold else {}
     return dict(name=name, registration_id="r-" + name, runtime="claude", model=None, role="main", state="busy" if hold.get("busy") else "idle", online=True,
-                state_since=time.time() - 300, dir="/work/" + name, machine=hold["on"], **own)
+                superior=None, state_since=time.time() - 300, dir="/work/" + name, machine=hold["on"], **own)
 
 
 def preview(hold, **more):
@@ -87,7 +111,7 @@ def holder(hold):
 
 def browser(n, hold):
     return dict(id=f"browser-{n}", name=hold["browser"], machine=hold["on"]["id"], machine_name=hold["on"]["name"],
-                opens_at="https://example.com/", state="in_use", agents=1, holder=holder(hold))
+                opens_at="https://example.com/", state="in_use", agents=1, holder=holder(hold)) | hold.get("listed", {})
 
 
 def page(k, title):
@@ -101,7 +125,7 @@ def detail(n, hold):
     chrome = hold.get("chrome")
     return dict(browser=browser(n, hold), holder=dict(holder(hold), handover_reason=hold.get("reason")),
                 pages=[page(k, title) for k, title in enumerate(hold.get("pages", []))] if runs else None,
-                devtools=chrome.endpoint if chrome and runs else None)
+                devtools=chrome.endpoint if chrome and runs else None) | hold.get("read", {})
 
 
 def hand_over(path):
@@ -117,6 +141,22 @@ def hand_over(path):
     return None
 
 
+def take_back(path):
+    """Take the browser back whose hold `path` names: not before the pictures are
+    taken, and without word from its machine that its Chrome stopped. Or, as a
+    refusal, why not; none for any other path."""
+    for n, hold in enumerate(HOLDS):
+        if path == f"/api/browsers/browser-{n}/hold":
+            if "refuses" in hold:
+                return 503, dict(detail=dict(code="unavailable", message=hold["refuses"]))
+            if not DRAWN.wait(125):  # the app gives up after 130 s
+                print("missing an order still under way: the pictures took too long", flush=True)
+            # Its holder is gone from the list all the same.
+            hold.update(listed=dict(state="given", holder=None), read=dict(holder=None, pages=None))
+            return 200, dict(revocation="pending")
+    return None
+
+
 def swarm(hold):
     name = hold["agent"].partition("-")[0]
     return dict(name=name, status="developing", initiator=hold["lead"], coordinator=hold["agent"], members=[dict(name=hold["agent"])])
@@ -129,6 +169,7 @@ def answers():
         "/api/swarms": dict(items=[swarm(hold) for hold in HOLDS if "lead" in hold]),
         "/api/status/services": dict(machines=[dict(machine, home=machine is HERE, state="online") for machine in (HERE, BUILD, LONG)]),
         "/api/browsers": dict(items=[browser(n, hold) for n, hold in enumerate(HOLDS)]),
+        "/api/browser-requests": dict(items=REQUESTS),
         **{f"/api/browsers/browser-{n}": detail(n, hold) for n, hold in enumerate(HOLDS)},
         **{f"/api/agents/{hold['agent']}/preview-browser": preview_detail(hold) for hold in HOLDS if "preview" in hold},
     }
@@ -207,6 +248,11 @@ def rows(ui):
         print("missing the tip of an agent that asks")
 
 
+def need(made, name):
+    if not made:
+        sys.exit(f"stopped before {name}: the press it shows was not made")
+
+
 def handover(ui):
     """A handover in the open view and in Waiting on You, step by step. Each
     step needs the one before it: a press that is not made ends the run."""
@@ -224,10 +270,6 @@ def handover(ui):
     def shot(name):
         ui.still()
         ui.shot(name)
-
-    def need(made, name):
-        if not made:
-            sys.exit(f"stopped before {name}: the press it shows was not made")
 
     def press(name, x, path, **part):
         """Press the button at `x` that sends `path`, for the picture `name`.
@@ -276,9 +318,92 @@ def handover(ui):
     shot("8-given-back")
 
 
+def waits(ui):
+    """Access' browsers while one of them is taken back. Those in use turn a
+    mark, so the window is never still: words say that it is drawn."""
+    beside = dict(min_x=USUAL + 10, max_y=H - 40)
+    heading = dict(min_x=USUAL + 10, max_y=100)
+    status = dict(min_x=W // 2, min_y=H - 40, max_y=H)
+
+    def apart():
+        """How far "Skills" stands from "Access" in the status row: a count
+        between them, too short to be read itself, moves them apart."""
+        access, skills = (ui.find(word, **status) for word in ("Access", "Skills"))
+        return access and skills and skills["left"] - access["left"]
+
+    def press(name, n, row):
+        """Take back the browser `n`, in the row that `row` begins, for the
+        picture `name`."""
+        found = ui.wait(row, tries=30, **beside)
+        need(found, name)
+        y = ui.middle(found)[1]
+        line = dict(min_x=(USUAL + W) // 2, min_y=y - 20, max_y=y + 40)
+        button = ui.poll(lambda: ui.find("Take", **line) or ui.find("back", **line), 30)
+        need(button, name)
+        ui.click_on(button)
+        need(ui.poll(lambda: f"/api/browsers/browser-{n}/hold" in SENT, 30), name)
+
+    word = ui.click("Access", tries=60, **status)
+    title = ui.wait("Access", tries=60, **beside)
+    need(word and title, "1-machine-busy")
+    # It opens too low for an open card: its corner is pulled up to the window's top.
+    x, y = title["left"] - 16, ui.middle(title)[1] - 19
+    ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(y), "mousedown", "1")
+    ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(y // 2))
+    ui.command("xdotool", "mousemove", "--window", ui.id, str(x), "5", "mouseup", "1")
+    need(ui.click("Browsers", tries=30, **heading), "1-machine-busy")
+    # The first card is open until it is folded.
+    need(ui.click("Studio", tries=60, **beside), "1-machine-busy")
+    press("1-machine-busy", 2, "Reports")
+    ui.wait("shortly", tries=30, **beside)
+    ui.shot("1-machine-busy")
+
+    press("2-one-taken-back", 0, "Studio")
+    ui.wait("Waits", tries=30, **beside)
+    ui.shot("2-one-taken-back")
+    ui.resize(SMALLEST, H)
+    ui.wait("Access", tries=30, **heading)
+    ui.shot("3-narrowest")
+    ui.resize(W, H)
+    need(ui.click("Travel", tries=30, **beside), "4-another-open")
+    need(ui.click("Add", tries=30, **beside), "4-another-open")
+    ui.wait("Cancel", tries=30, **beside)
+    ui.shot("4-another-open")
+
+    # Closed before the answer comes, by the word that opened it.
+    ui.click_on(word)
+    ui.hover_at(5, 5)
+    uncounted = ui.poll(apart, 30)
+    need(uncounted, "5-counted")
+    DRAWN.set()
+    need(ui.poll(lambda: (apart() or 0) >= uncounted + 8, 60), "5-counted")
+    ui.shot("5-counted")
+    need(ui.click("Access", tries=30, **status), "6-said")
+    # It opens on Browsers by itself, the first card open until it is folded.
+    need(ui.wait("confirmed", tries=60, **beside), "6-said")
+    need(ui.click("Studio", tries=30, **beside), "6-said")
+    need(ui.wait("confirmed", tries=30, **beside), "6-said")
+    ui.shot("6-said")
+
+    # One made and not saved yet, on a machine without a name. It is listed only
+    # now: the pictures before it show the others alone.
+    HOLDS.append(dict(agent="moss", on=dict(id="d" * 64, name=None), browser="Billing",
+                      listed=dict(state="signing_in", agents=0, holder=None), read=dict(holder=None, pages=None)))
+    # Once open, its card offers to finish it, which opens the sheet.
+    need(ui.click("Billing", tries=60, **beside), "7-sheet")
+    need(ui.click("Finish", tries=30, **beside), "7-sheet")
+    need(ui.wait("Rename", tries=30, **beside), "7-sheet")
+    ui.shot("7-sheet")
+    ui.resize(SMALLEST, H)
+    need(ui.wait("Rename", tries=30, **beside), "8-narrowest-sheet")
+    ui.shot("8-narrowest-sheet")
+
+
 with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
     root = Path(d)
-    env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
+    # Access opens from its word in the status row, which is off by itself.
+    status_row = "[status_row]\noff = []\n" if VIEW == "waits" else ""
+    env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n{status_row}')
     served["capabilities"] = ["preview_browsers_v1", "browser_handover_v1"]
     chromes = []
     for hold in HOLDS if HANDOVER else []:
@@ -296,10 +421,9 @@ with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
 
         def do_POST(self):
             sent = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
-            answer = hand_over(self.path) if self.command == "POST" else None
-            if answer:
-                SENT.append(self.path)
-                print("sent", self.path, sent, flush=True)
+            SENT.append(self.path)
+            print("sent", self.path, sent, flush=True)
+            answer = {"POST": hand_over, "DELETE": take_back}.get(self.command, lambda _: None)(self.path)
             send_json(self, *(answer or (404, {})))
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -314,7 +438,7 @@ with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
              tabs=[dict(id="000000000002", name="Release", focus=leaf["id"], tree=leaf)])]))
     try:
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
-            (handover if HANDOVER else rows)(ui)
+            dict(handover=handover, waits=waits).get(VIEW, rows)(ui)
             print("done")
     finally:
         for running in (server, *chromes):
