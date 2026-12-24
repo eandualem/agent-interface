@@ -247,6 +247,11 @@ extending an existing component to drawing a similar one in a view.
   Only what needs a person is said in `attention_text` with a filled **Open again**, at once, and once: under the
   terminal, not over it too. What was typed and not sent is still said over it.
   The bar says **Can type** or **Watch only** only while there is a session.
+- **Message over a terminal** (`Appearance` in `view.rs`): words at the grid's
+  foot, in the terminal's own colours, so they show in any theme. An error, as
+  typed input that was not sent, stands on the terminal's red. **Sending files to
+  the agent…** is work under way and stands on the terminal's ground, washed with a
+  little of its text; said together with an error it is red with that.
 - **Status row** (`status.rs`): under the panes only, a well (`well`,
   `status_row` high, its own radius, `s4` inside its ends) `pane_gap` below
   them and `window_inset` from the window's right and foot. Its words, in
