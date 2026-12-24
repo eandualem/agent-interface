@@ -139,6 +139,8 @@ pub(in crate::desktop) struct Flow {
     /// The workspace it was opened from, where it shows until it has connected
     /// to its profile.
     pub home: Option<String>,
+    /// The workspace made for its profile, where it shows from then on.
+    own: Option<String>,
     name: Entity<NameField>,
     /// The folder the profile's work lives in on this computer, which every
     /// profile after the first needs; empty to send none.
@@ -273,6 +275,7 @@ impl Flow {
             directory,
             workspace,
             home,
+            own: None,
             name,
             root,
             _fields: fields,
@@ -481,6 +484,22 @@ impl Flow {
     /// It is made before that, and connecting to it can fail.
     pub fn connected_profile(&self) -> Option<&str> {
         self.connection.as_ref().and_then(|_| self.profile_id())
+    }
+
+    /// The one workspace it shows in, by its ID.
+    pub fn shows_in(&self) -> Option<&str> {
+        match self.connected_profile() {
+            Some(_) => self.own.as_deref(),
+            None => self.home.as_deref(),
+        }
+    }
+
+    /// `workspace` was saved with `profile`. The first one of its profile is
+    /// its own; a later one is not.
+    pub fn saved_workspace(&mut self, profile: &str, workspace: &str) {
+        if self.own.is_none() && self.connected_profile() == Some(profile) {
+            self.own = Some(workspace.to_owned());
+        }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {

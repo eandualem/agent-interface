@@ -768,7 +768,8 @@ Check again as a text action.
 When the orchestrator's pane opens, the card expands toward the focused pane
 as the stage fades over `reveal_ms`. The navigation panel eases in from 24 px
 to the left. New profile, from the menu,
-shows the same screens across the content area.
+shows the same screens across the content area of one workspace: the one it was
+opened from, then the one it makes. Other workspaces show as they are.
 
 ## Interaction patterns
 
