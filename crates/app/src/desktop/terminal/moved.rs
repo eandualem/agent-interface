@@ -60,6 +60,19 @@ pub(in crate::desktop) enum Expected {
     Nobody(String),
 }
 
+impl Expected {
+    /// Whether its pane may go where the roster places the agent `name` now, as
+    /// [`LiveTerminal::may_move`] says of one with a terminal. There it opens by the
+    /// name, so the roster has to name the agent.
+    pub fn may_move(&self, agents: &LiveAgents, name: &str) -> bool {
+        match self {
+            Self::Registered(own) => agents.registration_id(name).as_ref() == Some(own),
+            Self::Unnamed => true,
+            Self::Nobody(_) => false,
+        }
+    }
+}
+
 impl Target {
     /// Whether `leaf` of `space` is this pane with the same agent of its
     /// profile, reached another way.

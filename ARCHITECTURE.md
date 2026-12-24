@@ -103,7 +103,8 @@ registration it was attached to, or was opened for; a saved pane that has had no
 terminal since the app started knows its agent by name alone, as the layout saves
 no registration. All windows share
 the saved attachment, so a pane moves only if every window with a terminal for
-it allows it by these rules, and by name alone only if none has one. Shells,
+it, or a note of the agent that it is to open (`expected_agents`), allows it by these
+rules, and by name alone only if none has either. Shells,
 sign-ins, run views and sessions on another tmux server stay where they are.
 The roster crate authenticates the Unix peer and upgrades a profile-scoped
 HTTP request to `agent-interface-terminal-v1`. The service grants watch or type access.
