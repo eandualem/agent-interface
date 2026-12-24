@@ -1430,9 +1430,23 @@ source, dropping the entries used longest ago when full, so a frame that draws
 unchanged text parses nothing: a 40 KB document costs about 18 µs to look up
 against 555 µs to parse (release build, measured 13 Nov 2026 with a
 since-removed test). Table columns share the width by their longest cell.
+The colours of code are made with the blocks and kept with them
+(`views/markdown/code.rs`), so drawing never reads code again.
+`code-text`'s `Language::named` takes the language from the words after the
+fence. This runs on the interface thread before a text is first drawn, so at
+most 16 KB of the code in one text is coloured (`COLOURED`), a block whole or
+not at all. Code without a known language stays plain, and so do indented code,
+HTML shown as its source and a source nested too deeply to draw. So does code
+whose blocks are made again for every frame: in a text over 2 MB, which is not
+kept, and in an answer that Core sends as blocks. The cache counts only the
+source; each coloured piece takes 24 bytes more. The pieces are in order and
+none lies over another, so `views/selection.rs` cuts them at the ends of a
+selection without the sort that inline highlights need.
 `views/reading.rs` names the colours of tables, code, quotes, rules, links and
 selection once; native Markdown draws from it and the stylesheet for HTML
 documents is generated from it, so both surfaces show the same element alike.
+Its `colour` says what colour a word of code has, for Markdown and for the code
+view; an HTML document's code is not coloured by it.
 WebKit handles those selectors through the macOS responder chain, without a
 clipboard JavaScript bridge.
 

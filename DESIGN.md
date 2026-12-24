@@ -316,7 +316,9 @@ its pane toward its text, and nearer, down to 5 %, where its words would not
 read on it. With soft words it is then darker than the window and Settings'
 page, and its edge and shadow set it off.
 
-The code view colours what a word is, with these tokens and no others:
+Code is coloured by what a word is, with these tokens and no others, in the
+code view and in a fenced block of Markdown that names its language. Changed
+lines are only in the code view:
 
 | In the code | Token |
 | --- | --- |
@@ -339,7 +341,7 @@ Every shipped theme is held to these contrasts by one test
 | Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too, `info` on its panel | 4.5:1 |
 | The same | The window and its wells; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
 | The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
-| Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
+| Code, every colour of it | The pane, both washes of changed lines, and a block of code on a pane or in a quick view | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
 | Dots, bars and icons | A page, the window and a menu | 3:1 |
@@ -362,8 +364,11 @@ agent's state.
 A pair under its floor stands in the test by name with the contrast it has.
 Three are Dark's and six are Light's, on purpose, and so is Nord's `attention`
 as a shape: it stays the red of Nord's palette and shows by its hue, with words
-beside it. The others are faults of the bundled themes that are not mended yet.
-A new pair of colour and ground gets a row in the test.
+beside it. Comments in a block of code are kept too in Catppuccin Latte (4.38)
+and Solarized Light (3.98): one that passes would look the same in the first,
+and like ordinary code in the second. The others are faults of the bundled
+themes that are not mended yet. A new pair of colour and ground gets a row in
+the test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal
