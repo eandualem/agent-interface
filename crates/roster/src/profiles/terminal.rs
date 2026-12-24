@@ -192,20 +192,26 @@ impl Writer {
 fn read_frame(reader: &mut Reader) -> io::Result<Frame> {
     let mut bytes = Vec::new();
     reader.take(FRAME as u64).read_until(b'\n', &mut bytes)?;
-    if bytes.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "Remote terminal connection lost",
-        ));
-    }
-    if bytes.last() != Some(&b'\n') || bytes.first() != Some(&b'{') {
+    if bytes.first().is_some_and(|first| *first != b'{') {
         return Err(invalid());
+    }
+    if bytes.last() != Some(&b'\n') {
+        // Longer than a frame may be, or cut before its end.
+        return Err(if bytes.len() == FRAME {
+            invalid()
+        } else {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Remote terminal connection lost",
+            )
+        });
     }
     serde_json::from_slice(&bytes).map_err(|_| invalid())
 }
 
 impl Stream {
-    /// Read one frame. A clean end has a reason. An unexpected EOF is a loss.
+    /// Read one frame. A clean end has a reason. An unexpected EOF is a loss,
+    /// between two frames or within one.
     pub fn read(&mut self) -> io::Result<Event> {
         match read_frame(&mut self.reader)? {
             Frame::Output { data_b64 } if data_b64.len() <= CHUNK.div_ceil(3) * 4 => {
@@ -247,7 +253,8 @@ struct Open<'a> {
 }
 
 impl Connection {
-    /// Verify the selected instance before opening an agent or a run view.
+    /// Verify the binding before opening an agent or a run view, as every later
+    /// check does: a service that restarted since still serves the profile.
     /// Core grants access on the host. Run views require a watch grant.
     ///
     /// A machine that is stopping refuses an open as if the one that asks had
@@ -260,7 +267,7 @@ impl Connection {
             return Err(invalid());
         }
         let verify = || {
-            self.handshake(Some(&self.instance))
+            self.handshake(None)
                 .map_err(|error| verify_error(error, socket_rejected(&self.socket)))
         };
         let at_home = verify()?.home;

@@ -270,8 +270,6 @@ fn a_remote_pane_opens_again_after_a_stalled_repaint(cx: &mut TestAppContext) {
     pane.wait("first open", NO_TICK, cx, attached);
     let first = pane.view(cx);
     pane.core.drop_remote_output_without_repaint();
-    pane.wait("end of the stalled stream", NO_TICK, cx, |terminal, _| {
-        terminal.error.is_some()
-    });
-    pane.wait("open after the stall", TICK, cx, attached_again(first));
+    // At once: no tick of the reconnect task is waited for.
+    pane.wait("open after the stall", NO_TICK, cx, attached_again(first));
 }

@@ -16,6 +16,14 @@ pub(super) fn retries_after_end(reason: &str, at_home: bool) -> bool {
     reason == CONNECTION_LOST || (at_home && reason == ACCESS_ENDED)
 }
 
+/// Whether a remote stream that ended with this reason leaves its session
+/// running: the pane lost its sight of it, whether or not it opens again by
+/// itself.
+pub(super) fn outlasts_end(reason: &str) -> bool {
+    use crate::view::remote::{ACCESS_ENDED, CONNECTION_LOST};
+    matches!(reason, CONNECTION_LOST | ACCESS_ENDED)
+}
+
 /// Whether a remote pane opens its stream again automatically: after a
 /// transient loss, or after what a restart causes (`restarting`: its old
 /// session's process exited, or its new session is not there yet) while

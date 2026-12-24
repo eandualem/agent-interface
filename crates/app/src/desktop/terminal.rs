@@ -7,6 +7,7 @@ mod retry;
 #[cfg(test)]
 mod session_end_tests;
 mod stopped;
+mod waiting;
 
 use crate::desktop::components::Scrolling as _;
 pub(super) use retry::Observation;
@@ -344,6 +345,8 @@ fn connect_selected(
 
 pub(super) struct LiveTerminal {
     pub target: Target,
+    /// Whether a person's Open again resolves the profile anew, which closes
+    /// every pane bound to it.
     refresh_on_reopen: bool,
     /// Whether a remote pane's error is transient, so the automatic retry
     /// may open it again.
@@ -354,6 +357,10 @@ pub(super) struct LiveTerminal {
     /// Its remote agent was started here, or the roster lists it running:
     /// keep opening it until its session is there.
     awaited: bool,
+    /// Whether the session it last showed is known to be over, not only out of
+    /// reach. The next one is then another program, which must not get what is
+    /// typed over the last one's screen.
+    session_over: bool,
     /// Whether the roster lists its agent running where this pane reaches it,
     /// in a read since `gone`.
     running: bool,
@@ -363,6 +370,8 @@ pub(super) struct LiveTerminal {
     /// The registration of the agent it was last attached to, once the roster
     /// has given one.
     registration: Option<String>,
+    /// The machine that agent's session ran on, noted at the same time.
+    machine: Option<String>,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
@@ -597,6 +606,18 @@ impl LiveTerminal {
         } else if agents.registered(&name) == Some(true) {
             self.unlisted = false;
         }
+        self.note_session(&agents, &name, cx);
+        // No roster lists a run view. Its end, or its next open, says it is over.
+        let lost = !self.attached(cx) && !self.target.is_run_view();
+        let renamed = self.another_agent().is_some();
+        // The list says so whatever state it gives the agent.
+        self.session_over |= lost && (renamed || self.runs_elsewhere());
+        if self.renamed != renamed {
+            self.renamed = renamed;
+            // Another agent of its name ends the tries to open it again.
+            self.sync_reconnect_task(cx);
+            self.redraw(cx);
+        }
         let Some(seen) = seen else {
             return;
         };
@@ -607,9 +628,8 @@ impl LiveTerminal {
         self.restart_step(step, cx);
         self.follow_agent(&agents, &name, &seen, cx);
         self.sync_reconnect_task(cx);
-        let renamed = self.another_agent().is_some();
-        if self.restarts != before || self.renamed != renamed {
-            self.renamed = renamed;
+        self.session_over |= lost && (self.restarts.under_way() || !seen.running_since(None));
+        if self.restarts != before {
             self.redraw(cx);
         }
     }
@@ -691,7 +711,7 @@ impl LiveTerminal {
         self.launch_result = None;
         self.launch_result_agent = None;
         self.restarts.launched();
-        self.choose_listed();
+        self.choose_listed(cx);
         let name = agent.clone();
         let (resume, runtime) = match &launch {
             Launch::Resume => (true, None),
@@ -892,9 +912,11 @@ impl LiveTerminal {
             remote_retry: false,
             remote_restarting: false,
             awaited: false,
+            session_over: false,
             running: false,
             gone: None,
             registration: None,
+            machine: None,
             renamed: false,
             unlisted: false,
             view: None,
@@ -1060,6 +1082,20 @@ impl LiveTerminal {
         }));
     }
 
+    /// Open a lost remote session again without waiting for the next tick. Only
+    /// once the lost view says what became of its input, which the next view
+    /// goes on saying.
+    fn reopen_lost(&mut self, cx: &mut Context<Self>) {
+        if self.remote_retry
+            && self.error_is_end
+            && !self.connecting
+            && self.maintenance().reconnect
+            && self.retry.due(self.is_actively_shown())
+        {
+            self.start(cx);
+        }
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         if !self.connecting {
             self.start_window(self.selected_window.clone(), None, true, cx);
@@ -1102,12 +1138,12 @@ impl LiveTerminal {
         cx.notify();
     }
 
-    /// Open the pane again, or refresh its profile first when a remote open
-    /// found the profile unavailable.
+    /// Open the pane again, or refresh its profile first when the profile's
+    /// service refused a remote open's check of it.
     fn reopen_remote(&mut self, cx: &mut Context<Self>) {
         use agent_interface_roster::lifecycle::Outcome;
         cx.emit(Starting);
-        self.choose_listed();
+        self.choose_listed(cx);
         // An earlier refusal is not this open's answer.
         if matches!(
             self.launch_result,
@@ -1134,6 +1170,12 @@ impl LiveTerminal {
             cx.emit(Connected);
         })
         .detach();
+        cx.subscribe(&view, |terminal, view, _: &crate::view::Settled, cx| {
+            if terminal.view.as_ref() == Some(&view) {
+                terminal.reopen_lost(cx);
+            }
+        })
+        .detach();
         self.bind_files(&view, cx);
         if let Some(lost) = &self.view {
             view.update(cx, |view, cx| view.replace(lost.read(cx)));
@@ -1141,6 +1183,7 @@ impl LiveTerminal {
         // Another window of a session still shown is no new session.
         if !self.attached(cx) {
             self.registration = None;
+            self.machine = None;
         }
         self.view = Some(view);
         self.sync_reconnect_task(cx);
@@ -1222,6 +1265,9 @@ impl LiveTerminal {
 
     fn start_remote(&mut self, reconnect: bool, cx: &mut Context<Self>) {
         use crate::view::remote::{PANE, Remote, layout};
+        if self.waits_for_a_person(cx) {
+            return;
+        }
         self.closed = None;
         // A reconnect keeps the last screen and reason until the new stream
         // opens, instead of flashing an empty Connecting panel each attempt.
@@ -1286,6 +1332,14 @@ impl LiveTerminal {
                         } else if terminal.window_hidden {
                             view.update(cx, |view, _| view.pause_for_window_hide());
                         }
+                        // The roster may have listed a move while the session
+                        // before was still there.
+                        let over = std::mem::take(&mut terminal.session_over)
+                            || terminal.runs_elsewhere();
+                        // Its own comes once the whole of it has been sent.
+                        if !over && let Some(lost) = &terminal.view {
+                            view.update(cx, |view, cx| view.keep_last_screen(lost.read(cx)));
+                        }
                         // Keep the backoff across a stream that opens and drops
                         // at once; reset it after one that stayed up.
                         let opened = std::time::Instant::now();
@@ -1302,8 +1356,15 @@ impl LiveTerminal {
                                     error = RUN_VIEW_ENDED.into();
                                 }
                                 terminal.remote_retry = retries_after_end(&error, at_home);
+                                if error == crate::view::remote::ACCESS_ENDED
+                                    && !terminal.remote_retry
+                                {
+                                    terminal.target.leave_to_a_person(cx);
+                                }
                                 terminal.remote_restarting =
                                     error == crate::view::remote::PROCESS_EXITED;
+                                terminal.session_over =
+                                    !outlasts_end(&error) || terminal.restarts.under_way();
                                 if opened.elapsed() >= STABLE {
                                     terminal.retry = Retry::default();
                                 }
@@ -1319,14 +1380,14 @@ impl LiveTerminal {
                         terminal.attach_view(view, cx);
                     }
                     Err(error) => {
-                        terminal.refresh_on_reopen = matches!(
-                            error.kind(),
-                            std::io::ErrorKind::NotConnected | std::io::ErrorKind::PermissionDenied
-                        );
+                        // One that is only down is asked again as it is.
+                        terminal.refresh_on_reopen =
+                            error.kind() == std::io::ErrorKind::PermissionDenied;
                         terminal.remote_retry = retries_after_open(&error, terminal.awaited);
                         let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
                             == Some("not_found");
                         terminal.remote_restarting = missing && !terminal.target.is_run_view();
+                        terminal.session_over |= missing;
                         terminal.awaited &= terminal.remote_retry;
                         if !terminal.awaited {
                             terminal.lose_session();
@@ -1571,9 +1632,11 @@ impl LiveTerminal {
             remote_retry: false,
             remote_restarting: false,
             awaited: false,
+            session_over: false,
             running: false,
             gone: None,
             registration: None,
+            machine: None,
             renamed: false,
             unlisted: false,
             access: None,
