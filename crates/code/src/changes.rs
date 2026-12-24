@@ -1327,12 +1327,13 @@ mod tests {
     /// repository says about its files still counts, as in Git's own diff.
     #[test]
     fn what_a_repository_sets_about_its_files_counts_in_the_diff() {
-        type Change = fn(&Path);
+        type Settings = &'static [(&'static str, &'static str)];
+        type Case = (&'static str, fn(&Path), Settings);
         let set = |top: &Path, key: &str, value: &str| {
             run_git(top, &["config", key, value]);
         };
         // The files as they are on disk, then the setting that says what this means.
-        let cases: [(&str, Change, &[(&str, &str)]); 7] = [
+        let cases: [Case; 7] = [
             (
                 "line ends",
                 |top| fs::write(top.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap(),
