@@ -62,7 +62,7 @@ fn rgb(hex: u32) -> Color {
 
 /// The colour in which the grid draws `text`, and what a program chose: its
 /// colour, at half strength where it is dim, and the ground it is on.
-fn drawn(theme: &Appearance, style: Style, text: &str) -> (Hsla, Rgba, Rgba) {
+fn drawn(theme: &Appearance, style: Style, text: &str) -> (Hsla, Hsla, Rgba) {
     let font = gpui::font("Menlo");
     let paint = PaintStyle {
         appearance: theme,
@@ -85,14 +85,13 @@ fn drawn(theme: &Appearance, style: Style, text: &str) -> (Hsla, Rgba, Rgba) {
     if style.attributes.contains(Attributes::FAINT) {
         chosen.a *= 0.5;
     }
-    (run.color, chosen, ground)
+    (run.color, chosen.into(), ground)
 }
 
-/// The contrast of `text` with `ground`, as the screen has them: in bytes.
-fn reads(text: Rgba, ground: Rgba) -> f32 {
-    let seen = |text_part: f32, ground: f32| {
-        ((ground + (text_part - ground) * text.a) * 255.0).round() / 255.0
-    };
+/// The contrast of `text` with `ground`, as the two are seen.
+fn reads(text: Hsla, ground: Rgba) -> f32 {
+    let text = Rgba::from(text);
+    let seen = |text_part: f32, ground: f32| ground + (text_part - ground) * text.a;
     let seen = Rgba {
         r: seen(text.r, ground.r),
         g: seen(text.g, ground.g),
@@ -108,12 +107,12 @@ fn fault(theme: &Appearance, style: Style) -> Option<String> {
     let dim = style.attributes.contains(Attributes::FAINT);
     let least = if dim { DIM } else { TEXT };
     let (text, chosen, ground) = drawn(theme, style, "a");
-    let (before, now) = (reads(chosen, ground), reads(text.into(), ground));
+    let (before, now) = (reads(chosen, ground), reads(text, ground));
     let right = if before >= least {
-        text == Hsla::from(chosen)
+        text == chosen
     } else {
-        // One step more or less is up to two hundredths of the contrast.
-        (least - 0.001..least * 1.03).contains(&now)
+        // Whole bytes and the way through HSL leave a little to spare.
+        (least - 0.001..least * 1.05).contains(&now)
     };
     (!right).then(|| format!("{style:?}: {before:.3}, drawn with {now:.3}"))
 }
@@ -170,19 +169,14 @@ fn drawings_and_hidden_text_keep_the_colour_a_program_chose() {
         "\u{1fbff}",
     ] {
         let (now, chosen, _) = drawn(&theme, faded, text);
-        assert_eq!(
-            now,
-            Hsla::from(chosen),
-            "U+{:04X}",
-            text.chars().next().unwrap() as u32
-        );
+        assert_eq!(now, chosen, "U+{:04X}", text.chars().next().unwrap() as u32);
     }
     // Words, and the signs beside those: a spinner is made of Braille.
     for text in [
         "a", "\u{24ff}", "\u{25a0}", "\u{25cf}", "\u{280b}", "\u{4e00}",
     ] {
         let (now, _, ground) = drawn(&theme, faded, text);
-        assert!(reads(now.into(), ground) >= TEXT - 0.001, "{text}");
+        assert!(reads(now, ground) >= TEXT - 0.001, "{text}");
     }
     let hidden = style(rgb(0x2a_2b30), Color::Default, &[Attributes::INVISIBLE]);
     assert_eq!(drawn(&theme, hidden, "a").0.a, 0.0);

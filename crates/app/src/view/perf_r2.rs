@@ -139,25 +139,6 @@ fn styled_fill(cols: u16, rows: u16) -> Vec<u8> {
     fill
 }
 
-/// Every cell in a 24-bit colour of its own, which no other `step` has, as a
-/// picture or a fade writes them. All are too dark to read on the ground of
-/// [`bench_appearance`], so the grid has to find another for each.
-fn every_colour_fill(cols: u16, rows: u16, step: usize) -> Vec<u8> {
-    const LEVELS: usize = 96;
-    let cells = usize::from(cols) * usize::from(rows);
-    let mut fill = b"\x1b[H".to_vec();
-    for cell in 0..cells {
-        // A factor that shares none with the count gives each colour once.
-        let colour = (step * cells + cell) * 40_507 % LEVELS.pow(3);
-        let (r, rest) = (colour / LEVELS.pow(2), colour % LEVELS.pow(2));
-        let letter = char::from(b'a' + (cell % 26) as u8);
-        fill.extend_from_slice(
-            format!("\x1b[38;2;{r};{};{}m{letter}", rest / LEVELS, rest % LEVELS).as_bytes(),
-        );
-    }
-    fill
-}
-
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -218,60 +199,6 @@ fn precompute_screens(
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_grid_paint() {
-    use super::readable::trial;
-    the_sums_reach_what_they_must();
-    for turn in 1..=2 {
-        for (name, sum) in [
-            ("off", trial::OFF),
-            ("fine", trial::FINE),
-            ("coarse", trial::COARSE),
-            ("direct", trial::DIRECT),
-        ] {
-            trial::set(sum);
-            grid_paint(&format!("{name}_{turn}"));
-        }
-    }
-}
-
-/// The time of a sum that is wrong says nothing.
-fn the_sums_reach_what_they_must() {
-    use super::readable::{DIM, TEXT, readable, trial};
-    use crate::desktop::reads::contrast;
-    let colour = |n: u32| {
-        let [_, r, g, b] = n.wrapping_mul(0x9e_3779).to_be_bytes();
-        super::rgb(r, g, b)
-    };
-    let dark = super::rgb(0x18, 0x19, 0x1d);
-    let light = super::rgb(0xf8, 0xf7, 0xf4);
-    for (name, sum) in [
-        ("fine", trial::FINE),
-        ("coarse", trial::COARSE),
-        ("direct", trial::DIRECT),
-    ] {
-        for least in [TEXT, DIM] {
-            let (mut moved, mut lowest, mut highest) = (0, f32::MAX, 0.0_f32);
-            for n in 1..60_000 {
-                let ground = [dark, light, colour(n + 7_000_000)][n as usize % 3];
-                let (text, now) = (colour(n), readable(colour(n), ground, least, sum));
-                if now == text {
-                    assert!(contrast(text, ground) > least * 0.9999, "{name}, {n}");
-                    continue;
-                }
-                assert!(contrast(text, ground) < least * 1.0001, "{name}, {n}");
-                moved += 1;
-                lowest = lowest.min(contrast(now, ground) / least);
-                highest = highest.max(contrast(now, ground) / least);
-            }
-            println!(
-                "SUM {name} {least}: {moved} moved, {lowest:.5} to {highest:.5} of what they need"
-            );
-            let most = if sum == trial::COARSE { 1.07 } else { 1.03 };
-            assert!(lowest > 0.9999 && highest < most, "{name}, {least}");
-        }
-    }
-}
-
-fn grid_paint(label: &str) {
     let warmups = 2;
     let runs = 10;
 
@@ -320,10 +247,6 @@ fn grid_paint(label: &str) {
         let (base_screen, partial_frames) = precompute_screens(cols, rows, &fill, &partial_steps);
         let (cursor_base, cursor_frames) = precompute_screens(cols, rows, &fill, &cursor_steps);
         let (_, full_frames) = precompute_screens(cols, rows, &fill, &full_steps);
-        let colour_steps: Vec<_> = (0..full_steps.len())
-            .map(|step| every_colour_fill(cols, rows, step))
-            .collect();
-        let (_, colour_frames) = precompute_screens(cols, rows, &fill, &colour_steps);
 
         let mut cx = TestAppContext::single();
         crate::desktop::tests::allow_external_wakes(&mut cx);
@@ -359,7 +282,7 @@ fn grid_paint(label: &str) {
                 }
             }
             emit(
-                &format!("{label}/idle_repaint_{cols}x{rows}"),
+                &format!("perf_r2_grid_paint/idle_repaint_{cols}x{rows}"),
                 warmups,
                 &samples,
                 &format!("\"cols\":{cols},\"rows\":{rows},\"frames_per_run\":{frames_per_run}"),
@@ -386,7 +309,7 @@ fn grid_paint(label: &str) {
                 }
             }
             emit(
-                &format!("{label}/partial_char_{cols}x{rows}"),
+                &format!("perf_r2_grid_paint/partial_char_{cols}x{rows}"),
                 warmups,
                 &samples,
                 &format!(
@@ -416,7 +339,7 @@ fn grid_paint(label: &str) {
                 }
             }
             emit(
-                &format!("{label}/cursor_move_{cols}x{rows}"),
+                &format!("perf_r2_grid_paint/cursor_move_{cols}x{rows}"),
                 warmups,
                 &samples,
                 &format!(
@@ -426,16 +349,12 @@ fn grid_paint(label: &str) {
             );
         }
 
-        // Case D: Full-screen redraw (all rows dirty every frame, 20 frames),
-        // in the same few colours each time and in new ones for every cell.
-        for (case, full_frames) in [
-            ("full_redraw", &full_frames),
-            ("every_colour", &colour_frames),
-        ] {
+        // Case D: Full-screen redraw (all rows dirty every frame, 20 frames).
+        {
             let mut samples = Vec::with_capacity(runs);
             for iter in 0..(warmups + runs) {
                 let t0 = Instant::now();
-                for screen in full_frames {
+                for screen in &full_frames {
                     backend.push(layout.clone(), pane, screen.clone());
                     view.update(vcx, |_, cx| cx.notify());
                     vcx.refresh().unwrap();
@@ -446,7 +365,7 @@ fn grid_paint(label: &str) {
                 }
             }
             emit(
-                &format!("{label}/{case}_{cols}x{rows}"),
+                &format!("perf_r2_grid_paint/full_redraw_{cols}x{rows}"),
                 warmups,
                 &samples,
                 &format!(
