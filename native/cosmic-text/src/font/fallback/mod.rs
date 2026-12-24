@@ -251,6 +251,18 @@ impl<'a> FontFallbackIter<'a> {
         })
     }
 
+    /// How many of the faces that are left to try come before the next one that
+    /// helps. There can be hundreds for each character, so this does nothing else.
+    fn before_next_helper(&self) -> Option<usize> {
+        let mut keys = self.font_match_keys[self.other_i..].iter();
+        match &self.helpers {
+            None => keys.next().map(|_| 0),
+            // Few are quicker to look through than to search in.
+            Some(few) if few.len() <= 8 => keys.position(|key| few.contains(&key.id)),
+            Some(many) => keys.position(|key| many.binary_search(&key.id).is_ok()),
+        }
+    }
+
     pub fn check_missing(&self, word: &str) {
         if self.end {
             missing_warn!(
@@ -514,12 +526,9 @@ impl<'a> FontFallbackIter<'a> {
         if self.helpers.is_none() && !self.wanted.is_empty() {
             self.helpers = Some(self.font_system.faces_with(&self.wanted));
         }
-        while self.other_i < self.font_match_keys.len() {
-            let id = self.font_match_keys[self.other_i].id;
-            self.other_i += 1;
-            if matches!(&self.helpers, Some(helpers) if helpers.binary_search(&id).is_err()) {
-                continue;
-            }
+        while let Some(before) = self.before_next_helper() {
+            let id = self.font_match_keys[self.other_i + before].id;
+            self.other_i += before + 1;
             if forbidden_families
                 .iter()
                 .all(|family_name| !self.face_contains_family(id, family_name))
