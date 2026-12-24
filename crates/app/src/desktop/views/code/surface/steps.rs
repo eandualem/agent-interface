@@ -110,6 +110,13 @@ impl Surface {
         self.go_to(Wanted::Line(line, byte), cx);
     }
 
+    /// Put a line that somebody asked to see at the top, one of the base text if it
+    /// `is_old`. If it is folded away, its fold opens. This waits as the others do.
+    pub(in super::super) fn point_at(&mut self, line: usize, is_old: bool, cx: &mut Context<Self>) {
+        self.beside = None;
+        self.go_to(Wanted::Pointed { line, is_old }, cx);
+    }
+
     /// Have the cursor in sight, for whoever comes back to what they typed. This
     /// waits as the others do.
     pub(in super::super) fn go_to_cursor(&mut self, cx: &mut Context<Self>) {
@@ -121,7 +128,7 @@ impl Surface {
     /// still to be gone to. Of a fold it is the first one hidden, and where
     /// lines taken out come first, the one after them.
     pub(in super::super) fn first_line(&self) -> usize {
-        if let Some(Wanted::Line(line, _)) = self.wanted {
+        if let Some((line, _)) = self.wanted_place() {
             return line;
         }
         let rows = self.open.rows();
@@ -138,8 +145,8 @@ impl Surface {
     /// The same line, and the byte of it that the view starts at. That is 0 but
     /// where the line is broken.
     pub(super) fn first_place(&self) -> (usize, usize) {
-        if let Some(Wanted::Line(line, byte)) = self.wanted {
-            return (line, byte);
+        if let Some(place) = self.wanted_place() {
+            return place;
         }
         let sight = self.sight();
         let byte = sight.lines.first().map_or(0, |shown| match shown.on {
@@ -147,6 +154,15 @@ impl Surface {
             Row::Removed { .. } | Row::Fold(_) => 0,
         });
         (self.first_line(), byte)
+    }
+
+    /// The line of the current text that is still to be gone to, and the byte of it.
+    fn wanted_place(&self) -> Option<(usize, usize)> {
+        match self.wanted? {
+            Wanted::Line(line, byte) => Some((line, byte)),
+            Wanted::Pointed { line, is_old } => (!is_old).then_some((line, 0)),
+            Wanted::Change(_) | Wanted::Cursor => None,
+        }
     }
 
     fn last_line(&self) -> usize {
@@ -172,6 +188,7 @@ impl Surface {
         let last = self.open.rows().changes().len().checked_sub(1);
         match (self.wanted.take(), last) {
             (Some(Wanted::Line(line, byte)), _) => self.put_line(line, byte),
+            (Some(Wanted::Pointed { line, is_old }), _) => self.put_pointed(line, is_old),
             (Some(Wanted::Cursor), _) => self.open.show_cursor(self.heights()),
             (Some(Wanted::Change(GoTo::First)), Some(_)) => self.put(0),
             (Some(Wanted::Change(GoTo::Last)), Some(last)) => self.put(last),
@@ -197,6 +214,23 @@ impl Surface {
             let below = if row == 0 { heights.head } else { 0.0 };
             self.open.scroll_to(heights, row, 0, below);
         }
+        (self.stepped, self.switched) = (None, None);
+    }
+
+    /// Put a line at the top that has to be in sight there.
+    fn put_pointed(&mut self, line: usize, is_old: bool) {
+        if !is_old {
+            self.open.unfold(line.min(self.last_line()));
+            return self.put_line(line, 0);
+        }
+        let line = line.min(self.open.base().lines().saturating_sub(1));
+        let rows = self.open.rows();
+        if let Some(Row::Fold(hidden)) = rows.row(rows.row_of_base(line)) {
+            self.open.unfold(hidden.start);
+        }
+        let (heights, row) = (self.heights(), self.open.rows().row_of_base(line));
+        let below = if row == 0 { heights.head } else { 0.0 };
+        self.open.scroll_to(heights, row, 0, below);
         (self.stepped, self.switched) = (None, None);
     }
 

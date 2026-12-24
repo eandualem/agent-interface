@@ -2191,6 +2191,15 @@ that the panel covers: `Code::focus_file`, through which every control gives the
 keys, closes it, and in a pane that becomes too narrow for both the message box takes
 them.
 
+A click on what a sent message points at leads back there (`Code::go_to_place`), with the
+keys left in the conversation unless that lies over the code. For lines taken out, whose
+message has the path before the changes, the file that came from it is opened, and the
+changes alone are shown if they still count from the same commit. `File::point_at` keeps
+the place until the changes of the file are known, as no fold can open before: a text that
+is there sooner is shown from the line on, and goes there once more with its marks, also
+if the reader has scrolled meanwhile. An old line is gone to only in the base text it was
+counted in. In any other the file begins at its top.
+
 An open conversation is drawn with every frame of the code beside it. With 200 messages
 in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it
 (release build, the median of 200 frames on a GitHub runner). So it costs 1.1 ms, a tenth
@@ -4024,6 +4033,9 @@ whole file, nor before the first comparison.
 `Surface::first_line` says which one is there, to come back to it in another view
 of the file. This and `Surface::go_to_change` can be asked for right after the
 file was opened: the last of them waits for the changes and the first frame.
+`Surface::point_at` does as `Surface::go_to_line` for a line that somebody asked to see,
+of either text, and opens the fold that hides it. One that is only come back to opens
+none.
 
 `Surface::set_mode` changes between the changes alone and the whole file. The
 change last gone to, or else the line four tenths down the view, stays at its

@@ -21,6 +21,7 @@ use agent_interface_code_text::{
     text::Text,
     unsaved::{Disk, News, OnDisk, Reading, Unsaved},
 };
+use agent_interface_roster::conversations::code::Place;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
     App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Keystroke, Subscription,
@@ -139,6 +140,8 @@ pub(super) struct File {
     /// Where to begin once the file is on screen, and where the reader was
     /// when words took its place.
     begin: Begin,
+    /// What somebody asked to see, until it is known what has changed around it.
+    pointed: Option<Place>,
     /// The newest text read. It can still wait for its base, or be without a letter,
     /// and words stand in its place.
     text: Option<OnDisk>,
@@ -181,6 +184,7 @@ impl File {
             wraps_code: false,
             next: None,
             begin: Begin::Line(0),
+            pointed: None,
             text: None,
             shown: None,
             coming: None,
@@ -212,6 +216,7 @@ impl File {
         self.target = Some(target.clone());
         (self.base, self.mode, self.begin, self.next) = (base, mode, begin, None);
         (self.text, self.asks_store, self.is_slow) = (None, true, false);
+        self.pointed = None;
         // The one before keeps the screen and the keyboard for a moment, and nobody
         // types in it any more.
         if let Some(before) = self.shown.as_ref().filter(|view| !self.is_open(view)) {
@@ -290,6 +295,7 @@ impl File {
     fn replace(&mut self, words: Option<String>, cx: &mut Context<Self>) {
         self.stop();
         (self.text, self.shown, self.words) = (None, None, words);
+        self.pointed = None;
         cx.notify();
     }
 
@@ -614,6 +620,8 @@ impl File {
                 }
             }
         }
+        // A base that cannot be read brings no other view.
+        self.go_to_pointed(cx);
         if !goes_on {
             self.read_if_due(cx);
         }
@@ -790,6 +798,7 @@ impl File {
         view.is_blank = view.surface.read(cx).is_blank();
         (self.shown, self.words) = (Some(view), None);
         cx.notify();
+        self.go_to_pointed(cx);
     }
 
     /// See whether the view on screen has lost its last row or has rows again,

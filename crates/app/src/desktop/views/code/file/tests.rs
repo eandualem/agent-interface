@@ -6,6 +6,8 @@ use gpui::{Modifiers, Render, TestAppContext, VisualTestContext, Window, div, px
 
 use super::*;
 
+mod pointed;
+
 /// The part of a pane that shows a file.
 struct Pane {
     file: Entity<File>,

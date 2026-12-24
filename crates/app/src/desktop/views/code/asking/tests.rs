@@ -23,11 +23,10 @@ const WORKTREES: &str = "/api/code/worktrees";
 const CONVERSATIONS: &str = "/api/conversations/code/";
 const PILL: &str = "conversation-open";
 
-/// A Core on which the agent `builder` is asked about code.
-fn core(label: &str) -> FakeCore {
-    let core = FakeCore::start_listing(label, &["code_conversations_v1"]);
+/// The conversation with the agent `builder` as Core has it.
+fn page(entries: Value) -> Value {
     let builder = json!({"agent_id": "id-builder", "name": "builder", "status": "active"});
-    let page = json!({
+    json!({
         "kind": "code",
         "artifact_id": ID,
         "responsible": builder,
@@ -35,10 +34,15 @@ fn core(label: &str) -> FakeCore {
         "total": 0,
         "unread": 0,
         "read_through": null,
-        "entries": [],
+        "entries": entries,
         "older": null,
         "newer": null
-    });
+    })
+}
+
+/// A Core on which that agent is asked about code.
+fn core(label: &str) -> FakeCore {
+    let core = FakeCore::start_listing(label, &["code_conversations_v1"]);
     let taken = json!({"result": "accepted", "entry": {
         "id": 11,
         "kind": "message",
@@ -50,7 +54,7 @@ fn core(label: &str) -> FakeCore {
     let registered = json!({"worktree_id": ID});
     core.route("PUT", WORKTREES, FakeReply::ok(registered));
     let read = format!("{CONVERSATIONS}{ID}?limit=50");
-    core.route("GET", &read, FakeReply::ok(page));
+    core.route("GET", &read, FakeReply::ok(page(json!([]))));
     let send = format!("{CONVERSATIONS}{ID}/messages");
     core.route("POST", &send, FakeReply::ok(taken));
     core
@@ -180,6 +184,38 @@ impl Desk {
 
     fn ask(&mut self) {
         self.keys_in_file("secondary-l");
+    }
+
+    /// Open the chat, where a message about this place was sent before.
+    fn ask_again(&mut self, place: &Place) {
+        let sent = json!({
+            "id": 12,
+            "kind": "message",
+            "created_at": "2026-12-24T10:01:00Z",
+            "author": {"type": "owner"},
+            "text": "Why?",
+            "delivery": "delivered",
+            "anchor": {"label": "a place", "code": place}
+        });
+        let read = format!("{CONVERSATIONS}{ID}?limit=50");
+        let reply = FakeReply::ok(page(json!([sent])));
+        self.harness.core.route("GET", &read, reply);
+        self.ask();
+        let chat = self.chat().unwrap();
+        self.harness
+            .wait_until(|_, cx| !chat.read(cx).stored_for_test().1.is_empty());
+        self.harness.draw();
+    }
+
+    /// Press what stands above that message. Gives the file that is open then, and how
+    /// the files are listed.
+    fn go_back_there(&mut self) -> (Option<String>, FilesMode) {
+        self.harness.click("conversation-reference");
+        self.settle();
+        self.update(|code, _, _| {
+            let open = code.open.as_ref().unwrap();
+            (open.file.clone(), open.mode)
+        })
     }
 
     fn surface(&mut self) -> Entity<Surface> {
@@ -494,6 +530,29 @@ fn a_chat_that_comes_to_lie_over_the_code_takes_the_keys(cx: &mut TestAppContext
         assert!(!desk.is_open());
         assert!(desk.update(|code, _, _| code.open.is_some()));
     }
+    desk.close();
+}
+
+#[gpui::test]
+fn what_stands_above_a_message_leads_there(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-back"), cx);
+    desk.open("b.rs");
+    desk.update(|code, _, cx| code.set_files_mode(FilesMode::AllFiles, cx));
+    desk.settle();
+    let old_line = desk.old_line();
+    desk.ask_again(&old_line);
+    // Where the line was taken out, under the name the file has now.
+    let there = (Some("a.rs".to_owned()), FilesMode::Changed);
+    assert_eq!(desk.go_back_there(), there);
+    assert!(desk.is_open());
+    assert!(desk.update(|code, window, cx| code.is_in_chat(window, cx)));
+
+    desk.resize(480.0);
+    desk.open("b.rs");
+    assert!(desk.is_open());
+    assert_eq!(desk.go_back_there(), there);
+    assert!(!desk.is_open(), "it lay over the code");
+    assert!(desk.is_in_file());
     desk.close();
 }
 

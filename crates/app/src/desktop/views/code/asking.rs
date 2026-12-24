@@ -6,9 +6,12 @@
 
 use std::{mem, rc::Rc};
 
-use agent_interface_code::known::KnownWorktree;
+use agent_interface_code::{
+    changes::{ChangeStatus, ChangedFile, WorktreeChanges},
+    known::KnownWorktree,
+};
 use agent_interface_roster::{
-    conversations::code::{Side, Worktree},
+    conversations::code::{Place, Side, Worktree},
     profiles::Connection,
 };
 use gpui::{
@@ -19,7 +22,7 @@ use gpui::{
 use super::{
     Code,
     file::{Chosen, File},
-    open::Opened,
+    open::{FilesMode, Opened},
 };
 use crate::desktop::{
     agent_status::LiveAgents,
@@ -58,6 +61,16 @@ enum By {
 /// What the conversation about a worktree is found by.
 fn key(open: &Opened) -> String {
     format!("{}\n{}", open.common.display(), open.top.display())
+}
+
+/// The file that was at `path` before the changes. It can have another name now, and a
+/// new file can have the old one. Of several, as after a copy, the one still there.
+fn changed_from<'a>(changes: &'a WorktreeChanges, path: &str) -> Option<&'a ChangedFile> {
+    let is_new =
+        |file: &ChangedFile| matches!(file.status, ChangeStatus::Added | ChangeStatus::Untracked);
+    let files = changes.files.iter().filter(|file| !is_new(file));
+    let of_it = files.filter(|file| file.from.as_ref().unwrap_or(&file.path) == path);
+    of_it.max_by_key(|file| file.path == path)
 }
 
 impl Code {
@@ -193,11 +206,19 @@ impl Code {
                 .with_document_cover(Rc::default())
                 .in_pane(pane)
         });
-        let heard = cx.subscribe(&chat, |code, _, event, cx| {
-            if matches!(event, ConversationEvent::Save) {
-                code.file.update(cx, File::save);
-            }
-        });
+        let heard = cx.subscribe_in(
+            &chat,
+            window,
+            |code, _, event: &ConversationEvent, window, cx| match event {
+                ConversationEvent::Save => code.file.update(cx, File::save),
+                ConversationEvent::Show(anchor) => {
+                    if let Some(place) = &anchor.code {
+                        code.go_to_place(place, window, cx);
+                    }
+                }
+                ConversationEvent::Retry(_) | ConversationEvent::ClearUncertain(_) => {}
+            },
+        );
         let new = chat.clone();
         self.asking
             .chats
@@ -272,6 +293,29 @@ impl Code {
         if let Some((place, unsaved)) = anew {
             chat.update(cx, |chat, cx| chat.point_at(place, unsaved, cx));
         }
+    }
+
+    /// Show what a message points at. The keys stay in the conversation, unless it lies
+    /// over the code and closes for that.
+    fn go_to_place(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) {
+        let read = self.open.as_ref().and_then(|open| open.read.as_ref());
+        let changes = read.map(|read| &read.changes);
+        let mut path = place.path.clone();
+        if let Some(changes) = changes.filter(|_| place.side == Side::Base) {
+            if let Some(file) = changed_from(changes, &path) {
+                path.clone_from(&file.path);
+            }
+            // The whole file has no line that was taken out.
+            if place.commit.is_some() && place.commit == changes.base {
+                self.set_files_mode(FilesMode::Changed, cx);
+            }
+        }
+        self.select_file(path, cx);
+        self.close_files_over(cx);
+        if self.chat_over(cx).is_some() {
+            self.focus_file(window, cx);
+        }
+        self.file.update(cx, |file, cx| file.point_at(place, cx));
     }
 
     // --------------------------------------------------------- Where it stands

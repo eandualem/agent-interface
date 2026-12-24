@@ -51,7 +51,8 @@ pub(in crate::desktop::views) fn toggle_pill(
 }
 
 impl Conversation {
-    /// What a sent message points at. Cells in a workbook show on click.
+    /// What a sent message points at. Cells in a workbook and places in code show on
+    /// click.
     fn reference(
         id: String,
         label: Option<String>,
@@ -59,7 +60,8 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let label = label?;
-        let Some(anchor) = anchor.filter(|anchor| anchor.sheet.is_some()) else {
+        let can_show = |anchor: &&stored::Anchor| anchor.sheet.is_some() || anchor.code.is_some();
+        let Some(anchor) = anchor.filter(can_show) else {
             return Some(ui::message_reference(label));
         };
         let anchor = anchor.clone();
@@ -67,6 +69,7 @@ impl Conversation {
             div().child(
                 div()
                     .id(SharedString::from(id))
+                    .debug_selector(|| "conversation-reference".into())
                     .group(ui::MESSAGE_REFERENCE_GROUP)
                     .cursor_pointer()
                     .role(gpui::accesskit::Role::Button)

@@ -189,7 +189,7 @@ pub(super) enum ConversationEvent {
     Retry(usize),
     /// The person edited or discarded an uncertain owner-delivered message.
     ClearUncertain(usize),
-    /// The person asked to see the cells a message points at.
+    /// The person asked to see the cells, or the place in code, that a message points at.
     Show(stored::Anchor),
     /// The person asked to save the file, for the message to point at lines of it.
     Save,

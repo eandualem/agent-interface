@@ -1,4 +1,4 @@
-//! What a question about the file on screen points at.
+//! What a question about the file on screen points at, and the way back to that.
 
 use std::path::Path;
 
@@ -76,6 +76,46 @@ impl File {
         }
         (place.first_line, place.last_line) = (Some(lines.first), Some(lines.last));
         Some(chosen)
+    }
+
+    /// Go to the lines that a message points at. A text whose changes nobody knows yet
+    /// is shown from there, and once they are known the fold that hides them opens.
+    pub(in super::super) fn point_at(&mut self, place: &Place, cx: &mut Context<Self>) {
+        let Some(first) = place.first_line.filter(|_| self.target.is_some()) else {
+            return;
+        };
+        // Nobody can say yet where an old line was, or no more.
+        let line = match place.side {
+            Side::Current => first.saturating_sub(1),
+            Side::Base => 0,
+        };
+        self.go_to_line(line, cx);
+        self.pointed = Some(place.clone());
+        self.go_to_pointed(cx);
+    }
+
+    /// Go where that is, if it is known by now.
+    pub(super) fn go_to_pointed(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown.as_ref().filter(|view| self.is_open(view));
+        let Some(view) = shown.filter(|view| self.can_step_from(view)) else {
+            return;
+        };
+        let Some(place) = self.pointed.take() else {
+            return;
+        };
+        // An old line has its number only in the text that it was counted in.
+        let is_old = place.side == Side::Base;
+        let is_counted = match &view.base {
+            Some((Base::At { commit, path }, _)) => {
+                place.commit.as_ref() == Some(commit) && place.path == *path
+            }
+            _ => false,
+        };
+        if let Some(first) = place.first_line.filter(|_| is_counted || !is_old) {
+            let line = first.saturating_sub(1);
+            view.surface
+                .update(cx, |surface, cx| surface.point_at(line, is_old, cx));
+        }
     }
 
     /// Save what is unsaved in the text on screen.
