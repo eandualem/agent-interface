@@ -370,6 +370,7 @@ Every shipped theme is held to these contrasts by one test
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
 | Dots, bars and icons | A page, the window and a menu | 3:1 |
+| The terminal's cursor | The terminal's ground | 3:1 |
 | `faint`, in rings and line numbers | The pane; changed lines; the window's foot | 3:1; 2.9:1; 2.4:1 |
 | `faint`, the words of a button that is off | A card and a menu | 2.4:1 |
 | That button's edge: `line_strong`, on a menu `menu_line` | A page and a menu; a card | 1.2:1; 1.1:1 |
@@ -387,6 +388,15 @@ output are dimmed on purpose and have no floor. The test also tells the states
 of a row from each other, the pinned tabs' block and the status row from the
 window, changed words from their line, and the colours of the code and of an
 agent's state.
+
+A program picks its text's colours itself, so the grid holds them to 4.5:1 as
+it draws (`view/readable.rs`): one that reads less on its own cell's ground
+goes toward black or white, just as far as it needs, and one that reads already
+is drawn exactly as it was chosen. Text a program asks to be dim has 3:1, so
+that it stays weaker than the text around it. Left as they were chosen: box
+lines, blocks and Powerline's signs, which draw frames and pictures and are not
+read; hidden text; and the theme's own colours of selected text and of the
+cursor, where the line under or through a text is held to the colour it is on.
 
 A pair under its floor stands in the test by name with the contrast it has.
 Three are Dark's and six are Light's, on purpose, and so is Nord's `attention`

@@ -749,11 +749,6 @@ impl Element for Scoped {
     }
 }
 
-/// The current theme's terminal defaults.
-pub fn terminal() -> &'static Terminal {
-    &tokens().terminal
-}
-
 /// Whether the theme in use is light.
 pub fn is_light() -> bool {
     tokens().light

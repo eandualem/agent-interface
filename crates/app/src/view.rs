@@ -37,6 +37,7 @@ pub(crate) mod remote;
 use backend::Backend;
 mod clipboard;
 pub(crate) mod files;
+mod readable;
 mod scroll;
 mod selection;
 use scroll::WheelGesture;
@@ -2653,12 +2654,7 @@ impl PaintStyle<'_> {
                 run.push_str(text);
                 continue;
             }
-            let mut style = self.text_run(cell.style);
-            if is_selected {
-                style.color = self.appearance.selection_text.into();
-            } else if is_cursor {
-                style.color = self.appearance.background.into();
-            }
+            let style = self.text_run(cell.style, text, is_selected, is_cursor);
             if plain && !is_cursor && run_style.as_ref() == Some(&style) {
                 run.push_str(text);
                 run_key = Some(key);
@@ -2743,8 +2739,9 @@ impl PaintStyle<'_> {
         }
     }
 
-    /// Returns the text style of a cell, with its length left at zero.
-    fn text_run(&self, style: Style) -> TextRun {
+    /// Returns the text style of a cell that shows `text`, with its length
+    /// left at zero.
+    fn text_run(&self, style: Style, text: &str, selected: bool, cursor: bool) -> TextRun {
         let mut font = self.font.clone();
         if style.attributes.contains(Attributes::BOLD) {
             font.weight = FontWeight::BOLD;
@@ -2752,12 +2749,27 @@ impl PaintStyle<'_> {
         if style.attributes.contains(Attributes::ITALIC) {
             font.style = FontStyle::Italic;
         }
-        let (mut color, _) = self.colors(style);
-        if style.attributes.contains(Attributes::INVISIBLE) {
-            color.a = 0.0;
-        } else if style.attributes.contains(Attributes::FAINT) {
+        let (mut color, ground) = self.colors(style);
+        // What covers a cell is the ground of the lines under and through its
+        // text; the text itself has a colour of its own there.
+        let ground = if selected {
+            self.appearance.selection
+        } else if cursor {
+            self.appearance.cursor
+        } else {
+            ground
+        };
+        let dim = style.attributes.contains(Attributes::FAINT);
+        if dim {
             color.a *= 0.5;
         }
+        if style.attributes.contains(Attributes::INVISIBLE) {
+            color.a = 0.0;
+        } else if !readable::is_drawing(text) {
+            let least = if dim { readable::DIM } else { readable::TEXT };
+            color = readable::readable(color, ground, least);
+        }
+        let color = Hsla::from(color);
         let underline = (style.underline != Underline::None).then_some(UnderlineStyle {
             thickness: px(1.0),
             color: Some(color),
@@ -2770,6 +2782,13 @@ impl PaintStyle<'_> {
                 thickness: px(1.0),
                 color: Some(color),
             });
+        let color = if selected {
+            self.appearance.selection_text.into()
+        } else if cursor {
+            self.appearance.background.into()
+        } else {
+            color
+        };
         TextRun {
             len: 0,
             font,
@@ -2780,24 +2799,25 @@ impl PaintStyle<'_> {
         }
     }
 
-    /// Returns a cell's text colour and, unless it is the default, its
-    /// background colour.
-    fn colors(&self, style: Style) -> (Hsla, Option<Hsla>) {
+    /// Returns the colour a program chose for a cell's text, and the colour
+    /// of the ground it is on.
+    fn colors(&self, style: Style) -> (Rgba, Rgba) {
         let appearance = &self.appearance;
         let foreground = self
             .color(style.foreground)
             .unwrap_or(appearance.foreground);
-        let background = self.color(style.background);
+        let background = self
+            .color(style.background)
+            .unwrap_or(appearance.background);
         if style.attributes.contains(Attributes::INVERSE) {
-            let text = background.unwrap_or(appearance.background);
-            (text.into(), Some(foreground.into()))
+            (background, foreground)
         } else {
-            (foreground.into(), background.map(Into::into))
+            (foreground, background)
         }
     }
 
-    /// The background half of [`Self::colors`], without converting the text
-    /// colour: most cells have the default background.
+    /// The background of [`Self::colors`], or `None` for the default one,
+    /// which most cells have and nothing paints.
     fn background(&self, style: Style) -> Option<Hsla> {
         if style.attributes.contains(Attributes::INVERSE) {
             let foreground = self

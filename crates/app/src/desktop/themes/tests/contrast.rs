@@ -87,6 +87,7 @@ const SHAPES: &str = "
     faint | added line, removed line | 2.9 | pane
     faint | panel | 2.4 | pane, lifted, quick
     faint | menu | 2.4 | pane
+    cursor | terminal ground | 3.0 | pane
 ";
 
 /// A thing under the pointer against the same at rest, a chosen one against
@@ -152,12 +153,10 @@ const NOT_YET: &str = "
     nord text_2: added word 4.14
     one-dark muted: menu 4.15, added line 3.53, removed line 3.91
     one-dark muted: added word 2.63
-    one-dark selected text: selection 4.30
     one-dark text_2: menu row 4.46, added word 3.35, removed word 3.88
     one-light muted: status row 3.48
     solarized-dark muted: menu 4.38, added line 4.01
     solarized-dark selected: hover 1.02
-    solarized-dark selected text: selection 3.25
     solarized-dark text_2: added word 3.88
     solarized-light muted: surface 4.30, selected 3.40, status row 3.34
     solarized-light muted: added line 3.73, removed line 3.78
@@ -205,6 +204,7 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "code_number" => c.code_number,
         "terminal text" => terminal.text,
         "terminal ground" => terminal.background,
+        "cursor" => terminal.cursor,
         "selected text" => terminal.selection_text,
         "selection" => terminal.selection,
         "foot" => foot,

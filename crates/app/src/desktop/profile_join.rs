@@ -779,6 +779,7 @@ impl Render for Pane {
                     "Paste a join code. On a machine of the profile, open Settings › Profiles, the profile, and choose Get a join code.",
                 ));
                 if let Some((field, _)) = &self.code {
+                    let ready = !field.read(cx).value().trim().is_empty();
                     page = page.child(
                         div()
                             .flex()
@@ -791,8 +792,12 @@ impl Render for Pane {
                                 ),
                             )
                             .child(
-                                ui::button("join-code-start", "Join", ui::Button::Primary)
-                                    .on_click(cx.listener(|pane, _, _, cx| pane.start_code(cx))),
+                                ui::button_if(ready, "join-code-start", "Join", ui::Button::Primary)
+                                    .when(ready, |button| {
+                                        button.on_click(
+                                            cx.listener(|pane, _, _, cx| pane.start_code(cx)),
+                                        )
+                                    }),
                             ),
                     );
                 }
