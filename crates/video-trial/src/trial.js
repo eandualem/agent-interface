@@ -16,7 +16,12 @@
       if (answer.status !== 206) throw new Error(`status ${answer.status} for ${at}`);
       parts.push(await answer.blob());
     }
-    return URL.createObjectURL(new Blob(parts, { type: 'video/mp4' }));
+    return new Blob(parts, { type: 'video/mp4' });
+  };
+
+  const digest = async blob => {
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+    return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
   };
 
   const play = async video => {
@@ -31,10 +36,22 @@
       look(); // It may have failed before anyone listened.
     });
     failed.catch(() => {});
-    const first = picture();
+    for (const name of ['loadedmetadata', 'playing', 'timeupdate']) {
+      video.addEventListener(name, () => tell(name, { time: video.currentTime }), { once: true });
+    }
+    // A picture may be shown and never told, so the time going on counts too.
+    const first = Promise.race([
+      picture().then(() => 'a picture'),
+      new Promise(done => video.addEventListener('timeupdate', () => video.currentTime > 0 && done('the time'))),
+    ]);
     if (ABOUT.way === 'blob') {
-      video.src = await whole();
+      const blob = await whole();
       tell('there');
+      if (ABOUT.brief) {
+        await digest(blob).then(is => tell('compared', { same: is === ABOUT.brief }),
+          error => tell('compared', { same: String(error) }));
+      }
+      video.src = URL.createObjectURL(blob);
     }
     if (ABOUT.hangs) {
       // Only playing, a stream is read as far as the place where the reader hangs.
@@ -42,13 +59,13 @@
       return;
     }
     video.play().catch(error => tell('play was refused', { why: String(error) }));
-    await Promise.race([first, failed, late(20000, 'the first picture')]);
-    tell('first', { frames: Boolean(video.requestVideoFrameCallback), duration: video.duration });
+    const by = await Promise.race([first, failed, late(20000, 'the first picture')]);
+    tell('first', { by, duration: video.duration });
 
     const quality = () => video.getVideoPlaybackQuality?.() ?? {};
     const [clock, place, before] = [now(), video.currentTime, quality()];
     waits = 0;
-    await Promise.race([rest(10000), failed]);
+    await Promise.race([rest(ABOUT.brief ? 5000 : 10000), failed]);
     const after = quality();
     tell('played', {
       clock: now() - clock, came: (video.currentTime - place) * 1000, waits,
@@ -56,7 +73,7 @@
       dropped: after.droppedVideoFrames - before.droppedVideoFrames,
     });
 
-    for (const part of [0.8, 0.1, 0.95, 0.4]) {
+    for (const part of ABOUT.brief ? [] : [0.8, 0.1, 0.95, 0.4]) {
       const [asked, to] = [now(), part * video.duration];
       video.currentTime = to;
       const there = async () => {
@@ -84,6 +101,9 @@
       aac: video.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
     });
     if (ABOUT.way === 'can') return tell('measured');
-    play(video).catch(error => tell('broken', { why: String(error) }));
+    play(video).catch(error => tell('broken', {
+      why: String(error), time: video.currentTime, ready: video.readyState,
+      pictures: video.getVideoPlaybackQuality?.().totalVideoFrames,
+    }));
   });
 })();

@@ -4,8 +4,10 @@
     run.py PROGRAM READY OUT WAY CLIP LOOP...
 
 The program measures its page and its loop. From outside come its memory with that of
-WebKit's processes, one second of the sound and a picture of the window. PROGRAM, WAY and
-LOOP are as in src/main.rs; a display and D-Bus have to be there.
+WebKit's processes, one second of the sound and two pictures of the window. PROGRAM, WAY,
+LOOP and TRIAL_BRIEF are as in src/main.rs; a display and D-Bus have to be there. With
+TRIAL_ACCELERATED set nothing asks for drawing without a graphics card, as on a person's
+machine.
 """
 import array
 import json
@@ -24,6 +26,7 @@ from window import window_manager
 
 PROGRAM, READY, OUT, WAY, CLIP = sys.argv[1:6]
 LOOPS, OUT, MIB = sys.argv[6:], Path(OUT), 2**20
+BRIEF = "TRIAL_BRIEF" in os.environ
 OUT.mkdir(parents=True, exist_ok=True)
 
 
@@ -81,12 +84,19 @@ def play(loop, env):
         for line in child.stdout:
             print(f"  {name}: {line.rstrip()}", flush=True)
             events.append(json.loads(line))
+            # Whether or not a picture is ever told of.
+            if events[-1]["name"] == ("there" if WAY == "blob" else "can") and "early" not in seen:
+                seen["early"] = True
+                threading.Timer(3, picture, ["early"]).start()
             if events[-1]["name"] == "first":
                 threading.Timer(3, look).start()
 
+    def picture(when):
+        subprocess.run(["import", "-window", "root", str(OUT / f"{name}-{when}.png")], env=env, timeout=20)
+
     def look():
-        """In the middle of the ten seconds of playing."""
-        subprocess.run(["import", "-window", "root", str(OUT / f"{name}.png")], env=env, timeout=20)
+        """In the middle of the seconds of playing."""
+        picture("playing")
         try:
             seen["sound"] = loudness(env)
         except Exception as error:
@@ -114,7 +124,15 @@ def summary(events, samples, seen):
     opening, first, there, played, turns, closing, closed, hung = map(said, (
         "opening", "first", "there", "played", "turns", "closing", "closed", "closed while it hangs"))
     row["why it broke"] = "; ".join(event["why"] for event in events if event["name"] in ("broken", "play was refused", "unread")) or "-"
+    for name in ("loadedmetadata", "playing", "timeupdate"):
+        if event := said(name):
+            row[f"{name}, ms"] = round(event["at"] - opening["unix"])
+    if compared := said("compared"):
+        row["the blob is the file"] = compared["same"]
+    if (broken := said("broken")) and "time" in broken:
+        row["when it broke: place, state, pictures"] = f"{broken['time']:.2f} s, {broken['ready']}, {broken.get('pictures')}"
     if first:
+        row["first told by"] = first["by"]
         row["first picture, ms"] = round(first["at"] - opening["unix"])
     if there:
         row["file all there, ms"] = round(there["at"] - opening["unix"])
@@ -133,7 +151,7 @@ def summary(events, samples, seen):
         row["without a range"] = ranges.count(None)
     seeks = [event for event in events if event["name"] == "seek"]
     row["seeks, ms"] = ", ".join(f"{seek['took']:.0f}" + ("!" if "why" in seek else "") for seek in seeks) or "-"
-    if any(seek["took"] > 3000 or "why" in seek for seek in seeks) or played and len(seeks) < 4:
+    if any(seek["took"] > 3000 or "why" in seek for seek in seeks) or played and len(seeks) < 4 and not BRIEF:
         faults.append("a seek over 3 s")
     if turns:
         row["longest turn / gap, ms"] = f"{turns['longest']:.1f} / {turns['gap']:.1f}"
@@ -156,7 +174,7 @@ def summary(events, samples, seen):
         row["page's process ended after, ms"] = ended and round(ended["unix"] - closing["unix"])
         if WAY == "blob" and top["used"] - before["used"] > 2 * said("ready")["bytes"]:
             faults.append("over twice the file in memory")
-        if not ended:
+        if not ended and not BRIEF:
             faults.append("the page's process stays")
     for name, event in (("closing, ms", closed), ("closing while a read hangs, ms", hung)):
         if event:
@@ -173,6 +191,8 @@ def summary(events, samples, seen):
 environment = json.loads(Path(READY).read_text())["environment"]
 with tempfile.TemporaryDirectory(prefix="r-", dir="/tmp") as runtime:
     env = {**os.environ, **environment, "XDG_RUNTIME_DIR": runtime}
+    if "TRIAL_ACCELERATED" in env:
+        env.pop("LIBGL_ALWAYS_SOFTWARE", None)
     with (OUT / "sound.txt").open("w") as log:
         sound = subprocess.Popen(["pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1", "-L", "module-native-protocol-unix",
                                   "-L", "module-null-sink sink_name=trial"], env=env, stdout=log, stderr=log)

@@ -193,7 +193,7 @@ fn finish(
     let response = webkit2gtk::URISchemeResponse::new(stream, length as i64);
     response.set_status(status, None);
     response.set_content_type(kind);
-    let all = soup3::MessageHeaders::new(soup3::MessageHeadersType::Response);
+    let all = soup::MessageHeaders::new(soup::MessageHeadersType::Response);
     for (name, value) in headers {
         all.append(name, value);
     }
@@ -272,6 +272,7 @@ impl Opened {
         way: &str,
         (client, record): (&Client, &Record),
         hang: Option<u64>,
+        brief: Option<&str>,
         teller: &Sender<Told>,
     ) -> Self {
         let (ask, asks) = mpsc::channel::<Ask>();
@@ -289,7 +290,7 @@ impl Opened {
         assert!(PAGE.contains(SOURCE), "the player's page has changed");
         let policy = |more: &str| format!("default-src 'none'; style-src 'unsafe-inline'; {more}");
         let size = record.bytes;
-        let about = json!({"way": way, "size": size, "hangs": hang.is_some()});
+        let about = json!({"way": way, "size": size, "hangs": hang.is_some(), "brief": brief});
         let waiting = Waiting::default();
         let said = teller.clone();
         let builder = WebViewBuilder::new()
@@ -501,11 +502,13 @@ pub fn main() {
     let client = Client::bound(connection);
     let ends = format!("/{clip}.mp4");
     let clips = ready["videos"].as_array().unwrap();
-    let id = clips
+    let clip = clips
         .iter()
         .find(|video| video["file"].as_str().unwrap().ends_with(&ends))
-        .expect("the clip")["id"]
-        .as_u64();
+        .expect("the clip");
+    let id = clip["id"].as_u64();
+    // A brief run compares what the page has with the file, by its SHA-256.
+    let brief = std::env::var_os("TRIAL_BRIEF").and(clip["sha256"].as_str());
     let page = client.list(&Query::default(), None, 50, &StreamCancel::new());
     let mut records = page.unwrap().items.into_iter();
     let record = records.find(|record| Some(record.id) == id).unwrap();
@@ -537,7 +540,7 @@ pub fn main() {
     turns.follow(None, Duration::from_millis(800), |_| false);
 
     say("opening", Value::Null);
-    let opened = Opened::new(&parent, way, (&client, &record), None, &teller);
+    let opened = Opened::new(&parent, way, (&client, &record), None, brief, &teller);
     (turns.last, turns.longest, turns.gap) = (None, Duration::ZERO, Duration::ZERO);
     (turns.count, turns.slow) = (0, 0);
     let done = |name: &str| matches!(name, "measured" | "broken" | "the page's process ended");
@@ -552,14 +555,14 @@ pub fn main() {
         json!({"longest": ms(turns.longest), "gap": ms(turns.gap), "count": turns.count, "over 50 ms": turns.slow}),
     );
     turns.close(opened, "closed");
-    if way == "can" {
+    if way == "can" || brief.is_some() {
         return;
     }
     // Memory is looked at 2 and 5 s after closing.
     turns.follow(None, Duration::from_millis(5500), |_| false);
 
     let hang = Some(3 * 1024 * 1024);
-    let opened = Opened::new(&parent, way, (&client, &record), hang, &teller);
+    let opened = Opened::new(&parent, way, (&client, &record), hang, None, &teller);
     let hangs = turns.follow(Some(&opened), Duration::from_secs(10), |name| {
         name == "hangs"
     });
