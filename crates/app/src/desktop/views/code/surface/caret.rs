@@ -2,8 +2,9 @@
 //!
 //! Who only reads has none: Space and the arrows scroll, and a letter does
 //! nothing, also right after some lines were selected to be copied. It comes with
-//! a click that selects nothing, or with Enter, and goes with Escape or as soon as
-//! something else has the keyboard.
+//! a click that selects nothing, or with Enter, and goes with Escape. While
+//! something else has the keyboard, as a button beside the text while it is
+//! pressed, the caret stays where it is and is not drawn.
 
 use std::ops::Range;
 
@@ -29,7 +30,7 @@ const SPARE: usize = TAB;
 
 pub(super) struct Caret {
     /// What an input method has put in and may still change, in bytes. Only until
-    /// something else is done to the text or the cursor.
+    /// something else is done to the text or the cursor, or has the keyboard.
     marked: Option<Range<usize>>,
     /// It is to be in sight in the next frame.
     moved: bool,
@@ -50,7 +51,8 @@ impl Surface {
         let leaves = cx.on_blur(&self.focus, window, |surface, window, cx| {
             // A window that goes to the background keeps its focus.
             if !surface.focus.is_focused(window) {
-                surface.drop_caret(cx);
+                surface.mark(None);
+                cx.notify();
             }
         });
         self.caret = Some(Caret {
@@ -160,3 +162,6 @@ impl Surface {
         self.across = across.max(x + spare - shown).min((x - spare).max(0.0));
     }
 }
+
+#[cfg(test)]
+mod tests;

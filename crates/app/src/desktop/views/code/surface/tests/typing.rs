@@ -222,17 +222,26 @@ fn who_reads_and_selects_gets_no_caret(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_caret_goes_with_the_keyboard_and_not_with_the_window(cx: &mut TestAppContext) {
+fn the_caret_stays_while_something_else_has_the_keyboard(cx: &mut TestAppContext) {
     let (surface, cx) = typing("use one;\n", cx);
+    let marked = |cx: &mut VisualTestContext| surface.read_with(cx, |surface, _| surface.marked());
+    compose(&["n", "ni"], &surface, cx);
+    // Who comes back to the window goes on composing.
     cx.deactivate_window();
     cx.run_until_parked();
-    assert!(has_caret(&surface, cx));
+    assert_eq!(marked(cx), Some(0..2));
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
+
     cx.update(|window, cx| {
         let other = cx.focus_handle();
         window.focus(&other, cx);
     });
     cx.run_until_parked();
-    assert!(!has_caret(&surface, cx));
+    assert_eq!(marked(cx), None);
+    cx.simulate_keystrokes("x");
+    assert_eq!(now(&surface, cx), "ni|use one;\n", "not for the text");
+    cx.update(|window, cx| window.focus(&surface.focus_handle(cx), cx));
+    cx.simulate_keystrokes("y");
+    assert_eq!(now(&surface, cx), "niy|use one;\n");
 }

@@ -17,11 +17,15 @@ use agent_interface_code_text::{
     text::{Selection, Text},
 };
 use gpui::{
-    AnyWindowHandle, HeadlessAppContext, PlatformInput, PlatformTextSystem, ScrollDelta,
-    WindowHandle, point, size,
+    AnyWindowHandle, EntityInputHandler, HeadlessAppContext, PlatformInput, PlatformTextSystem,
+    ScrollDelta, WindowHandle, point, size,
 };
 
-use super::{tests::compared, *};
+use super::{
+    lines::{Side, Stretch, width},
+    tests::compared,
+    *,
+};
 
 const SAMPLES: usize = 1000;
 
@@ -169,37 +173,47 @@ impl Bench {
         });
     }
 
-    /// A letter at the end of one line in sight after another. The lines typed
-    /// in.
+    /// A letter at the caret, as the input method brings it, in one line after
+    /// another: in the middle of the view, or at the end of the line before that. A
+    /// line that ends left of the view is none of them, as the view would go there.
+    /// The lines typed in.
     fn letters(&mut self) -> Vec<usize> {
-        let mut lines: Vec<usize> = self.with(|surface| {
-            let sight = surface.sight();
-            let lines = sight.lines.iter();
-            lines
-                .filter_map(|line| match line.on {
-                    Row::Same { current, .. } | Row::Added { current, .. } => Some(current),
-                    Row::Removed { .. } | Row::Fold(_) => None,
-                })
-                .collect()
+        let places = self.window.update(&mut self.cx, |surface, window, cx| {
+            window.focus(&surface.focus, cx);
+            surface.bring_caret(window, cx);
+            let (sight, room) = (surface.sight(), width(surface.last.text.size.width));
+            let across = surface.across.min(surface.last.across);
+            let (open, lines) = (&surface.open, surface.lines.as_mut().unwrap());
+            let mut places = Vec::new();
+            for shown in &sight.lines {
+                let (Row::Same { current, .. } | Row::Added { current, .. }) = shown.on else {
+                    continue;
+                };
+                let stretch = Stretch::new(Side::Current, current, shown);
+                let within = lines.byte_at(open, stretch, across + room / 2.0, window);
+                let x = lines.x_of(open, stretch, within, window);
+                if across == 0.0 || x > across + room / 3.0 {
+                    places.push((current, within));
+                }
+            }
+            places
         });
+        let mut places: Vec<(usize, usize)> = places.unwrap();
         // Where changes are shown, each line typed in gets one more above it.
-        lines.truncate(lines.len() / 2);
-        self.samples("a letter typed", |bench, n| {
+        places.truncate(places.len().div_ceil(2));
+        self.samples("a letter typed at the caret", |bench, n| {
             bench
                 .window
-                .update(&mut bench.cx, |surface, _, cx| {
-                    surface.change(cx, |open, heights| {
-                        let at = open.text().line(lines[n % lines.len()]).end;
-                        let cursor = Selection {
-                            anchor: at + 1,
-                            head: at + 1,
-                        };
-                        open.edit(heights, &[(at..at, "x")], cursor);
-                    });
+                .update(&mut bench.cx, |surface, window, cx| {
+                    let (line, within) = places[n % places.len()];
+                    let at = surface.open.text().start_of(line) + within;
+                    let heights = surface.heights();
+                    surface.open.select(heights, Selection::at(at));
+                    surface.replace_text_in_range(None, "x", window, cx);
                 })
                 .unwrap();
         });
-        lines
+        places.into_iter().map(|(line, _)| line).collect()
     }
 }
 
