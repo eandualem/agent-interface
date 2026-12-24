@@ -2,6 +2,9 @@
 """Play one clip in each of the given loops, one after another, and tell what came of it:
 
     run.py PROGRAM READY OUT WAY CLIP LOOP...
+    run.py memory OUT...
+
+The second prints the shared memory of such runs side by side, second by second.
 
 The program measures its page and its loop. From outside come its memory with that of
 WebKit's processes, one second of the sound and pictures of the window, one of them after
@@ -23,8 +26,40 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "scripts" / part) for 
 from linux_smoke import terminate_processes, wait_for
 from window import window_manager
 
+MIB = 2**20
+# How often the short clip stands in the one of 1 GiB, whose clock starts anew each time.
+COPIES = 17
+
+
+def memory(folders):
+    """Each second since the opening: what the shared memory grew by, and what was given out."""
+    ways = {}
+    for folder in folders:
+        for path in Path(folder).glob("*.json"):
+            data = json.loads(path.read_text())
+            at = {event["name"]: event["unix"] for event in reversed(data["events"])}
+            if "opening" not in at:
+                continue
+            start = at["opening"]
+            before = [each for each in data["samples"] if each["unix"] < start][-1]["shared"]
+            told = {}
+            for each in data["samples"]:
+                if each["unix"] >= start:
+                    told.setdefault(int((each["unix"] - start) / 1000), each)
+            given = [event["unix"] for event in data["events"] if event["name"] == "piece"]
+            marks = {int((event["unix"] - start) / 1000): event["name"] for event in data["events"]
+                     if event["name"] in ("first", "seeking", "plays on", "played", "closing")}
+            ways[path.stem.split("-")[0]] = {second: f"{(each['shared'] - before) / MIB:.0f} / {sum(time <= each['unix'] for time in given)}"
+                                             f" {marks.get(second, ''):<9}" for second, each in told.items()}
+    print("Shared memory grew by / given out until then, MiB\n" + "second".ljust(8) + "".join(f"{way:>24}" for way in ways))
+    for second in range(max(map(max, ways.values()), default=-1) + 1):
+        print(f"{second:<8}" + "".join(f"{way.get(second, '-'):>24}" for way in ways.values()))
+
+
+if sys.argv[1] == "memory":
+    sys.exit(memory(sys.argv[2:]))
 PROGRAM, READY, OUT, WAY, CLIP = sys.argv[1:6]
-LOOPS, OUT, MIB = sys.argv[6:], Path(OUT), 2**20
+LOOPS, OUT = sys.argv[6:], Path(OUT)
 OUT.mkdir(parents=True, exist_ok=True)
 
 
@@ -80,9 +115,11 @@ def play(loop, env):
 
     def follow():
         for line in child.stdout:
-            print(f"  {name}: {line.rstrip()}", flush=True)
             events.append(json.loads(line))
-            if events[-1]["name"] == "first":
+            # There are about a thousand pieces.
+            if events[-1]["name"] != "piece":
+                print(f"  {name}: {line.rstrip()}", flush=True)
+            if events[-1]["name"] == "plays on":
                 threading.Timer(2, look).start()
             # The clip's own clock in this picture says whether the seek came to its place.
             if events[-1]["name"] == "look":
@@ -102,7 +139,7 @@ def play(loop, env):
 
     follower = threading.Thread(target=follow)
     follower.start()
-    end = time.monotonic() + 130
+    end = time.monotonic() + 160
     while child.poll() is None and time.monotonic() < end:
         samples.append(sample(child.pid))
         time.sleep(0.2)
@@ -149,26 +186,34 @@ def summary(events, samples, seen):
     asks = [event for event in events if event["name"] == "asked for"]
     if asks:
         row["requests for the file"] = len(asks)
-    for ask in asks:
-        pieces = [event for event in events if event["name"] == "piece" and event["of"] == ask["of"]]
-        # The first ones go where they are kept ready. From then on each is asked for when one was taken.
-        if closing and len(pieces := [each for each in pieces if each["unix"] < closing["unix"]][3:]) > 2:
-            speed = (pieces[-1]["from"] - pieces[0]["from"]) / MIB / (pieces[-1]["unix"] - pieces[0]["unix"]) * 1000
-            row[f"request {ask['of']}: from MiB, MiB/s"] = f"{int(re.search(r'[0-9]+', ask['range'] or '0')[0]) / MIB:.1f}, {speed:.2f}"
+    # What was read in each part of the run, and how fast until WebKit first held back.
+    marks = [event for event in events if event["name"] in ("opening", "seeking", "plays on", "played", "closing")]
+    for name, begin, end in zip(("opening", "seek 1", "seek 2", "the 40 s"), marks, marks[1:]):
+        pieces = [event["unix"] for event in events if event["name"] == "piece" and begin["unix"] <= event["unix"] < end["unix"]]
+        run = pieces[:next((place for place, (one, next_) in enumerate(zip(pieces, pieces[1:]), 1) if next_ - one > 500), len(pieces))]
+        speed = f"{(len(run) - 1) / (run[-1] - run[0]) * 1000:.1f}" if len(run) > 3 else "-"
+        row[f"{name}: MiB read, at once, MiB/s"] = f"{len(pieces)}, {len(run)}, {speed}"
     if pipe := said("a pipe"):
         row["the pipe holds, KiB"] = pipe["holds"] // 1024
     if full := said("a full pipe"):
-        row["writers waiting when it closes"] = full["writers"]
+        left = (said("end") or {}).get("writers")
+        row["writers when it closes / 5 s later"] = f"{full['writers']} / {left}"
+        if left != 0:
+            faults.append("a writer stays")
     seeks, looks = ([event for event in events if event["name"] == name] for name in ("seek", "look"))
     for number, seek in enumerate(seeks, 1):
         times = [seek[what] for what in ("seeked", "picture", "time")]
         row[f"seek {number}: seeked/picture/time, ms"] = " / ".join("never" if time is None else f"{time:.0f}" for time in times)
         if any(time is None or time > 3000 for time in times):
             faults.append(f"seek {number} over 3 s")
-    if played and len(seeks) < 4:
-        faults.append(f"{len(seeks)} of 4 seeks")
+    if played and len(seeks) < 2:
+        faults.append(f"{len(seeks)} of 2 seeks")
+    if ends := said("ends"):
+        row["ended after, ms"] = ends["took"] and round(ends["took"])
+        if not ends["took"]:
+            faults.append("does not end")
     row["seeks to, s"] = ", ".join(f"{seek['to']:.1f}" for seek in seeks) or "-"
-    row["the clip's clocks should show"] = ", ".join(f"{look['time']:.1f}" for look in looks) or "-"
+    row["the clip's clocks should show"] = ", ".join(f"{look['time'] % (first['duration'] / COPIES):.1f}" for look in looks) or "-"
     if turns:
         row["longest turn / gap, ms"] = f"{turns['longest']:.1f} / {turns['gap']:.1f}"
         row["turns over 50 ms"] = turns["over 50 ms"]
@@ -179,7 +224,9 @@ def summary(events, samples, seen):
         during = [each for each in samples if opening["unix"] <= each["unix"] < closing["unix"]]
         top = max(during, key=lambda each: each["used"])
         row["memory before / highest, MiB"] = f"{before['used'] / MIB:.0f} / {top['used'] / MIB:.0f}"
-        row["shared memory grew by, MiB"] = round((max(each["shared"] for each in during) - before["shared"]) / MIB)
+        grew = row["shared memory grew by, MiB"] = round((max(each["shared"] for each in during) - before["shared"]) / MIB)
+        if grew > 100:
+            faults.append("the shared memory grew by over 100 MiB")
         row["processes not readable"] = max(each["unread"] for each in during)
         row["sandboxed"] = "bwrap" in top["names"]
         later = [each for each in samples if each["unix"] > closing["unix"]]
@@ -187,6 +234,7 @@ def summary(events, samples, seen):
         for after in (2, 5) if WAY != "data" else ():
             then = next((each for each in later if each["unix"] >= closing["unix"] + after * 1000), None)
             row[f"memory {after} s after closing, MiB"] = then and round(then["used"] / MIB)
+            row["shared then, over before, MiB"] = then and round((then["shared"] - before["shared"]) / MIB)
         ended = next((each for each in later if not any("WebKitWeb" in name for name in each["names"])), None)
         if WAY != "data":
             row["page's process ended after, ms"] = ended and round(ended["unix"] - closing["unix"])
@@ -195,8 +243,8 @@ def summary(events, samples, seen):
     for name, event in (("closing, ms", closed), ("closing while a read hangs, ms", hung)):
         if event:
             row[name] = round(event["all"], 1)
-            if event["all"] > 1000 or not event["reader"] or event["writers"]:
-                faults.append(f"{name.removesuffix(', ms')} over 1 s, or the reader or a writer stays")
+            if event["all"] > 1000 or not event["reader"]:
+                faults.append(f"{name.removesuffix(', ms')} over 1 s, or the reader stays")
     row["sound"] = f"{seen['sound']:.4f}" if isinstance(seen.get("sound"), float) else seen.get("sound", "-")
     if played and not (isinstance(seen.get("sound"), float) and seen["sound"] > 0.001):
         faults.append("silent")

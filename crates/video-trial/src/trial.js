@@ -77,6 +77,11 @@
       stood = standstill();
       video.src = made;
     }
+    if (ABOUT.way === 'metadata') {
+      await unlessFailed(new Promise(done => video.readyState > 0 ? done()
+        : video.addEventListener('loadedmetadata', done, { once: true })));
+    }
+    if (ABOUT.way === 'loop') video.addEventListener('playing', () => { video.loop = false; }, { once: true });
     video.play().catch(error => tell('play was refused', { why: String(error) }));
     // Only playing, a stream is read as far as the place where the reader hangs.
     if (ABOUT.hangs) return;
@@ -85,23 +90,14 @@
     tell('first', { picture, time, stood: stood(), duration: video.duration });
     if (!picture && !time) throw new Error('neither a picture nor the time going on within 20 s');
 
-    const [clock, place, before] = [now(), video.currentTime, quality()];
-    waits = 0;
-    // Not to the end of a clip that has only 10 s itself.
-    await unlessFailed(rest(Math.min(10000, video.duration * 400)));
-    const after = quality();
-    tell('played', {
-      clock: now() - clock, came: (video.currentTime - place) * 1000, waits,
-      shown: after.totalVideoFrames - before.totalVideoFrames,
-      dropped: after.droppedVideoFrames - before.droppedVideoFrames,
-    });
-
-    for (const part of [0.8, 0.1, 0.95, 0.4]) {
-      // So far from the end that it is never reached.
-      const to = part * (video.duration - 3);
+    await unlessFailed(rest(1000));
+    // From the second on, the 40 s below stay within one of the copies the clip is made of.
+    for (const part of [0.8, 0.42]) {
+      const to = part * video.duration;
       let done = false;
       video.addEventListener('seeked', () => done = true, { once: true });
       const asked = now();
+      tell('seeking');
       video.currentTime = to;
       const limit = asked + 8000;
       const seeked = await unlessFailed(when(() => done, limit));
@@ -114,6 +110,25 @@
       tell('look', { time: video.currentTime });
       await unlessFailed(rest(1000));
     }
+
+    const [clock, place, before] = [now(), video.currentTime, quality()];
+    waits = 0;
+    tell('plays on');
+    await unlessFailed(rest(40000));
+    const after = quality();
+    tell('played', {
+      clock: now() - clock, came: (video.currentTime - place) * 1000, waits,
+      shown: after.totalVideoFrames - before.totalVideoFrames,
+      dropped: after.droppedVideoFrames - before.droppedVideoFrames,
+    });
+
+    // The video has to end like any other.
+    const end = new Promise(done => video.addEventListener('ended', () => done(now()), { once: true }));
+    const last = now();
+    tell('seeking');
+    video.currentTime = video.duration - 2;
+    const ended = await unlessFailed(Promise.race([end, rest(10000)]));
+    tell('ends', { took: ended ? ended - last : null, time: video.currentTime, loop: video.loop });
     tell('measured');
   };
 

@@ -158,11 +158,8 @@ static WRITERS: AtomicU64 = AtomicU64::new(0);
 
 /// The same through a pipe that a thread keeps full. GIO reads it without a thread of its
 /// own, on GTK's, as soon as there is something in it.
-fn piped(mut stream: Stream, holds: Option<usize>) -> io::Result<gio::UnixInputStream> {
+fn piped(mut stream: Stream) -> io::Result<gio::UnixInputStream> {
     let (end, writer) = io::pipe()?;
-    if let Some(holds) = holds {
-        pipe::fcntl_setpipe_size(&writer, holds)?;
-    }
     let holds = pipe::fcntl_getpipe_size(&writer)?;
     say("a pipe", json!({"of": stream.number, "holds": holds}));
     WRITERS.fetch_add(1, Ordering::Relaxed);
@@ -229,8 +226,7 @@ fn register(
                 };
                 let stream: gio::InputStream = match way.as_str() {
                     "stream" => gio::ReadInputStream::new(stream).upcast(),
-                    "pipe" => piped(stream, Some(1024 * 1024)).expect("a pipe").upcast(),
-                    _ => piped(stream, None).expect("a pipe").upcast(),
+                    _ => piped(stream).expect("a pipe").upcast(),
                 };
                 let part = format!("bytes {start}-{}/{size}", end - 1);
                 let headers = [("Accept-Ranges", "bytes"), ("Content-Range", part.as_str())];
@@ -378,7 +374,16 @@ impl Opened {
         let view = if way != "data" {
             let view = builder.build_gtk(parent).expect("a web view");
             let policy = policy("media-src clip:");
-            register(&view, way.to_owned(), PAGE.to_owned(), policy, size, ask);
+            // What a way sets stands before the source, as WebKit chooses once for all.
+            let about = match way {
+                "metadata" => r#"preload="metadata""#,
+                "loop" => r#"preload="auto" loop"#,
+                _ => r#"preload="auto""#,
+            };
+            let page = PAGE.replace(SOURCE, "").replace(r#"preload="auto""#, about);
+            let page = page.replace("></video>", &format!(" {SOURCE}></video>"));
+            assert!(page.contains(about) && page.contains(SOURCE), "{page}");
+            register(&view, way.to_owned(), page, policy, size, ask);
             view
         } else {
             let policy = policy("media-src data:; connect-src clip:");
@@ -613,22 +618,23 @@ pub fn main() {
     (turns.last, turns.longest, turns.gap) = (None, Duration::ZERO, Duration::ZERO);
     (turns.count, turns.slow) = (0, 0);
     let done = |name: &str| matches!(name, "measured" | "broken" | "the page's process ended");
-    if !turns.follow(Some(&opened), Duration::from_secs(80), done) {
+    if !turns.follow(Some(&opened), Duration::from_secs(120), done) {
         say(
             "broken",
-            json!({"why": "it did not come to its end within 80 s"}),
+            json!({"why": "it did not come to its end within 120 s"}),
         );
     }
     say(
         "turns",
         json!({"longest": ms(turns.longest), "gap": ms(turns.gap), "count": turns.count, "over 50 ms": turns.slow}),
     );
-    if way.starts_with("pipe") {
-        // Asked for nearly all of the file, and then not read: the pipe is full when it closes.
+    let piped = !matches!(way.as_str(), "data" | "stream");
+    if piped {
+        // Asked for a part it has not, and then not read: the pipe is full when it closes.
         let video = "document.querySelector('video')";
-        let script = format!("{video}.pause(); {video}.currentTime = 6");
+        let script = format!("{video}.pause(); {video}.currentTime = {video}.duration * 0.2");
         let _ = opened.view.evaluate_script(&script);
-        turns.follow(Some(&opened), Duration::from_millis(300), |_| false);
+        turns.follow(Some(&opened), Duration::from_millis(600), |_| false);
         std::thread::sleep(Duration::from_millis(300));
         let writers = WRITERS.load(Ordering::Relaxed);
         say("a full pipe", json!({"writers": writers}));
@@ -639,6 +645,10 @@ pub fn main() {
     }
     // Memory is looked at 2 and 5 s after closing.
     turns.follow(None, Duration::from_millis(5500), |_| false);
+    if piped {
+        let writers = WRITERS.load(Ordering::Relaxed);
+        return say("end", json!({"writers": writers}));
+    }
 
     let hang = Some(3 * 1024 * 1024);
     let opened = Opened::new(&parent, way, (&client, &record), hang, &teller);

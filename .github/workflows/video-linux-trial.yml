@@ -47,18 +47,26 @@ jobs:
             --log trial-out/requests.txt > ready.json 2> trial-out/stand-in.txt &
           cargo build --release --locked -p agent-interface-video-trial
           for _ in $(seq 240); do [ -s ready.json ] && break; sleep 1; done
-          cat trial-out/stand-in.txt; ls -l clips
-      - name: The stream as it is, a thread for each read
-        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/stream stream short 4 16
-      - name: The stream through a pipe of 1 MiB
+          # A clip of about 1 GiB in the place of the long one: the short one, 17 times.
+          mkdir clips-gib
+          ln clips/* clips-gib/
+          rm clips-gib/long.mp4
+          ffmpeg -nostdin -loglevel error -stream_loop 16 -i clips/short.mp4 -c copy -movflags +faststart clips-gib/long.mp4
+          python3 -B scripts/video-stand-in.py --serve-only --clips "$PWD/clips-gib" --seconds 60 \
+            --log trial-out/requests-gib.txt > ready-gib.json 2>> trial-out/stand-in.txt &
+          for _ in $(seq 60); do [ -s ready-gib.json ] && break; sleep 1; done
+          cat trial-out/stand-in.txt; ls -l clips clips-gib; ffprobe -v error -show_entries format=duration,size clips-gib/long.mp4
+      - name: The page as it is, which should keep the whole file
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-gib.json trial-out/auto auto long 16
+      - name: Only the metadata first, and then playing
         if: success() || failure()
-        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/pipe pipe short 16
-      - name: The stream through a pipe as the system makes it
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-gib.json trial-out/metadata metadata long 16
+      - name: Looping until it plays
         if: success() || failure()
-        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/pipe-plain pipe-plain short 16
-      - name: A pipe of 1 MiB in 4K, for the speed of reading alone
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-gib.json trial-out/loop loop long 16
+      - name: The shared memory of the three, second by second
         if: success() || failure()
-        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/pipe-uhd pipe uhd 16
+        run: python3 -B crates/video-trial/run.py memory trial-out/auto trial-out/metadata trial-out/loop | tee trial-out/memory.txt
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
         if: always()
         with:
