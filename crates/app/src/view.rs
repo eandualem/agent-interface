@@ -701,18 +701,18 @@ impl TerminalView {
         }
     }
 
-    /// The message painted over the terminal, if any.
+    /// The message painted over the terminal, if any. That files are on their
+    /// way is said only while nothing went wrong.
     pub(crate) fn message(&self) -> Option<String> {
         painted(
-            self.input_rejection
-                .as_deref()
-                .or(self.transferring.then_some(SENDING_FILES)),
+            self.input_rejection.as_deref(),
             self.input_error.as_deref(),
             self.quiet_end,
             || self.panes().is_finished(),
             || self.panes().closed(),
             || self.panes().failure(),
         )
+        .or_else(|| self.transferring.then(|| SENDING_FILES.into()))
     }
 
     /// Take the place of the `lost` view of the same pane: the keys stay in it,
@@ -1696,7 +1696,6 @@ impl Render for TerminalView {
         let background = self.grid.borrow().appearance.background;
         let embedded = self.embedded;
         let panes = self.panes.clone();
-        // Said beside input that was not sent, it is an error with that.
         let message = self.message().map(|message| {
             let appearance = &self.grid.borrow().appearance;
             let colours = if message == SENDING_FILES {
