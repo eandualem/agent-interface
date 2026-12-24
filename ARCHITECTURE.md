@@ -1442,9 +1442,10 @@ text over 2 MB stays plain because it would be coloured for every frame, and it
 does so in a conversation too, which keeps the blocks of a message of any size
 itself. An answer that Core sends as blocks has plain code as well, since those
 are made again for every frame. The cache counts only the source; each coloured
-piece takes 24 bytes more. The pieces are in order and none lies over another,
-so `views/selection.rs` cuts them at the ends of a selection without the sort
-that inline highlights need.
+piece takes 24 bytes more. GPUI lays out every change of colour as a run of its
+own, and on a Mac that made the first frame of a block of 16 KB some 20 ms
+longer. So code is laid out without its colours, as plain code is, and
+`views/markdown/painted.rs` gives them to the letters in sight when it paints.
 `views/reading.rs` names the colours of tables, code, quotes, rules, links and
 selection once; native Markdown draws from it and the stylesheet for HTML
 documents is generated from it, so both surfaces show the same element alike.

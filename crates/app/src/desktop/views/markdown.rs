@@ -28,6 +28,7 @@ use crate::desktop::{
 #[cfg(test)]
 mod bench;
 mod code;
+mod painted;
 
 use code::{COLOURED, Code};
 
@@ -773,7 +774,7 @@ fn column<V: Selectable>(
                     .overflow_hidden(),
                 &t.text.status,
             )
-            .child(selection::code(pane, &code.text, &code.spans, cx))
+            .child(painted::code(pane, code, cx))
             .into_any_element(),
             Block::Rule => div()
                 .my(px(t.space.s4))
