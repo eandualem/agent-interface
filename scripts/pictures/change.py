@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Does an open view keep a colour of the theme before, after a change of theme?
 
-draw.sh draws the view in two runs, one that starts in Dark and one in Light:
+draw.sh draws the view in one run for each theme of THEMES, which starts in it and
+changes to the next, the last to the first:
 
     python3 change.py ROOT OUT VIEW THEME WIDTH HEIGHT
 
 The script that has the view opens it and calls `over_a_change`. Then each theme
-as one run started in it is compared with the same theme as the other run came to it:
+as one run started in it is compared with the same theme as another run came to it:
 
     python3 change.py --compare OUT VIEW WIDTHxHEIGHT THEME...
 
 What moves without a change is left out, and only there. Exits 1 when a place
 differs, a picture is missing or too much was left out to tell.
 """
+import json
 import os
 from pathlib import Path
 import struct
@@ -22,26 +24,26 @@ import tomllib
 
 # The script beside this one that opens each view.
 VIEWS = dict(library="library.py", document="library.py", terminal="terminal.py", code="code.py", panel="shell.py")
-# The themes, by the names under their cards in Settings.
-NAMES = dict(dark="Dark", light="Light")
-# A run's pictures: its theme chosen twice over itself, then the other one.
+# The themes it can change, by the last word under their cards in Settings.
+NAMES = {"dark": "Dark", "nord": "Nord", "light": "Light", "catppuccin-latte": "Latte"}
+RING = os.environ.get("THEMES", "dark light").split()
+# A run's pictures: its theme chosen twice over itself, then the next one.
 PICTURES = ("before-1", "before-2", "after")
 SQUARE = 8  # Pictures are compared in squares of this many points a side.
 APART = 2  # How far apart, of 255, a colour may be and count as the same.
 MOST_LEFT_OUT = 0.02  # A larger part of the view could hide a colour that stayed.
 LEAST_GROUND = 0.1  # The part of the window a theme's own ground covers at least.
-TOKENS = Path(__file__).resolve().parents[2] / "crates/app/assets/design/tokens.toml"
+ASSETS = Path(__file__).resolve().parents[2] / "crates/app/assets"
+TOKENS = tomllib.loads((ASSETS / "design/tokens.toml").read_text())
 
 
 def over_a_change(ui, root, theme):
     """Draw the view open in `ui`, started in `theme`, before and after a change
-    to the other. Returns what went wrong, or None with all of PICTURES drawn."""
-    tokens = tomllib.loads(TOKENS.read_text())
-    other = next(name for name in NAMES if name != theme)
-    for picture, chosen in zip(PICTURES, (theme, theme, other)):
-        wrong = choose(ui, tokens["size"], root / "config/agent-interface/settings.toml", chosen)
-        ground = bytes.fromhex(tokens["color"][chosen]["surface"].lstrip("#"))
-        if not wrong and not ui.poll(lambda: covers(ui, ground) >= LEAST_GROUND, 30):
+    to the next. Returns what went wrong, or None with all of PICTURES drawn."""
+    following = RING[(RING.index(theme) + 1) % len(RING)]
+    for picture, chosen in zip(PICTURES, (theme, theme, following)):
+        wrong = choose(ui, TOKENS["size"], root / "config/agent-interface/settings.toml", chosen)
+        if not wrong and not ui.poll(lambda: covers(ui, surface(chosen)) >= LEAST_GROUND, 30):
             wrong = f"{chosen} is saved, but not on the screen"
         if wrong:
             ui.shot("wrong", rest=False)
@@ -93,6 +95,13 @@ def find_card(ui, name, cards):
              if word["text"].endswith(name) and len(word["text"]) < len(name) + 3]
     top = min((word["top"] for word in words), default=0)
     return min((word for word in words if word["top"] < top + 10), key=lambda word: word["left"], default=None)
+
+
+def surface(theme):
+    """A theme's own ground of a pane."""
+    bundled = ASSETS / f"themes/{theme}.json"
+    colours = json.loads(bundled.read_text())["color"] if bundled.is_file() else TOKENS["color"][theme]
+    return bytes.fromhex(colours["surface"].lstrip("#"))
 
 
 def covers(ui, colour):
@@ -158,11 +167,11 @@ def listed(found):
 def compare(out, view, size, themes):
     """Whether the view looks the same in each theme however it came to it."""
     name = f"change:{view} {size}"
-    if absent := [theme for theme in NAMES if theme not in themes]:
-        print(f"{name}: nothing to compare without a run in {' and '.join(absent)}")
+    if len(set(themes)) < 2:
+        print(f"{name}: nothing to compare without a second theme")
         return False
     paths = {(theme, picture): out / f"change-{view}-{theme}-{size}" / f"{picture}.png"
-             for theme in NAMES for picture in PICTURES}
+             for theme in themes for picture in PICTURES}
     if absent := [str(path.relative_to(out)) for path in paths.values() if not path.is_file()]:
         print(f"{name}: not drawn: {', '.join(absent)}")
         return False
@@ -173,18 +182,20 @@ def compare(out, view, size, themes):
     width, height = sizes.pop()
     columns, rows = -(-width // SQUARE), -(-height // SQUARE)
 
-    # Not the squares beside them: a colour that stayed there must be seen.
-    left_out = set().union(*(differing(drawn[theme, "before-1"], drawn[theme, "before-2"]) for theme in NAMES))
-    share = len(left_out) / (columns * rows)
-    print(f"{name}: {share:.2%} left out, which moves without a change")
-    listed(places(left_out, width, height))
-    same = share <= MOST_LEFT_OUT
-    if not same:
-        print(f"  more than {MOST_LEFT_OUT:.0%}: a colour that stayed could be under it")
+    moves = {theme: differing(drawn[theme, "before-1"], drawn[theme, "before-2"]) for theme in themes}
+    same = True
 
     beside = out / f"change-{view}-{size}"
     beside.mkdir(exist_ok=True)
-    for theme, other in (("dark", "light"), ("light", "dark")):
+    for other, theme in zip([themes[-1], *themes], themes):
+        # Not the squares beside them: a colour that stayed there must be seen.
+        left_out = moves[other] | moves[theme]
+        share = len(left_out) / (columns * rows)
+        print(f"{name}: {theme} after {other}: {share:.2%} left out, which moves without a change")
+        listed(places(left_out, width, height))
+        if share > MOST_LEFT_OUT:
+            print(f"  more than {MOST_LEFT_OUT:.0%}: a colour that stayed could be under it")
+            same = False
         fresh, changed = (theme, "before-2"), (other, "after")
         found = places(differing(drawn[fresh], drawn[changed]) - left_out, width, height)
         frames = [part for x, y, w, h in found
@@ -202,7 +213,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--compare":
         sys.exit(0 if compare(Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:]) else 1)
     root, out, view, theme, *size = sys.argv[1:]
-    if view not in VIEWS or theme not in NAMES:
-        sys.exit(f"change draws {', '.join(VIEWS)}, from {' or '.join(NAMES)}: not {view} from {theme}")
+    if view not in VIEWS or theme not in RING or not NAMES.keys() >= set(RING):
+        sys.exit(f"change draws {', '.join(VIEWS)}, in {', '.join(NAMES)}: not {view} from {theme} in {' '.join(RING)}")
     script = Path(__file__).with_name(VIEWS[view])
     os.execv(sys.executable, [sys.executable, "-B", str(script), root, out, f"change:{view}", theme, *size])

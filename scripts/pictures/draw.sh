@@ -7,8 +7,8 @@
 # held:handover, held:waits, silent, terminal, library, code, code:typing,
 # code:undo, code:asking, views:usage, writing:sheets. Without any, all are drawn.
 # Only when named: change:library, change:document, change:terminal, change:code and
-# change:panel, that view over a change of theme in Settings. They need THEMES to hold
-# dark and light, and compare the two.
+# change:panel, that view over a change of theme in Settings, from each of THEMES to the
+# next and from the last to the first: two or more of dark, nord, light, catppuccin-latte.
 # Each part, theme and size is a run of its own, on its own display, in
 # OUT/PART-THEME-SIZE/ with its words in run.txt. Settings: THEMES="dark light",
 # SIZES="1710x1076", JOBS=2 (runs at once, giving way to other work on the computer).
@@ -47,7 +47,7 @@ if [ $# = 0 ]; then
   for view in documents sheets beside short empty menus narrow share; do set -- "$@" "writing:$view"; done
   for view in 1x 2x; do set -- "$@" "browser:$view"; done
 fi
-export CLOCK=$(date +%s) OMP_NUM_THREADS=1 MAGICK_THREAD_LIMIT=1
+export THEMES CLOCK=$(date +%s) OMP_NUM_THREADS=1 MAGICK_THREAD_LIMIT=1
 for part in "$@"; do for size in ${SIZES:-1710x1076}; do for theme in $THEMES; do
   echo "$part $theme $size"
 done; done; done | nice -n 19 xargs -P "${JOBS:-2}" -I{} bash -c 'exec "$0" --one $1 "$2"' "$here/draw.sh" {} "$out"
