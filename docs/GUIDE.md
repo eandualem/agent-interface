@@ -1754,7 +1754,8 @@ its signed-in sessions. Make one under **Browsers** with **New browser**.
 **Browsers** is one column of cards under **BROWSERS**, one per browser,
 with **New browser** after them, each naming its sites
 and who is using it now (**Take it back** ends an agent's hold and closes its
-tabs at once; **Watch** opens it in a Browser view, as described under
+tabs at once; while you are using it yourself, **Done** closes its Chrome so that
+agents can have it again; **Watch** opens it in a Browser view, as described under
 [A signed-in browser an agent holds](#a-signed-in-browser-an-agent-holds)) or
 how many agents may use it, with **Open it yourself**, which opens its window for
 you to browse and sign in.

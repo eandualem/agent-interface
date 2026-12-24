@@ -4075,7 +4075,17 @@ impl AccessHarness {
     /// Core serves as `detail`, with the agents' requests listed.
     fn open_default_browser(cx: &mut gpui::TestAppContext, label: &str, detail: &str) -> Self {
         let held: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
-        let list = json!({ "items": [held["browser"]] }).to_string();
+        Self::open_listed_browser(cx, label, detail, &held["browser"])
+    }
+
+    /// As [`Self::open_default_browser`], with `listed` in Core's list.
+    fn open_listed_browser(
+        cx: &mut gpui::TestAppContext,
+        label: &str,
+        detail: &str,
+        listed: &Value,
+    ) -> Self {
+        let list = json!({ "items": [listed] }).to_string();
         let mut h = Self::open(cx, label, &list);
         h.core.route(
             "GET",
@@ -4137,6 +4147,39 @@ fn the_signed_in_part_opens_the_browser_unless_an_agent_uses_it(cx: &mut gpui::T
     h.visual
         .simulate_click(at.center(), gpui::Modifiers::none());
     drive_until_request(&h.core, &mut h.visual, cursor, "POST", &opens, TEST_TIMEOUT);
+    h.finish();
+}
+
+/// The person's own use of a browser is ended on its row, which else would
+/// keep it from every agent.
+#[gpui::test]
+fn done_ends_the_persons_own_use_of_a_browser(cx: &mut gpui::TestAppContext) {
+    let mut mine: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    mine["browser"]["holder"]["agent"] = Value::Null;
+    let listed = mine["browser"].clone();
+    let mut h = AccessHarness::open_listed_browser(cx, "browser-done", &mine.to_string(), &listed);
+    let hold = format!("{DEFAULT_PATH}/hold");
+    h.core.enqueue(
+        "DELETE",
+        &hold,
+        FakeReply::ok(json!({"revocation": "confirmed"})),
+    );
+    let done = h
+        .visual
+        .debug_bounds("access-browser-take-back-signed-in-browser")
+        .expect("one's own use can be ended");
+    let cursor = h.core.request_cursor();
+    h.visual
+        .simulate_click(done.center(), gpui::Modifiers::none());
+    drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "DELETE",
+        &hold,
+        TEST_TIMEOUT,
+    );
+    h.settled();
     h.finish();
 }
 

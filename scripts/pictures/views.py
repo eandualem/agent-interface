@@ -201,7 +201,7 @@ RUNS = sorted([run(1, CORE, "python3", SWEEP, 600, 581), run(2, CORE, "cargo", [
 BROWSERS = [dict(id="signed-in", name="Signed-in browser", machine=LOCAL, machine_name=MNAME, opens_at="https://google.com/", is_default=True, sites_revision=4,
                  signed_in_to=["google.com", "youtube.com", "claude.ai", "dash.example.com"], state="given", agents=3, holder=None),
             dict(id="github", name="GitHub", machine=LOCAL, machine_name=MNAME, opens_at="https://github.com/", is_default=False, sites_revision=None,
-                 signed_in_to=["github.com"], state="nobody", agents=1, holder=None)]
+                 signed_in_to=["github.com"], state="in_use", agents=1, holder=dict(agent=None, since=ago(14), tabs=4))]
 SITES = [dict(host="dash.example.com", agents=["atlas", "harbor", SITE], allow_all_agents=False), dict(host="mail.example.com", agents=["atlas"], allow_all_agents=False),
          dict(host="claude.ai", agents=[], allow_all_agents=True)]
 BSESS = {"signed-in": [(CORE, 262, 228), ("atlas", 47, 30), (SITE, 250, 190)], "github": [(CORE, 1510, 1440)]}

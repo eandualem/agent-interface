@@ -335,24 +335,34 @@ impl Pane {
                         ),
                     );
                 }
-                if holder.agent.is_some()
-                    && self
-                        .browsing
-                        .taking_back
-                        .as_ref()
-                        .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
+                let (label, ending) = match holder.agent {
+                    Some(_) => ("Take it back", "Taking it back…"),
+                    None => ("Done", "Closing it…"),
+                };
+                if self
+                    .browsing
+                    .taking_back
+                    .as_ref()
+                    .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
                 {
-                    head = head.child("Taking it back…");
-                } else if holder.agent.is_some() {
+                    head = head.child(ending);
+                } else if holder.agent.is_some() || browser.state != State::SigningIn {
                     let (id, since) = (id.clone(), holder.since.clone());
+                    let selector = format!("access-browser-take-back-{id}");
                     head = head.child(
                         self.busy(
                             small(ui::button_if(
                                 self.sending.is_none(),
-                                SharedString::from(format!("access-browser-take-back-{id}")),
-                                "Take it back",
-                                Button::Secondary,
+                                SharedString::from(selector.clone()),
+                                label,
+                                // The first thing to do with one's own open.
+                                if open && holder.agent.is_none() {
+                                    Button::Primary
+                                } else {
+                                    Button::Secondary
+                                },
                             ))
+                            .debug_selector(move || selector)
                             .on_click(
                                 cx.listener(move |pane, _, _, cx| pane.take_back(&id, &since, cx)),
                             ),

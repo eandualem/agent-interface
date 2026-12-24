@@ -814,8 +814,8 @@ impl Pane {
                 .map_or_else(|| id.to_owned(), |b| b.name.clone());
             return Some(Notice {
                 text: format!(
-                    "{name} was taken back, but its machine hasn't confirmed that the \
-                     agent's Chrome stopped. Agent Interface Core keeps trying."
+                    "Nobody has {name} any more, but its machine hasn't confirmed that its \
+                     Chrome stopped. Agent Interface Core keeps trying."
                 ),
                 refused: true,
             });
@@ -1077,7 +1077,8 @@ pub(super) const NOTHING_TO_WATCH: &str = "Nothing to watch yet";
 pub(super) const WATCH_NOT_READ: &str = "Could not be read to watch";
 
 impl Pane {
-    /// Take the browser `id` back from the hold begun at `since`. Sending
+    /// End the hold of the browser `id` begun at `since`, an agent's or the
+    /// person's own, which closes its Chrome. Sending
     /// it ends a Watch of that hold still being read, as any change does.
     pub(super) fn take_back(&mut self, id: &str, since: &str, cx: &mut Context<Self>) {
         // As `send` does: one change at a time.
