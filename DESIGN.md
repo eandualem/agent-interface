@@ -159,7 +159,8 @@ extending an existing component to drawing a similar one in a view.
 - **Agents** (`sidebar/agents.rs`): at most seven rows in sight, then the
   list scrolls. The heading says how many agents need the person, by their own
   state or with a held browser they ask to be taken over, each once; "all
-  quiet" only when none does. Each level of the tree is in by a symbol and its gap, with no
+  quiet" only when none does. In a narrow panel AGENTS gives way to these
+  words. Each level of the tree is in by a symbol and its gap, with no
   lines joining the levels. A swarm's row is one line, its name, a merge
   glyph while it merges, its count and its fold; what stage it is at is its
   tooltip. A signed-in browser held on another machine is its name and, muted,
@@ -275,7 +276,8 @@ extending an existing component to drawing a similar one in a view.
   (Access, Skills, Policies) and the edit control (a `muted` sliders icon,
   `status_edit` wide).
   Decisions counts open decisions, machine joins, site sign-ins and command
-  requests. Responses counts unread answers on the newest page. Usage shows
+  requests. Responses counts unread answers on the newest page. Access counts the
+  browsers that something was said of and nobody has seen. Usage shows
   a `status_dot` dot when an account needs attention. Only Notes works without a profile. A
   group starts at its divider (`row-grip`, a hairline with
   `status_item_inset` either side), which folds it to its name, its
@@ -727,7 +729,9 @@ share a row. An answer from before a change is dimmed and says so in place of
 its age. A card with no row to show is not drawn. The Browsers tab draws as the
 detail does: `group_card`s under uppercase headings (**NEEDS YOU**, then
 **BROWSERS** with this machine's name), each open card's parts labelled in the
-`access_label` column, and a quiet **New browser** after the cards. The GitHub
+`access_label` column, and a quiet **New browser** after the cards. A card too
+narrow for `browser_lines` beside a label has them below it, and a line that is
+too long for its card breaks: its buttons go below, whole. The GitHub
 tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the
 agent's: a label in the `access_label` column, what it holds and a muted note,
 opening in place one at a time. A step under way, a form, or a problem holds its

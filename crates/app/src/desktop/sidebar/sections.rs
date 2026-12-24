@@ -71,7 +71,7 @@ impl Browser {
         )
         .child(div().w(px(0.)).h(px(line)))
         .children(summary_parts);
-        let heading = section_toggle("CONNECTIONS", self.connections_collapsed)
+        let heading = section_toggle("CONNECTIONS", self.connections_collapsed, false)
             .child(summary_line)
             .on_click(cx.listener(|b, _, _, cx| {
                 b.connections_collapsed = !b.connections_collapsed;

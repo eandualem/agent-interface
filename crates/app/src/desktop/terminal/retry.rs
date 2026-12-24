@@ -74,7 +74,7 @@ pub(super) const STABLE: std::time::Duration = std::time::Duration::from_secs(30
 /// timed out during the open. Refusals and protocol errors wait for a person,
 /// except that an agent `awaited`, as one started here or listed running, has no
 /// session yet (`not_found`) while it starts. One that the service failed at is
-/// counted ([`Failures`]).
+/// tried again too, and counted ([`Failures`]).
 pub(super) fn retries_after_open(error: &std::io::Error, awaited: bool) -> bool {
     use std::io::ErrorKind::{
         BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, HostUnreachable,
@@ -95,27 +95,29 @@ pub(super) fn retries_after_open(error: &std::io::Error, awaited: bool) -> bool 
         && agent_interface_roster::profiles::terminal::refusal_code(error) == Some("not_found"))
 }
 
-/// The remote opens in a row that the service itself failed at. Once may be
-/// chance; one that fails every time is said, and waits for a person.
+/// The remote opens in a row that the service itself failed at. It can be back
+/// at any time, so each is tried again. Once may be chance; when one fails every
+/// time, the pane also says why.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Failures(u8);
 
 impl Failures {
-    const LIMIT: u8 = 5;
+    const SAID: u8 = 5;
 
-    /// Count an open that ended with `error`, and say whether it may be tried
-    /// again although the service failed at it. After the last one the count
-    /// begins anew. `seen` is whether this pane has shown this view of a run
-    /// before: then its machine knows such views, and `unavailable` only means
-    /// that the open took too long.
-    pub(super) fn retries(&mut self, error: &std::io::Error, seen: bool) -> bool {
+    /// Count an open that ended with `error`, and say whether the service failed
+    /// at it. Any other error begins the count anew. `seen` is whether this pane
+    /// has shown this view of a run before: then its machine knows such views,
+    /// and `unavailable` only means that the open took too long.
+    pub(super) fn count(&mut self, error: &std::io::Error, seen: bool) -> bool {
         use agent_interface_roster::profiles::terminal::{failed, refusal_code};
-        if failed(error) || (seen && refusal_code(error) == Some("unavailable")) {
-            self.0 = (self.0 + 1) % Self::LIMIT;
-        } else {
-            self.0 = 0;
-        }
-        self.0 > 0
+        let failed = failed(error) || (seen && refusal_code(error) == Some("unavailable"));
+        self.0 = if failed { self.0.saturating_add(1) } else { 0 };
+        failed
+    }
+
+    /// Whether so many failed in a row that the pane says why.
+    pub(super) fn said(self) -> bool {
+        self.0 >= Self::SAID
     }
 }
 

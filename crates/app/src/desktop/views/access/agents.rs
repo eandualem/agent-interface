@@ -1907,7 +1907,10 @@ impl Pane {
                         ui::mono(super::browsers::sites(browser)).text_color(c.muted),
                         &t.text.key,
                     ))
-                    .children(browser_machine.map(ui::machine_chip))
+                    .children(
+                        browser_machine
+                            .map(|label| super::machine_chip(&browser.id, effective_id, label)),
+                    )
                     .children(granted.map(status_tag))
                     .child(status_detail(self, cx, granted))
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(note))

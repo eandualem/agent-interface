@@ -6,7 +6,9 @@ at its end, where the pointer rests on a swarm member's row; then with the
 agents that ask folded, and as the rail, the pointer on one of them. Or a handover:
 the open view of a browser and Waiting on You, from the agent that asks to the
 window given back. Or Access while the service takes its time to take a browser
-back: what the others of its machine say meanwhile, and one whose machine is busy.
+back: what the others of its machine say meanwhile, and one whose machine is busy;
+then the answer once Access is closed, counted beside it and said in it; and the
+sheet of a browser made and not saved yet, at both widths of the window.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 held.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
@@ -141,14 +143,17 @@ def hand_over(path):
 
 def take_back(path):
     """Take the browser back whose hold `path` names: not before the pictures are
-    taken or, as a refusal, why not; none for any other path."""
+    taken, and without word from its machine that its Chrome stopped. Or, as a
+    refusal, why not; none for any other path."""
     for n, hold in enumerate(HOLDS):
         if path == f"/api/browsers/browser-{n}/hold":
             if "refuses" in hold:
                 return 503, dict(detail=dict(code="unavailable", message=hold["refuses"]))
             if not DRAWN.wait(125):  # the app gives up after 130 s
                 print("missing an order still under way: the pictures took too long", flush=True)
-            return 200, dict(revocation="confirmed")
+            # Its holder is gone from the list all the same.
+            hold.update(listed=dict(state="given", holder=None), read=dict(holder=None, pages=None))
+            return 200, dict(revocation="pending")
     return None
 
 
@@ -318,6 +323,13 @@ def waits(ui):
     mark, so the window is never still: words say that it is drawn."""
     beside = dict(min_x=USUAL + 10, max_y=H - 40)
     heading = dict(min_x=USUAL + 10, max_y=100)
+    status = dict(min_x=W // 2, min_y=H - 40, max_y=H)
+
+    def apart():
+        """How far "Skills" stands from "Access" in the status row: a count
+        between them, too short to be read itself, moves them apart."""
+        access, skills = (ui.find(word, **status) for word in ("Access", "Skills"))
+        return access and skills and skills["left"] - access["left"]
 
     def press(name, n, row):
         """Take back the browser `n`, in the row that `row` begins, for the
@@ -331,9 +343,9 @@ def waits(ui):
         ui.click_on(button)
         need(ui.poll(lambda: f"/api/browsers/browser-{n}/hold" in SENT, 30), name)
 
-    ui.click("Access", tries=60, min_x=W // 2, min_y=H - 40, max_y=H)
+    word = ui.click("Access", tries=60, **status)
     title = ui.wait("Access", tries=60, **beside)
-    need(title, "1-machine-busy")
+    need(word and title, "1-machine-busy")
     # It opens too low for an open card: its corner is pulled up to the window's top.
     x, y = title["left"] - 16, ui.middle(title)[1] - 19
     ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(y), "mousedown", "1")
@@ -357,7 +369,34 @@ def waits(ui):
     need(ui.click("Add", tries=30, **beside), "4-another-open")
     ui.wait("Cancel", tries=30, **beside)
     ui.shot("4-another-open")
+
+    # Closed before the answer comes, by the word that opened it.
+    ui.click_on(word)
+    ui.hover_at(5, 5)
+    uncounted = ui.poll(apart, 30)
+    need(uncounted, "5-counted")
     DRAWN.set()
+    need(ui.poll(lambda: (apart() or 0) >= uncounted + 8, 60), "5-counted")
+    ui.shot("5-counted")
+    need(ui.click("Access", tries=30, **status), "6-said")
+    # It opens on Browsers by itself, the first card open until it is folded.
+    need(ui.wait("confirmed", tries=60, **beside), "6-said")
+    need(ui.click("Studio", tries=30, **beside), "6-said")
+    need(ui.wait("confirmed", tries=30, **beside), "6-said")
+    ui.shot("6-said")
+
+    # One made and not saved yet, on a machine without a name. It is listed only
+    # now: the pictures before it show the others alone.
+    HOLDS.append(dict(agent="moss", on=dict(id="d" * 64, name=None), browser="Billing",
+                      listed=dict(state="signing_in", agents=0, holder=None), read=dict(holder=None, pages=None)))
+    # Once open, its card offers to finish it, which opens the sheet.
+    need(ui.click("Billing", tries=60, **beside), "7-sheet")
+    need(ui.click("Finish", tries=30, **beside), "7-sheet")
+    need(ui.wait("Rename", tries=30, **beside), "7-sheet")
+    ui.shot("7-sheet")
+    ui.resize(SMALLEST, H)
+    need(ui.wait("Rename", tries=30, **beside), "8-narrowest-sheet")
+    ui.shot("8-narrowest-sheet")
 
 
 with tempfile.TemporaryDirectory(prefix="ai-held-") as d:

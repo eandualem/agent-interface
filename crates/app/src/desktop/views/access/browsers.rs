@@ -28,7 +28,8 @@ mod orders;
 mod render;
 mod sites;
 
-pub(super) use orders::{About, BrowserChange, Order};
+pub(super) use crate::desktop::browser_orders::{About, BrowserChange, THIS_MACHINE};
+pub(super) use orders::Pressed;
 #[cfg(test)]
 pub(super) use render::{checked, why_unwatched};
 pub(super) use render::{last_used, letter_mark, row_note, sites, when};
@@ -43,12 +44,9 @@ pub(super) struct Browsing {
     /// Counts the cards the person opened, the new browser's too: an answer
     /// opens its own over none opened since its press.
     pub opened: u64,
-    /// The orders Core has not answered yet, each by the machine that carries
-    /// it out, which takes one at a time, a Decline by its request.
-    pub orders: HashMap<String, Order>,
-    /// What an order came to that was refused or not confirmed, where no form
-    /// says it, until the next order there.
-    pub refused: HashMap<About, String>,
+    /// The orders pressed in this pane that Core has not answered yet, by
+    /// their number.
+    pub pressed: HashMap<u64, Pressed>,
     /// Its detail as last read or returned; none before the first read.
     pub detail: Option<Detail>,
     /// Whether `detail` reflects the latest read or write reply for the shown
@@ -78,9 +76,6 @@ pub(super) struct Browsing {
     /// The browser whose "Add a site" line is open, by ID, with why the
     /// last sign-in from it was refused.
     pub adding_site: Option<(String, Option<String>)>,
-    /// The browsers being taken back, by ID, each with since when the hold
-    /// taken back began, until that hold is no longer shown.
-    pub taking_back: HashMap<String, String>,
     /// What Watch found that opened nothing, with the hold it was pressed on,
     /// `(browser_id, since)`, until that hold is no longer shown.
     pub unwatched: Option<(String, String, Unwatched)>,
@@ -139,7 +134,8 @@ pub(super) struct NewBrowser {
     pub offered: Vec<String>,
     /// Keep agents on its sites.
     pub keep_on_sites: bool,
-    /// Inline refusal from the last action on the sheet.
+    /// Why it was not made, or what Save waits for. What is said of a browser
+    /// that is made stands with its orders, as for its card.
     pub error: Option<String>,
 }
 
@@ -264,40 +260,6 @@ impl Browsing {
         })
     }
 
-    /// Whether the hold of the browser `id` begun at `since` is being taken
-    /// back: from the press on, until it is refused or no longer shown.
-    pub fn is_taking_back(&self, id: &str, since: &str) -> bool {
-        self.ordered(|change| {
-            matches!(change, BrowserChange::TakeBack(taken, held) if taken == id && held == since)
-        }) || self.taking_back.get(id).is_some_and(|taken| taken == since)
-    }
-
-    /// Whether the window of the browser `id` is being opened.
-    pub fn is_showing(&self, id: &str) -> bool {
-        self.ordered(|change| matches!(change, BrowserChange::Show(shown) if shown == id))
-    }
-
-    /// Whether the browser `id` is being signed out and deleted.
-    pub fn is_removing(&self, id: &str) -> bool {
-        self.ordered(|change| matches!(change, BrowserChange::Delete(gone) if gone == id))
-    }
-
-    /// Whether Done or Cancel of the sign-in `id` is on its way.
-    pub fn is_finishing(&self, id: &str) -> bool {
-        self.ordered(|change| {
-            matches!(
-                change,
-                BrowserChange::Complete(sign_in, _) | BrowserChange::CancelSignIn(sign_in)
-                    if sign_in.id == id
-            )
-        })
-    }
-
-    /// Whether the new browser sheet's browser is being saved.
-    pub fn is_saving(&self) -> bool {
-        self.ordered(|change| matches!(change, BrowserChange::Save(..)))
-    }
-
     /// Stop offering changes from the shown detail of the browser `id`, which
     /// may be gone or made again under its ID, until it is read again.
     pub fn forget_detail(&mut self, id: &str) {
@@ -356,13 +318,6 @@ impl Pane {
         self.end_watch_of_a_hold_ended();
         let Some(model) = &self.model else { return };
         let items = &model.browsers.items;
-        // Taken back once the hold taken back is no longer shown, even if
-        // the next agent holds it by now.
-        self.browsing.taking_back.retain(|id, since| {
-            items
-                .iter()
-                .any(|b| &b.id == id && held_since(b) == Some(&*since))
-        });
         if let Some((id, since, _)) = &self.browsing.unwatched
             && !items
                 .iter()
@@ -370,27 +325,20 @@ impl Pane {
         {
             self.browsing.unwatched = None;
         }
-        // A first site's draft, and why its sign-in was refused, belong to
-        // the default browser once Core made it.
+        // A first site's draft belongs to the default browser once Core made
+        // it.
         let made = items
             .iter()
             .find(|b| b.is_default && self.on_this_machine(Some(&b.machine)))
             .map(|b| b.id.clone());
-        if let Some(made) = made {
-            let first = About::Browser(THIS_MACHINE.to_owned());
-            if let Some(words) = self.browsing.refused.remove(&first) {
-                let made = About::Browser(made.clone());
-                self.browsing.refused.insert(made, words);
-            }
-            if let Some((id, _)) = &mut self.browsing.adding_site
-                && id.as_str() == THIS_MACHINE
-            {
-                id.clone_from(&made);
-                if self.browsing.new.is_none() && self.browsing.site_opened == self.browsing.opened
-                {
-                    self.browsing.choose(Some(made));
-                    self.browsing.closed = false;
-                }
+        if let Some(made) = made
+            && let Some((id, _)) = &mut self.browsing.adding_site
+            && id.as_str() == THIS_MACHINE
+        {
+            id.clone_from(&made);
+            if self.browsing.new.is_none() && self.browsing.site_opened == self.browsing.opened {
+                self.browsing.choose(Some(made));
+                self.browsing.closed = false;
             }
         }
         if self.browsing.new.is_some() {
@@ -434,17 +382,6 @@ impl Pane {
         cx.notify();
     }
 
-    fn browser_sheet_in_flight(&self) -> bool {
-        self.browsing
-            .orders
-            .values()
-            .any(|order| match order.change {
-                BrowserChange::Create(_) | BrowserChange::Save(..) => true,
-                BrowserChange::Delete(_) => order.draft.is_some(),
-                _ => false,
-            })
-    }
-
     /// Open the new browser sheet. If an uncancelled draft already exists,
     /// switch to it instead of overwriting it.
     pub(super) fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -456,10 +393,11 @@ impl Pane {
             self.active_add_gen = 0;
             self.add_error = None;
             self.leave_field(window, cx);
+            self.see(cx);
             cx.notify();
             return;
         }
-        if self.browser_sheet_in_flight() {
+        if self.browser_sheet_in_flight(cx) {
             return;
         }
         self.save_add_draft(cx);
@@ -508,7 +446,7 @@ impl Pane {
             return;
         }
         // Not while its machine carries out an order, such as removing it.
-        if !self.browser_free(&browser.id) {
+        if !self.browser_free(&browser.id, cx) {
             return;
         }
         // Its detail is read for the sheet, as for the new browser's.
@@ -584,7 +522,7 @@ impl Pane {
         let (Some(model), Some(new)) = (&self.model, &self.browsing.new) else {
             return;
         };
-        if new.error.is_some() || self.browser_sheet_in_flight() {
+        if new.error.is_some() || self.browser_sheet_in_flight(cx) {
             return;
         }
         let Some(id) = new.id.as_deref() else {
@@ -606,7 +544,7 @@ impl Pane {
 
     /// Make the new browser on this machine, which opens its sign-in window.
     pub(super) fn create_browser(&mut self, cx: &mut Context<Self>) {
-        if !self.is_free(&About::New) {
+        if !self.is_free(&About::New, cx) {
             return;
         }
         let create = Create {
@@ -645,7 +583,7 @@ impl Pane {
             return;
         };
         let Some(id) = new.id.clone() else { return };
-        if !self.browser_free(&id) {
+        if !self.browser_free(&id, cx) {
             return;
         }
         let draft_id = new.draft_id;
@@ -709,21 +647,26 @@ impl Pane {
     }
 
     /// Close the new browser sheet; once Core has made the browser, this
-    /// signs it out and deletes it.
+    /// signs it out and deletes it, but not one saved elsewhere since.
     pub(super) fn cancel_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // While a browser sheet change is under way, wait for it to finish.
-        if self.browser_sheet_in_flight() {
+        if self.browser_sheet_in_flight(cx) {
             return;
         }
         let made = self
             .browsing
             .new
             .as_ref()
-            .and_then(|new| new.id.clone().map(|id| (id, new.draft_id)));
+            .and_then(|new| new.id.clone().map(|id| (id, new.draft_id)))
+            .filter(|(id, _)| {
+                let mut listed = self.model.iter().flat_map(|m| &m.browsers.items);
+                let detail = self.browsing.detail.as_ref();
+                listed.any(|browser| &browser.id == id && unsaved(browser, detail))
+            });
         self.leave_field(window, cx);
         match made {
             Some((id, draft_id)) => {
-                if !self.browser_free(&id) {
+                if !self.browser_free(&id, cx) {
                     return;
                 }
                 if let Some(new) = &mut self.browsing.new {
@@ -782,7 +725,7 @@ impl Pane {
         let Some((id, _)) = self.browsing.adding_site.clone() else {
             return;
         };
-        if self.browsing.new.is_some() || !self.browser_free(&id) {
+        if self.browsing.new.is_some() || !self.browser_free(&id, cx) {
             return;
         }
         let url = self.site_field.read(cx).value().trim().to_owned();
@@ -825,7 +768,7 @@ impl Pane {
     /// and those chosen. `alone` gives it to the agent that asked only, as
     /// for renewing its sign-in, which gives nobody new.
     pub(super) fn complete(&mut self, sign_in: &SignIn, alone: bool, cx: &mut Context<Self>) {
-        if !self.browser_free(&sign_in.browser) {
+        if !self.browser_free(&sign_in.browser, cx) {
             return;
         }
         // Core resolves the chosen agents by name when Done arrives, so
@@ -972,7 +915,7 @@ impl Pane {
             let mut items = model.browsers.items.iter();
             items.any(|b| b.id == id && held_since(b).is_some_and(|held| held == since))
         });
-        if !listed || self.browsing.is_taking_back(id, since) {
+        if !listed || self.orders.read(cx).is_taking_back(id, since) {
             return;
         }
         let change = BrowserChange::TakeBack(id.to_owned(), since.to_owned());
@@ -1027,7 +970,7 @@ impl Pane {
         let (id, since) = (id.to_owned(), since.to_owned());
         // Not of a hold being taken back, or taken back and still listed:
         // it is ended, whatever its endpoint still answers.
-        if self.browsing.is_taking_back(&id, &since) {
+        if self.orders.read(cx).is_taking_back(&id, &since) {
             return;
         }
         let connection = self.connection.clone();
@@ -1152,10 +1095,6 @@ pub(super) fn open_requests(requests: &[Request]) -> Vec<&Request> {
     open.sort_by_cached_key(|r| crate::desktop::site_requests::asked_at(r));
     open
 }
-
-/// What "Add a site" names for this machine's default browser before it
-/// is made, in place of a browser's ID.
-pub(super) const THIS_MACHINE: &str = "";
 
 /// Since when an agent or the person holds the browser; none while nobody
 /// does.

@@ -194,13 +194,13 @@ impl LiveTerminal {
         // A remote agent the roster lists running, whose pane failed to open.
         let reopens = agent.is_none() && self.target.remote_bound() && ended.error.is_some();
         match (&self.launch_result, launch) {
-            // Its remote pane stopped trying to open: say why.
+            // Its remote pane stopped trying to open, or goes on although the
+            // service failed several times: say why.
             (_, Some(_))
                 if started
                     && self.agent.is_some()
                     && self.target.remote().is_some()
-                    && !self.awaited
-                    && !self.connecting =>
+                    && (self.failures.said() || !(self.awaited || self.connecting)) =>
             {
                 self.error.clone().map(Over::Unopened)
             }

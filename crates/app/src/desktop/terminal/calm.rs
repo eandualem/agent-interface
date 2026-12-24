@@ -56,6 +56,8 @@ impl LiveTerminal {
     /// Whether the pane may stay calm. What it says of a stopped or another
     /// agent, or of a restart, comes before this. An open that a person began
     /// is calm only over a last screen: without one it is like any first open.
+    /// Where the service failed at one open after another, the pane says why
+    /// while it goes on trying.
     pub(super) fn calm(&self, doubt: &Doubt, cx: &App) -> bool {
         // Once open, the session still has to send its own screen.
         let opens = |view: &Entity<TerminalView>| {
@@ -64,6 +66,7 @@ impl LiveTerminal {
                 || (self.error.is_none() && view.shows_last_screen())
         };
         self.target.remote().is_some()
+            && !self.failures.said()
             && (self.maintenance().reconnect
                 || doubt.unheard
                 || self.view.as_ref().is_some_and(opens))
