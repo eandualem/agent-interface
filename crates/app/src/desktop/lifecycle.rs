@@ -1848,6 +1848,54 @@ mod tests {
             harness.close(&mut vcx);
         }
 
+        /// The home lists an agent as stopped, or as not known, until its machine
+        /// has reported it. It may run, so its menu offers no start, says why, and
+        /// goes on asking whether to stop it.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn the_menu_of_an_agent_that_may_run_offers_no_start(cx: &mut TestAppContext) {
+            for (label, state, source, stopped) in [
+                ("lc-silent", "offline", "default", false),
+                ("lc-unknown", "unknown", "default", false),
+                ("lc-stopped", "offline", "push", true),
+            ] {
+                let mut snapshot = Snapshot::default();
+                let agents = serde_json::json!({ "items": [{
+                    "name": "coder", "state": state, "state_source": source, "online": false,
+                    "machine": { "id": "other-machine", "name": "laptop" },
+                }] });
+                snapshot.update(agents.to_string().as_bytes());
+                let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+                harness
+                    .window
+                    .update(&mut vcx, |browser, window, cx| {
+                        browser.open_agent_menu("coder", point(px(80.0), px(120.0)), window, cx);
+                    })
+                    .unwrap();
+                vcx.refresh().unwrap();
+                let drawn = [
+                    "agent-action-resume",
+                    "agent-action-start",
+                    "agent-action-open",
+                    "agent-menu-silence",
+                ]
+                .map(|selector| vcx.debug_bounds(selector).is_some());
+                assert_eq!(drawn, [stopped, stopped, !stopped, !stopped], "{label}");
+                if !stopped {
+                    click(&mut vcx, "agent-action-stop");
+                    let asks = harness
+                        .window
+                        .update(&mut vcx, |browser, _, _| {
+                            browser.follow_agent_stop();
+                            browser.agent_menu.as_ref().unwrap().confirming_stop
+                        })
+                        .unwrap();
+                    assert!(asks, "{label}");
+                }
+                harness.close(&mut vcx);
+            }
+        }
+
         /// "Stop agent" takes the place of Stop, under the second press of a
         /// double click.
         #[cfg(debug_assertions)]

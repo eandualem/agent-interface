@@ -248,10 +248,21 @@ extending an existing component to drawing a similar one in a view.
   known of the agent because of its machine (`silence.rs`), the tag, or that
   reason, says so: **build-box is out of reach, last seen 5m ago**, or **No
   report from its machine yet**. It ends in an ellipsis where the pane is too
-  narrow, and no card calls such an agent stopped. Only what needs a person is said in
-  `attention_text` with a filled **Open again**, at once, and once: under the
-  terminal, not over it too. What was typed and not sent is still said over it.
+  narrow, and no card calls such an agent stopped. The same words stand in Team's
+  tip in the place of the state, under the agent's name in its menu and on the card of
+  what it is on, at the top of its Agent card's Overview, all three then **unknown**,
+  and on its row in Plans under **STATE NOT KNOWN**, `plan_name` wide at most; none of
+  them offers Resume or a new start. A state marked **stale** stays, and has those
+  words with it while the machine is offline.
+  Only what needs a person is said in `attention_text` with a filled **Open
+  again**, at once, and once: under the terminal, not over it too. What was typed
+  and not sent is still said over it.
   The bar says **Can type** or **Watch only** only while there is a session.
+- **Message over a terminal** (`Appearance` in `view.rs`): words at the grid's
+  foot, in the terminal's own colours, so they show in any theme. An error, as
+  typed input that was not sent, stands on the terminal's red. **Sending files to
+  the agent…** is work under way and stands on the terminal's ground, washed with a
+  little of its text; an error meanwhile is said in its place.
 - **Status row** (`status.rs`): under the panes only, a well (`well`,
   `status_row` high, its own radius, `s4` inside its ends) `pane_gap` below
   them and `window_inset` from the window's right and foot. Its words, in
