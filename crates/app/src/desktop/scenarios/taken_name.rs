@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 
 use super::core_terminals::{pane_error, pass_a_minute, press_open_again, terminal_opens, typed};
 use super::moved_agents::{place_worker, unlist_worker, worker_listed};
-use super::reconnecting::{drawn, lose_the_session, print_older_lines, worker_on_another_machine};
+use super::reconnecting::{
+    drawn, find_profile_at, lose_the_session, print_older_lines, resolve_the_profile_again,
+    worker_on_another_machine,
+};
 use super::{
     SCENARIO_TIMEOUT, close_browser, end_session, focus_terminal_pane, terminal_screen_text,
     type_terminal_text, wait_for_terminal_text, wait_until,
@@ -511,6 +514,40 @@ fn a_pane_left_to_a_person_does_not_move(cx: &mut TestAppContext) {
     });
     assert!(remote.unwrap());
     close_browser(lost.window, &mut lost.vcx);
+}
+
+/// Another pane's Open again can resolve the profile anew, which gives this pane a new
+/// terminal. That one asks for nothing in the person's place either, also if the
+/// session was there until then.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_left_to_a_person_stays_so_once_its_profile_is_resolved_again(cx: &mut TestAppContext) {
+    for (label, ended, said) in [
+        ("name-taken-exited", Some("process_exited"), PROCESS_EXITED),
+        ("name-taken-resolved", None, CONNECTION_LOST),
+    ] {
+        let mut lost = taken_twice(label, cx);
+        lost.read_until_listed(None);
+        let _cli = find_profile_at(&lost.core, lost.window, &mut lost.vcx);
+        if let Some(ended) = ended {
+            end_session(lost.window, &mut lost.vcx, &lost.pane, || {
+                lost.core.end_remote_terminal(ended);
+            });
+        }
+        resolve_the_profile_again(lost.window, &mut lost.vcx, &lost.pane);
+        pass_a_minute(&mut lost.vcx);
+        lost.vcx.refresh().unwrap();
+        let opens = terminal_opens(&lost.core) - lost.opens;
+        let error = lost.error();
+        assert_eq!((opens, error.as_deref()), (2, Some(said)), "{label}");
+
+        press_open_again(&mut lost.vcx);
+        wait_for_terminal_text(lost.window, &mut lost.vcx, &lost.pane, "THE_THIRD");
+        close_browser(lost.window, &mut lost.vcx);
+    }
 }
 
 /// A rename keeps an agent's registration, so it can get its name back. Its pane

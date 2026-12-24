@@ -4,14 +4,16 @@
 
 use std::collections::BTreeMap;
 
-use agent_interface_model::Attachment;
+use agent_interface_model::{Attachment, Direction};
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle};
 
 use super::core_terminals::{
-    choose_swarm, pane_error, pass_a_minute, press_open_again, route_research_swarm,
+    choose_swarm, pane_error, pass_a_minute, press_open_again, route_research_swarm, terminal_opens,
 };
 use super::moved_agents::{place_worker, unlist_worker};
-use super::reconnecting::{find_profile_at, resolve_the_profile_again, worker_on_another_machine};
+use super::reconnecting::{
+    expire_the_profile, find_profile_at, resolve_the_profile_again, worker_on_another_machine,
+};
 use super::taken_name::{
     ANOTHER, CHECKS, CHECKS_NOTHING, NO_LONGER, expected, list_another, listed,
 };
@@ -19,9 +21,13 @@ use super::{
     close_browser, end_session, jump_chord, open_bound_browser, route_default_core,
     terminal_screen_text, wait_for_save, wait_for_terminal_text, wait_until,
 };
-use crate::desktop::{
-    Browser,
-    tests::{FakeCore, FakeReply},
+use crate::{
+    desktop::{
+        Browser,
+        new_pane::NewPaneEvent,
+        tests::{FakeCore, FakeReply},
+    },
+    view::remote::CONNECTION_LOST,
 };
 
 /// A window that lists `worker`, which runs on another machine, and has shown no
@@ -274,6 +280,42 @@ fn a_row_that_goes_to_a_pane_not_shown_yet_opens_its_agent_or_none(cx: &mut Test
     first.close();
 }
 
+/// The finder reads a list of its own, which can have an agent just registered before
+/// the browser's roster does. Core has checked whose terminal it opened, and that is
+/// newer than a roster that lists nobody.
+#[gpui::test]
+fn an_agent_opens_also_before_the_roster_lists_it(cx: &mut TestAppContext) {
+    let mut first = Unopened::start("first-open-new", CHECKS, cx);
+    let own = listed(first.window, &first.vcx);
+    unlist_worker(&first.core);
+    wait_until(&mut first.vcx, first.window, |browser, _| {
+        browser.active_agents().unwrap().absent("worker")
+    });
+    let screen = b"JUST_REGISTERED".to_vec();
+    first
+        .core
+        .enable_remote_terminal("worker", "type", 80, 20, screen);
+    first.core.register("worker", own.as_deref());
+
+    let profile = first.core.profile_id().to_owned();
+    let chosen = NewPaneEvent::Remote("worker".into(), profile, own.clone());
+    first
+        .window
+        .update(&mut first.vcx, |browser, window, cx| {
+            let model = browser.layout.as_ref().unwrap().model();
+            let pane = model.pane().unwrap().id.clone();
+            browser.new_pane_choice(&pane, &chosen, None, true, window, cx);
+        })
+        .unwrap();
+    let pane = first.opened();
+    pass_a_minute(&mut first.vcx);
+    let shown = terminal_screen_text(first.window, &first.vcx, &pane);
+    assert_eq!(first.error(&pane), None);
+    assert!(shown.contains("JUST_REGISTERED"), "{shown:?}");
+    assert_eq!(expected(&first.core), [own]);
+    first.close();
+}
+
 #[gpui::test]
 fn a_swarms_tab_names_each_agent_it_opens(cx: &mut TestAppContext) {
     let core = FakeCore::start_listing("first-open-swarm", CHECKS);
@@ -300,6 +342,65 @@ fn a_swarms_tab_names_each_agent_it_opens(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
+/// A person can keep another agent's pane in a swarm's tab. Whoever goes to the tab by
+/// the swarm chooses nothing for that one, which goes on with its own agent.
+#[gpui::test]
+fn a_swarms_tab_keeps_the_agent_of_a_pane_beside_the_swarm(cx: &mut TestAppContext) {
+    let core = FakeCore::start_listing("first-open-beside", CHECKS);
+    route_default_core(&core);
+    let agents = [
+        "builder",
+        "research-coordinator",
+        "research-coder",
+        "worker",
+    ];
+    route_research_swarm(&core, &agents);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    choose_swarm(window, &mut vcx, "research");
+    wait_until(&mut vcx, window, |browser, _| browser.terminals.len() == 3);
+    let worker = Attachment {
+        session: "worker".into(),
+        source_socket: None,
+        remote_profile: Some(core.profile_id().to_owned()),
+    };
+    let beside = window
+        .update(&mut vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            assert!(proposed.split(Direction::Right, "/".into(), true));
+            assert!(proposed.attach(Some(worker)));
+            let pane = proposed.pane().unwrap().id.clone();
+            browser.save_edit((base, proposed), window, cx);
+            pane
+        })
+        .unwrap();
+    wait_for_terminal_text(window, &mut vcx, &beside, "worker_LIVE");
+
+    // Its terminal goes while another tab is shown, and so do the swarm's.
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let first = model.workspace().unwrap().tabs[0].id.clone();
+            assert!(model.choose_tab(&first));
+            cx.notify();
+        })
+        .unwrap();
+    let _cli = find_profile_at(&core, window, &mut vcx);
+    expire_the_profile(window, &mut vcx);
+    wait_until(&mut vcx, window, |browser, _| browser.terminals.is_empty());
+
+    core.enable_remote_terminal("worker", "type", 80, 20, b"SOMEONE_ELSE".to_vec());
+    core.register("worker", Some(ANOTHER));
+    choose_swarm(window, &mut vcx, "research");
+    wait_until(&mut vcx, window, |browser, cx| {
+        let mut terminals = browser.terminals.values();
+        terminals.len() == agents.len() && terminals.all(|t| !t.read(cx).is_connecting())
+    });
+    let shown = terminal_screen_text(window, &vcx, &beside).contains("SOMEONE_ELSE");
+    let said = pane_error(window, &vcx, &beside);
+    assert_eq!((shown, said.as_deref()), (false, Some(NO_LONGER)));
+    close_browser(window, &mut vcx);
+}
+
 /// Every pane of a profile gets a new terminal once the profile is resolved again.
 #[gpui::test]
 fn a_pane_names_its_agent_also_once_its_profile_is_resolved_again(cx: &mut TestAppContext) {
@@ -323,6 +424,7 @@ fn a_pane_names_its_agent_also_once_its_profile_is_resolved_again(cx: &mut TestA
 
 /// Where the service refused the check before an open, a person's Open again resolves
 /// the profile anew. The new terminal still opens whoever has the name, as they asked.
+/// No roster has named that agent, so if its session is lost, the next one is theirs too.
 #[gpui::test]
 #[cfg_attr(
     not(debug_assertions),
@@ -360,5 +462,15 @@ fn open_again_opens_also_where_the_profile_is_resolved_first(cx: &mut TestAppCon
         .unwrap();
     assert!(anew != refused, "the profile was resolved again");
     assert_eq!(expected(&core).pop(), Some(None), "by the name alone");
+
+    core.enable_remote_terminal("worker", "type", 80, 20, b"THE_THIRD".to_vec());
+    let opens = terminal_opens(&core);
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    pass_a_minute(&mut vcx);
+    let said = pane_error(window, &vcx, &pane);
+    assert_eq!(said.as_deref(), Some(CONNECTION_LOST));
+    assert_eq!(terminal_opens(&core), opens, "by itself");
     close_browser(window, &mut vcx);
 }

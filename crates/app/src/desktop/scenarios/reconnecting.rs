@@ -205,6 +205,18 @@ fn choosing_a_workspaces_own_profile_after_a_restart_of_core_closes_no_pane(
     choose_the_own_profile_again("core-restarted", restarted, cx);
 }
 
+/// Let the workspace resolve its profile anew, as it does once the profile's service
+/// refused the check of an open.
+pub(super) fn expire_the_profile(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
+    let connection = binding(window, vcx).expect("a bound workspace");
+    window
+        .update(vcx, |browser, _, cx| {
+            browser.workspace_profiles.expire_connection(&connection);
+            cx.notify();
+        })
+        .unwrap();
+}
+
 /// Resolve the workspace's profile anew, as after a refused check of any of its
 /// panes, and wait until `pane` has its next terminal.
 pub(super) fn resolve_the_profile_again(
@@ -212,14 +224,10 @@ pub(super) fn resolve_the_profile_again(
     vcx: &mut VisualTestContext,
     pane: &str,
 ) {
-    let connection = binding(window, vcx).expect("a bound workspace");
     let last = window
-        .update(vcx, |browser, _, cx| {
-            browser.workspace_profiles.expire_connection(&connection);
-            cx.notify();
-            browser.terminals[pane].entity_id()
-        })
+        .read_with(vcx, |browser, _| browser.terminals[pane].entity_id())
         .unwrap();
+    expire_the_profile(window, vcx);
     wait_until(vcx, window, |browser, cx| {
         browser.terminals.get(pane).is_some_and(|terminal| {
             terminal.entity_id() != last && !terminal.read(cx).is_connecting()
