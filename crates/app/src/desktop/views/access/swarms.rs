@@ -173,9 +173,9 @@ impl Pane {
                     .child(selection::text(
                         self,
                         &format!(
-                            "For each member of the swarms {name} starts from now on, also \
-                             where {name} itself runs unsandboxed. {name} itself gets nothing \
-                             by it, and swarms already running keep what they have."
+                            "For each member of the swarms {name} starts from now on, even if \
+                             {name} runs unsandboxed. The agent itself gets nothing by it, and \
+                             swarms already running keep what they have."
                         ),
                         cx,
                     )),
