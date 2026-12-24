@@ -19,7 +19,7 @@ use agent_interface_code_text::{
     open::Open,
     rows::Mode,
     text::Text,
-    unsaved::{News, OnDisk, Reading, Unsaved},
+    unsaved::{Disk, News, OnDisk, Reading, Unsaved},
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -700,6 +700,9 @@ impl File {
                 .of(target.clone());
             if let Some(disk) = disk {
                 surface = surface.resumed(disk, cx);
+            } else if let Some(read) = &self.text {
+                // More than its text is known of what was read.
+                surface.saving.disk = Disk::new(read.clone());
             }
             if self.wraps(is_prose) {
                 surface = surface.wrapped(cx);

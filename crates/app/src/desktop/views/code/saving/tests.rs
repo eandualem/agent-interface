@@ -36,6 +36,7 @@ const BRING: &str = "Bring them here";
 /// So long that only a thread that hangs is not done by then.
 const LONG: Duration = Duration::from_secs(60);
 
+mod anew;
 mod closing;
 mod late;
 mod left;
@@ -541,7 +542,7 @@ fn a_file_that_is_gone_leaves_what_was_typed_until_it_is_given_up(cx: &mut TestA
     desk.keys(0, "enter x");
     fs::remove_file(desk.folder.path().join("a")).unwrap();
     desk.refresh(&Base::Same);
-    let gone = says(GONE, &["Copy it", "Discard"]);
+    let gone = says(GONE, &["Save it again", "Copy it", "Discard"]);
     assert_eq!(
         (desk.says(0), desk.text(0)),
         (gone.clone(), "xone\n".into())
