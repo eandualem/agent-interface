@@ -2048,12 +2048,19 @@ pub(crate) fn input_queue<B: Backend + ?Sized + 'static>(
     std::thread::spawn(move || {
         while let Ok((pane, input, reservation)) = pending.recv() {
             // A retired pane is a local rejection, not a failed connection.
-            report(
-                panes
-                    .send_reserved_input(pane, input, Some(Arc::clone(&reservation)))
-                    .err()
-                    .map(|e| e.to_string()),
-            );
+            let failed = panes
+                .send_reserved_input(pane, input, Some(Arc::clone(&reservation)))
+                .err();
+            let kind = failed.as_ref().map(std::io::Error::kind);
+            let said = failed.map(|e| e.to_string());
+            report(said.clone());
+            // What waited behind it may be the rest of a line, and the session
+            // may take input again by now.
+            if kind == Some(std::io::ErrorKind::NotConnected) {
+                while pending.try_recv().is_ok() {
+                    report(said.clone());
+                }
+            }
         }
         let _ = finished.send(());
     });

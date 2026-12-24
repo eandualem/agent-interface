@@ -447,7 +447,8 @@ A remote terminal's modes are known only once a repaint ends, so the grid
 worker holds the key or paste the view is sending until then; the rest waits in
 the view's queue. If the stream ends first, or the input has itself waited for
 as long as that timeout, that input and any after it in the same repaint are
-refused as not sent. A scroll or a click that reaches the worker during a
+refused as not sent. So is what waits behind it in the view's queue by then, even
+if the repaint has ended since. A scroll or a click that reaches the worker during a
 repaint is dropped. One made after a held key or paste waits behind it in the
 view's queue and follows it: it is applied once the repaint ends, or dropped if
 that input is refused. A watched terminal refuses typed input at once. Input
