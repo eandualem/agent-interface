@@ -350,10 +350,13 @@ def forget(identifier):
     # The preferences' own process would write them again.
     subprocess.run(["defaults", "delete", identifier], capture_output=True)
     home = account_home()
-    caches = Path(subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"], text=True).strip())
+    caches, temporary = (Path(subprocess.check_output(["getconf", f"DARWIN_USER_{name}_DIR"], text=True).strip())
+                         for name in ("CACHE", "TEMP"))
     kept = [home / "Library" / place / (identifier + ending) for place, ending in (
         ("Preferences", ".plist"), ("Caches", ""), ("WebKit", ""), ("HTTPStorages", ""),
-        ("HTTPStorages", ".binarycookies"), ("Saved Application State", ".savedState"))] + [caches / identifier]
+        ("HTTPStorages", ".binarycookies"), ("Saved Application State", ".savedState"))]
+    kept += [caches / identifier] + [folder / f"com.apple.WebKit.{kind}+{identifier}"
+                                     for folder in (caches, temporary) for kind in mac_memory.KINDS]
     removed = []
     for path in kept:
         if path.is_dir():
