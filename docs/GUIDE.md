@@ -1565,13 +1565,13 @@ narrow, the list and the chosen agent take turns: choose one to open it, and
 **Agents** or Escape returns to the list. Choose an agent to see its access
 on cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 **Sandbox**; **CAN REACH** holds **GitHub**, **Folders**, **Browsers**,
-**Docker and SSH**, **Approved commands**, **Development tools** and **CLI
+**Docker and SSH**, **Approved commands**, **Development Access** and **CLI
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
-when it holds grants this version can't change). **ITS SWARMS** holds **New
-swarms**, when Agent Interface Core offers it. Each row says what it holds,
-with a note beside it: **Folders** names the first folder with its level and how
-many more there are, a folder whose grant doesn't hold yet first, **Browsers**
-the first browser with its sites. A note is
+when it holds grants this version can't change). **ITS NEW SWARMS** holds
+**Swarm access**, when Agent Interface Core offers it. Each row says what it
+holds, with a note beside it: **Folders** names the first folder with its level
+and how many more there are, a folder whose grant doesn't hold yet first,
+**Browsers** the first browser with its sites. A note is
 muted unless it needs attention, such as a grant not yet enforced, a change
 waiting for a restart or a state that isn't known. Click a row to open its
 controls in place, closing the one open before. The agent's name heads the detail with its machine on the right
@@ -1624,7 +1624,7 @@ The **Sandbox** row and the **CAN REACH** card show the agent's own access.
   grant by switching it off. You can grant command access only by
   [answering a request](#answer-a-command-request). Bulk edits leave these
   grants alone.
-- **Development tools** lets a sandboxed agent read and run installed
+- **Development Access** lets a sandboxed agent read and run installed
   developer tools. It starts off for each agent. Open the row to see which
   folders Core would make available on that agent's machine at its next start.
   Only the profile owner can turn it on. It never approves commands outside
@@ -1644,7 +1644,7 @@ The **Sandbox** row and the **CAN REACH** card show the agent's own access.
 - **CLI extras** are things an agent's CLI brings along by itself: **Hosted
   connectors**, **Account-synced skills**, **Built-in skills** and **Plugin
   tools**. See [Allow or limit CLI extras](#allow-or-limit-cli-extras).
-- **New swarms** sets what the swarms this agent starts begin with. See
+- **Swarm access** sets what the swarms this agent starts begin with. See
   [Give an agent's swarms tools and folders](#give-an-agents-swarms-tools-and-folders).
 
 Under **Approved commands**, **Recent runs** shows the newest runs first.
@@ -1682,7 +1682,7 @@ can end open connections. The card names each affected server. If Core
 cannot confirm the outcome, the pane shows **Revocation not confirmed yet**.
 
 When saved changes need a restart on a running agent (such as execution mode,
-**Skip prompts**, account selection, development access, CLI extras, or
+**Skip prompts**, account selection, **Development Access**, CLI extras, or
 launch-carried grants), **Access**
 lists all pending changes together above the agent's rows and offers three
 choices. **Apply on next restart** keeps the saved settings and sends no
@@ -1761,14 +1761,18 @@ in** on its card later.
 The members of a swarm start with no tools and no folders beyond their own
 work, whatever the agent that starts them has. If an agent's swarms always need
 the same ones, set it once on that agent: in **Access → Agents**, choose it and
-open **New swarms**. A swarm and its members have no setting of their own here.
+open **Swarm access**. A swarm and its members have no setting of their own here.
 
-- **Development tools** lets each member read and run the installed developer
+- **Development Access** lets each member read and run the installed developer
   tools, as the switch of that name does for one agent.
 - **Add a folder** gives a folder to read. Choose **External, read-only** for one
   outside the profile's Dedicated Workspace Root.
 - **Add a repository** gives **Read**, or **Read + issues** to write issues and
   comments too. No swarm starts with more than that.
+
+This works for an unsandboxed agent too. **Development Access** in its own list
+is then unavailable, as that switch is for the agent alone, but the members of
+its swarms start sandboxed and get what you set here.
 
 A change reaches only the swarms the agent starts after it. The agent itself
 gets nothing by it, and swarms already running keep what they have. Only the
@@ -1781,7 +1785,7 @@ Core checks every grant again on each change. One it no longer accepts, such as
 a folder on a machine that left the profile or outside a Dedicated Workspace
 Root that changed since, holds up all other changes, even removing a second one
 like it. **Remove all** then clears the list at once and
-leaves **Development tools** as it is. A grant that this version can't read is
+leaves **Development Access** as it is. A grant that this version can't read is
 listed, and stays unless you choose **Remove all**.
 
 ### Allow or limit CLI extras

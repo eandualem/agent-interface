@@ -108,6 +108,9 @@ SSH = {CORE: [dict(kind="ssh_destination", machine=LOCAL, machine_name=MNAME, ho
 EXTRAS = {k: dict(enabled=e, live=e, control=c, note=None) for k, e, c in
           (("hosted_connectors", False, "enforced"), ("synced_skills", True, "partial"), ("builtin_skills", True, "unsupported"), ("plugin_tools", False, "unverified"))}
 DEV = dict(enabled=True, live=True, available=True, note=None, read_only=["/usr/local/bin", "/home/me/.cargo/bin", "/home/me/.rustup/toolchains"], writable=[])
+# An agent that runs unsandboxed can't have it, though its swarms can.
+NO_DEV = dict(enabled=False, live=None, available=False, read_only=[], writable=[],
+              note="Development Access applies only to sandboxed launches; unsandboxed agents already run natively on the host.")
 # What an agent's swarms begin with: one agent's is set, with a grant of a kind the app does not know.
 SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
     dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/home/me/ws/handbook", access="read", external_read_only=False),
@@ -128,7 +131,7 @@ def access(name, role, superior, repo, detail=False):
                target_scope=dict(kind="profile" if top else "team" if coord else "none", agents=[] if top else team if coord else []),
                capabilities={k: (top and k not in ("machines", "docker")) or (coord and k in ("folders", "repos", "agents")) for k in CAPS})
     if detail:
-        rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=DEV,
+        rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=NO_DEV if top else DEV,
                    swarm_access=SWARM_ACCESS.get(name, dict(development_access=False, grants=[])),
                    consequences={k: f"Can change {k.replace('_', ' ')} for the agents in its target scope." for k in CAPS})
     else:
@@ -732,7 +735,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                             click("Cancel", tries=3)
                     scroll(20)  # the last row of all, below what the pane shows at once
                     shot(v, "swarms-closed")
-                    if click("swarms", tries=5):  # the row's own label: its heading is in capitals
+                    if click("Swarm", tries=5):  # the row's own label: its heading is in capitals
                         scroll(20)
                         shot(v, "swarms-open-end")
                         ui.scroll(int(ui.size[0] * 0.7), ui.size[1] // 2, up=True, times=3)
@@ -761,7 +764,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     if click("atlas", tries=5):
                         scroll(20)
                         shot(v, "swarms-empty-closed")
-                        if click("swarms", tries=5):
+                        if click("Development", tries=5):
+                            shot(v, "development-unsandboxed")
+                            click("Development", tries=3)
+                        if click("Swarm", tries=5):
                             scroll(20)
                             shot(v, "swarms-empty")
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
