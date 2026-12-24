@@ -1060,7 +1060,7 @@ fn open_video(
         && let Some(videos) = pane.videos(window, cx)
     {
         // Kept under it at its place, until the reader draws it again.
-        pane.documents.surface.borrow_mut().placing.park();
+        pane.documents.surface.borrow_mut().park();
         videos.update(cx, |videos, cx| videos.open(record, false, window, cx));
     }
 }

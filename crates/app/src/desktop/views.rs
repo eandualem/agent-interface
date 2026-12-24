@@ -909,7 +909,7 @@ impl ViewPane {
             self.feeds_drawn(),
         );
         if !visible && dispose {
-            self.documents.surface.borrow_mut().placing.park();
+            self.documents.surface.borrow_mut().park();
         }
         if !visible && let Some(videos) = &self.videos {
             videos.read(cx).hidden(dispose);

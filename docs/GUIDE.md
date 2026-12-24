@@ -2670,7 +2670,8 @@ its video stayed there. On Linux the card is shown, but videos can't be played y
 An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
-Images, audio and video published as named assets show in place. When Agent
+Images, audio and video published as named assets show in place. Audio and
+video pause when you leave the Document's tab. When Agent
 Interface Core can stream Documents, they open at any size. The exceptions are
 a Document kept from a peer's share and every Document on a Core that does not
 stream Documents: those open up to 32 MiB of HTML, inline assets included, and
