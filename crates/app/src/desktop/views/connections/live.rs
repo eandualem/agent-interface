@@ -237,12 +237,12 @@ impl Change {
                 let at = rules::clock(&share.submitted_at);
                 match self {
                     Self::Share(_, ShareAction::Delete) => {
-                        format!("Deleting the {what} {name} shared at {at}")
+                        format!("Deleting the {what} {name} shared ({at})")
                     }
                     Self::KeepAs(..) => {
-                        format!("Keeping the {what} {name} shared at {at} as your own")
+                        format!("Keeping the {what} {name} shared ({at}) as your own")
                     }
-                    _ => format!("Decision on the {what} {name} shared at {at}"),
+                    _ => format!("Decision on the {what} {name} shared ({at})"),
                 }
             }
             Self::Review(m, _) => {
@@ -254,12 +254,12 @@ impl Change {
                         |p| known_as(p.name(), &p.connection.peer_id),
                     );
                 format!(
-                    "Decision on the {} message {} {name}",
-                    rules::clock(&m.submitted_at),
+                    "Decision on the message {} {name} ({})",
                     match m.direction {
                         Direction::Incoming => "from",
                         Direction::Outgoing => "to",
-                    }
+                    },
+                    rules::clock(&m.submitted_at)
                 )
             }
         }
@@ -805,10 +805,10 @@ impl Pane {
         if self.preview.is_some() {
             return Some(ui::tag("Preview", ui::Tone::Quiet));
         }
-        let at = self.live.read_at.as_deref()?;
+        let at = rules::clock(self.live.read_at.as_deref()?);
         self.live.snapshot.as_ref()?;
         if self.live.stream_ok {
-            return Some(ui::live_read_note(at));
+            return Some(ui::live_read_note(&at));
         }
         let (t, c) = (tokens(), colors());
         Some(
@@ -1092,7 +1092,7 @@ impl Pane {
                             }
                             live.selected = snapshot.selection.clone();
                             live.snapshot = Some(snapshot);
-                            live.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                            live.read_at = Some(chrono::Local::now().to_rfc3339());
                             live.status = None;
                         }
                         Err(e) => live.status = Some(failure(e)),

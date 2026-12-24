@@ -1,7 +1,7 @@
 //! Pro's words, by state and by feature. Dates and counts come from Agent
 //! Core as they are; the app formats them and never works one out.
 use crate::profiles::{Error, ProFailure};
-use agent_interface_roster::pro::{Code, Feature, Offer, OfferKind, Refusal, Status};
+use agent_interface_roster::pro::{Code, Feature, Offer, OfferKind, Plan, Refusal, Status};
 use gpui::SharedString;
 
 /// A feature's title and line on the card.
@@ -127,23 +127,23 @@ pub(in crate::desktop) fn offer_line(offer: &Offer) -> String {
     }
 }
 
-/// The title and line once signed in with Pro on.
-pub(in crate::desktop) fn welcome(status: &Status, returning: bool) -> (&'static str, String) {
+/// The title and line once signed in with Pro on. A sign-in on another machine
+/// finds a plan that has long been running, and nothing tells the two apart:
+/// it never says that something started.
+pub(in crate::desktop) fn welcome(status: &Status) -> (&'static str, String) {
+    if status.plan != Plan::ProTrial {
+        return ("Pro is on", String::new());
+    }
     let until = status.expires_at.as_deref().map(day);
-    if status.founding_member == Some(true) && !returning {
+    if status.founding_member == Some(true) {
         let line = until.map_or_else(
             || "Your first month of Pro is free.".to_owned(),
             |until| format!("Your first month of Pro is free, until {until}."),
         );
         return ("Welcome, Founding Member", line);
     }
-    let title = if returning {
-        "Pro is back"
-    } else {
-        "Pro trial started"
-    };
     (
-        title,
+        "Pro Trial is on",
         until.map_or_else(String::new, |until| format!("Free until {until}.")),
     )
 }

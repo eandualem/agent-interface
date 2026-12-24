@@ -412,6 +412,27 @@ fn pro_that_ended_offers_a_sign_in_while_it_cannot_be_bought() {
     assert_eq!(beside("pro_trial", "expired", None), Some("Sign in"));
 }
 
+/// What a sign-in says when it ends with `plan`.
+fn welcome(plan: &str, founding: bool) -> (&'static str, String) {
+    let mut status: serde_json::Value = serde_json::from_str(TRIAL).unwrap();
+    status["plan"] = plan.into();
+    status["founding_member"] = founding.into();
+    status["expires_at"] = "2027-01-09T14:00:00Z".into();
+    copy::welcome(&serde_json::from_value(status).unwrap())
+}
+
+/// A sign-in on another machine finds a plan that has long been running.
+#[test]
+fn a_sign_in_names_the_plan_and_never_says_that_a_trial_started() {
+    let until = format!("Free until {}.", copy::day("2027-01-09T14:00:00Z"));
+    assert_eq!(welcome("pro_trial", false), ("Pro Trial is on", until));
+    for founding in [false, true] {
+        assert_eq!(welcome("pro", founding), ("Pro is on", String::new()));
+        assert_eq!(welcome("owner", founding), ("Pro is on", String::new()));
+    }
+    assert_eq!(welcome("pro_trial", true).0, "Welcome, Founding Member");
+}
+
 #[gpui::test]
 fn a_refused_status_read_surfaces_cores_refusal_message(cx: &mut TestAppContext) {
     allow_external_wakes(cx);
