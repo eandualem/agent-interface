@@ -2081,7 +2081,8 @@ profile** in the profile picker and Settings → Profiles, a profile's
 **Machines**, and **Share with a profile** in a Document's or Sheet's
 **Share** menu. Reaching one without Pro opens a Pro card in that place, not a
 refusal: it says what Pro adds, with the same start button, **Sign in** and
-**Not now**. What you were doing is held while you sign in, such as a
+**Not now**. After Pro ended it says so, with **Renew Pro** or **Sign in** as
+above and **Plan details**. What you were doing is held while you sign in, such as a
 connection request, a new profile's name, a join code or the Document to
 share, and goes on by itself once Pro is on. Signing in carries on if you
 close the card; the place you left then waits for one click to go on.
