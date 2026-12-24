@@ -685,6 +685,7 @@ impl Surface {
                 {
                     use wry::WebViewExtMacOS;
                     view.webview().refuse_drops();
+                    agent_interface_webview_host::refuse_picture_in_picture(&view.webview());
                 }
                 // Load authored code only after native networking/file permissions
                 // have been restricted, on both platforms.

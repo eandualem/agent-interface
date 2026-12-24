@@ -272,6 +272,7 @@ fn make<'a>(
         .build_as_child(window)
         .map_err(|error| error.to_string())?;
     view.webview().refuse_drops();
+    agent_interface_webview_host::refuse_picture_in_picture(&view.webview());
     view.load_url(ADDRESS).map_err(|error| error.to_string())?;
     Ok(view)
 }
