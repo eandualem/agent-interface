@@ -670,7 +670,7 @@ fn a_pane_leaves_a_session_of_its_name_to_a_person_while_nobody_is_listed(cx: &m
 /// Each file goes by the name, so none is sent any more once that is another
 /// agent's, though the session they were dropped on lives on.
 #[gpui::test]
-fn what_is_left_of_several_files_is_not_sent_to_another_agent(cx: &mut TestAppContext) {
+fn dropped_files_are_not_sent_once_another_agent_has_the_name(cx: &mut TestAppContext) {
     let mut away = Away::open("moved-renamed-files", cx);
     focus_terminal_pane(away.window, &mut away.vcx, &away.pane);
     let path = |name: &str| format!("/api/agents/worker/files?name={name}");
@@ -715,7 +715,7 @@ fn what_is_left_of_several_files_is_not_sent_to_another_agent(cx: &mut TestAppCo
     });
     let sent = away.core.requests();
     let sent = |name| sent.iter().any(|request| request.path == path(name));
-    assert_eq!(names.map(sent), [true, false]);
+    assert_eq!(names.map(sent), [false, false]);
     close_browser(away.window, &mut away.vcx);
 }
 

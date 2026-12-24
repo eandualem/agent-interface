@@ -1289,9 +1289,14 @@ mod view_tests {
                 c.recipient = Some("ada".into());
                 c.messages[0].recipient = Some("id-b".into());
                 c.edit(0, window, cx);
-                assert_eq!(c.recipient.as_deref(), Some("ben"));
             })
             .unwrap();
+        harness.visual.run_until_parked();
+        let chosen = harness
+            .window
+            .read_with(&harness.visual, |c, _| c.recipient.clone())
+            .unwrap();
+        assert_eq!(chosen.as_deref(), Some("ben"));
         let saved_for = |id: &str| {
             let record = drafts::get(&profile_id, &key).expect("kept draft");
             matches!(
@@ -6400,6 +6405,100 @@ mod view_tests {
         close_doc_conv(win_a, &mut vis_a);
         drop(core);
         assert!(!shown.unwrap(), "still said to be unconfirmed");
+    }
+
+    /// Leave a message about the document refused, as a pane that closed does.
+    fn leave_refused(core: &FakeCore) -> (String, DraftKey, Outgoing) {
+        core.route(
+            "GET",
+            &format!("/api/conversations/document/{DOC_ID}?limit=50"),
+            FakeReply::ok(conversation_page(vec![], None, None)),
+        );
+        let profile_id = core.profile_id().to_owned();
+        let key = DraftKey::Discussion(DiscussionKey::Artifact {
+            kind: Kind::Document,
+            id: DOC_ID.into(),
+        });
+        let outgoing = Outgoing {
+            request_id: uuid::Uuid::now_v7().simple().to_string(),
+            origin: Origin::from_identity(core.connection().identity()),
+            was_uncertain: false,
+            replay_conflicted: false,
+            refused_reason: None,
+            payload: OutgoingPayload::StoredConversation {
+                artifact_kind: Kind::Document,
+                artifact_id: DOC_ID.into(),
+                text: "Message A".into(),
+                recipient: None,
+                anchor: None,
+                anchor_label: Some("rev #42".into()),
+                attachments: Vec::new(),
+                uploaded_image_labels: Vec::new(),
+                dropped_images: Vec::new(),
+            },
+        };
+        drafts::mark_outgoing(&profile_id, &key, outgoing.clone()).unwrap();
+        let (id, why) = (&outgoing.request_id, Some("Too long."));
+        let _ = drafts::settle_refused_on_worker(&profile_id, &key, id, None, why);
+        (profile_id, key, outgoing)
+    }
+
+    /// Both copies would send it, or a draft begun in the other one be lost.
+    #[gpui::test]
+    fn edit_looks_first_at_what_another_copy_of_the_app_wrote(cx: &mut gpui::TestAppContext) {
+        let core = FakeCore::start("conv-edit-other-copy");
+        let (profile_id, key, _) = leave_refused(&core);
+        let path = drafts::profile_file_path_for_test(&profile_id).expect("drafts file");
+        let kept = std::fs::read_to_string(&path).expect("kept refusal");
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        let mut edit = |written: &str| {
+            std::fs::write(&path, written).unwrap();
+            win.update(&mut vis, |c, window, cx| {
+                c.set_draft_for_test("", cx);
+                c.edit(0, window, cx);
+            })
+            .unwrap();
+            vis.run_until_parked();
+            win.read_with(&vis, |c, cx| {
+                (c.messages[0].is_shown(), c.draft(cx).to_owned())
+            })
+            .unwrap()
+        };
+        assert_eq!(edit("{"), (true, String::new()), "nobody knows if it went");
+        let mut file: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        file["entries"][key.storage_key()]["draft"] =
+            json!({"kind": "discussion", "text": "Newer"});
+        assert_eq!(edit(&file.to_string()), (true, "Newer".to_owned()));
+        file["entries"] = json!({});
+        assert_eq!(edit(&file.to_string()), (false, String::new()), "it went");
+        close_doc_conv(win, &mut vis);
+        drop(core);
+    }
+
+    /// Edited as a refused one, it would be sent twice without a warning.
+    #[gpui::test]
+    fn a_refused_message_sent_again_under_its_id_is_shown_as_unconfirmed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let core = FakeCore::start("conv-refused-then-unconfirmed");
+        let (profile_id, key, outgoing) = leave_refused(&core);
+        let (win, mut vis) = open_doc_conv(&core, DOC_ID, Some(("42", "rev #42")), cx);
+        win.update(&mut vis, |c, _, _| c.open = true).unwrap();
+        draw_window(&mut vis);
+        let id = outgoing.request_id.clone();
+        drafts::mark_outgoing_replacing_refused(&profile_id, &key, outgoing, Some(&id)).unwrap();
+        drafts::settle_uncertain_on_worker(&profile_id, &key, &id);
+        vis.update(|_, cx| drafts::notify_changed(cx));
+        vis.run_until_parked();
+        let unconfirmed = win.read_with(&vis, |c, _| {
+            let shown = c.messages.iter().filter(|m| m.is_shown());
+            shown
+                .map(|m| matches!(m.delivery, Delivery::Unconfirmed(_)))
+                .collect::<Vec<_>>()
+        });
+        close_doc_conv(win, &mut vis);
+        drop(core);
+        assert_eq!(unconfirmed.unwrap(), [true]);
     }
 
     /// A row two panes restored from one record goes from the second once the
