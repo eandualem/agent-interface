@@ -1604,6 +1604,17 @@ fn the_chat_beside_a_document_keeps_its_spaces(cx: &mut TestAppContext) {
         let taken = view.update_in(&mut vcx, |pane, window, cx| pane.key(&key, window, cx));
         assert!(taken, "the reader left {key} alone");
     }
+    view.update_in(&mut vcx, |pane, window, cx| {
+        let space = gpui::Keystroke::parse("space").unwrap();
+        pane.focus_page_for_test();
+        let taken = pane.key(&space, window, cx);
+        assert!(!taken, "the reader took a key a pressed page had");
+        pane.focus_native();
+        pane.occlude_web(true);
+        let taken = pane.key(&space, window, cx);
+        assert!(!taken, "the reader scrolled a hidden page");
+        pane.occlude_web(false);
+    });
 
     vcx.simulate_keystrokes("c");
     vcx.refresh().expect("draw the chat");

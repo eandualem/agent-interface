@@ -490,9 +490,9 @@ pub(super) struct Surface {
     policy: Option<&'static str>,
     /// Hidden while its pane is not laid out; shown again when painted.
     parked: Parked,
-    /// Whether the page was given keyboard focus, by a press in it or by
-    /// [`Self::focus`], since focus last went back to its window or, on Linux,
-    /// to another page pressed.
+    /// Whether the page was given keyboard focus, by a press in it or, on
+    /// macOS, by [`Self::focus`], since focus last went back to its window or,
+    /// on Linux, to another page pressed.
     focused: Parked,
     /// Monotonic counter incremented on every WebView creation and `clear()`,
     /// isolating lazy figure polls, results, and card pictures across rebuilds.
@@ -511,6 +511,9 @@ impl Surface {
         if self.shown()
             && let Some(view) = &self.view
         {
+            // On Linux this moves GTK's focus alone: X gives the page no key
+            // until it is pressed.
+            #[cfg(target_os = "macos")]
             self.focused.set(true);
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
@@ -595,8 +598,12 @@ impl Surface {
     /// Scroll the page by `key` as WebKit does once the page is pressed, by a
     /// script of the reader's own: the page tells nothing back. One whose style
     /// locks it stays, as does one that scrolls in an element of its own.
-    /// Returns whether `key` is one that scrolls.
+    /// Returns whether it took `key`: not from a hidden page, nor from one with
+    /// the keyboard, which on macOS hands on a key it did nothing with.
     pub fn scroll(&self, key: &gpui::Keystroke) -> bool {
+        if !self.shown() || self.focused.get() {
+            return false;
+        }
         let mods = key.modifiers;
         if mods.control || mods.alt || mods.platform || (mods.shift && key.key != "space") {
             return false;

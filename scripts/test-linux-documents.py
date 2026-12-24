@@ -255,16 +255,18 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert not find('FURTHERDOWN'), 'the page fits its pane, so nothing scrolls'
                 command('xdotool', 'key', 'Next')
                 wait_for(lambda: find('FURTHERDOWN'), 'Page Down over a page nobody pressed')
-                command('xdotool', 'key', 'shift+space')
-                wait_for(lambda: find('DOCUMENTREADY'), 'Shift+Space back up a page nobody pressed')
                 command('xdotool', 'key', 'c')
                 wait_for(lambda: [(word.get('text') or '').strip() for word in words()].count('Chat') > 1,
                          'chat opened by its key over a page nobody pressed')
                 # The space keeps the caret off the word.
                 command('xdotool', 'type', '--delay', '50', 'FORTHEAPP ')
                 wait_for(lambda: find('FORTHEAPP'), 'letters for the chat over a page nobody pressed')
-                click('Chat')
+                # Closed from its field, the chat hands the focus to the page, which is
+                # still not pressed: the reader goes on scrolling it.
+                command('xdotool', 'key', 'Escape')
                 wait_for(lambda: not find('FORTHEAPP'), 'chat closed')
+                command('xdotool', 'key', 'shift+space')
+                wait_for(lambda: find('DOCUMENTREADY'), 'Shift+Space back up the page once the chat was closed')
             sandbox_pids = wait_for(sandboxed_processes, 'sandboxed WebKit process')
             if SCALE == 100 and DPI == 96:
                 native_windows = set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines())
