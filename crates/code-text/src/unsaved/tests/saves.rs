@@ -553,8 +553,42 @@ fn what_is_written_after_a_look_is_found_though_the_part_before_it_was_stored() 
     found.stored();
     let found = file.look().remove(0);
     assert_eq!(found.bytes(), b"one, two");
+    assert!(found.goes_on());
     found.stored();
     assert!(file.look().is_empty());
+}
+
+/// Two files have given way, and an agent has each of them open.
+#[test]
+fn what_is_found_tells_its_file_and_whether_all_that_was_stored_is_in_it() {
+    let (folder, mut file) = opened("a\n");
+    let open = || {
+        let mut options = OpenOptions::new();
+        options.append(true).open(folder.file()).unwrap()
+    };
+    let mut first = open();
+    file.save_letter(&folder, "b");
+    let mut second = open();
+    file.save_letter(&folder, "c");
+    first.write_all(b"one\n").unwrap();
+    second.write_all(b"two\n").unwrap();
+    let mut found = file.look();
+    found.sort_by_key(Found::of);
+    let files: Vec<_> = found.iter().map(Found::of).collect();
+    assert!(files[0] < files[1]);
+    assert!(found.iter().all(|found| !found.goes_on()), "none is stored");
+    found.into_iter().for_each(Found::stored);
+
+    first.write_all(b"more\n").unwrap();
+    second.set_len(0).unwrap();
+    second.write_all(b"two\n").unwrap();
+    let mut found = file.look();
+    found.sort_by_key(Found::of);
+    assert_eq!(found.iter().map(Found::of).collect::<Vec<_>>(), files);
+    assert_eq!(found[0].bytes(), b"a\none\nmore\n");
+    assert!(found[0].goes_on());
+    assert_eq!(found[1].bytes(), b"two\n");
+    assert!(!found[1].goes_on(), "it has begun anew");
 }
 
 /// The agent pauses, and what it has written so far is stored meanwhile.

@@ -80,6 +80,38 @@ fn what_another_program_wrote_late_is_kept_and_said_once(cx: &mut TestAppContext
     assert_eq!((desk.says(0), rows(&mut desk)), (None, 1));
 }
 
+/// A log goes on like this for as long as the program runs.
+#[gpui::test]
+fn a_program_that_writes_on_has_one_row_and_is_not_said_again(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let mut program = program(&desk);
+    desk.keys(0, "enter x secondary-s");
+    let target = desk.target();
+    // The text that the line is about, and the only one in the list.
+    let both = |desk: &mut Desk| {
+        desk.cx.update(|_, cx| {
+            let (_, late) = holders::late(&target, cx).unwrap();
+            let [kept] = holders::kept(cx) else {
+                panic!("one row");
+            };
+            (late.clone().unwrap().file, kept.file.clone())
+        })
+    };
+    let mut before = None;
+    for _ in 0..3 {
+        program.write_all(b"late\n").unwrap();
+        read_and_look(&mut desk);
+        let (said, listed) = both(&mut desk);
+        assert_eq!(said, listed);
+        assert_ne!(before.replace(said), Some(listed), "with all of it");
+    }
+    close_line(&mut desk);
+    program.write_all(b"more\n").unwrap();
+    read_and_look(&mut desk);
+    assert_eq!((desk.says(0), rows(&mut desk)), (None, 1));
+    assert_eq!(desk.kept(), ["one\nlate\nlate\nlate\nmore\n"]);
+}
+
 /// What the view had waits for the end of the save, and nobody shows the file then.
 #[gpui::test]
 fn it_is_found_also_if_the_view_goes_during_the_first_save(cx: &mut TestAppContext) {

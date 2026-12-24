@@ -351,14 +351,31 @@ pub(super) fn ask_for_look(target: &Target, cx: &App) {
     }
 }
 
-fn was_found(Told { target, result }: Told, cx: &mut App) {
-    if result.is_ok() {
+fn was_found(told: Told, cx: &mut App) {
+    if told.result.is_ok() {
         shelf::look(cx);
     }
     let holders = cx.default_global::<Holders>();
     holders.last += 1;
-    let late = (holders.last, result.map_err(|error| error.to_string()));
-    known_mut(&target, cx).late = Some(late);
+    let number = holders.last;
+    let result = told.result.map_err(|error| error.to_string());
+    let late = &mut known_mut(&told.target, cx).late;
+    match told.before {
+        None => *late = Some((number, result)),
+        // The program has written on, which is not said again. A line that is still there
+        // is about this now, also one that it could not be kept.
+        Some(before) => {
+            if let Some((_, line)) = late {
+                let is_of_it = match &*line {
+                    Ok(kept) => kept.file == before.file,
+                    Err(_) => true,
+                };
+                if is_of_it {
+                    *line = result;
+                }
+            }
+        }
+    }
     draw_again(cx);
 }
 

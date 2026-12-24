@@ -3952,24 +3952,25 @@ have, `Save::run` hands back: names that could not be removed, and whether the
 folder was synced after each text that was saved. Without that a power failure can
 bring back the text of before.
 
-A program that had the file open before a save writes into the one that gave way.
-What it wrote stands nowhere else, and it is never taken for what is at the path.
-`Disk::look` finds it, and is to be asked for with the read after each save,
-with all news and when the file is left or closed. A look finds what is there
-when it runs, and nothing while another look, or what that one found, has the
-files. So the last one runs once the look before it is through and what it found
-is stored, and not before the last save has ended: nobody else has the file that
-gave way to it. When that is nobody has to work out. `Disk::accompany` has
-something go along with what is known of the file, into `Unsaved` and back and
-with each save until that has run, and it is dropped after the last of them. A
-look hands out bytes, which need not be text. Once they are stored in a file of
-their own they are known, and no look finds them again as long as the file holds
-just these. But the old file does not go with that: the program may only have
-paused, and what it writes next is found with all that stood before it. Only
-looks let a file go. The last one is kept as long as the file is open. One
-before it goes once two looks have found nothing in it. Which one is the last is
-told by the number that the end of its save took, as looks can come back in any
-order.
+A program that had the file open before a save writes into the one that gave
+way. What it wrote stands nowhere else, and it is never taken for what is at the
+path. `Disk::look` finds it, and is to be asked for with the read after each
+save, with all news and when the file is left or closed. A look finds what is
+there when it runs, and nothing while another look, or what that one found, has
+the files. So the last one runs once the look before it is through and what it
+found is stored, and not before the last save has ended: nobody else has the
+file that gave way to it. When that is nobody has to work out. `Disk::accompany`
+has something go along with what is known of the file, into `Unsaved` and back
+and with each save until that has run, and it is dropped after the last of them.
+A look hands out bytes, which need not be text. Once they are stored in a file
+of their own they are known, and no look finds them again as long as the file
+holds just these. But the old file does not go with that: the program may only
+have paused, and what it writes next is found with all that stood before it.
+`Found::of` tells which file it was, and `Found::goes_on` whether all that was
+stored of it last is in there. Only looks let a file go. The last one is kept as
+long as the file is open. One before it goes once two looks have found nothing
+in it. Which one is the last is told by the number that the end of its save
+took, as looks can come back in any order.
 
 A program can write into such a file without an end, a log for one. So a look
 reads the first 16 MiB and says whether the file goes on behind them. What stands
@@ -4059,12 +4060,16 @@ line, and all else until the next save begins or nothing is unsaved.
 What another program wrote into a file that a save had just replaced is looked for
 in `saving/looks.rs`, on a thread of its own, one look after the other. It keeps
 what one has found as a text for 30 days before the next look begins, and nothing
-breaks that off. A read of a file asks for a look by its path. The last look needs
-no way out to be named: the first save of a view has a ticket go along
-(`Disk::accompany`), and its drop notes one more look, after which nothing is known
-of the file there any more. The lock is held only to note that, as the drop is
-mostly on the thread of the interface. That thread is only told what came of a look.
-What could not be kept is found again by the next one, and is said once.
+breaks that off. If that begins with all that was kept of the same file before, the
+program has only written on, and it takes the place of that: the new one is written
+first and the old one deleted then, and the person is not told again. Else the
+program can have begun anew, and both stay. A read of a file asks for a look by its
+path. The last look needs no way out to be named: the first save of a view has a
+ticket go along (`Disk::accompany`), and its drop notes one more look, after which
+nothing is known of the file there any more. The lock is held only to note that, as
+the drop is mostly on the thread of the interface. That thread is only told what
+came of a look. What could not be kept is found again by the next one, and is said
+once.
 
 `saving/strip.rs` says one thing at a time below the text. To use the new text or to
 discard theirs, `Store::keep` writes theirs first. If they have typed on by then, it

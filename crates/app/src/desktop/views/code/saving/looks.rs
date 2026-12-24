@@ -11,14 +11,14 @@
 //! is asked for, which is the last.
 
 use std::{
-    collections::{HashMap, VecDeque},
-    io,
+    collections::{BTreeMap, HashMap, VecDeque},
+    io, mem,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::Duration,
 };
 
-use agent_interface_code_text::unsaved::Look;
+use agent_interface_code_text::unsaved::{Look, Reading};
 use futures::channel::mpsc;
 
 use super::{
@@ -36,6 +36,8 @@ pub(super) struct Looks {
 pub(super) struct Told {
     pub(super) target: Target,
     pub(super) result: io::Result<Kept>,
+    /// What was kept of it before and is all in there. It is deleted, or was to be.
+    pub(super) before: Option<Kept>,
 }
 
 /// See the head of this file.
@@ -67,7 +69,7 @@ impl Looks {
             look,
             store,
             is_over: false,
-            is_told: false,
+            past: Past::default(),
         };
         state.entries.insert(number, entry);
         Ticket {
@@ -158,8 +160,16 @@ struct Entry {
     store: Arc<Store>,
     /// The ticket is gone, so the look that is asked for is the last one.
     is_over: bool,
+    past: Past,
+}
+
+/// What came of the looks before.
+#[derive(Clone, Default)]
+struct Past {
     /// That something could not be kept was said, and nothing was kept since.
     is_told: bool,
+    /// What was kept last of each file that gave way.
+    kept: BTreeMap<Reading, Kept>,
 }
 
 impl Queue {
@@ -203,7 +213,7 @@ fn run_looks(queue: &Queue, tell: &mpsc::UnboundedSender<Told>) {
         let over = match state.entries.get_mut(&number) {
             Some(known) if known.is_over && is_last => state.entries.remove(&number),
             Some(known) => {
-                known.is_told = entry.is_told;
+                known.past = mem::take(&mut entry.past);
                 None
             }
             None => None,
@@ -216,9 +226,10 @@ fn run_looks(queue: &Queue, tell: &mpsc::UnboundedSender<Told>) {
 }
 
 impl Entry {
-    /// Keep all that is found, each in a file of its own: the program can have begun
-    /// anew, and what it wrote before is then nowhere else. What cannot be kept is found
-    /// again by the next look, and said once.
+    /// Keep all that is found. A program that has only written on has all in there that
+    /// was kept of the same file before, and that goes. If it has begun anew, that is
+    /// nowhere else and stays. What cannot be kept is found again by the next look, and
+    /// said once.
     fn look_through(&mut self, tell: &mpsc::UnboundedSender<Told>) {
         for found in self.look.clone().run() {
             let whose = match found.is_cut() {
@@ -227,7 +238,7 @@ impl Entry {
             };
             let target = self.target.clone();
             let result = self.store.keep(&target, whose, now(), found.bytes());
-            let was_told = std::mem::replace(&mut self.is_told, result.is_err());
+            let was_told = mem::replace(&mut self.past.is_told, result.is_err());
             if let Err(error) = &result {
                 if !was_told || self.is_over {
                     tracing::warn!(event = "code_late_not_kept", error_kind = ?error.kind(), "What another program wrote into a file that was replaced could not be kept");
@@ -236,11 +247,23 @@ impl Entry {
                     continue;
                 }
             }
-            if result.is_ok() {
+            let mut before = None;
+            if let (Ok(kept), Some(of)) = (&result, found.of()) {
+                before = self.past.kept.insert(of, kept.clone());
+                before.take_if(|_| !found.goes_on());
                 found.stored();
             }
+            // Not before the new one is on the disk.
+            if let Some(Err(error)) = before.as_ref().map(|before| self.store.forget(before)) {
+                tracing::warn!(event = "code_kept_not_deleted", error_kind = ?error.kind(), "A kept text was not deleted");
+            }
+            let told = Told {
+                target,
+                result,
+                before,
+            };
             // The app can be about to end.
-            let _ = tell.unbounded_send(Told { target, result });
+            let _ = tell.unbounded_send(told);
         }
     }
 }
