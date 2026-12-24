@@ -1820,6 +1820,16 @@ limits after its card was drawn, a switch there is not made: the card shows
 the limits as they are now and says so, and you switch again if you still
 want to.
 
+A machine does one thing at a time for its browsers, and opening a sign-in or
+taking a browser back can take minutes. Until it is done, the buttons of that
+machine's other browsers rest and say **Waits for** the browser it is busy with.
+You can still change browsers on other machines and what your agents may do. If
+Agent Interface Core refuses, the browser's card, or the agent's request, says
+why until you try again there. When another window, agent or computer keeps the
+machine busy, it asks you to try again shortly. If Agent Interface Core can't
+say in time whether something was done, that is said there too: check what the
+browser shows before you try again.
+
 **New browser** adds a card at the top: name it, say where it opens and
 **Open it** (**Cancel** drops it), sign in inside the Chrome window that opens
 (**Show the window** brings it back), choose the agents that may use it and
