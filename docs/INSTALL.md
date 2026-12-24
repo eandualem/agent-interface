@@ -285,6 +285,10 @@ then finishes with the app installed, leaves any Agent Interface Core already
 installed as it is, and says Agent Interface Core was not installed or not
 updated.
 
+If your terminal does not look for programs in `~/.local/bin`, the installer
+gives the whole path, `~/.local/bin/agent-interface`, which works at once. It
+changes no shell's settings. Ubuntu looks there from the next time you log in.
+
 Agent Interface Core keeps its data in its own PostgreSQL server, which comes
 with it and starts with its service; there is no database to install or set up.
 On Linux this needs glibc 2.36 or later.

@@ -592,6 +592,11 @@ install_core() {
     fi
     if version=$("$app" core-install install --target "$target" "$manifest" "$manifest.minisig" "$core/$name"); then
         printf 'Installed Agent Interface Core %s in %s\n' "$version" "$placed"
+        case ":${PATH:-}:" in
+            *":$HOME/.local/bin:"*) ;;
+            *) printf 'Your terminal does not find agent-interface by its name yet; this works at once: "%s" doctor\n' \
+                "$HOME/.local/bin/agent-interface" ;;
+        esac
     else
         printf '%s\n' "$retry" >&2
     fi
