@@ -239,6 +239,9 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 # Renaming the tab adds to its name. Keys that still reached the
                 # page would add to the word there.
                 click('NATIVE', press=('click', '--repeat', '2', '--delay', '80', '1'))
+                # The app takes the keyboard back only once it handles the press. -f
+                # names the window that has it, not a parent of the page's own.
+                wait_for(lambda: command('xdotool', 'getwindowfocus', '-f') == window, 'keyboard back from the page')
                 command('xdotool', 'type', '--delay', '50', 'TYPED')
                 command('xdotool', 'key', 'Return')
                 wait_for(lambda: find('NATIVETYPED') and find('PAGETYPED'), 'typing in a native field after the page')
