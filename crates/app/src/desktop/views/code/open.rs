@@ -567,10 +567,21 @@ impl Code {
         );
     }
 
+    /// Whether somebody types in the open file here, or has. Their steps, or the
+    /// caret, would go with the view.
+    fn is_typed_in(&self, cx: &App) -> bool {
+        let file = self.file.read(cx);
+        self.open.as_ref().is_some_and(|open| {
+            let path = open.file.as_deref();
+            path.is_some_and(|path| file.is_showing(&open.top, path)) && file.stays(cx)
+        })
+    }
+
     /// Synchronize [`File`] with the currently opened worktree, file, and
     /// error/empty states without disturbing unrelated worktree reads. A file
     /// that is open already is only read again if it may have `changed`. What
-    /// somebody typed and has not saved stays, whatever is said of the file.
+    /// somebody typed and has not saved stays, whatever is said of the file, and
+    /// for an error, which says nothing of it, so does the view they typed in.
     pub(super) fn sync_file(&mut self, changed: Option<Instant>, cx: &mut Context<Self>) {
         self.capture_open_line(cx);
         let Some(open) = self.open.as_ref() else {
@@ -586,7 +597,7 @@ impl Code {
             return;
         }
         let error = open.store_error.as_deref().or(open.error.as_deref());
-        if let Some(err) = error.filter(|_| !is_unsaved) {
+        if let Some(err) = error.filter(|_| !is_unsaved && !self.is_typed_in(cx)) {
             self.file.update(cx, |file, cx| file.show_message(err, cx));
             return;
         }
@@ -1047,6 +1058,8 @@ impl Code {
             let newest = repos.worktree_read(&open.common, &open.top);
             (newest.unwrap_or_else(|| Arc::clone(&job.of)), has_error)
         };
+        // Who types in a file has picked it.
+        let is_typed_in = self.is_typed_in(cx);
 
         match answer {
             TreeAnswer::Ready { mut tree, .. } => {
@@ -1082,7 +1095,7 @@ impl Code {
                         if !open.user_picked_mode {
                             open.mode = mode;
                         }
-                        if !open.user_picked_file {
+                        if !open.user_picked_file && !is_typed_in {
                             open.file = file;
                             open.first_line = first_line;
                         }

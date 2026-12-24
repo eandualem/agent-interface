@@ -716,8 +716,15 @@ impl Open {
         self.place.sees_part(&self.walk(heights), &cursor)
     }
 
+    /// The line the cursor is in. Below the last line feed it is in none, and the
+    /// one above it is what they see there.
+    fn cursor_line(&self) -> usize {
+        let line = self.text.line_of(self.selection.head);
+        line.min(self.text.lines().saturating_sub(1))
+    }
+
     fn cursor_in_sight(&self) -> bool {
-        let row = self.rows.row(self.cursor_row());
+        let row = self.rows.row(self.rows.row_of(self.cursor_line()));
         self.placed && self.mode == Mode::Changed && !matches!(row, Some(Row::Fold(_)))
     }
 
@@ -725,7 +732,7 @@ impl Open {
     /// when its change is taken back.
     fn keep_in_sight(&mut self, in_sight: bool) {
         if in_sight {
-            self.rows.open(self.text.line_of(self.selection.head));
+            self.rows.open(self.cursor_line());
         }
     }
 }
@@ -1010,6 +1017,28 @@ mod tests {
         arrive(&mut open, "");
         arrive(&mut open, &text);
         assert_eq!(open.rows().row(0), Some(Row::Fold(0..100)));
+    }
+
+    /// As when a line put in at the end of the file is taken out again.
+    #[test]
+    fn the_last_line_never_goes_into_a_fold_above_the_cursor() {
+        let text = numbered(0..100);
+        let hides_last = |open: &Open| {
+            let row = open.rows().row(open.rows().row_of(99));
+            matches!(row, Some(Row::Fold(_)))
+        };
+        let end = Selection::at(text.len());
+        let mut open = open(&text, &(text.clone() + "ferry\n"), Mode::Changed);
+        assert!(!hides_last(&open));
+        let put_in = text.len()..open.text().end();
+        open.edit(HEIGHTS, &[(put_in, "")], end);
+        assert!(open.rows().changes().is_empty());
+        assert!(!hides_last(&open));
+        // One that was folded away before opens for no program.
+        let mut open = self::open(&text, &text.replace("line 10;", "ferry"), Mode::Changed);
+        open.select(HEIGHTS, end);
+        arrive(&mut open, &text.replace("line 10;", "quay"));
+        assert!(hides_last(&open));
     }
 
     #[test]

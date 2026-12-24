@@ -97,10 +97,11 @@ impl Surface {
             true => open.redo(heights),
             false => open.undo(heights),
         });
+        let is_made = made.is_ok();
         self.saving.unmade = made.err().map(|why| (why, again));
         self.settle(cx);
         self.caret_moved(cx);
-        if !self.has_caret() {
+        if is_made && !self.has_caret() {
             // The next frame only follows a caret.
             self.open.show_cursor(self.heights());
         }

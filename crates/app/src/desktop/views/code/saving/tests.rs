@@ -177,6 +177,17 @@ impl<'a> Desk<'a> {
         })
     }
 
+    /// Put a line at the top of the first pane.
+    fn go_to_line(&mut self, line: usize) {
+        self.files[0].update(self.cx, |file, cx| file.go_to_line(line, cx));
+        self.settle();
+        assert_eq!(self.first_line(), line);
+    }
+
+    fn first_line(&mut self) -> usize {
+        self.view(0).read_with(self.cx, |view, _| view.first_line())
+    }
+
     /// What the line below the text says, and its buttons.
     fn says(&mut self, pane: usize) -> Option<(String, Vec<&'static str>)> {
         let strip = self.strip(pane)?;
@@ -224,6 +235,31 @@ fn what_is_typed_is_stored_until_it_is_saved(cx: &mut TestAppContext) {
     // Also without a caret.
     desk.keys(0, "escape secondary-s");
     assert_eq!(desk.disk(), "one\n");
+}
+
+/// Without a caret the reader can be far from what they typed.
+#[gpui::test]
+fn only_a_step_that_was_made_takes_the_reader_to_it(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let text = |first: &str| first.to_owned() + &"line\n".repeat(300);
+    desk.write(text("one\n"));
+    desk.keys(0, "enter x escape secondary-s");
+    assert_eq!(desk.disk(), text("xone\n"));
+    desk.go_to_line(200);
+    desk.keys(0, "secondary-shift-z");
+    assert_eq!(desk.first_line(), 200, "there is none");
+
+    desk.write(text("two\n"));
+    desk.keys(0, "secondary-z");
+    assert_eq!(desk.first_line(), 200);
+    let (words, _) = desk.says(0).unwrap();
+    assert!(words.starts_with("Those lines have changed"), "{words}");
+
+    desk.keys(0, "enter y escape");
+    desk.go_to_line(0);
+    desk.keys(0, "secondary-z");
+    assert_eq!(desk.text(0), text("two\n"));
+    assert!(desk.first_line() > 100);
 }
 
 #[gpui::test]

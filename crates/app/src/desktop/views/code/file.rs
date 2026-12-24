@@ -541,7 +541,7 @@ impl File {
     }
 
     /// Whether the view of the open file stays as long as that has a text.
-    fn stays(&self, cx: &App) -> bool {
+    pub(super) fn stays(&self, cx: &App) -> bool {
         self.current()
             .is_some_and(|view| view.surface.read(cx).stays())
     }

@@ -3445,8 +3445,9 @@ its tree is shown also when the store has moved on, or steady writes would keep
 every tree from the screen. It has the marks of its own changes: with newer ones a
 path that was put back as deleted could stand there as a file. What is decided
 beside it goes by the newest changes. The first tree applied settles which file is
-chosen. Whether the open file is still there is said by the disk
-(`desktop::views::code::reading`), never by a tree.
+chosen, unless the person has chosen one or types in the one shown. Whether the
+open file is still there is said by the disk (`desktop::views::code::reading`),
+never by a tree.
 Both file-column lists draw only the rows in sight, inside `scrolls_y`
 rather than `uniform_list`, so that `row_text` registers before
 `Selection::finish`; a selection goes when its rows scroll away.
@@ -3851,7 +3852,8 @@ base. Right after a save that answer can be older than the save, and the marks o
 what was just saved would go. So the text that was saved here is the base only once
 Git was asked after the end of that save (`holders::knows_last_save`). What Git says
 of a worktree or a file, as that it is deleted, does not stand in the place of
-something unsaved.
+something unsaved. An error of Git or of the tree says nothing of the file, so it
+takes the place of no such view.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save
