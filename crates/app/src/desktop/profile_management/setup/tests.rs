@@ -85,6 +85,11 @@ fn setups_own_reason_is_shown_for_every_refusal_and_its_code_never() {
         ("agent_conflict", "The name, its folder or its terminal"),
         ("runtime_missing", "This tool isn't installed"),
         (
+            "runtime_unusable",
+            "This tool can't be used as it is installed",
+        ),
+        ("directory_unusable", "The agent can't work in this folder"),
+        (
             "invalid_request",
             "Setup refused the request as it was sent",
         ),

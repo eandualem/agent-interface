@@ -36,6 +36,13 @@ the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed.
 
+When the tool you choose has no account in the profile yet, the button signs
+in first, such as **Sign in to Claude Code**: finish on the provider's page in
+your browser, and the button then starts the agent. Where the app can't sign
+in for you, the agent starts and asks in its terminal. When no agent can start
+in a tool on this computer, for example because it is too old, the step says
+why under the tools. Put that right, then choose **Check again**.
+
 The agent starts in a sandbox. If this computer can't make one, the step says
 so and no agent is added. **How to fix it** lists the commands to run in a
 terminal, and **Details** shows Agent Interface Core's reason. Fix it, then

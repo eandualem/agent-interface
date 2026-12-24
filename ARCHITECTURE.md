@@ -680,12 +680,23 @@ more), as soon as its library has loaded.
 
 The orchestrator's screen (`profile_management/choices.rs` in guide mode) has its
 name, the tool it runs in and Start. Each tool card says whether that tool is
-signed in in the profile, will ask for sign-in when it starts, or needs installing.
+signed in in the profile, needs a sign-in, can't be used yet, or needs installing.
 Signed in is read from one place, here and on Add agent's cards for this
 machine or another: the chosen machine's `GET /api/runtime-accounts`, as the
 state of the default account an unpinned launch uses. The tool catalogue's
 `authentication` says nothing about a login and only stands in until that
 read arrives.
+Start waits for that read, which the guide makes anew whenever it reads its
+tools (`Form::needs`). An empty `capabilities.managed_modes` means that no
+agent can start in the tool: Core's `reason` stands under the cards, and
+another tool is chosen while the person hasn't picked one. When the tool has
+no account and `capabilities.sign_in` says the app can add one, the main
+button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
+sign-in dialog in place of the guide's choices and gives them back when it
+ends; behind another workspace it opens no page and leaves the clipboard and
+the keyboard alone (`Flow::shown`). In every other case Start stays, because an
+agent without an account signs in in its terminal: after a read that failed,
+or in a tool the app can't sign in to.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't
@@ -5766,9 +5777,10 @@ copies nothing, so once the profile is running the app sets those two in it, as
 for a name and email typed there. Otherwise the mark is omitted, keeping the
 saved request's bytes unchanged, and recovery restores whichever request was
 saved. The orchestrator screen reads the profile's runtime catalog
-and reads this machine's `GET /api/runtime-accounts` once, so each
-tool card can say whether the account an unpinned launch uses is signed in; with
-no such read, none is said to be. Its Start saves and sends setup's `first_agent` request; Add
+and, each time it does, this machine's `GET /api/runtime-accounts`, so each
+tool card can say whether the account an unpinned launch uses is signed in, and
+a tool without one is signed in to first; with no such read, none is said to
+be, and Start stays. Its Start saves and sends setup's `first_agent` request; Add
 agent uses the service's own start instead. Setup is
 complete once setup says the CLI runs (`agent_ready`), whatever its terminal
 shows: its pane opens then, so a sign-in happens in its terminal and focus lands

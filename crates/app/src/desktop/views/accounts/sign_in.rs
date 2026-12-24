@@ -188,6 +188,8 @@ pub(super) struct Dialog {
     pub(super) runtime: Option<String>,
     /// Opened from one CLI, whose list is not shown.
     pub(super) scoped: bool,
+    /// On a page of its own, over nothing: as before a first agent.
+    pub(super) alone: bool,
     /// Signing in to a kept account again, by account ID, rather than adding one.
     renewal_account: Option<String>,
     /// The agent signed in from its pane, by name: Core picks its account,
@@ -216,6 +218,9 @@ pub(super) struct Dialog {
     adopted: bool,
     /// The owner asked to cancel.
     cancelling: bool,
+    /// They asked before Core had said which sign-in it began: it is
+    /// cancelled as soon as it has.
+    leaving: bool,
     /// A cancel Core did not confirm: closing again leaves the sign-in.
     unconfirmed: bool,
     /// Whether a start whose answer was lost began isn't known.
@@ -550,6 +555,7 @@ impl Dialog {
             choices: Vec::new(),
             runtime,
             scoped,
+            alone: false,
             renewal_account: None,
             agent: None,
             registration_id: None,
@@ -562,6 +568,7 @@ impl Dialog {
             gone: false,
             adopted: false,
             cancelling: false,
+            leaving: false,
             unconfirmed: false,
             finished: false,
             unanswered: false,
@@ -889,7 +896,7 @@ impl Dialog {
         !self.busy && self.supported()
     }
 
-    fn continue_in_browser(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn continue_in_browser(&mut self, cx: &mut Context<Self>) {
         if self.stage != Stage::Choose || !self.can_continue() {
             return;
         }
@@ -966,7 +973,17 @@ impl Dialog {
             }
             let _ = this.update(cx, |dialog, cx| {
                 dialog.busy = false;
+                let leaving = std::mem::take(&mut dialog.leaving);
                 match started {
+                    // Its page never opens.
+                    Ok(action) if leaving && dialog.matches_target(&action) => {
+                        dialog.adopted = recovered;
+                        dialog.stage = Stage::Running(action);
+                        // It may have finished first: then this reads how.
+                        dialog.follow(cx);
+                        dialog.close(cx);
+                    }
+                    Err(failure) if leaving && !lost(&failure) => cx.emit(Ended::Closed),
                     Ok(action) => {
                         dialog.adopted = recovered;
                         dialog.take(action, cx);
@@ -992,6 +1009,11 @@ impl Dialog {
                         }
                         dialog.note = Some(if pending {
                             "A sign-in is already running on that machine. Check its accounts before trying again.".into()
+                        } else if leaving {
+                            format!(
+                                "{} If a sign-in began, it ends when it expires.",
+                                dialog.refusal(failure)
+                            )
                         } else {
                             dialog.refusal(failure)
                         });
@@ -1791,8 +1813,10 @@ impl Dialog {
             if !(self.busy && self.stage == Stage::Starting) {
                 self.clear_challenge(cx, true);
                 cx.emit(Ended::Closed);
-                cx.notify();
+            } else if self.agent.is_none() {
+                self.leaving = true;
             }
+            cx.notify();
             return;
         };
         // Core can't be reached to cancel it: it ends by itself when it
@@ -2147,6 +2171,8 @@ impl Dialog {
                         "The sign-in started and may still be running."
                     } else if self.note.is_some() {
                         "The sign-in didn't start."
+                    } else if self.leaving {
+                        "Cancelling the sign-in…"
                     } else {
                         "Starting the sign-in…"
                     },
@@ -2158,12 +2184,19 @@ impl Dialog {
                         .then(|| line(self, cx, self.name.clone())),
                 )
                 .children(self.note.clone().map(|text| warning(self, cx, text)))
-                .child(buttons().when(!self.busy, |el| {
-                    el.child(
-                        ui::button("sign-in-close", "Close", Button::Quiet)
-                            .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx))),
-                    )
-                })),
+                .child(
+                    buttons().children(
+                        match (self.busy, self.agent.is_none()) {
+                            (false, _) => Some("Close"),
+                            (true, true) if !self.leaving => Some("Cancel"),
+                            _ => None,
+                        }
+                        .map(|label| {
+                            ui::button("sign-in-close", label, Button::Quiet)
+                                .on_click(cx.listener(|dialog, _, _, cx| dialog.close(cx)))
+                        }),
+                    ),
+                ),
             Stage::Shared(account) => {
                 let agent = self.agent.as_deref().unwrap_or_default();
                 card.child(title(
@@ -2198,9 +2231,16 @@ impl Dialog {
             }
             Stage::Users(users) => self.users_stage(card, users, cx),
         };
-        // Over the whole pane, so nothing behind the dialog takes a click.
-        div()
+        let place = div()
             .id("sign-in-cover")
+            .flex()
+            .items_start()
+            .justify_center();
+        if self.alone {
+            return place.w_full().scrolls_when(false).child(card);
+        }
+        // Over the whole pane, so nothing behind the dialog takes a click.
+        place
             .occlude()
             .absolute()
             .inset_0()
@@ -2208,9 +2248,6 @@ impl Dialog {
             .pt(px(t.space.s24))
             .pb(px(t.space.s24))
             .px(px(t.space.s16))
-            .flex()
-            .items_start()
-            .justify_center()
             .child(card)
     }
 }
@@ -2848,6 +2885,7 @@ impl Dialog {
         .when(!ended, |el| {
             el.child(
                 ui::link(div().id("sign-in-cancel-running"))
+                    .debug_selector(|| "sign-in-cancel-running".into())
                     .text_color(c.attention_text)
                     .child(if self.cancelling {
                         "Cancelling…"

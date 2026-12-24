@@ -425,6 +425,41 @@ fn a_lapsed_code_field_releases_only_its_own_focus(cx: &mut gpui::TestAppContext
 }
 
 #[gpui::test]
+fn a_cancel_before_the_start_was_answered_reads_a_sign_in_that_finished_first(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, accounts) = open(cx);
+    let waiting = sign_in("s1", "waiting", "none", None);
+    let mut signed_in = sign_in("s1", "signed_in", "none", None);
+    signed_in["account_id"] = "b".into();
+    let late = json!({"detail": {
+        "code": "conflict", "reason": "already_completed", "message": "This sign-in has ended."
+    }});
+    let one = path("/sign-ins/s1");
+    harness
+        .core
+        .route("POST", &path("/sign-ins"), FakeReply::ok(waiting));
+    harness
+        .core
+        .route("DELETE", &one, FakeReply::json(409, late));
+    harness.core.route("GET", &one, FakeReply::ok(signed_in));
+    add(&mut harness, &accounts, Some("codex"));
+    let dialog = dialog(&harness, &accounts);
+    let since = harness.core.request_cursor();
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |dialog, cx| {
+            dialog.continue_in_browser(cx);
+            dialog.close(cx);
+        })
+    });
+    harness.drive_until_request(since, "DELETE", &one);
+    harness.wait_until(|_, cx| dialog.read(cx).finished);
+    beat(&mut harness);
+    harness.wait_until(|_, cx| matches!(dialog.read(cx).stage, super::Stage::Users(_)));
+    harness.finish();
+}
+
+#[gpui::test]
 fn a_confirmed_completion_outweighs_the_local_deadline(cx: &mut gpui::TestAppContext) {
     let (mut harness, accounts) = open(cx);
     add(&mut harness, &accounts, Some("codex"));

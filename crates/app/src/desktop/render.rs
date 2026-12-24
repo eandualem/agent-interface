@@ -1931,6 +1931,21 @@ mod tests {
                 browser.terminals[&pane_id].read(cx).is_shown()
             })
             .unwrap();
+        // The flow knows whether it shows: a sign-in in it stops looking at
+        // the clipboard behind another workspace.
+        let shown = harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                let flow = browser.profile_flow.as_ref().unwrap().0.clone();
+                assert!(flow.read(cx).shown.get());
+                flow.update(cx, |flow, _| flow.home = Some("another workspace".into()));
+                cx.notify();
+                flow.read(cx).shown.clone()
+            })
+            .unwrap();
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        assert!(!shown.get());
         harness.close(&mut vcx);
 
         assert!(
