@@ -1,0 +1,106 @@
+//! Which agents the navigation panel lists, and what its AGENTS heading says
+//! of them.
+
+use std::collections::HashSet;
+
+use gpui::Rgba;
+
+use super::super::{Browser, agent_groups, components::AgentState, design::colors};
+
+impl Browser {
+    /// The agents the panel lists, each with its state; none until the
+    /// roster is read, or while it cannot be.
+    pub(super) fn listed_agents(&self) -> Option<Vec<(String, AgentState)>> {
+        self.agent_states().map(|states| {
+            let mut entries: Vec<_> = states
+                .iter()
+                .map(|(name, state)| (name.clone(), *state))
+                .collect();
+            if let Some(agents) = self.active_agents() {
+                // An offline agent whose reviews go on keeps a row to carry
+                // them; other runs have nothing to show under it.
+                let active_count = entries.len();
+                for name in agents.offline_with_reviews() {
+                    if !states.contains_key(&name)
+                        && entries[active_count..]
+                            .iter()
+                            .all(|(listed, _)| *listed != name)
+                    {
+                        entries.push((name, AgentState::Offline));
+                    }
+                }
+                // Last, so a swarm whose listed members are only the agents
+                // added above still keeps the agent that started it.
+                let leads = agent_groups::offline_leads(&entries, &agents.swarms(), |name| {
+                    agents.get(name).state
+                });
+                entries.extend(leads.into_iter().map(|name| (name, AgentState::Offline)));
+            }
+            entries
+        })
+    }
+
+    /// What the heading says of the listed `entries`, and its colour.
+    pub(super) fn agents_summary(
+        &self,
+        entries: Option<&[(String, AgentState)]>,
+        cx: &gpui::App,
+    ) -> (String, Rgba) {
+        let c = colors();
+        let observed = self.active_agents().is_some_and(|roster| roster.observed());
+        let not_answering = self
+            .active_agents()
+            .is_some_and(|roster| roster.not_answering());
+        let is_stale = |name: &str| {
+            self.active_agents()
+                .is_some_and(|agents| agents.get(name).stale)
+        };
+        // An agent also needs the person while a browser it holds asks for
+        // them, whatever is known of its own state.
+        let asking = self
+            .held_browsers(cx)
+            .iter()
+            .filter(|held| held.asking().is_some())
+            .map(|held| held.agent.as_str());
+        let needing = entries.map_or(0, |entries| {
+            entries
+                .iter()
+                .filter(|(name, state)| !is_stale(name) && state.needs_you())
+                .map(|(name, _)| name.as_str())
+                .chain(asking)
+                .collect::<HashSet<_>>()
+                .len()
+        });
+        let working = entries.map_or(0, |entries| {
+            entries
+                .iter()
+                .filter(|(name, state)| !is_stale(name) && state.working())
+                .count()
+        });
+        let stale_count = entries.map_or(0, |entries| {
+            entries.iter().filter(|(name, _)| is_stale(name)).count()
+        });
+        match entries {
+            None if observed && not_answering => ("not answering".to_owned(), c.attention_text),
+            None if observed => ("unavailable".to_owned(), c.attention_text),
+            None => (String::new(), c.muted),
+            Some(_) if needing > 0 => (format!("{needing} need you"), c.attention_text),
+            Some(_) if working > 0 => (format!("{working} active"), c.accent_text),
+            Some(_) if stale_count > 0 => (format!("{stale_count} stale"), c.attention_text),
+            Some(entries)
+                if entries
+                    .iter()
+                    .any(|(_, state)| *state == AgentState::Unknown) =>
+            {
+                ("status unknown".to_owned(), c.muted)
+            }
+            // Quiet agents can still have work running in the background.
+            Some(_) => (
+                self.active_agents()
+                    .and_then(|agents| agents.background())
+                    .map_or_else(|| "all quiet".to_owned(), |runs| runs.to_string()),
+                c.muted,
+            ),
+        }
+    }
+}
