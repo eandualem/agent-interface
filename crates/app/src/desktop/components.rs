@@ -256,7 +256,8 @@ pub fn icon_label_button_if(
 }
 
 /// The look of a button that is off: a hairline around `faint` words, no
-/// fill. A Danger button has no edge and gets none.
+/// fill. A Danger button has no edge and gets none. On a popover the line
+/// would be lost: a place there draws it in `menu_line`.
 pub(super) fn button_off(button: Stateful<Div>, kind: Button) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let line = t.size.hairline;

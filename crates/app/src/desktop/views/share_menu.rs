@@ -591,7 +591,9 @@ fn pill(
         style,
     )
     .font_weight(t.text.row_selected.weight())
-    .when(!ready, |el| ui::button_off(el, ui::Button::Quiet))
+    .when(!ready, |el| {
+        ui::button_off(el, ui::Button::Quiet).border_color(c.menu_line)
+    })
     .child(words)
 }
 

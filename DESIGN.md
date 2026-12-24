@@ -346,6 +346,8 @@ Every shipped theme is held to these contrasts by one test
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
 | Dots, bars and icons | A page, the window and a menu | 3:1 |
 | `faint`, in rings and line numbers | The pane; changed lines; the window's foot | 3:1; 2.9:1; 2.4:1 |
+| `faint`, the words of a button that is off | A card and a menu | 2.4:1 |
+| That button's edge: `line_strong`, on a menu `menu_line` | A page and a menu; a card | 1.2:1; 1.1:1 |
 
 A menu's row is washed only while it is pointed at or chosen, and its words
 keep 4.5:1 at rest; so do the coloured words of a card and a list's row, lit
@@ -387,7 +389,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `window_fill`, `window_at`, `wash` | The window's gradient, its colour at a height, and the text colour at `wash` or `wash_strong` laid over it |
 | `icon`, `tick`, `icon_button`, `icon_button_if` | Lucide icon in one colour; the check that marks the one chosen on a menu or a pane, in `accent_text` (`on_accent` on an accent fill); square button, `selected` fill on hover; one that is not `ready` has no hover and no hand |
 | `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
-| `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text). One that is not `ready` is off: a `line_strong` hairline around `faint` words and icon, no fill (`Danger`: the words alone), as large as before, with no hover and no hand. One whose words say that work goes on ("Sending…") keeps its look, and a first-run screen's main button is `muted` on `field` when off |
+| `button`, `button_if` | `Primary` (accent fill), `Secondary` (field with border, `wash_strong` over the field on hover), `Quiet` (small, a wash of `text`, as in Settings), `Danger` (attention text). One that is not `ready` is off: a `line_strong` hairline around `faint` words and icon, no fill (`Danger`: the words alone), as large as before, with no hover and no hand; on a popover its hairline is `menu_line`. One whose words say that work goes on ("Sending…") keeps its look, and a first-run screen's main button is `muted` on `field` when off |
 | `dot` | Small filled mark: needs you on tabs and slots, and the status row's presence dot |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |

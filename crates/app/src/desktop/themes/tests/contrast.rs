@@ -80,6 +80,8 @@ const SHAPES: &str = "
     faint | surface | 2.4 | lifted, quick
     faint | foot, raised | 2.4 | pane
     faint | added line, removed line | 2.9 | pane
+    faint | panel | 2.4 | pane, lifted, quick
+    faint | menu | 2.4 | pane
 ";
 
 /// A thing under the pointer against the same at rest, a chosen one against
@@ -96,6 +98,14 @@ const STATES: &str = "
     status row | foot | 1.05 | pane
     segment hover | panel | 1.05 | pane, quick
     segment chosen | segment hover | 1.03 | pane, quick
+";
+
+/// The edge of a button that is off, which has no fill, on a page, on a card
+/// and on a menu.
+const EDGES: &str = "
+    line_strong | surface | 1.2 | pane, lifted, quick
+    line_strong | panel | 1.1 | pane, lifted, quick
+    menu_line | menu | 1.2 | pane
 ";
 
 /// Colours told from each other with no word beside them: what a word of code
@@ -172,6 +182,8 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "outgoing_surface" => c.outgoing_surface,
         "chrome" => c.chrome,
         "menu" => c.menu,
+        "menu_line" => c.menu_line,
+        "line_strong" => c.line_strong,
         "text" => c.text,
         "text_2" => c.text_2,
         "muted" => c.muted,
@@ -234,7 +246,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
     ];
     let terminal = &design.terminal;
     let mut misses = Vec::new();
-    let tables = [WORDS, SHAPES, STATES];
+    let tables = [WORDS, SHAPES, STATES, EDGES];
     for row in tables.iter().flat_map(|table| table.trim().lines()) {
         let mut cells = row.split('|').map(str::trim);
         let mut cell = || cells.next().expect(row);
