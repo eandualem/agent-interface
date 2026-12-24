@@ -208,7 +208,8 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
             came(changed, "the change back")
             ui.resize(NARROW, H)
             edge, _ = title(max_y=TOP)
-            see(ui, "older", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=H // 3)
+            # Below the card's own sentence, which says "from now on".
+            see(ui, "older", "Internet", "now|ago", down=edge + 12, min_x=edge, min_y=H // 2)
             see(ui, "Swarm", min_x=edge, max_x=edge + 200)
             ui.shot("7-narrow", rest=False)
             print("done")
