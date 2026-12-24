@@ -61,8 +61,9 @@ fn dark_and_light_keep_every_word_on_both_pages() {
 
 #[test]
 fn text_stays_as_far_from_text_2_as_on_the_pane() {
-    // One Dark's text_2 has to go on to where its text was.
-    let design = resolve("one-dark").unwrap();
+    // This text_2 has to go on to where the text was.
+    let own = r##"{ "extends": "one-dark", "color": { "text": "#abb2bf", "text_2": "#a2a8b3" } }"##;
+    let design = resolve_text("mine", own).unwrap();
     let c = &design.colors;
     for page in [lift(&design), quick_colors(&design)] {
         assert_ne!(page.text_2, c.text_2);
