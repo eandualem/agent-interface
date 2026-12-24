@@ -60,7 +60,7 @@ pub(super) fn summary(access: &AgentAccess) -> Said {
     let parts: Vec<String> = [
         setting
             .development_access
-            .then(|| "Development tools".to_owned()),
+            .then(|| "Development Access".to_owned()),
         counted(folders, "folder", "folders"),
         counted(repositories, "repository", "repositories"),
         counted(unknown, "unknown grant", "unknown grants"),
@@ -173,9 +173,9 @@ impl Pane {
                     .child(selection::text(
                         self,
                         &format!(
-                            "When {name} starts a new swarm, each member begins with this. \
-                             {name} itself gets nothing by it, and swarms already running keep \
-                             what they have."
+                            "For each member of the swarms {name} starts from now on, even if \
+                             {name} runs unsandboxed. The agent itself gets nothing by it, and \
+                             swarms already running keep what they have."
                         ),
                         cx,
                     )),
@@ -183,7 +183,7 @@ impl Pane {
             .child(
                 line(false)
                     .pr(px(t.space.s12))
-                    .child(div().text_color(c.text).child("Development tools"))
+                    .child(div().text_color(c.text).child("Development Access"))
                     .child(div().flex_1())
                     .child(if writable {
                         let to = setting.clone().with_development_access(!on);
@@ -207,7 +207,7 @@ impl Pane {
                 card = card.child(self.add_line(false, slot, cx));
             }
         }
-        card
+        card.children(self.swarm_check(agent, cx))
     }
 
     /// The line that takes every grant away at once. Core checks them all on

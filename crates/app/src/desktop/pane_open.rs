@@ -399,6 +399,7 @@ impl Browser {
     /// a workspace bound to that setup's profile. On first run, a fresh window's
     /// untouched workspace takes the binding; reconcile then verifies the connection,
     /// and the pane attaches once it is. `label` names a workspace this creates.
+    /// The window stays where it is: the person may be in another one by now.
     pub(super) fn open_setup_agent(
         &mut self,
         name: &str,
@@ -444,33 +445,35 @@ impl Browser {
             let Some((space, tab, pane)) = shown else {
                 return false;
             };
+            // Setup comes here by itself: a one-time code keeps the keys.
+            let takes = !self.code_has_keys(window, cx);
             if let Some(layout) = self.layout.as_mut() {
                 let model = layout.model_mut();
                 if model.choose_workspace(&space) && model.choose_tab(&tab) {
                     model.choose_pane(&pane);
-                    let focused = self.terminals.get(&pane).is_some_and(|terminal| {
-                        terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
-                    });
-                    if !focused {
+                    let focused = takes
+                        && self.terminals.get(&pane).is_some_and(|terminal| {
+                            terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
+                        });
+                    if takes && !focused {
                         self.terminal_to_focus = Some(pane);
                     }
                 }
                 cx.notify();
             }
-            window.activate_window();
             return true;
         };
         self.creation_from = Some(Selection::capture(layout.model()));
         self.terminal_to_focus = proposed.pane().map(|leaf| leaf.id.clone());
         self.pending_save = Some((base, proposed));
         self.save(cx);
-        window.activate_window();
         true
     }
 
     pub(super) fn open_attach(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // A draft is what is selected: its finder offers what to attach.
-        if self.saving || self.save_failed || self.draft.is_some() {
+        // A draft is what is selected: its finder offers what to attach. Under
+        // New profile's screen the chooser would have the keys unseen.
+        if self.saving || self.save_failed || self.draft.is_some() || self.profile_flow_here(cx) {
             return;
         }
         let origin = self.pane_navigation_origin(pane);

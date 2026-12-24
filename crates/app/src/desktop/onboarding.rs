@@ -7,6 +7,7 @@
 
 pub(super) mod install;
 pub(super) mod probe;
+mod resume;
 pub(super) mod scene;
 
 use std::{
@@ -20,7 +21,10 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*, px,
 };
 
-use self::probe::{Core, Probe};
+use self::{
+    probe::{Core, Probe},
+    resume::{Resume, resume_profile},
+};
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -312,9 +316,8 @@ pub(in crate::desktop) struct Onboarding {
     /// The service was started once for a first run carried on with; only
     /// Try again repeats it.
     repaired: bool,
-    /// That start's setup request, while setup says the same request may
-    /// follow: Try again sends it again. It is kept in memory only.
-    setup_request: Option<String>,
+    /// That start's setup request, for Try again. It is kept in memory only.
+    setup_request: resume::Kept,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,
     directory: Option<PathBuf>,
@@ -440,6 +443,30 @@ impl Onboarding {
             "Continue with terminals is not offered on the current onboarding screen"
         );
         self.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
+    }
+
+    /// What takes the keys once nothing is over it any more; `None` while
+    /// the profile's screen has them.
+    pub(super) fn wants_keys(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        let Some((flow, _)) = self.flow.as_ref().filter(|_| self.stage == Stage::Profile) else {
+            return Some(self.focus.clone());
+        };
+        let flow = flow.read(cx);
+        (!flow.has_keys(window, cx)).then(|| flow.focus_handle(cx))
+    }
+
+    /// First run past its checks, on the screens of the profile it makes.
+    #[cfg(test)]
+    pub(super) fn ready_for_test(
+        &mut self,
+        client: Client,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Flow> {
+        self.service = Service::Ready;
+        self.make_flow(client, window, cx);
+        cx.notify();
+        self.flow.as_ref().unwrap().0.clone()
     }
 
     /// How far the layer has faded, while it is leaving.
@@ -1443,47 +1470,6 @@ fn forget_profile(settings: &mut Settings, id: &str) {
     if settings.setup_profile.as_deref() == Some(id) {
         settings.setup_profile = None;
         settings.setup_identity = None;
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Resume {
-    Ready,
-    Gone,
-}
-
-/// Resume this ID, even when another profile answers first. Discovery starts
-/// the login service without creating a profile. Its LAN list is never used.
-fn resume_profile(probe: &Probe, request: &mut Option<String>, id: &str) -> Result<Resume, String> {
-    let client = probe
-        .client()
-        .ok_or("Agent Interface Core couldn't be reached.")?;
-    let mut state = probe::answers(Some(client.clone()), Some(id));
-    if state == Core::ListUnavailable {
-        let key = request.get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string());
-        let result = client
-            .discover_result(key, &|| true)
-            .map_err(|error| super::profile_picker::message(&error).to_string())?;
-        // A loopback-only service can be running without LAN discovery.
-        if !matches!(
-            result.code.as_deref(),
-            Some("discovered" | "discovery_unavailable")
-        ) {
-            if result.retry.as_deref() != Some("same_request") {
-                *request = None;
-            }
-            let reason = result.message.or(result.code).unwrap_or_default();
-            return Err(probe::saved_failure(Some(client), Some(id))
-                .unwrap_or_else(|| format!("Agent Interface Core's setup stopped: {reason}")));
-        }
-        *request = None;
-        state = probe::answers(Some(client), Some(id));
-    }
-    match wait_for_profile(probe, id, state, true) {
-        Core::Running => Ok(Resume::Ready),
-        Core::Gone => Ok(Resume::Gone),
-        Core::Failed(reason) | Core::Outdated(reason) => Err(reason),
-        _ => Err(wait_failure(probe, id, None)),
     }
 }
 

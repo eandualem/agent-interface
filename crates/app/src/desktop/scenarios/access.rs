@@ -20,8 +20,11 @@ use super::{
     TwoProfileBrowser, close_browser, open_bound_browser, route_default_core, start_tmux_session,
     wait_for_request, wait_for_save, wait_for_terminal_text, wait_until,
 };
+#[cfg(debug_assertions)]
+use super::{assert_free_part_expands, is_expanded, press};
 use crate::desktop::{
     Browser,
+    agent_groups::HeldRow,
     quick::Quick,
     tests::{FakeCore, FakeReply},
     views::ViewPane,
@@ -864,6 +867,56 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
     agent.close();
 }
 
+/// A quick second press on a button in a terminal's header is the button's
+/// too. Only the free part of the header expands the pane, as well where the
+/// header lies over the terminal while the pointer is there.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn two_quick_presses_on_the_account_button_do_not_expand_the_pane(cx: &mut TestAppContext) {
+    use crate::desktop::settings::{PaneHeaders, Settings};
+
+    let mut agent = AgentPane::open("acc-presses", ACCOUNTS_FIXTURE, cx);
+    let (window, vcx) = (agent.window, &mut agent.vcx);
+    for pane_headers in [PaneHeaders::Hover, PaneHeaders::Always] {
+        Settings {
+            pane_headers,
+            ..Settings::current()
+        }
+        .apply();
+        vcx.refresh().expect("draw the header");
+        vcx.run_until_parked();
+        let button = vcx.debug_bounds("pane-account").expect("the button");
+        let pane = window
+            .read_with(vcx, |browser, _| {
+                browser.pane_bounds.borrow()[&agent.pane_id]
+            })
+            .expect("the pane's bounds");
+        let name = gpui::point(pane.left() + gpui::px(40.0), button.center().y);
+        assert_free_part_expands(window, vcx, name);
+
+        for clicks in [1, 2] {
+            // So that each press shows by itself whether the button heard it.
+            window
+                .update(vcx, |browser, _, cx| {
+                    browser.close_menus();
+                    cx.notify();
+                })
+                .expect("close the menu");
+            vcx.refresh().expect("draw without the menu");
+            press(vcx, button.center(), clicks);
+            let is_open = window
+                .read_with(vcx, |browser, _| browser.account_menu.is_some())
+                .expect("read browser");
+            assert!(
+                !is_expanded(window, vcx),
+                "{pane_headers:?}, press {clicks}"
+            );
+            assert!(is_open, "{pane_headers:?}, press {clicks}");
+        }
+    }
+    agent.close();
+}
+
 /// The only pane's account button, its CLI's mark and the name of the
 /// account the agent moves to, drawn in a window `width` wide.
 #[cfg(debug_assertions)]
@@ -1227,8 +1280,7 @@ fn a_watch_answered_after_access_gave_the_keys_away_opens_nothing(cx: &mut TestA
     held["devtools"] = json!("ws://127.0.0.1:9/devtools/browser/held");
     let id = held["browser"]["id"].as_str().unwrap().to_owned();
     let listed = FakeReply::ok(json!({ "items": [held["browser"]] }));
-    core.route("GET", "/api/browsers", listed.clone());
-    core.route_prefix("GET", "/api/browsers?machine=", listed);
+    core.route("GET", "/api/browsers", listed);
     core.route(
         "GET",
         "/api/browser-requests?state=open",
@@ -1330,9 +1382,9 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     let mut other = held["browser"].clone();
     other["id"] = json!("studio");
     other["name"] = json!("Studio");
-    core.route_prefix(
+    core.route(
         "GET",
-        "/api/browsers?machine=",
+        "/api/browsers",
         FakeReply::ok(json!({ "items": [held["browser"], other] })),
     );
     // Nothing listens there: the view made for it finds its browser gone.
@@ -1400,16 +1452,17 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
         .read_with(&vcx, |browser, cx| {
             let name = held["browser"]["name"].as_str().unwrap();
             let since = browser.held_browsers(cx)[0].since.clone();
-            let hold = (id.clone(), since);
+            let row = |label: String, page: &str| HeldRow {
+                label,
+                hold: (id.clone(), since.clone()),
+                page: Some(page.into()),
+                elsewhere: None,
+            };
             assert_eq!(
                 rows(browser, cx).unwrap(),
                 [
-                    (format!("Example · {name}"), hold.clone(), Some("P1".into())),
-                    (
-                        format!("mail.example.com · {name}"),
-                        hold,
-                        Some("P2".into())
-                    ),
+                    row(format!("Example · {name}"), "P1"),
+                    row(format!("mail.example.com · {name}"), "P2"),
                 ]
             );
         })
@@ -1515,7 +1568,7 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
             Some(items) => FakeReply::ok(json!({ "items": items })),
             None => FakeReply::raw(500, ""),
         };
-        core.route_prefix("GET", "/api/browsers?machine=", reply);
+        core.route("GET", "/api/browsers", reply);
     };
     let read_held = |vcx: &mut VisualTestContext| {
         let read = |browser: &Browser, cx: &gpui::App| {
@@ -1590,6 +1643,223 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
             assert_eq!(seen(browser), Some(("P2".into(), true)));
         })
         .expect("read the watched browser");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// A browser's row is pressed and, while that is still read, Watch opens
+/// another browser: the row's answer does not take the person back.
+#[gpui::test]
+fn a_row_answered_after_watch_opened_another_browser_changes_nothing(cx: &mut TestAppContext) {
+    let core = FakeCore::start("held-browser-watch-after-row");
+    route_default_core(&core);
+    let machine = core.connection().identity().installation_id.clone();
+    let mut held: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    held["browser"]["machine"] = json!(machine);
+    held["devtools"] = json!("ws://127.0.0.1:9/devtools/browser/held");
+    let id = held["browser"]["id"].as_str().unwrap().to_owned();
+    let since = held["holder"]["since"].as_str().unwrap().to_owned();
+    let mut other = held["browser"].clone();
+    other["id"] = json!("studio");
+    let listed = json!({ "items": [held["browser"], other] });
+    core.route("GET", "/api/browsers", FakeReply::ok(listed));
+    core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    let detail = format!("/api/browsers/{id}");
+    core.route("GET", &detail, FakeReply::ok(&held));
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+    });
+    let press_row = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.open_held_browser(&id, &since, None, None, window, cx);
+            })
+            .expect("press the row");
+    };
+    let watch = super::super::views::WatchBrowser {
+        id: "studio".into(),
+        name: "Studio".into(),
+        endpoint: "ws://127.0.0.1:9/devtools/browser/studio".into(),
+        session: None,
+        since: Some(since.clone()),
+        pages: None,
+        target: None,
+    };
+    let watch_other = |vcx: &mut VisualTestContext| {
+        window
+            .update(vcx, |browser, window, cx| {
+                browser.watch_browser(core.profile_id(), &watch, window, cx);
+            })
+            .expect("watch the other browser");
+    };
+    // The browser in the pane the person is in.
+    let shown = |vcx: &VisualTestContext| {
+        window
+            .read_with(vcx, |browser, _| {
+                let pane = browser.layout.as_ref()?.model().pane()?;
+                browser.browser_panes.get(&pane.id).cloned()
+            })
+            .expect("read the window")
+    };
+    let [first, second] =
+        [id.as_str(), "studio"].map(|id| Some(format!("named-browser:{}/{id}", core.profile_id())));
+
+    // Each has a pane by now. A row's answer is done with once nothing is
+    // left to run: that is how the first one comes to show.
+    press_row(&mut vcx);
+    vcx.run_until_parked();
+    assert_eq!(shown(&vcx), first);
+    wait_for_save(window, &mut vcx);
+    watch_other(&mut vcx);
+    wait_for_save(window, &mut vcx);
+    assert_eq!(shown(&vcx), second);
+
+    // Nothing is read before the test lets it run.
+    let cursor = core.request_cursor();
+    let read = || {
+        let asked = core.requests();
+        asked[cursor..].iter().any(|asked| asked.path == detail)
+    };
+    press_row(&mut vcx);
+    watch_other(&mut vcx);
+    assert!(!read(), "the row is read before Watch");
+    assert_eq!(shown(&vcx), second);
+    vcx.run_until_parked();
+    assert!(read(), "the row was not read");
+    assert_eq!(shown(&vcx), second, "the row's answer took the person back");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// A signed-in browser held on another machine has its row under the agent
+/// that holds it, with that machine's name. It is watched there: nothing
+/// more is asked about it here, no new pane offers it, and its row goes with
+/// the hold.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_browser_held_on_another_machine_has_a_row_and_opens_nothing(cx: &mut TestAppContext) {
+    const ROW: &str = "watch-studio-on-build-box";
+    let core = FakeCore::start("held-browser-elsewhere");
+    route_default_core(&core);
+    core.enable_peer_stream();
+    let machine = core.connection().identity().installation_id.clone();
+    // The worker is on this machine, the helper on another.
+    let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).expect("parse agents");
+    let mut worker = agents["items"][0].clone();
+    let mut helper = worker.clone();
+    worker["machine"]["id"] = json!(machine);
+    helper["name"] = json!("helper");
+    helper["session"] = json!("helper");
+    helper["registration_id"] = json!("abcdef1234567890abcdef1234567890");
+    helper["machine"] = json!({ "id": "machine-elsewhere", "name": "build-box" });
+    agents["items"] = json!([worker, helper]);
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    // Each holds the browser of its own machine.
+    let mut here: Value = serde_json::from_str(HELD_BROWSER_FIXTURE).expect("parse held browser");
+    here["browser"]["machine"] = json!(machine);
+    here["browser"]["holder"]["agent"] = json!("worker");
+    here["holder"]["agent"] = json!("worker");
+    let id = here["browser"]["id"].as_str().unwrap().to_owned();
+    let since = here["holder"]["since"].as_str().unwrap().to_owned();
+    let mut away = here["browser"].clone();
+    away["id"] = json!("studio");
+    away["name"] = json!("Studio");
+    away["machine"] = json!("machine-elsewhere");
+    away["machine_name"] = json!("build-box");
+    away["holder"]["agent"] = json!("helper");
+    let list = |items: Value| FakeReply::ok(json!({ "items": items }));
+    core.route("GET", "/api/browsers", list(json!([here["browser"], away])));
+    // Asked for one machine, the service lists only that one's.
+    core.route_prefix(
+        "GET",
+        "/api/browsers?machine=",
+        list(json!([here["browser"]])),
+    );
+    core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(json!({ "items": [] })),
+    );
+    let detail = format!("/api/browsers/{id}");
+    core.route("GET", &detail, FakeReply::ok(&here));
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+            && browser
+                .agent_states()
+                .is_some_and(|states| states.contains_key("helper"))
+    });
+    vcx.refresh().expect("draw the rows");
+    vcx.run_until_parked();
+    let row = vcx.debug_bounds(ROW).expect("its row");
+    // The pages of the one here are read as the rows are listed.
+    wait_for_request(&core, &mut vcx, 0, "GET", &detail);
+
+    // Neither a press on its row nor asking for its hold opens a view.
+    vcx.simulate_click(row.center(), gpui::Modifiers::none());
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_held_browser("studio", &since, None, None, window, cx);
+        })
+        .expect("ask for the browser held elsewhere");
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |browser, cx| {
+            assert!(browser.browser_panes.is_empty());
+            let offered: Vec<&str> = browser
+                .new_panes
+                .values()
+                .flat_map(|(chooser, _)| chooser.read(cx).held_ids())
+                .collect();
+            assert_eq!(offered, [id.as_str()]);
+        })
+        .expect("read the window");
+    // One list for all machines, and the detail of the one here alone.
+    let asked: Vec<String> = core
+        .requests()
+        .iter()
+        .map(|request| request.path.clone())
+        .filter(|path| path.starts_with("/api/browsers"))
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .all(|path| path == "/api/browsers" || *path == detail),
+        "asked for {asked:?}"
+    );
+
+    // Its agent lets it go, as told of the other machine.
+    away["holder"] = Value::Null;
+    core.route("GET", "/api/browsers", list(json!([here["browser"], away])));
+    core.push_event(
+        "browser.changed",
+        &json!({
+            "id": "studio",
+            "machine": "machine-elsewhere",
+            "change": "holder",
+            "browser": away,
+        }),
+    );
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 1
+    });
+    vcx.refresh().expect("draw the rows");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds(ROW).is_none());
 
     close_browser(window, &mut vcx);
     drop(core);

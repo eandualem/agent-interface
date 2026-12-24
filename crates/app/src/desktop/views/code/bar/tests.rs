@@ -1,0 +1,340 @@
+use std::{collections::BTreeMap, fs, path::Path};
+
+use agent_interface_code::place;
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowHandle, size};
+
+use super::*;
+use crate::desktop::views::{
+    Section, View, ViewKind,
+    code::{files::FILE_ROW_HEIGHT, test_support::*, *},
+    test_core,
+};
+
+const ARROWS: [&str; 2] = ["code-previous-change", "code-next-change"];
+
+/// The bar's controls with the code under them.
+struct Pane {
+    code: Entity<Code>,
+    _drawn: Subscription,
+}
+
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let controls = self.code.update(cx, |code, cx| code.bar_controls(cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(controls)
+            .child(div().flex_1().min_h_0().child(self.code.clone()))
+    }
+}
+
+/// The repositories with this one read, its Git directory and its top.
+fn scanned(top: &Path, cx: &mut TestAppContext) -> (Entity<Repositories>, PathBuf, PathBuf) {
+    cx.executor().allow_parking();
+    let top = top.canonicalize().unwrap();
+    let common = place::find(&top).unwrap().common;
+    let (repos, _) = new_test_repos("p-bar", BTreeMap::new(), cx);
+    wait_for(cx, &repos, |repos| repos.known_loaded);
+    repos.update(cx, |repos, cx| {
+        repos.pane_shown(1, vec![top.clone()], Some(Vec::new()), cx);
+    });
+    wait_for(cx, &repos, |repos| !repos.scanning && repos.scanned_once);
+    (repos, common, top)
+}
+
+/// A pane that has the repository open. Nothing in it has the keyboard.
+fn pane(
+    top: &Path,
+    cx: &mut TestAppContext,
+) -> (Entity<Code>, WindowHandle<Pane>, VisualTestContext) {
+    let (repos, common, top) = scanned(top, cx);
+    let (window, mut visual) = test_core::open_window(cx, |window, cx| {
+        let code = cx.new(|cx| {
+            let mut code = Code::new(repos, Rc::new(Cell::new(true)), window, cx);
+            code.set_shown(true, cx);
+            code.open_worktree(common, top, cx);
+            code
+        });
+        let drawn = cx.observe(&code, |_, _, cx| cx.notify());
+        Pane {
+            code,
+            _drawn: drawn,
+        }
+    });
+    visual.simulate_resize(size(px(1000.0), px(320.0)));
+    let code = window.read_with(&visual, |pane, _| pane.code.clone());
+    let code = code.unwrap();
+    settle(&code, &mut visual);
+    (code, window, visual)
+}
+
+/// Wait until everything asked for is read and drawn.
+fn settle(code: &Entity<Code>, visual: &mut VisualTestContext) {
+    wait_for(visual, code, |code| {
+        let open = code.open.as_ref().unwrap();
+        open.is_idle() && open.tree.is_some()
+    });
+    let file = code.read_with(visual, |code, _| code.file.clone());
+    wait_for(visual, &file, File::is_idle);
+    test_core::draw_window(visual);
+}
+
+#[gpui::test]
+fn the_arrows_lead_through_the_changes_and_give_the_file_the_keys(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("arrows-repo");
+    init_repo(&top, "initial");
+    let mut lines: Vec<String> = (0..100).map(|n| format!("line {n}\n")).collect();
+    fs::write(top.join("a"), lines.concat()).unwrap();
+    fixtures::git(&top, &["add", "-A"]);
+    fixtures::git(&top, &["commit", "-qm", "a file"]);
+    (lines[0], lines[99]) = ("first\n".to_owned(), "last\n".to_owned());
+    fs::write(top.join("a"), lines.concat()).unwrap();
+    fs::write(top.join("b"), "new\n").unwrap();
+
+    let (code, window, mut visual) = pane(&top, cx);
+    let open = |visual: &VisualTestContext| {
+        let open = code.read_with(visual, |code, _| code.open.as_ref().unwrap().file.clone());
+        open.unwrap()
+    };
+    let [previous, next] = ARROWS;
+    let steps = [
+        (next, "a", "at its last change"),
+        (next, "b", ""),
+        (next, "b", "nothing is after it"),
+        (previous, "a", "at its last change"),
+        (previous, "a", "at its first change"),
+    ];
+    for (number, (arrow, file, why)) in steps.into_iter().enumerate() {
+        let at = visual.debug_bounds(arrow).expect(arrow).center();
+        visual.simulate_click(at, Modifiers::none());
+        settle(&code, &mut visual);
+        assert_eq!(open(&visual), file, "step {number}: {why}");
+        let has_keys = visual.update(|window, cx| code.read(cx).is_in_file(window, cx));
+        assert!(has_keys, "step {number}");
+    }
+    // The keys go on from where the arrows led.
+    for file in ["a", "b"] {
+        visual.simulate_keystrokes("f7");
+        settle(&code, &mut visual);
+        assert_eq!(open(&visual), file);
+    }
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn the_arrows_are_there_only_where_a_step_can_lead_somewhere(cx: &mut TestAppContext) {
+    for has_changes in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().join("arrows-repo");
+        init_repo(&top, "initial");
+        if has_changes {
+            fs::write(top.join("a"), "new\n").unwrap();
+        }
+        let (code, window, mut visual) = pane(&top, cx);
+        let drawn = |visual: &mut VisualTestContext| {
+            ARROWS.map(|arrow| visual.debug_bounds(arrow).is_some())
+        };
+        assert_eq!(drawn(&mut visual), [has_changes; 2]);
+
+        code.update(&mut visual, |code, cx| {
+            code.open.as_mut().unwrap().worktree_gone = true;
+            cx.notify();
+        });
+        test_core::draw_window(&mut visual);
+        assert_eq!(drawn(&mut visual), [false; 2], "every file says it is gone");
+        test_core::close_window(&mut visual, window);
+    }
+}
+
+fn click(selector: &'static str, code: &Entity<Code>, visual: &mut VisualTestContext) {
+    let at = visual.debug_bounds(selector).expect(selector).center();
+    visual.simulate_click(at, Modifiers::none());
+    settle(code, visual);
+}
+
+#[gpui::test]
+fn the_files_column_goes_away_and_comes_back_where_it_is_read(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("column-repo");
+    init_repo(&top, "initial");
+    fs::create_dir(top.join("src")).unwrap();
+    for number in 0..60 {
+        fs::write(top.join(format!("src/{number:02}")), "new\n").unwrap();
+    }
+    let (code, window, mut visual) = pane(&top, cx);
+    // Where the column is, where the text begins and how far down the column is.
+    let drawn = |visual: &mut VisualTestContext| {
+        let column = visual.debug_bounds("code-files-column");
+        let text = visual.debug_bounds("code-file-area").unwrap().left();
+        let scroll = code.read_with(visual, |code, _| {
+            code.open.as_ref().unwrap().files_scroll.clone()
+        });
+        (column, text, -f32::from(scroll.offset().y))
+    };
+    code.read_with(&visual, |code, _| {
+        let scroll = &code.open.as_ref().unwrap().files_scroll;
+        scroll.set_offset(gpui::point(px(0.0), px(-240.0)));
+    });
+    test_core::draw_window(&mut visual);
+    let before = drawn(&mut visual);
+    assert_eq!((before.0.unwrap().right(), before.2), (before.1, 240.0));
+
+    click("code-files-button", &code, &mut visual);
+    assert_eq!(drawn(&mut visual), (None, px(0.0), 240.0));
+    let has_keys = visual.update(|window, cx| code.read(cx).is_in_file(window, cx));
+    assert!(has_keys);
+    click("code-files-button", &code, &mut visual);
+    assert_eq!(drawn(&mut visual), before);
+
+    // The worktree is opened again while the column is away, and the reader goes
+    // on from the file it opens with. The column was not drawn since.
+    click("code-files-button", &code, &mut visual);
+    code.update(&mut visual, |code, cx| {
+        code.set_files_mode(FilesMode::AllFiles, cx);
+        let open = code.open.as_ref().unwrap();
+        let (common, top) = (open.common.clone(), open.top.clone());
+        code.back(cx);
+        code.open_worktree(common, top, cx);
+    });
+    settle(&code, &mut visual);
+    code.update(&mut visual, |code, cx| {
+        code.select_file("src/40".into(), cx);
+    });
+    settle(&code, &mut visual);
+    click("code-next-change", &code, &mut visual);
+    click("code-files-button", &code, &mut visual);
+    let (_, _, down) = drawn(&mut visual);
+    code.read_with(&visual, |code, _| {
+        let open = code.open.as_ref().unwrap();
+        assert_eq!(open.file.as_deref(), Some("src/41"));
+        let tree = &open.tree.as_ref().unwrap().tree;
+        let row = tree.visible_index_of(tree.find_file("src/41").unwrap());
+        let above = row.unwrap() as f32 * FILE_ROW_HEIGHT;
+        let height = open.files_height.get();
+        assert!(
+            above >= down && above + FILE_ROW_HEIGHT <= down + height,
+            "{above}, {down} down in {height}"
+        );
+    });
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn a_column_that_is_away_is_there_while_a_file_has_to_be_chosen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("clean-repo");
+    init_repo(&top, "initial");
+    let (code, window, mut visual) = pane(&top, cx);
+    let drawn = |visual: &mut VisualTestContext| {
+        ["code-files-column", "code-files-button"].map(|part| visual.debug_bounds(part).is_some())
+    };
+    code.update(&mut visual, |code, cx| {
+        code.files_away = true;
+        cx.notify();
+    });
+    test_core::draw_window(&mut visual);
+    assert_eq!(drawn(&mut visual), [true, false]);
+
+    code.update(&mut visual, |code, cx| {
+        code.select_file("README.md".into(), cx);
+    });
+    settle(&code, &mut visual);
+    assert_eq!(drawn(&mut visual), [false, true]);
+    click("code-files-button", &code, &mut visual);
+    assert_eq!(drawn(&mut visual), [true, true]);
+    test_core::close_window(&mut visual, window);
+}
+
+/// The bar, the name of the open file in it, the first arrow and the last
+/// button, with the column away, in a pane of each of these widths. In the
+/// first one there has to be room for all of them with the column there, or
+/// its button is out of reach.
+fn parts_with_the_column_away(
+    [repository, branch, file]: [&str; 3],
+    widths: [f32; 2],
+    cx: &mut TestAppContext,
+) -> [[Bounds<Pixels>; 4]; 2] {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join(repository);
+    init_repo(&top, "initial");
+    fixtures::git(&top, &["checkout", "-q", "-B", branch]);
+    fs::write(top.join(file), "new\n").unwrap();
+
+    let (repos, common, top) = scanned(&top, cx);
+    let folder = top.clone();
+    let mut harness = test_core::BoundViewHarness::open_configured(
+        "code-bar",
+        View::of(ViewKind::Reports),
+        |_| {},
+        |pane, window, cx| {
+            pane.folders = Rc::new(move |_| vec![folder.clone()]);
+            pane.code_repos = Some(repos);
+            pane.open_section(Section::Code, window, cx);
+        },
+        cx,
+    );
+    let code = harness.read(|pane, _| pane.code.clone()).unwrap();
+    code.update(&mut harness.visual, |code, cx| {
+        code.open_worktree(common, top, cx);
+    });
+    let visual = &mut harness.visual;
+    visual.simulate_resize(size(px(widths[0]), px(320.0)));
+    settle(&code, visual);
+    assert_eq!(visual.debug_bounds("reader-file"), None);
+    click("code-files-button", &code, visual);
+    let parts = widths.map(|width| {
+        visual.simulate_resize(size(px(width), px(320.0)));
+        settle(&code, visual);
+        let parts = [
+            "reader-bar",
+            "reader-file",
+            "code-previous-change",
+            "code-files-button",
+        ]
+        .map(|part| visual.debug_bounds(part).expect(part));
+        let [bar, name, arrow, button] = parts;
+        assert!(name.right() <= arrow.left(), "{width}: {name:?}, {arrow:?}");
+        assert!(button.right() <= bar.right(), "{width}: {button:?}");
+        parts
+    });
+    harness.finish();
+    parts
+}
+
+#[gpui::test]
+fn the_bar_names_the_open_file_only_while_the_column_is_away(cx: &mut TestAppContext) {
+    // In the narrow one the worktree's name goes, and both others are cut.
+    let names = [
+        "a-repository-whose-name-alone-fills-a-narrow-bar",
+        "main",
+        "a_file_whose_name_alone_fills_a_narrow_bar_as_well.rs",
+    ];
+    for [_, name, ..] in parts_with_the_column_away(names, [1000.0, 420.0], cx) {
+        assert!(name.size.width > px(40.0), "{name:?}");
+    }
+}
+
+/// With the column away nothing but the bar says which file is open.
+#[gpui::test]
+fn a_long_repository_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAppContext) {
+    let names = [
+        "a-repository-whose-name-alone-fills-a-narrow-bar",
+        "main",
+        "bar.rs",
+    ];
+    let [[_, whole, ..], [_, name, ..]] = parts_with_the_column_away(names, [1600.0, 420.0], cx);
+    let short = whole.size.width - name.size.width;
+    assert!(short < px(1.0), "{name:?}, whole {whole:?}");
+}
+
+#[gpui::test]
+fn a_long_worktree_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAppContext) {
+    let branch = "a-branch-name-".repeat(11);
+    let names = ["sample", branch.as_str(), "bar.rs"];
+    let [[_, whole, ..], [_, name, ..]] = parts_with_the_column_away(names, [1800.0, 1000.0], cx);
+    let short = whole.size.width - name.size.width;
+    assert!(short < px(1.0), "{name:?}, whole {whole:?}");
+}

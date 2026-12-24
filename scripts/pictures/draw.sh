@@ -3,7 +3,7 @@
 #
 #   scripts/pictures/draw.sh OUT [PART...]
 #
-# A part is a script beside this file, or one of its views: shell, library, code,
+# A part is a script beside this file, or one of its views: shell, held, library, code,
 # views:usage, writing:sheets. Without any, all are drawn. Each part, theme and
 # size is a run of its own, on its own display, in OUT/PART-THEME-SIZE/ with its
 # words in run.txt. Settings: THEMES="dark light", SIZES="1710x1076", JOBS=4
@@ -36,7 +36,7 @@ for theme in ${THEMES:=dark light}; do
 done
 mkdir -p "$1" && out=$(cd "$1" && pwd) && shift
 if [ $# = 0 ]; then
-  set -- shell library code
+  set -- shell held library code
   for view in activity interactions access skills policies plans usage team reviews connections; do set -- "$@" "views:$view"; done
   for view in documents sheets beside short empty menus narrow; do set -- "$@" "writing:$view"; done
   for view in 1x 2x; do set -- "$@" "browser:$view"; done

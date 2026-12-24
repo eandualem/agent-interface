@@ -7,6 +7,11 @@
 //! A cursor stands at the start of a character, at the end of a line, or below
 //! the last line feed: that place is no line and has no row, but the line and
 //! row number after the last ones.
+//!
+//! Where a line is broken to fit the view, one byte is two places: the end of a
+//! screen line and the start of the next one. Which of them a motion went to is
+//! its [`Side`]. The start and the end of a line, up and down go by screen
+//! lines, and all others by the whole line.
 
 #[cfg(test)]
 mod tests;
@@ -19,6 +24,8 @@ use crate::{
     columns,
     rows::{Row, Rows},
     text::{Selection, Sort, Text, sort},
+    walk::{Part, Walk},
+    wraps::{Side, screen_line},
 };
 
 /// A way to go.
@@ -33,13 +40,13 @@ pub enum Motion {
     /// To the end of a word.
     WordRight,
     /// To the first character of the line that is no blank. From there, to the
-    /// start of the line.
+    /// start of the line. On a screen line further down, to the start of that.
     LineStart,
-    /// To the end of the line.
+    /// To the end of the screen line.
     LineEnd,
-    /// Some rows up: one, or as many as a page has.
+    /// Some screen lines up: one, or as many as a page has.
     Up(usize),
-    /// Some rows down.
+    /// Some screen lines down.
     Down(usize),
     /// To the start of the text.
     Start,
@@ -47,17 +54,26 @@ pub enum Motion {
     End,
 }
 
+/// What a motion leaves to the next one, but only if nothing else has happened
+/// in between.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Aimed {
+    /// The column that Up and Down keep to. That is not where they stand in a
+    /// line that is shorter.
+    pub column: Option<usize>,
+    /// Which screen line the cursor is on, where one ends and another starts.
+    pub side: Side,
+}
+
 /// What is selected after a motion, with `extend` from the same anchor, and
-/// the column that Up and Down keep to. That is not where they stand in a
-/// line that is shorter, so it is to be given to the next motion, but only if
-/// nothing else has happened in between.
+/// what it leaves to the next one.
 pub fn go(
-    text: &Text,
-    rows: &Rows,
+    walk: &Walk,
     motion: Motion,
-    (selection, aimed): (Selection, Option<usize>),
+    (selection, aimed): (Selection, Aimed),
     extend: bool,
-) -> (Selection, Option<usize>) {
+) -> (Selection, Aimed) {
+    let text = walk.text;
     let Range { start, end } = selection.bytes();
     // A selection is left at the end the motion points to.
     let leaves = !extend && start < end;
@@ -68,35 +84,47 @@ pub fn go(
     };
     // An edit can have made one character of those on both sides of it.
     let byte = text.stop(from);
-    let column = || {
-        let aimed = aimed.filter(|_| from == selection.head);
-        aimed.unwrap_or_else(|| column_of(text, byte))
-    };
-    let (head, aimed) = match motion {
-        Motion::Left | Motion::Right if leaves => (byte, None),
+    // What was left is of the head, not of the other end.
+    let aimed = (from == selection.head).then_some(aimed);
+    let Aimed { column, side } = aimed.unwrap_or_default();
+    let on = || screen_line(text, walk.room, byte, side);
+    let column = || column.unwrap_or_else(|| columns::width(&text.slice(on().start..byte)));
+    let line = text.line_of(byte);
+    let part = || walk.part(walk.rows.row_of(line), byte, side);
+    let after = |head| ((head, Side::After), None);
+    let ((head, now), kept) = match motion {
+        Motion::Left | Motion::Right if leaves => after(byte),
         // Back at the start of the character it was in, it has gone one.
-        Motion::Left if byte < from => (byte, None),
-        Motion::Left => (left(text, byte), None),
-        Motion::Right => (right(text, byte), None),
-        Motion::WordLeft => (word_left(text, byte, false), None),
-        Motion::WordRight => (word_right(text, byte, false), None),
-        Motion::LineStart => (line_start(text, byte), None),
-        Motion::LineEnd => (text.line(text.line_of(byte)).end, None),
+        Motion::Left if byte < from => after(byte),
+        Motion::Left => after(left(text, byte)),
+        Motion::Right => after(right(text, byte)),
+        Motion::WordLeft => after(word_left(text, byte, false)),
+        Motion::WordRight => after(word_right(text, byte, false)),
+        Motion::LineStart => after(line_start(text, &on(), byte)),
+        Motion::LineEnd => {
+            let on = on();
+            (place(text, &on, on.end), None)
+        }
         Motion::Up(count) => {
             let column = column();
-            (up(text, rows, byte, count, column), Some(column))
+            (up(walk, line, part(), count, column), Some(column))
         }
         Motion::Down(count) => {
             let column = column();
-            (down(text, rows, byte, count, column), Some(column))
+            (down(walk, line, part(), count, column), Some(column))
         }
-        Motion::Start => (text.first(), None),
-        Motion::End => (text.end(), None),
+        Motion::Start => after(text.first()),
+        Motion::End => after(text.end()),
     };
     let head = head.max(text.first());
     let anchor = if extend { selection.anchor } else { head };
-    // At an end that is already reached there is nothing left to aim at.
-    (Selection { anchor, head }, aimed.filter(|_| head != byte))
+    let aimed = Aimed {
+        // At an end that is already reached there is nothing left to aim at.
+        // Over a break the byte stays the same, and it still went somewhere.
+        column: kept.filter(|_| (head, now) != (byte, side)),
+        side: now,
+    };
+    (Selection { anchor, head }, aimed)
 }
 
 pub(crate) fn left(text: &Text, byte: usize) -> usize {
@@ -173,36 +201,84 @@ fn over_word<'a>(characters: impl Iterator<Item = &'a str>, behind: &str, delete
     bytes
 }
 
-fn line_start(text: &Text, byte: usize) -> usize {
-    let line = text.line_of(byte);
+/// The start of a screen line. In the first one of a line, that is where the
+/// words begin, and from there the start of the line.
+fn line_start(text: &Text, on: &Range<usize>, byte: usize) -> usize {
+    let line = text.line_of(on.start);
+    if on.start > text.start_of(line) {
+        return on.start;
+    }
     let blanks = text.blanks(line);
-    if blanks.end == byte || blanks.end == text.line(line).end {
+    if blanks.end == byte || blanks.end >= on.end {
         blanks.start
     } else {
         blanks.end
     }
 }
 
-fn up(text: &Text, rows: &Rows, byte: usize, count: usize, column: usize) -> usize {
-    let line = text.line_of(byte);
-    let row = rows.row_of(line).checked_sub(count);
-    let above = row.and_then(|row| near(text, rows, row).0);
-    match above.filter(|above| *above < line) {
-        Some(above) => at_column(text, above, column),
-        // The start of the first line that is not folded away.
-        None => text.start_of(near(text, rows, 0).1.min(line)),
+/// A place on a screen line. Its end is where the next one starts, if it is not
+/// the last one of its line.
+fn place(text: &Text, on: &Range<usize>, byte: usize) -> (usize, Side) {
+    let is_break = byte == on.end && byte < text.line(text.line_of(on.start)).end;
+    (byte, if is_break { Side::Before } else { Side::After })
+}
+
+/// The place on a screen line that is nearest to a column of it.
+fn nearest(text: &Text, on: &Range<usize>, column: usize) -> (usize, Side) {
+    let byte = on.start + columns::nearest(&text.slice(on.clone()), column);
+    place(text, on, byte)
+}
+
+/// Up from the line and the screen line that the cursor is on.
+fn up(walk: &Walk, line: usize, from: Part, count: usize, column: usize) -> (usize, Side) {
+    let (text, rows) = (walk.text, walk.rows);
+    let others = count.checked_sub(1);
+    let Some(part) = others.and_then(|others| walk.up(from).nth(others)) else {
+        return first(text, rows, line);
+    };
+    match near(text, rows, part.row) {
+        (Some(there), below) if there == below => nearest(text, &part.bytes, column),
+        // The last screen line above a fold or lines taken out.
+        (Some(above), _) => {
+            let end = text.line(above).end;
+            nearest(
+                text,
+                &screen_line(text, walk.room, end, Side::Before),
+                column,
+            )
+        }
+        (None, _) => first(text, rows, line),
     }
 }
 
-fn down(text: &Text, rows: &Rows, byte: usize, count: usize, column: usize) -> usize {
-    let line = text.line_of(byte);
-    let (_, below) = near(text, rows, rows.row_of(line) + count);
-    if below > line && below <= text.line_of(text.end()) {
-        return at_column(text, below, column);
+/// The start of the first line that is not folded away.
+fn first(text: &Text, rows: &Rows, line: usize) -> (usize, Side) {
+    let (_, first) = near(text, rows, 0);
+    (text.start_of(first.min(line)), Side::After)
+}
+
+/// Down from there.
+fn down(walk: &Walk, line: usize, from: Part, count: usize, column: usize) -> (usize, Side) {
+    let (text, rows) = (walk.text, walk.rows);
+    let part = walk.down(from).nth(count);
+    let row = part.as_ref().map_or(rows.count_rows(), |part| part.row);
+    let (there, below) = near(text, rows, row);
+    if let Some(part) = part.filter(|_| there == Some(below)) {
+        return nearest(text, &part.bytes, column);
     }
-    // The end of the last one that is not.
+    if below > line && below <= text.line_of(text.end()) {
+        // The first screen line below a fold or lines taken out.
+        let start = text.start_of(below);
+        return nearest(
+            text,
+            &screen_line(text, walk.room, start, Side::After),
+            column,
+        );
+    }
+    // The end of the last line that is not folded away.
     let (last, _) = near(text, rows, rows.count_rows().saturating_sub(1));
-    text.line(last.map_or(line, |last| last.max(line))).end
+    let end = text.line(last.map_or(line, |last| last.max(line))).end;
+    (end, Side::After)
 }
 
 /// The line of the text on a row. Where there is none, for a fold or a line

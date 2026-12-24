@@ -141,6 +141,17 @@ impl Profiles {
         self.join(window, cx);
     }
 
+    /// Open Saved requests, as its button does.
+    #[cfg(test)]
+    pub(super) fn open_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Management> {
+        self.open(None, window, cx);
+        self.detail.as_ref().unwrap().0.clone()
+    }
+
     #[cfg(test)]
     pub(super) fn join_pane(&self) -> Option<Entity<super::profile_join::Pane>> {
         self.join.as_ref().map(|(pane, _)| pane.clone())
@@ -304,9 +315,10 @@ impl Profiles {
                 });
             },
         );
+        let asked = window.window_handle().downcast::<Browser>();
         let open = cx.subscribe(&pane, move |page, _, open: &Open, cx| {
             let (open, client, directory) = (open.clone(), page.client.clone(), directory.clone());
-            cx.defer(move |cx| show_in_browser(open, client, directory, cx));
+            cx.defer(move |cx| show_in_browser(open, asked, client, directory, cx));
         });
         self.detail = Some((pane, vec![back, open, connections, usage]));
         cx.notify();
@@ -366,9 +378,13 @@ fn in_browser(
     });
 }
 
-/// Open in the window whose library recorded the setup, else the usual one.
+/// Open in the window whose library recorded the setup, the one Settings
+/// `asked` from first, else in the usual one. Setup asks by itself once its
+/// agent is up: a window other than the one that asked comes to the front only
+/// while the person is in that one.
 fn show_in_browser(
     open: Open,
+    asked: Option<gpui::WindowHandle<Browser>>,
     client: Option<Client>,
     directory: Option<std::path::PathBuf>,
     cx: &mut App,
@@ -377,15 +393,23 @@ fn show_in_browser(
         window.read(cx).is_ok_and(|b| b.directory == directory)
     };
     let usual = super::browser_window(cx);
-    let handle = usual.filter(|window| uses(window, cx)).or_else(|| {
-        cx.windows()
-            .into_iter()
-            .filter_map(|window| window.downcast::<Browser>())
-            .find(|window| uses(window, cx))
-            .or(usual)
-    });
+    let handle = asked
+        .into_iter()
+        .chain(usual)
+        .chain(
+            cx.windows()
+                .into_iter()
+                .filter_map(|window| window.downcast::<Browser>()),
+        )
+        .find(|window| uses(window, cx))
+        .or(usual);
     if let Some(handle) = handle {
+        let forward =
+            asked.is_some_and(|asked| asked != handle && asked.is_active(cx) == Some(true));
         let _ = handle.update(cx, |browser, window, cx| {
+            if forward {
+                window.activate_window();
+            }
             if let Some(client) = client {
                 browser.use_profile_client(client);
             }

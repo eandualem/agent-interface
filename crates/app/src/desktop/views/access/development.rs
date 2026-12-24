@@ -68,7 +68,7 @@ impl Pane {
             return fold_card().child(super::fold_note(if reading {
                 "Reading…"
             } else {
-                "Development access is unknown. Reopen this row to check again."
+                "Development Access is unknown. Reopen this row to check again."
             }));
         };
         let (t, c) = (tokens(), colors());
@@ -120,6 +120,13 @@ impl Pane {
             card = card.child(note(&core_text(reason)));
         } else if !state.available {
             card = card.child(note("Unavailable at the next start. Core gave no reason."));
+        }
+        if self.swarm_access_shown(agent) {
+            card = card.child(note(&format!(
+                "This is for {} alone. What the members of its swarms start with is under Swarm \
+                 access.",
+                agent.name
+            )));
         }
         card = card.child(note(
             "When on, it reads and runs installed tools inside its sandbox, with no access to \

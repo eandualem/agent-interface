@@ -13,19 +13,20 @@ use super::{
 };
 
 impl Opened {
-    /// The row after that of the open file, or the one before. Under Changed a
-    /// file that is in no row, as its changes were taken back, stands where it
-    /// would be. Among all files it leads nowhere.
+    /// The row after that of the open file, or the one before. A file that has
+    /// not changed, or not any more, is in no row and stands where it would be.
+    /// Where no file is open, the first row comes next, and before it the last.
     fn beside(&self, step: Step) -> Option<&ChangedRow> {
-        let (rows, open) = (&self.read.as_ref()?.rows, self.file.as_deref()?);
-        let row = rows.iter().position(|row| row.path == open);
-        let (before, after) = match row {
-            Some(at) => (at, at + 1),
-            None if self.mode == FilesMode::Changed => {
-                let at = self.place_among(rows, open);
-                (at, at)
-            }
-            None => return None,
+        let rows = &self.read.as_ref()?.rows;
+        let (before, after) = match self.file.as_deref() {
+            Some(open) => match rows.iter().position(|row| row.path == open) {
+                Some(at) => (at, at + 1),
+                None => {
+                    let at = self.place_among(rows, open);
+                    (at, at)
+                }
+            },
+            None => (rows.len(), 0),
         };
         match step {
             Step::Next => rows.get(after),
@@ -73,6 +74,9 @@ impl Opened {
         if top < above || top + FILE_ROW_HEIGHT > above + height {
             let down = scroll_offset_for_row(row, total, height);
             self.files_scroll.set_offset(point(px(0.0), px(-down)));
+            // A row that still waits for the column to be drawn is that of a file
+            // before this one.
+            self.scroll_file_row.set(None);
         }
     }
 }

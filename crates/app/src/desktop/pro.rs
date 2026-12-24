@@ -7,7 +7,10 @@
 //! Every surface that reaches a Pro feature draws [`card`] from this one
 //! [`Session`], so a sign-in started in a popover goes on after it closes,
 //! and the surface that held an action carries it on once Pro is on.
-use super::name::{NameEvent, NameField};
+use super::{
+    giving_up::{self, Cancel, Reply},
+    name::{NameEvent, NameField},
+};
 use crate::profiles::{Client, Error, ProFailure};
 use agent_interface_roster::pro::{
     Code, LoginStart, LoginState, LoginStatus, OfferKind, Plan, Refusal, Standing, Status,
@@ -24,7 +27,7 @@ pub(super) mod copy;
 #[cfg(test)]
 mod tests;
 
-pub use banner::band;
+pub use banner::{asks_for_code, band};
 pub(super) use card::{
     Actions, Gate, Hook, Tone, card, failed, frame, head, keep, line, offer, sign_in, tag,
 };
@@ -96,13 +99,22 @@ impl Drop for Login {
         if !self.armed {
             return;
         }
-        let (client, id) = (self.client.clone(), std::mem::take(&mut self.id));
+        let cancel = cancel_login(self.client.clone(), std::mem::take(&mut self.id));
+        let held = giving_up::Held::hold();
         self.executor
             .spawn(async move {
-                let _ = client.pro(&["login", "cancel", "--json", &id], None, &|| true);
+                cancel();
+                drop(held);
             })
             .detach();
     }
+}
+
+/// Asks Agent Interface Core to cancel the sign-in `id`.
+fn cancel_login(client: Client, id: String) -> Cancel {
+    Box::new(move || {
+        let _ = client.pro(&["login", "cancel", "--json", &id], None, &|| true);
+    })
 }
 
 /// Said to every surface: the held action whose key this is may run now.
@@ -130,9 +142,8 @@ pub(super) struct Session {
     pub ended_here: bool,
     /// Each status read's number; only the latest one is shown.
     reads: u64,
-    /// Each sign-in start's number; a reply to one cancelled meanwhile is
-    /// let go.
-    starts: u64,
+    /// The answer to the last start; one cancelled meanwhile is let go.
+    asked: Option<Reply>,
 }
 
 impl EventEmitter<Resume> for Session {}
@@ -259,10 +270,27 @@ impl Session {
             flash_timer: None,
             ended_here: false,
             reads: 0,
-            starts: 0,
+            asked: None,
         };
+        giving_up::on_quit(cx, Self::give_up);
         session.refresh(cx);
         session
+    }
+
+    /// The app quits: a sign-in that starts or waits is cancelled. One whose
+    /// code is being checked is left to finish, also as the session drops
+    /// after this: so it is disarmed either way.
+    fn give_up(&mut self) {
+        if let Some(reply) = self.asked.take() {
+            reply.give_up();
+        }
+        if let Step::Waiting(login) = &mut self.step
+            && std::mem::take(&mut login.armed)
+            && !login.verifying
+        {
+            let cancel = cancel_login(login.client.clone(), login.id.clone());
+            giving_up::cancel_in_background(cancel);
+        }
     }
 
     /// The plan, once read.
@@ -445,29 +473,30 @@ impl Session {
         // Starting counts as signing in, which holds off other commands; it
         // is not busy, so a cancelled start leaves the next one free to go.
         self.step = Step::Starting;
-        self.starts += 1;
-        let start = self.starts;
         self.note = None;
+        let reply = Reply::asked();
+        self.asked = Some(reply.clone());
         let work = cx.background_executor().spawn({
-            let client = client.clone();
-            async move { client.pro(&["login", "start", "--json"], None, &|| true) }
+            let (client, reply) = (client.clone(), reply.clone());
+            async move {
+                let result = client.pro(&["login", "start", "--json"], None, &|| true);
+                let started = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|body| LoginStart::parse(body));
+                reply.answered(started.map(|start| cancel_login(client, start.login_id)));
+                result
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |session, cx| {
-                if session.starts == start && matches!(session.step, Step::Starting) {
+                // Cancelled while it started: the browser stays closed, and
+                // the login was let go as its answer came.
+                if reply.take() {
                     session.started(client, result, cx);
-                } else if let Some(start) = result.ok().and_then(|body| LoginStart::parse(&body)) {
-                    // Cancelled while it started: the browser stays closed,
-                    // and the login is let go.
-                    let id = start.login_id;
-                    cx.background_executor()
-                        .spawn(async move {
-                            let _ = client.pro(&["login", "cancel", "--json", &id], None, &|| true);
-                        })
-                        .detach();
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -619,6 +648,9 @@ impl Session {
             return;
         }
         let was = std::mem::replace(&mut self.step, Step::Idle);
+        if let Some(reply) = self.asked.take() {
+            reply.give_up();
+        }
         if matches!(was, Step::Waiting(_)) {
             self.refresh(cx);
         }

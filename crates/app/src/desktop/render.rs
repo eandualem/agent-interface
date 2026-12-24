@@ -7,7 +7,7 @@ use gpui::{Context, Window, div, point, prelude::*, px};
 
 use super::{
     Beside, Browser, Copy, GiveKeysBack, LeafIndex, LiveTerminal, ReconcileCache, SelectAll,
-    Target, agent_status, browser_view, components, design, keep_owed, navigation_origin, new_pane,
+    Target, agent_status, components, design, keep_owed, navigation_origin, new_pane, own_browsers,
     pane_open::attached_agent, peer_inbox, pro, recent_agents, settings_window, shortcuts, sidebar,
     terminal, views, window_controls, workspace_profiles,
 };
@@ -20,11 +20,13 @@ impl Render for Browser {
         // card must not be found by a web view.
         views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
+        self.home_profile_flow(cx);
         self.drawn_rosters = self.roster_revisions();
         self.sync_peer_panel(window, cx);
         self.retire_profile_panes();
         self.settle_peek(cx);
         let band = pro::band(&mut self.pro_code, window, cx);
+        self.hold_code_keys(window, cx);
         if self.resize_activation.is_none() {
             self.resize_activation =
                 Some(cx.observe_window_activation(window, |browser, window, cx| {
@@ -119,6 +121,20 @@ impl Render for Browser {
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);
+        // A menu was dismissed: what a press focused meanwhile keeps the keys,
+        // else the panel still has them and gives them on.
+        let dismissed = std::mem::take(&mut self.menu_dismissed)
+            && self
+                .navigation
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window));
+        // New profile's workspace is shown again, however it was chosen.
+        let returned = self.profile_flow_here(cx)
+            && self
+                .profile_flow
+                .as_ref()
+                .is_some_and(|(flow, _)| !flow.read(cx).shown.get());
+        self.reset_focus |= dismissed || returned;
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
@@ -432,11 +448,11 @@ impl Render for Browser {
                                 browser.jump.as_ref().map(|jump| &jump.field),
                                 browser.editing.as_ref().map(|edit| &edit.field),
                                 browser.peer_edit.as_ref().map(|edit| &edit.field),
-                                browser.pro_code.as_ref(),
                             ]
                             .into_iter()
                             .flatten()
-                            .any(|field| field.read(cx).focus.is_focused(window));
+                            .any(|field| field.read(cx).focus.is_focused(window))
+                                || browser.code_has_keys(window, cx);
                             // Keys put elsewhere since, as in a field, stay there.
                             let moved = waited_from.take().is_some_and(|before| {
                                 focused.is_some()
@@ -1046,7 +1062,10 @@ impl Render for Browser {
         let (browsers, held) = if self.new_panes.is_empty() {
             (Vec::new(), Vec::new())
         } else {
-            (self.chooser_browsers(cx), self.held_browsers(cx).to_vec())
+            // It lists only what it can open: none held on another machine.
+            let held = self.held_browsers(cx).iter();
+            let here = held.filter(|held| held.elsewhere.is_none()).cloned();
+            (self.chooser_browsers(cx), here.collect::<Vec<_>>())
         };
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
@@ -1107,7 +1126,6 @@ impl Render for Browser {
         {
             self.first_bind = None;
         }
-        self.home_profile_flow(cx);
         let sidebar = self.sidebar(window, cx);
         // As first run fades, the panel eases in from the left.
         let sidebar = match self
@@ -1303,16 +1321,8 @@ impl Render for Browser {
                             return;
                         }
                     }
-                    if (browser.tab_menu.is_some()
-                        || browser.agent_menu.is_some()
-                        || browser.peer_menu.is_some()
-                        || browser.account_menu.is_some()
-                        || browser.presence_menu.is_some()
-                        || browser.workspace_menu
-                        || browser.icon_picker)
-                        && key.key == "escape"
-                    {
-                        browser.close_menus();
+                    if browser.menu_open() && key.key == "escape" {
+                        browser.dismiss_menus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -1392,6 +1402,9 @@ impl Render for Browser {
                         return;
                     }
                     let command = shortcuts::command_for(key);
+                    if command.is_some() || shortcuts::numbered(key).is_some() {
+                        browser.leave_ended_code(window, cx);
+                    }
                     let handled = match command {
                         Some(shortcuts::Command::ClosePane) => {
                             browser.close_pane(window, cx);
@@ -1540,6 +1553,7 @@ impl Render for Browser {
                 }),
             )
             .children(band)
+            .children(self.ended_code_keys())
             .child(
                 div()
                     .flex()
@@ -1678,17 +1692,17 @@ impl Browser {
             }
             // Routed by the shown workspace's roster, so
             // only while the pane's workspace is shown.
-            new_pane::NewPaneEvent::Browser(_) | new_pane::NewPaneEvent::HeldBrowser(..)
+            new_pane::NewPaneEvent::Browser(..) | new_pane::NewPaneEvent::HeldBrowser(..)
                 if !placed => {}
             new_pane::NewPaneEvent::HeldBrowser(id, since) => {
                 browser.open_held_browser(id, since, Some(&pane), None, window, cx)
             }
-            new_pane::NewPaneEvent::Browser(agent) => {
-                match browser.browser_route(agent) {
-                    Some(browser_view::BrowserRoute::Clean) => {
-                        browser.open_clean_browser(agent, Some(&pane), None, window, cx)
+            new_pane::NewPaneEvent::Browser(kind, agent) => {
+                match browser.browser_route(*kind, agent) {
+                    Some(own_browsers::BrowserRoute::Recorded) => {
+                        browser.open_own_browser(*kind, agent, Some(&pane), None, window, cx)
                     }
-                    Some(browser_view::BrowserRoute::Session) => {
+                    Some(own_browsers::BrowserRoute::Session) => {
                         browser.show_agent_browser_in(&pane, agent, cx)
                     }
                     // A profile's roster not read yet: no
@@ -1774,13 +1788,20 @@ impl Browser {
 
     /// Give the keys to the selected pane: its chooser or connected
     /// terminal, whose taking them it returns; else to the panel, which
-    /// passes them to a view.
+    /// passes them to a view. New profile's screen over the panes takes
+    /// them itself, and keeps them in the field that has them.
     pub(super) fn focus_selected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.profile_flow_here(cx)
+            && let Some((flow, _)) = &self.profile_flow
+        {
+            let flow = flow.read(cx);
+            if !flow.has_keys(window, cx) {
+                window.focus(&flow.focus_handle(cx), cx);
+            }
+            return false;
+        }
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
-        }
-        if self.profile_flow_here(cx) {
-            return false;
         }
         let Some(leaf) = self.keyboard_pane() else {
             return false;
@@ -1806,12 +1827,14 @@ impl Browser {
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
-    /// pane is still selected and it is still drawn; else the panel.
+    /// pane is still selected and it is still drawn; else New profile's
+    /// screen where it is shown; else the panel.
     pub(super) fn give_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_pane_id();
         let closed = (self.settings.is_none() && !self.quick.keyed())
             .then(|| self.focus_before_overlay.take())
             .flatten();
+        let closing = closed.is_some();
         let waiting = closed
             .as_ref()
             .filter(|_| !self.profile_flow_here(cx))
@@ -1821,7 +1844,9 @@ impl Browser {
             .cloned();
         let previous = closed
             .filter(|(_, pane)| waiting.is_none() && *pane == selected)
-            .and_then(|(focus, _)| focus.upgrade());
+            .and_then(|(focus, _)| focus.upgrade())
+            // Beside New profile's screen the panel only held them for a menu.
+            .filter(|focus| !self.profile_flow_here(cx) || self.navigation.as_ref() != Some(focus));
         if let Some((settings, _)) = &self.settings {
             let focus = settings.read(cx).focus_handle();
             if !focus.contains_focused(window, cx) {
@@ -1834,19 +1859,28 @@ impl Browser {
             if !focus.contains_focused(window, cx) {
                 window.focus(&focus, cx);
             }
-        } else if self
+        } else if let Some((onboarding, _)) = self
             .onboarding
             .as_ref()
-            .is_some_and(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
+            .filter(|(onboarding, _)| onboarding.read(cx).reveal().is_none())
         {
             // First run covers the window and keeps the focus it placed,
-            // until it starts to fade.
+            // until it starts to fade. Settings over it gives it back.
+            if let Some(focus) = previous {
+                window.focus(&focus, cx);
+            }
+            if closing && let Some(focus) = onboarding.read(cx).wants_keys(window, cx) {
+                window.focus(&focus, cx);
+            }
         } else if self
             .editing
             .as_ref()
             .is_some_and(|edit| edit.field.read(cx).focus.is_focused(window))
         {
             // A name being typed keeps the keys: losing them cancels it.
+        } else if self.code_has_keys(window, cx) {
+            // So does the one-time code in Pro's banner, also after its
+            // sign-in ended and the field went: nothing else may be given it.
         } else if let Some(terminal) = waiting {
             // The panel holds the keyboard until the terminal can.
             if let Some(focus) = &self.navigation {
@@ -1870,9 +1904,16 @@ impl Browser {
                     .is_some_and(|navigation| navigation.contains_focused(window, cx))
             });
             if !restored {
-                if self.terminal_to_focus.is_some() && self.terminal_to_focus == selected {
+                let takes = if self.profile_flow_here(cx) {
+                    // Its screen does, unless a quick view or a menu over it
+                    // has the keys, which reach those through the panel.
+                    !self.quick.keyed() && !self.menu_open()
+                } else {
                     // Left selected by a pane that closed: it has the keys
                     // at once when connected, else as it connects.
+                    self.terminal_to_focus.is_some() && self.terminal_to_focus == selected
+                };
+                if takes {
                     if self.focus_selected(window, cx) {
                         self.terminal_to_focus = None;
                     }
@@ -1938,7 +1979,11 @@ mod tests {
             .update(&mut vcx, |browser, _, cx| {
                 let flow = browser.profile_flow.as_ref().unwrap().0.clone();
                 assert!(flow.read(cx).shown.get());
-                flow.update(cx, |flow, _| flow.home = Some("another workspace".into()));
+                let model = browser.layout.as_mut().unwrap().model_mut();
+                let here = model.selected.clone();
+                model.add_workspace("Elsewhere".into());
+                let elsewhere = std::mem::replace(&mut model.selected, here);
+                flow.update(cx, |flow, _| flow.home = Some(elsewhere));
                 cx.notify();
                 flow.read(cx).shown.clone()
             })

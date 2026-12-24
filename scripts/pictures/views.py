@@ -108,6 +108,9 @@ SSH = {CORE: [dict(kind="ssh_destination", machine=LOCAL, machine_name=MNAME, ho
 EXTRAS = {k: dict(enabled=e, live=e, control=c, note=None) for k, e, c in
           (("hosted_connectors", False, "enforced"), ("synced_skills", True, "partial"), ("builtin_skills", True, "unsupported"), ("plugin_tools", False, "unverified"))}
 DEV = dict(enabled=True, live=True, available=True, note=None, read_only=["/usr/local/bin", "/home/me/.cargo/bin", "/home/me/.rustup/toolchains"], writable=[])
+# An agent that runs unsandboxed can't have it, though its swarms can.
+NO_DEV = dict(enabled=False, live=None, available=False, read_only=[], writable=[],
+              note="Development Access applies only to sandboxed launches; unsandboxed agents already run natively on the host.")
 # What an agent's swarms begin with: one agent's is set, with a grant of a kind the app does not know.
 SWARM_ACCESS = {CORE: dict(development_access=True, grants=[
     dict(kind="folder", entry="folder", machine=LOCAL, machine_name=MNAME, path="/home/me/ws/handbook", access="read", external_read_only=False),
@@ -128,7 +131,7 @@ def access(name, role, superior, repo, detail=False):
                target_scope=dict(kind="profile" if top else "team" if coord else "none", agents=[] if top else team if coord else []),
                capabilities={k: (top and k not in ("machines", "docker")) or (coord and k in ("folders", "repos", "agents")) for k in CAPS})
     if detail:
-        rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=DEV,
+        rec.update(schema_version=2, revision=7, name=name, warning=None, restart_context=None, extras=EXTRAS, development_access=NO_DEV if top else DEV,
                    swarm_access=SWARM_ACCESS.get(name, dict(development_access=False, grants=[])),
                    consequences={k: f"Can change {k.replace('_', ' ')} for the agents in its target scope." for k in CAPS})
     else:
@@ -198,7 +201,7 @@ RUNS = sorted([run(1, CORE, "python3", SWEEP, 600, 581), run(2, CORE, "cargo", [
 BROWSERS = [dict(id="signed-in", name="Signed-in browser", machine=LOCAL, machine_name=MNAME, opens_at="https://google.com/", is_default=True, sites_revision=4,
                  signed_in_to=["google.com", "youtube.com", "claude.ai", "dash.example.com"], state="given", agents=3, holder=None),
             dict(id="github", name="GitHub", machine=LOCAL, machine_name=MNAME, opens_at="https://github.com/", is_default=False, sites_revision=None,
-                 signed_in_to=["github.com"], state="nobody", agents=1, holder=None)]
+                 signed_in_to=["github.com"], state="in_use", agents=1, holder=dict(agent=None, since=ago(14), tabs=4))]
 SITES = [dict(host="dash.example.com", agents=["atlas", "harbor", SITE], allow_all_agents=False), dict(host="mail.example.com", agents=["atlas"], allow_all_agents=False),
          dict(host="claude.ai", agents=[], allow_all_agents=True)]
 BSESS = {"signed-in": [(CORE, 262, 228), ("atlas", 47, 30), (SITE, 250, 190)], "github": [(CORE, 1510, 1440)]}
@@ -516,7 +519,8 @@ def answer(path, q, served):
     if path == "/api/browsers":
         return 200, dict(items=BROWSERS)
     if len(p) == 3 and p[:2] == ["api", "browsers"]:
-        return next(((200, dict(browser=b, sites=SITES, sites_revision=b["sites_revision"])) for b in BROWSERS if b["id"] == p[2]), (404, {}))
+        return next(((200, dict(browser=b, sites=SITES, sites_revision=b["sites_revision"],
+                                  signed_in_to=[dict(domain=site, account=site, note=None) for site in b["signed_in_to"]])) for b in BROWSERS if b["id"] == p[2]), (404, {}))
     if len(p) == 4 and p[:2] == ["api", "browsers"] and p[3] == "sessions":
         items = [dict(id=i, agent=who, started_at=ago(a), ended_at=ago(z), tabs=3, waited=0, summary="")
                  for i, (who, a, z) in sorted(enumerate([] if empty("activity") else BSESS.get(p[2], [])), key=lambda s: s[1][1])]  # newest first
@@ -732,7 +736,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                             click("Cancel", tries=3)
                     scroll(20)  # the last row of all, below what the pane shows at once
                     shot(v, "swarms-closed")
-                    if click("swarms", tries=5):  # the row's own label: its heading is in capitals
+                    if click("Swarm", tries=5):  # the row's own label: its heading is in capitals
                         scroll(20)
                         shot(v, "swarms-open-end")
                         ui.scroll(int(ui.size[0] * 0.7), ui.size[1] // 2, up=True, times=3)
@@ -761,7 +765,10 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     if click("atlas", tries=5):
                         scroll(20)
                         shot(v, "swarms-empty-closed")
-                        if click("swarms", tries=5):
+                        if click("Development", tries=5):
+                            shot(v, "development-unsandboxed")
+                            click("Development", tries=3)
+                        if click("Swarm", tries=5):
                             scroll(20)
                             shot(v, "swarms-empty")
                 if click("Bulk", tries=5):  # opens the form only; Apply is never pressed
@@ -772,6 +779,8 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     click("All", tries=3)
                 if click("Browsers", tries=3):
                     shot(v, "browsers-tab")
+                    scroll(20)
+                    shot(v, "browsers-tab-end")
                     click("Agents", tries=3)
 
             def tabs(*names):

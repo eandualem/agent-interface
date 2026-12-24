@@ -2502,7 +2502,7 @@ impl Fold {
                 Self::Other,
             ],
         ),
-        ("ITS SWARMS", &[Self::Swarms]),
+        ("ITS NEW SWARMS", &[Self::Swarms]),
     ];
 
     fn label(self) -> &'static str {
@@ -2513,12 +2513,12 @@ impl Fold {
             Self::Browsers => "Browsers",
             Self::Docker => "Docker and SSH",
             Self::Commands => "Approved commands",
-            Self::Development => "Development tools",
+            Self::Development => "Development Access",
             Self::Extras => "CLI extras",
             Self::Other => "Other",
             Self::Manages => "Manages",
             Self::Role => "Role",
-            Self::Swarms => "New swarms",
+            Self::Swarms => "Swarm access",
         }
     }
 
