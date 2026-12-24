@@ -1274,6 +1274,9 @@ impl LiveTerminal {
             self.access = None;
             self.error = None;
         }
+        // Whichever session opens next is shown in the same pane. A first one
+        // has no size to go by.
+        let last_size = self.view.as_ref().map(|view| view.read(cx).session_size());
         self.connecting = true;
         self.restarts.attempting(false);
         let target = self.target.clone();
@@ -1288,7 +1291,7 @@ impl LiveTerminal {
                 .filter(|c| c.identity().profile_id == profile)
                 .ok_or_else(|| std::io::Error::other(format!("This terminal belongs to profile {profile}. Open it in a workspace bound to that profile.")))?;
             let agent = &target.leaf.attachment.as_ref().unwrap().session;
-            let (stream, writer, close) = connection.open_terminal(agent)?;
+            let (stream, writer, close) = connection.open_terminal(agent, last_size)?;
             let (wake, updates) = mpsc::unbounded();
             let (size, access, at_home) = (stream.size, stream.access, stream.at_home);
             let (carry, older) = std::sync::mpsc::channel();

@@ -679,6 +679,18 @@ impl TerminalView {
         }
     }
 
+    /// The size of its session in cells, as its panes cover it. It can differ
+    /// from the size this view declared, where another client decides it.
+    pub(crate) fn session_size(&self) -> (u16, u16) {
+        let grid = self.grid.borrow();
+        grid.layout.iter().fold((0, 0), |(cols, rows), pane| {
+            (
+                cols.max(pane.left.saturating_add(pane.cols)),
+                rows.max(pane.top.saturating_add(pane.rows)),
+            )
+        })
+    }
+
     /// The rows above its screen once its session has ended, for the next view
     /// of the same session. Given out once.
     pub(crate) fn take_history(&self) -> Option<agent_interface_term::history::History> {

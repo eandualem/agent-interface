@@ -110,7 +110,7 @@ fn asked_to_open(agent: &'static str, answers: Answers) -> (Vec<String>, Option<
             asked.push(route);
         }
     });
-    let error = connection.open_terminal(agent).err();
+    let error = connection.open_terminal(agent, None).err();
     drop(UnixStream::connect(directory.path().join("api.sock")).unwrap());
     (service.join().unwrap(), error.map(|error| error.kind()))
 }

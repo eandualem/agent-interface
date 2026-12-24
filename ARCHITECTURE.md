@@ -135,7 +135,9 @@ write the host does not take in time, counts as a lost connection. Showing the
 pane again starts that time anew, except while typed input waits for the
 repaint, so that it never arrives long after it was typed.
 A stream that opens again sends its whole screen before anything else, which on
-a slow link takes seconds. The new view shows the last one's screen until then,
+a slow link takes seconds. The pane asks for it at the size its last session had,
+as Core repaints nothing after a resize; a first open asks for 80 x 24.
+The new view shows the last one's screen until then,
 at its size, and the terminal holds what is typed. The lines above the screen
 come along as after an overrun: the last worker leaves them behind when its stream
 ends, and the new one takes up nothing of its own before the pane has handed them
