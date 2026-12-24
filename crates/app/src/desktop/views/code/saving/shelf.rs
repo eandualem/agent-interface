@@ -308,8 +308,8 @@ impl Code {
             }
         };
         let since = match row {
-            Row::Unsaved(_) => None,
-            Row::Kept(kept) => {
+            // Why something failed has the room of this.
+            Row::Kept(kept) if failed.is_none() => {
                 let whose = match kept.whose {
                     Whose::Mine => "Your text",
                     Whose::Theirs => "Another program's text",
@@ -318,6 +318,7 @@ impl Code {
                 let until = last_day(kept).map(|day| format!(", kept until {day}"));
                 Some(format!("{whose}{}", until.unwrap_or_default()))
             }
+            _ => None,
         };
         // Bytes that are no text cannot be copied, so the row says where they are.
         let bytes = match row {
