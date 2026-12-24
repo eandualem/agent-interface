@@ -320,7 +320,7 @@ impl Pane {
             let retry = if ready {
                 self.in_view(retry, None, &scroll, window, cx)
             } else {
-                retry.opacity(0.35)
+                retry.border_color(c.menu_line)
             };
             return panel
                 .child(
@@ -447,7 +447,8 @@ impl Pane {
             );
             self.in_view(send, None, &scroll, window, cx)
         } else {
-            ui::button_if(false, "live-submit", "Send request", ui::Button::Primary).opacity(0.35)
+            ui::button_if(false, "live-submit", "Send request", ui::Button::Primary)
+                .border_color(c.menu_line)
         };
         let copied = self.copied.as_deref() == Some("copy-local-id-popover");
         let mine = local.to_owned();

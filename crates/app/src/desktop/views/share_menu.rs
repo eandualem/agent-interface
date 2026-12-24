@@ -556,7 +556,8 @@ fn trigger(narrow: bool) -> gpui::Stateful<gpui::Div> {
 }
 
 /// A filled button inside the menu: Share or Retry beside a profile, or,
-/// `small`, a format to save as.
+/// `small`, a format to save as. One that is not `ready` looks off, as any
+/// other button.
 fn pill(
     ready: bool,
     id: impl Into<SharedString>,
@@ -590,6 +591,9 @@ fn pill(
         style,
     )
     .font_weight(t.text.row_selected.weight())
+    .when(!ready, |el| {
+        ui::button_off(el, ui::Button::Quiet).border_color(c.menu_line)
+    })
     .child(words)
 }
 
@@ -733,7 +737,6 @@ impl ShareMenu {
             Some((sending, Outcome::Unknown(_))) => {
                 let again = sending.clone();
                 pill(!busy, format!("share-retry-{generation}"), "Retry", false)
-                    .when(busy, |el| el.opacity(0.5))
                     .on_click(cx.listener(move |menu, _, window, cx| {
                         cx.stop_propagation();
                         menu.restore_focus(window, cx);
@@ -752,7 +755,6 @@ impl ShareMenu {
                                 .into()
                         })
                     })
-                    .when(busy, |el| el.opacity(0.5))
                     .on_click(cx.listener(move |menu, _, window, cx| {
                         cx.stop_propagation();
                         menu.restore_focus(window, cx);

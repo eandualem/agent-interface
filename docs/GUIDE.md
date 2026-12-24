@@ -1399,13 +1399,17 @@ picture. Waiting for one…** When the browser closes the view says
 
 ### An agent's preview browser
 
-A sandboxed agent can open a preview browser through Agent Interface Core, to
-look at pages it serves itself. It has none of your sign-ins, reads none of
-your files and opens no other website. While it is open and the agent runs on
-this computer, the agent lists its pages as it does a clean browser's, and you
-watch and use them the same way. A page without a title is named by its site and
-port, such as `127.0.0.1:42010`; until the pages are known, or while there is
-none, the row says **Preview browser**. An empty pane's chooser lists it too.
+An agent can open a preview browser through Agent Interface Core, to look at
+pages it serves itself. A sandboxed agent's has none of your sign-ins, reads
+none of your files and opens no other website. An agent without a sandbox has a
+browser of its own, without your sign-ins, which can open files and any website.
+The agent's **Sandbox** row in Access says which mode it runs in.
+
+While a preview browser is open and the agent runs on this computer, the agent
+lists its pages as it does a clean browser's, and you watch and use them the
+same way. A page without a title is named by its site and port, such as
+`127.0.0.1:42010`; until the pages are known, or while there is none, the row
+says **Preview browser**. An empty pane's chooser lists it too.
 
 An agent can have a clean and a preview browser at once. The clean one's rows
 come first, each opens in a view of its own, and closing one leaves the other
@@ -1434,13 +1438,39 @@ it: the browser's name, then **on** and the machine's name. The row
 opens nothing here; watch the browser in Agent Interface on that machine. It
 goes when the hold ends, like the others.
 
+With an Agent Interface Core that offers it, you can take over a browser an
+agent holds on this computer, as for a check only a person can pass. Chrome
+then starts again with a window for you, and once more without one when the
+agent goes on. Each time open pages close, anything typed in them is lost, and
+some sites may sign you out; the app says so before the button that does it.
+
+- **When the agent asks**, its row and the workspace are marked as needing you,
+  the open view says so under its header with the agent's reason, and
+  [Waiting on You](#waiting-on-you) lists it. Press **Open window** in either
+  place.
+- **Without being asked**, press **Take over** in the view's header, then
+  **Open window**, or **Not now** to leave it.
+- **While you have the window**, the agent's row says **with you** and the view
+  rests. When you are finished, press **Done** in the view or in Waiting on
+  You, or close that Chrome. The app may take half a minute to notice that you
+  closed it.
+- **After that** the view says **Waiting for the agent to go on…** and goes
+  live by itself, on the agent's page, once the agent uses the browser again.
+  If the agent lets the browser go instead, the view says so as above.
+
+If the window can't be opened or closed, the app shows Agent Interface Core's
+reason and you can press again. A browser on another machine is taken over in
+Agent Interface there; here you see that its agent asks.
+
 **Access**, **Browsers** offers the same view: a browser an agent is using on
 this computer has **Watch** on its card, whether or not the card is open. The
 app asks Agent Interface Core where to watch at the moment you press it. If
 the browser has nothing to show yet, the card says **Nothing to watch yet**
-beside **Watch**; press it again a little later. A browser an agent holds on
-another machine says **Watch it on its own machine** instead: it can be
-watched only in the app running there.
+beside **Watch**; press it again a little later. While you have the browser's
+window, it says **You have its window**: give it back with **Done** in its view
+or in Waiting on You, as **Take it back** here ends the agent's hold instead. A
+browser an agent holds on another machine says **Watch it on its own machine**
+instead: it can be watched only in the app running there.
 
 ## Connections
 
@@ -1595,7 +1625,8 @@ on cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 **Docker and SSH**, **Approved commands**, **Development Access** and **CLI
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
 when it holds grants this version can't change). **ITS NEW SWARMS** holds
-**Swarm access**, when Agent Interface Core offers it. Each row says what it
+**Swarm access**, when Agent Interface Core offers it, and is called **ITS
+SWARMS** when the setting counts for running swarms too. Each row says what it
 holds, with a note beside it: **Folders** names the first folder with its level
 and how many more there are, a folder whose grant doesn't hold yet first,
 **Browsers** the first browser with its sites. A note is
@@ -1818,12 +1849,48 @@ moved to another machine, it is dimmed and says **Before the last change**.
 Choose **Check again** then. The tools are tried for the CLI a member gets when
 the swarm names none, which stands beside the machine.
 
-A change reaches only the swarms the agent starts after it. The agent itself
-gets nothing by it, and swarms already running keep what they have. Only the
-profile owner can change it. When Agent Interface Core refuses a change, the row
-says why, shows what is still saved and keeps what you typed. If the agent's
-access changed elsewhere first, nothing is overwritten: the row shows the
-setting as it is now, and you can make your change again.
+Which swarms a change reaches depends on Agent Interface Core, and the sentence
+above the settings says it. The agent itself gets nothing by it.
+
+- Under **ITS NEW SWARMS**, it reaches only the swarms the agent starts after it.
+  Swarms already running keep what they have, and only the profile owner can
+  change it.
+- Under **ITS SWARMS**, it counts for all of the agent's swarms, running ones
+  too. A change reaches a running member by its next pause, unless its swarm's
+  line says otherwise, and nothing is stopped in the middle of a turn. The
+  profile owner can change it for every agent. A top-level orchestrator can for
+  the agents below it, never for itself, and only with folders and repositories
+  it could grant them directly.
+
+Under **ITS SWARMS**, each running swarm has a line below the settings. With
+nothing set, only swarms that still have something, or may, are listed.
+
+- **Revocation pending**: members still have something you took away. The line
+  says what, and how many of them, as far as Agent Interface Core says. It stays
+  also when Core doesn't answer. When it turns into **Not known**, something may
+  still be there, and the line says what.
+- **Not known**: Core can't say that nothing more is there, for example because
+  a machine is away. The line says what may still be there, if Core can tell.
+- **Doesn't have it** and **Has a part**: the rest doesn't come by itself. The
+  line says why, as far as Core says.
+- **Waiting**: at least one member gets the rest by its next pause or start.
+- **Has it**: every member has all of it.
+
+The closed row says the most pressing of these before what is set.
+
+A swarm that ran before Core counted the setting for running swarms gets it once
+you change it, or choose **Apply again** beside **Running swarms**. That button
+is there while Core says that it would give a swarm more. It sends the setting
+as it is, for all of the agent's swarms at once. Repositories then count at
+once. A member that needs a folder or Development Access gets it at its next
+pause, restarted with its conversation kept. What the members of such a swarm
+were given at their start or one by one stays, whatever is set here, and its
+line says so. It ends with the swarm.
+
+When Agent Interface Core refuses a change, the row says why, shows what is
+still saved and keeps what you typed. If the agent's access changed elsewhere
+first, nothing is overwritten: the row shows the setting as it is now, and you
+can make your change again.
 
 Core checks every grant again on each change. One it no longer accepts, such as
 a folder on a machine that left the profile or outside a Dedicated Workspace
@@ -2248,7 +2315,10 @@ opens there. **Sign in** opens the site in that browser's Chrome window and
 **Decline** refuses it; once you have signed in, **Done** lets the agent that
 asked use the site, and **Cancel** lets nobody new use it (agents that
 could already still can). A refused answer stays on its
-card with the reason. To let more agents use the site, see
+card with the reason. An agent that asks you to
+[take over the browser it holds](#a-signed-in-browser-an-agent-holds) waits here
+too, with its reason and **Open window**, and then **Done** while you have the
+window; for one on another machine the card says where to answer. To let more agents use the site, see
 [The machine's signed-in browser](#the-machines-signed-in-browser).
 
 Agents can also [ask to run commands outside their sandbox](#answer-a-command-request).

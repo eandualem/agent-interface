@@ -239,7 +239,6 @@ impl Pane {
                         format!("Send back to {local}"),
                         ui::Button::Secondary,
                     )
-                    .opacity(0.35)
                 } else {
                     let send = self.live_button(
                         "send-revise",

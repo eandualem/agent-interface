@@ -298,15 +298,19 @@ impl Browser {
                         let drag_tree = Rc::clone(&tree);
                         let drag_list = list_state.clone();
                         let thumb_list = list_state.clone();
-                        let list = gpui::list(list_state, move |ix, _window, cx| {
+                        let list = gpui::list(list_state, move |ix, window, cx| {
                             let tree = Rc::clone(&tree);
                             let creation = creation.clone();
                             browser_entity.update(cx, |browser, cx| {
                                 let Some(row) = tree.get(ix) else {
                                     return div().into_any_element();
                                 };
-                                let rendered =
-                                    browser.render_agent_tree_row(row, creation.as_ref(), cx);
+                                let rendered = browser.render_agent_tree_row(
+                                    row,
+                                    creation.as_ref(),
+                                    window,
+                                    cx,
+                                );
                                 if ix + 1 < row_count {
                                     div()
                                         .pb(px(tokens().size.hairline))
@@ -354,8 +358,12 @@ impl Browser {
                     } else {
                         let creation = self.creation_target();
                         for row in &tree {
-                            rows =
-                                rows.child(self.render_agent_tree_row(row, creation.as_ref(), cx));
+                            rows = rows.child(self.render_agent_tree_row(
+                                row,
+                                creation.as_ref(),
+                                window,
+                                cx,
+                            ));
                         }
                     }
                 }
@@ -392,6 +400,7 @@ impl Browser {
         &self,
         row: &agent_groups::Row,
         creation: Option<&CreationTarget>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
@@ -401,6 +410,7 @@ impl Browser {
         // An agent row; `swarm` marks a member under its swarm, shown by `label`.
         #[allow(clippy::too_many_arguments)]
         let agent = |browser: &Self,
+                     window: &mut Window,
                      cx: &mut Context<Self>,
                      name: &str,
                      label: &str,
@@ -423,7 +433,12 @@ impl Browser {
                 Some(swarm) => format!("agent-{swarm}/{name}"),
                 None => format!("agent-{name}"),
             };
-            let group: SharedString = format!("agent-group-{id}").into();
+            // Whether the pointer is on the row, kept while the row is drawn.
+            let over = window.use_keyed_state(
+                SharedString::from(format!("agent-over-{id}")),
+                cx,
+                |_, _| false,
+            );
             let menu_name = name.to_owned();
             let options_name = name.to_owned();
             let click_name = name.to_owned();
@@ -482,38 +497,42 @@ impl Browser {
                     format!("waiting on {count} runs")
                 })
             });
-            // On hover the row's options cover the end of what is left of the
-            // chevron, so they reserve no width.
-            let options_right = if chevron.is_some() {
-                t.space.s6 + fold_target + t.space.s4
-            } else {
-                t.space.s10
-            };
-            let options = div()
+            // The row's options take their room from the line, only while the
+            // pointer is on the row, so they lie over nothing. They stand
+            // nearer their neighbours than the row's gap. Otherwise they are
+            // out of sight, not gone, which would end a press on them that
+            // leaves the row and comes back.
+            let nearer = px(t.space.s4 - t.space.s10);
+            let pointed = *over.read(cx);
+            let options = ui::nav_icon_button(
+                SharedString::from(format!("agent-options-{id}")),
+                "ellipsis",
+                false,
+            )
+            .debug_selector(|| format!("agent-options-{id}"))
+            .ml(nearer)
+            .when(chevron.is_some(), |button| button.mr(nearer))
+            .when(!pointed, |button| button.absolute().invisible())
+            .on_click(cx.listener(
+                move |browser, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    browser.open_agent_menu(&options_name, event.position(), window, cx);
+                },
+            ));
+            // An element of its own under the row's content: the row takes
+            // clicks, and would say the pointer left when it moves in a press.
+            // It goes with what it tells, which starts anew when the list
+            // changes between its short and its long way of drawing.
+            let pointer = div()
+                .id(("agent-hover", over.entity_id()))
                 .absolute()
-                .top_0()
-                .bottom_0()
-                .right(px(options_right))
-                .flex()
-                .items_center()
-                // Opaque, to hide the row's end: the washed row on the window
-                // midway down.
-                .bg(ui::over(ui::wash(false), ui::window_at(0.5)))
-                .invisible()
-                .group_hover(group.clone(), |style| style.visible())
-                .child(
-                    ui::nav_icon_button(
-                        SharedString::from(format!("agent-options-{id}")),
-                        "ellipsis",
-                        false,
-                    )
-                    .on_click(cx.listener(
-                        move |browser, event: &gpui::ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            browser.open_agent_menu(&options_name, event.position(), window, cx);
-                        },
-                    )),
-                );
+                .inset_0()
+                .on_hover(move |now, _, cx| {
+                    over.update(cx, |over, cx| {
+                        *over = *now;
+                        cx.notify();
+                    });
+                });
             let shown = ui::shown_state(state, stale);
             let symbol = if waiting.is_some() {
                 ui::waiting_symbol()
@@ -522,6 +541,7 @@ impl Browser {
             };
             let symbol = symbol
                 .id(SharedString::from(format!("agent-state-{id}")))
+                .debug_selector(|| format!("agent-state-{id}"))
                 .when_some(runs, |symbol, counts| {
                     symbol.tooltip(move |_, cx| {
                         let label = format!("{} running, {} queued", counts.running, counts.queued);
@@ -529,8 +549,8 @@ impl Browser {
                     })
                 });
             ui::nav_row(SharedString::from(id.clone()), false)
+                .debug_selector(|| id.clone())
                 .relative()
-                .group(group)
                 // Its plan, and why its deliveries are held, beside the list.
                 .on_hover(cx.listener(move |browser, over: &bool, window, cx| {
                     let at = browser.peek_beside_list(window);
@@ -546,12 +566,14 @@ impl Browser {
                         browser.open_agent_menu(&menu_name, event.position, window, cx);
                     }),
                 )
+                .child(pointer)
                 .child(symbol)
                 // One line that wraps what does not fit onto a second, hidden
                 // line: the counts go first, whole, the last before the others,
                 // while the name and its machine still have all their room.
                 .child(
                     div()
+                        .debug_selector(|| format!("agent-line-{id}"))
                         .flex_1()
                         .min_w_0()
                         .h(px(t.size.row))
@@ -566,8 +588,8 @@ impl Browser {
                             runs.filter(|_| waiting.is_none()),
                         )),
                 )
-                .children(chevron)
                 .child(options)
+                .children(chevron)
                 // Only this window's pad's notes land here.
                 .drag_over::<NoteDrag>(move |style, drag, _, _| {
                     if drag.browser == here {
@@ -647,6 +669,7 @@ impl Browser {
                 });
                 agent(
                     self,
+                    window,
                     cx,
                     name,
                     name,
@@ -714,18 +737,26 @@ impl Browser {
                 label: name,
                 browser: agent_groups::BrowserOf::Held(id, _),
                 elsewhere: Some(machine),
+                handover,
                 ..
-            } => super::browser_rows::elsewhere_row((id, swarm.as_deref()), symbol, name, machine),
+            } => super::browser_rows::elsewhere_row(
+                (id, swarm.as_deref()),
+                symbol,
+                name,
+                machine,
+                *handover,
+            ),
             agent_groups::Row::Browser {
                 agent,
                 swarm,
                 page,
                 browser,
+                handover,
                 ..
             } => self.browser_row(
                 (agent, swarm.as_deref()),
                 page.as_deref(),
-                browser,
+                (browser, *handover),
                 (symbol, label),
                 cx,
             ),
@@ -815,6 +846,7 @@ impl Browser {
                 machine,
             } => agent(
                 self,
+                window,
                 cx,
                 name,
                 short,

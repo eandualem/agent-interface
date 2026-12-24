@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use agent_interface_roster::{
     Machine, MachineState, ProfileMachine, Swarm,
-    profiles::setup::one_line,
+    profiles::{browsers::handover::HandoverState, setup::one_line},
     views::{epoch_seconds, now},
 };
 
@@ -60,6 +60,8 @@ pub(super) struct HeldRow {
     pub page: Option<String>,
     /// The machine it is on, by name, when that is not this one.
     pub elsewhere: Option<String>,
+    /// Where its handover to the person stands, on the browser's first row.
+    pub handover: Option<HandoverState>,
 }
 
 impl Started {
@@ -188,6 +190,8 @@ pub(super) enum Row {
         /// The machine of a signed-in browser, by name, when that is not
         /// this one: it is watched there and opens nothing here.
         elsewhere: Option<String>,
+        /// Where a signed-in browser's handover to the person stands.
+        handover: Option<HandoverState>,
     },
     /// A swarm under its expanded initiator, with every member for its tab.
     Swarm {
@@ -435,6 +439,7 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
         page: own.page,
         browser: BrowserOf::Own(own.kind),
         elsewhere: None,
+        handover: None,
     }));
     rows.extend(started.held.into_iter().map(|held| Row::Browser {
         agent: agent.to_owned(),
@@ -443,6 +448,7 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
         page: held.page,
         browser: BrowserOf::Held(held.hold.0, held.hold.1),
         elsewhere: held.elsewhere,
+        handover: held.handover,
     }));
 }
 
@@ -693,6 +699,7 @@ mod tests {
                     hold: ("work".into(), "T1".into()),
                     page: None,
                     elsewhere: Some("Remote".into()),
+                    handover: None,
                 }],
             },
             _ => Started::default(),

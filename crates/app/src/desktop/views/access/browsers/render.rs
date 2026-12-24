@@ -162,6 +162,7 @@ impl Pane {
                         ))
                         .child(
                             ui::text_action("access-browser-remove", "Remove browser")
+                                .debug_selector(|| "access-browser-remove".into())
                                 .text_color(c.attention_text)
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     pane.browsing.deleting.insert(id.clone(), None);
@@ -311,11 +312,12 @@ impl Pane {
                     .unwatched
                     .as_ref()
                     .filter(|(id, since, _)| *id == browser.id && *since == holder.since)
-                    .map(|(_, _, why)| *why);
+                    .map(|(_, _, found)| *found);
+                let with_person = self.with_person(holder);
                 let unwatched = holder
                     .agent
                     .as_ref()
-                    .and_then(|_| why_unwatched(here, known, asked));
+                    .and_then(|_| why_unwatched(here, with_person, known, asked));
                 head = head.children(unwatched.map(|why| {
                     let selector = format!("access-browser-unwatched-{id}");
                     div().debug_selector(move || selector).child(why)
@@ -345,22 +347,20 @@ impl Pane {
                     let (id, since) = (id.clone(), holder.since.clone());
                     let selector = format!("access-browser-take-back-{id}");
                     head = head.child(
-                        self.busy(
-                            small(ui::button_if(
-                                self.sending.is_none(),
-                                SharedString::from(selector.clone()),
-                                label,
-                                // The first thing to do with one's own open.
-                                if open && holder.agent.is_none() {
-                                    Button::Primary
-                                } else {
-                                    Button::Secondary
-                                },
-                            ))
-                            .debug_selector(move || selector)
-                            .on_click(
-                                cx.listener(move |pane, _, _, cx| pane.take_back(&id, &since, cx)),
-                            ),
+                        small(ui::button_if(
+                            self.sending.is_none(),
+                            SharedString::from(selector.clone()),
+                            label,
+                            // The first thing to do with one's own open.
+                            if open && holder.agent.is_none() {
+                                Button::Primary
+                            } else {
+                                Button::Secondary
+                            },
+                        ))
+                        .debug_selector(move || selector)
+                        .on_click(
+                            cx.listener(move |pane, _, _, cx| pane.take_back(&id, &since, cx)),
                         ),
                     );
                 }
@@ -381,24 +381,22 @@ impl Pane {
                 }
                 if !signing_in(browser, detail) {
                     head = head.child(
-                        self.busy(
-                            small(ui::icon_label_button_if(
-                                self.sending.is_none(),
-                                SharedString::from(format!("access-browser-window-{id}")),
-                                "arrow-up-right",
-                                "Open it yourself",
-                                // The first thing to do with the card open.
-                                if open {
-                                    Button::Primary
-                                } else {
-                                    Button::Secondary
-                                },
-                            ))
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |pane, _, _, cx| pane.open_yourself(&id, cx)
-                            })),
-                        ),
+                        small(ui::icon_label_button_if(
+                            self.sending.is_none(),
+                            SharedString::from(format!("access-browser-window-{id}")),
+                            "arrow-up-right",
+                            "Open it yourself",
+                            // The first thing to do with the card open.
+                            if open {
+                                Button::Primary
+                            } else {
+                                Button::Secondary
+                            },
+                        ))
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |pane, _, _, cx| pane.open_yourself(&id, cx)
+                        })),
                     );
                 }
             }
@@ -489,36 +487,28 @@ impl Pane {
                                 })),
                         )
                         .child(
-                            self.busy(
-                                ui::button_if(
-                                    self.sending.is_none(),
-                                    "access-browser-delete-it",
-                                    "Remove",
-                                    Button::Danger,
-                                )
-                                .h(px(t.size.chip + t.space.s4))
-                                .on_click(cx.listener(
-                                    move |pane, _, _, cx| {
-                                        if pane.sending.is_some() {
-                                            return;
-                                        }
-                                        if let Some(err) =
-                                            pane.browsing.deleting.get_mut(&delete_id)
-                                        {
-                                            *err = None;
-                                        }
-                                        pane.browsing.pending_browser_delete =
-                                            Some(delete_id.clone());
-                                        pane.send(
-                                            "access-browser-delete".into(),
-                                            Change::Browser(BrowserChange::Delete(
-                                                delete_id.clone(),
-                                            )),
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            ),
+                            ui::button_if(
+                                self.sending.is_none(),
+                                "access-browser-delete-it",
+                                "Remove",
+                                Button::Danger,
+                            )
+                            .debug_selector(|| "access-browser-delete-it".into())
+                            .h(px(t.size.chip + t.space.s4))
+                            .on_click(ui::fresh_click(cx.listener(move |pane, _, _, cx| {
+                                if pane.sending.is_some() {
+                                    return;
+                                }
+                                if let Some(err) = pane.browsing.deleting.get_mut(&delete_id) {
+                                    *err = None;
+                                }
+                                pane.browsing.pending_browser_delete = Some(delete_id.clone());
+                                pane.send(
+                                    "access-browser-delete".into(),
+                                    Change::Browser(BrowserChange::Delete(delete_id.clone())),
+                                    cx,
+                                );
+                            }))),
                         ),
                 )
                 .children(error.map(super::super::inline_error)),
@@ -1127,30 +1117,28 @@ impl Pane {
                 .child(div().size(px(t.size.dot)).rounded_full().bg(c.ok))
                 .child("Its Chrome opens in its own window")
                 .child(
-                    self.busy(
-                        small(ui::button_if(
-                            self.sending.is_none(),
-                            "access-browser-show",
-                            "Show the window",
-                            Button::Secondary,
-                        ))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            if pane.sending.is_some() {
-                                return;
-                            }
-                            let mut draft_id = None;
-                            if let Some(new) = &mut pane.browsing.new {
-                                new.error = None;
-                                draft_id = Some(new.draft_id);
-                            }
-                            pane.browsing.pending_browser_draft = draft_id;
-                            pane.send(
-                                "access-browser-window".into(),
-                                Change::Browser(BrowserChange::Show(browser_id.clone())),
-                                cx,
-                            );
-                        })),
-                    ),
+                    small(ui::button_if(
+                        self.sending.is_none(),
+                        "access-browser-show",
+                        "Show the window",
+                        Button::Secondary,
+                    ))
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        if pane.sending.is_some() {
+                            return;
+                        }
+                        let mut draft_id = None;
+                        if let Some(new) = &mut pane.browsing.new {
+                            new.error = None;
+                            draft_id = Some(new.draft_id);
+                        }
+                        pane.browsing.pending_browser_draft = draft_id;
+                        pane.send(
+                            "access-browser-window".into(),
+                            Change::Browser(BrowserChange::Show(browser_id.clone())),
+                            cx,
+                        );
+                    })),
                 );
         }
         let intro = if made {
@@ -1847,16 +1835,23 @@ fn warning_note(note: String) -> Div {
 }
 
 /// Why an agent's hold is not watched: on another machine, else what the
-/// last Watch asked of it found, else that the detail shown has no endpoint.
-/// What Watch found comes first: a read that failed is not hidden behind an
-/// older detail without an endpoint.
+/// last Watch asked of it found, else that the detail shown has no endpoint,
+/// as `known`. What Watch found comes first: a read that failed is not hidden
+/// behind an older detail without an endpoint. One without an endpoint is said
+/// by whether the browser is `with_person` as it is listed now.
 pub(in crate::desktop::views::access) fn why_unwatched(
     here: bool,
+    with_person: bool,
     known: bool,
-    asked: Option<&'static str>,
+    asked: Option<Unwatched>,
 ) -> Option<&'static str> {
     if !here {
         return Some(WATCHED_ELSEWHERE);
     }
-    asked.or(known.then_some(NOTHING_TO_WATCH))
+    let found = asked.or(known.then_some(Unwatched::NoEndpoint))?;
+    Some(match found {
+        Unwatched::NotRead => WATCH_NOT_READ,
+        Unwatched::NoEndpoint if with_person => WITH_THE_PERSON,
+        Unwatched::NoEndpoint => NOTHING_TO_WATCH,
+    })
 }

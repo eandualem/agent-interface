@@ -268,6 +268,7 @@ fn served_entry(socket: &str) -> Value {
 
 mod access;
 
+mod browser_handover;
 mod browsers;
 mod commands;
 mod peer_shares;
@@ -276,6 +277,7 @@ mod preview_browser;
 mod ssh;
 mod swarm_access;
 mod swarm_preflight;
+mod swarm_states;
 
 #[test]
 fn connection_agent_controls_reject_invalid_name_and_registration_without_requests() {

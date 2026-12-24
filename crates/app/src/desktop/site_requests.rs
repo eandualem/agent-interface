@@ -8,6 +8,7 @@
 use super::{
     components as ui,
     design::{colors, tokens},
+    handover_requests::Handovers,
     held_browsers::{Held, held},
 };
 use agent_interface_roster::profiles::{
@@ -91,6 +92,8 @@ pub(super) struct SiteRequests {
     pub held: Vec<Held>,
     /// Whether `held` was ever read.
     pub held_read: bool,
+    /// Whether the last read of `held` worked; none before the first.
+    pub held_current: Option<bool>,
     /// Reads begun so far, and the one of them `held` is from: a read begun
     /// after a hold was seen elsewhere says whether that hold is still there.
     pub asked: u64,
@@ -99,9 +102,11 @@ pub(super) struct SiteRequests {
     sending: HashSet<String>,
     /// The names of other machines asking, by ID.
     machines: Machines,
+    /// Handing the held browsers over to the person and back.
+    pub handovers: Handovers,
     /// Answers made; a read begun before the latest is read again.
-    answered: u64,
-    service: Connection,
+    pub(super) answered: u64,
+    pub(super) service: Connection,
     alive: agent_interface_roster::StreamCancel,
     reading: bool,
     dirty: bool,
@@ -179,10 +184,12 @@ impl SiteRequests {
             current: None,
             held: Vec::new(),
             held_read: false,
+            held_current: None,
             asked: 0,
             held_as_of: 0,
             sending: HashSet::new(),
             machines: HashMap::new(),
+            handovers: Handovers::default(),
             answered: 0,
             service,
             alive,
@@ -233,11 +240,16 @@ impl SiteRequests {
     /// event follows a hold that already changed. A list that is the same
     /// is told of too: it may be the one a watch waits for.
     fn read_held(&mut self, held: Option<Vec<Held>>, asked: u64, cx: &mut Context<Self>) {
+        let current = held.is_some();
+        if self.held_current.replace(current) != Some(current) {
+            cx.notify();
+        }
         let Some(held) = held else {
             return self.read_again(cx);
         };
         self.held_as_of = asked;
         self.held_read = true;
+        self.handovers.listed(&self.held, &held);
         self.held = held;
         cx.notify();
     }
@@ -280,7 +292,7 @@ impl SiteRequests {
         }
     }
 
-    fn read_again(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_again(&mut self, cx: &mut Context<Self>) {
         self._read_again = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(READ_AGAIN).await;
             let _ = this.update(cx, |requests, cx| requests.refresh(cx));
@@ -449,6 +461,28 @@ pub(super) fn heading(request: &Request) -> String {
     }
 }
 
+/// The card of something an agent asks: `heading`, and where and when beside it.
+pub(super) fn headed_card(heading: String, asked: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::info_card().child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(t.space.s8))
+            .child(
+                // Whole, so two requests for long hosts that differ at
+                // their ends tell apart.
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(c.text)
+                    .child(heading),
+            )
+            .child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(asked)),
+    )
+}
+
 /// An agent's request for a site: who asks for what and why, when, and
 /// Sign in and Decline; while the owner signs in, Done and Cancel.
 pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -> Div {
@@ -558,26 +592,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
             request.agent, request.host
         )
     };
-    ui::info_card()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(t.space.s8))
-                .child(
-                    // Whole, so two requests for long hosts that differ
-                    // at their ends tell apart.
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(c.text)
-                        .child(heading(request)),
-                )
-                .child(
-                    ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(asked),
-                ),
-        )
+    headed_card(heading(request), asked)
         .children(
             (!request.reason.trim().is_empty())
                 .then(|| meta(format!("\u{201c}{}\u{201d}", request.reason.trim()))),
@@ -589,7 +604,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
         .children(requests.notes.get(&request.id).map(|note| {
             ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
         }))
-        .children(answers.map(|el| el.when(sending, |el| el.opacity(0.5))))
+        .children(answers)
 }
 
 #[cfg(test)]
@@ -713,6 +728,7 @@ mod tests {
                     agent: "writer".into(),
                     since: held["browser"]["holder"]["since"].as_str().unwrap().into(),
                     elsewhere: None,
+                    handover: None,
                 }]
             );
         });

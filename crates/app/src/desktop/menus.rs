@@ -529,7 +529,7 @@ impl Browser {
                     .child(ui::icon(
                         name,
                         t.size.icon_large,
-                        if chosen { c.accent } else { c.text_2 },
+                        if chosen { c.accent_text } else { c.text_2 },
                     ))
                     .on_click(cx.listener(move |browser, _, _, cx| {
                         browser.set_symbol(&ticket, origin.as_ref(), Some(name), cx)

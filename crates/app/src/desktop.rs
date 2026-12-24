@@ -31,6 +31,7 @@ mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
 mod giving_up;
+mod handover_requests;
 mod held_browsers;
 mod icons;
 mod join_requests;
@@ -791,6 +792,8 @@ struct Browser {
     /// The browsers Agent Interface Core runs that Browser panes watch, by the key
     /// such a pane holds in place of an agent.
     watched_browsers: HashMap<String, browser_view::Watched>,
+    /// What the views of held browsers among them wait for.
+    followed_browsers: held_browsers::following::Followed,
     /// The view in each shown Browser pane.
     browser_views: HashMap<String, gpui::Entity<browser_view::BrowserView>>,
     /// The Browser pane last chosen: its view gives its agent's browser the

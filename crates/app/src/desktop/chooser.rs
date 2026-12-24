@@ -177,6 +177,7 @@ impl Render for SessionChooser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (design::tokens(), design::colors());
         self.choices.presented();
+        let ready = self.error.is_none() && self.choices.choice().is_some();
         let names = self.choices.rows().to_vec();
         let status = if let Some(error) = &self.error {
             Some(error.clone())
@@ -305,13 +306,18 @@ impl Render for SessionChooser {
                         ),
                     )
                     .child(
-                        ui::button("confirm-attach", "Attach session", ui::Button::Primary)
-                            .on_click(cx.listener(|chooser, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(name) = chooser.choices.choice().map(str::to_owned) {
-                                    chooser.choose(&name, cx);
-                                }
-                            })),
+                        ui::button_if(
+                            ready,
+                            "confirm-attach",
+                            "Attach session",
+                            ui::Button::Primary,
+                        )
+                        .on_click(cx.listener(|chooser, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(name) = chooser.choices.choice().map(str::to_owned) {
+                                chooser.choose(&name, cx);
+                            }
+                        })),
                     ),
             )
     }

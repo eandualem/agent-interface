@@ -396,7 +396,6 @@ impl Section {
                         "Continue offline",
                         ui::Button::Secondary,
                     )
-                    .when(self.offline.busy, |el| el.opacity(0.5))
                     .when(!self.offline.busy, |el| {
                         el.on_click(
                             cx.listener(|section, _, _, cx| section.confirm_continue_offline(cx)),

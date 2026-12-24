@@ -48,7 +48,7 @@ fn a_refusal_keeps_its_reason_until_try_again_can_send(cx: &mut gpui::TestAppCon
     let refused = popover(&harness);
     assert_eq!(refused.2, target_id);
 
-    // Core stops answering: Try again is dimmed, and a press does nothing.
+    // Core stops answering: Try again is off, and a press does nothing.
     harness.core.route("GET", STREAM, FakeReply::raw(503, ""));
     harness.core.end_streams(STREAM);
     harness.wait_until(|pane, cx| {
