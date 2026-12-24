@@ -70,6 +70,34 @@ fn ask_here(h: &mut AccessHarness) {
     h.settle();
 }
 
+/// A browser as Core has it once it was made and is not saved yet.
+pub(super) fn unsaved() -> Value {
+    browser_detail_for(
+        DEFAULT_ID,
+        "Billing",
+        "signing_in",
+        "https://billing.example/",
+    )
+}
+
+/// Access on the new browser's sheet, opened again for the browser of `made`.
+pub(super) fn open_sheet(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+    made: &Value,
+) -> AccessHarness {
+    let mut h = AccessHarness::open_listed_browser(cx, label, &made.to_string(), &made["browser"]);
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(2400.0)));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            let made = pane.model.as_ref().unwrap().browsers.items[0].clone();
+            pane.resume_new(&made, window, cx);
+        })
+        .unwrap();
+    h.settle();
+    h
+}
+
 /// Press `selector`, which has to be in sight, and draw what that shows without
 /// running what it sends, so that Core has not answered yet.
 #[track_caller]
@@ -116,7 +144,7 @@ pub(super) fn sent(core: &FakeCore, cursor: usize) -> Vec<String> {
 }
 
 /// The selectable texts drawn within `selector`.
-fn words_in(h: &mut AccessHarness, selector: &'static str) -> Vec<String> {
+pub(super) fn words_in(h: &mut AccessHarness, selector: &'static str) -> Vec<String> {
     let Some(within) = h.visual.debug_bounds(selector) else {
         return Vec::new();
     };
@@ -507,29 +535,9 @@ fn a_request_is_declined_while_its_machine_is_at_work(cx: &mut gpui::TestAppCont
     h.finish();
 }
 
-/// A new browser's sheet whose Save was refused stays open. The browser can be
-/// saved from another window meanwhile: leaving the sheet keeps it.
-#[gpui::test]
-fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext) {
-    const SAVE: &str = "/api/browsers/signed-in-browser/save";
+/// Core lists the browser of [`unsaved`] as saved, from another window.
+fn saved_elsewhere(h: &mut AccessHarness) {
     let opens = "https://billing.example/";
-    let made = browser_detail_for(DEFAULT_ID, "Billing", "signing_in", opens);
-    let mut h =
-        AccessHarness::open_listed_browser(cx, "orders-sheet", &made.to_string(), &made["browser"]);
-    let busy = FakeReply::refused(409, "conflict", "The machine is busy. Try again.");
-    h.core.route("POST", SAVE, busy);
-    h.core
-        .route("DELETE", DEFAULT_PATH, FakeReply::raw(204, ""));
-    let cursor = h.core.request_cursor();
-    h.window
-        .update(&mut h.visual, |pane, window, cx| {
-            let made = pane.model.as_ref().unwrap().browsers.items[0].clone();
-            pane.resume_new(&made, window, cx);
-            pane.save_new(window, cx);
-        })
-        .unwrap();
-    h.settle();
-
     let saved = browser_detail_for(DEFAULT_ID, "Billing", "nobody", opens);
     let listed = json!({ "items": [saved["browser"]] });
     h.core.route("GET", "/api/browsers", FakeReply::ok(&listed));
@@ -538,6 +546,26 @@ fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext
         .update(&mut h.visual, |pane, _, cx| pane.read(cx))
         .unwrap();
     h.settle();
+}
+
+/// A new browser's sheet stays open while it says what Save waits for. The
+/// browser can be saved from another window meanwhile: leaving the sheet keeps
+/// it.
+#[gpui::test]
+fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext) {
+    let mut h = open_sheet(cx, "orders-sheet", &unsaved());
+    h.core
+        .route("DELETE", DEFAULT_PATH, FakeReply::raw(204, ""));
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            // An agent that is not listed any more.
+            let sheet = pane.browsing.new.as_mut().unwrap();
+            sheet.chosen.push("gone".into());
+            pane.save_new(window, cx);
+        })
+        .unwrap();
+    saved_elsewhere(&mut h);
     let sheet = |h: &AccessHarness| {
         h.window
             .read_with(&h.visual, |pane, _| pane.browsing.new.is_some())
@@ -552,54 +580,54 @@ fn leaving_a_sheet_keeps_a_browser_saved_elsewhere(cx: &mut gpui::TestAppContext
     h.settle();
     assert_eq!(
         (stayed, sent(&h.core, cursor), sheet(&h)),
-        (true, vec![SAVE.to_owned()], false)
+        (true, vec![], false)
     );
     h.finish();
 }
 
 /// A Save can take minutes. Refused once the person went on to the agents, it is
-/// counted beside Access until the sheet, in sight again, says why.
+/// counted beside Access until the sheet, in sight again, says why. Once the
+/// browser was saved from another window, its card says it in the sheet's place.
 #[gpui::test]
 fn a_sheet_says_its_refusal_once_it_is_in_sight(cx: &mut gpui::TestAppContext) {
     const SAVE: &str = "/api/browsers/signed-in-browser/save";
     const BUSY: &str = "The machine is busy. Try again.";
-    let opens = "https://billing.example/";
-    let made = browser_detail_for(DEFAULT_ID, "Billing", "signing_in", opens);
-    let mut h = AccessHarness::open_listed_browser(
-        cx,
-        "orders-sheet-away",
-        &made.to_string(),
-        &made["browser"],
-    );
+    let mut h = open_sheet(cx, "orders-sheet-away", &unsaved());
     let busy = FakeReply::refused(409, "conflict", BUSY);
     h.core.route("POST", SAVE, busy);
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, window, cx| {
-            let made = pane.model.as_ref().unwrap().browsers.items[0].clone();
-            pane.resume_new(&made, window, cx);
             pane.save_new(window, cx);
             pane.show(Shown::Agents, window, cx);
         })
         .unwrap();
     h.settle();
     assert_eq!(sent(&h.core, cursor), [SAVE]);
-    let found = |h: &AccessHarness| {
+    // What is counted, what is said, and whether the sheet is open.
+    let found = |h: &mut AccessHarness| {
+        let said = words_in(h, "access-refused-signed-in-browser");
         h.window
             .read_with(&h.visual, |pane, cx| {
-                let sheet = pane.browsing.new.as_ref().unwrap();
-                (pane.orders.read(cx).unseen(), sheet.error.clone())
+                let sheet = pane.browsing.new.is_some();
+                (pane.orders.read(cx).unseen(), said, sheet)
             })
             .unwrap()
     };
-    let away = found(&h);
+    let away = found(&mut h);
     h.window
         .update(&mut h.visual, |pane, window, cx| {
             pane.show(Shown::Browsers, window, cx);
         })
         .unwrap();
     h.settle();
-    assert_eq!((away, found(&h)), ((1, None), (0, Some(BUSY.to_owned()))));
+    let back = found(&mut h);
+    saved_elsewhere(&mut h);
+    let why = vec![BUSY.to_owned()];
+    assert_eq!(
+        [away, back, found(&mut h)],
+        [(1, vec![], true), (0, why.clone(), true), (0, why, false)]
+    );
     h.finish();
 }
 
@@ -675,6 +703,67 @@ fn a_narrow_request_can_be_read_and_answered(cx: &mut gpui::TestAppContext) {
         ("access-browser-first-site", &["access-browser-add-site-go"]),
     ];
     assert_eq!((cut(&mut h, &cards), read), (vec![], true));
+    h.finish();
+}
+
+/// There the new browser's sheet keeps its buttons too. Core has no name for a
+/// machine that left the profile, and its ID stays within each card as well.
+#[gpui::test]
+fn a_narrow_sheet_keeps_its_buttons_and_machine(cx: &mut gpui::TestAppContext) {
+    // The machine's default browser is listed below the sheet, and an agent
+    // asks for a site there.
+    let mut listed: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    listed["browser"]["id"] = json!("other");
+    listed["browser"]["state"] = json!("signed_out");
+    listed["browser"]["holder"] = Value::Null;
+    listed["browser"]["machine_name"] = Value::Null;
+    let mut made = unsaved();
+    made["browser"]["machine"] = listed["browser"]["machine"].clone();
+    made["browser"]["machine_name"] = Value::Null;
+    let mut h = open_sheet(cx, "orders-narrow-sheet", &made);
+    let list = json!({ "items": [made["browser"], listed["browser"]] });
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.core
+        .route("GET", "/api/browsers/other", FakeReply::ok(&listed));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    h.visual.simulate_resize(gpui::size(px(370.0), px(2400.0)));
+    h.visual.update(|window, _| window.refresh());
+    let cards: [(&str, &[&str]); 3] = [
+        (
+            "access-browser-new-sheet",
+            &[
+                "access-machine-signed-in-browser",
+                "access-browser-rename",
+                "access-browser-show",
+            ],
+        ),
+        ("access-browser-card-other", &["access-machine-other"]),
+        (
+            "access-browser-requests",
+            &["access-machine-019a7c105c407a108b203c40d5e60001"],
+        ),
+    ];
+    assert_eq!(cut(&mut h, &cards), Vec::<&str>::new());
+    h.finish();
+}
+
+/// There a sign-in's title can be read to its end, too.
+#[gpui::test]
+fn a_narrow_sign_in_keeps_its_title(cx: &mut gpui::TestAppContext) {
+    let mut closed: Value = serde_json::from_str(SIGNING_IN_FIXTURE).unwrap();
+    closed["sign_in"]["state"] = json!("window_closed");
+    let mut h =
+        AccessHarness::open_default_browser(cx, "orders-narrow-sign-in", &closed.to_string());
+    h.visual.simulate_resize(gpui::size(px(370.0), px(2400.0)));
+    h.visual.update(|window, _| window.refresh());
+    let card: [(&str, &[&str]); 1] = [(
+        "access-browser-card-signed-in-browser",
+        &["access-sign-in-title"],
+    )];
+    assert_eq!(cut(&mut h, &card), Vec::<&str>::new());
     h.finish();
 }
 

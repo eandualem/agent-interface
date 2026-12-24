@@ -22,7 +22,10 @@ use agent_interface_roster::{
     },
 };
 use futures::StreamExt as _;
-use gpui::{Context, Div, Entity, Render, Subscription, Task, Window, div, prelude::*, px};
+use gpui::{
+    Context, Div, Entity, Render, SharedString, Stateful, Subscription, Task, Window, div,
+    prelude::*, px,
+};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -3297,6 +3300,25 @@ fn line(first: bool) -> Div {
             }),
         &t.text.row,
     )
+}
+
+/// The chip of the machine `id`, which goes by `label`. Where Core has no name
+/// for it that is the ID itself: the chip says how it begins and ends, its tip
+/// the whole. `key` tells the chip from others on its card.
+fn machine_chip(key: &str, id: &str, label: String) -> Stateful<Div> {
+    let selector = SharedString::from(format!("access-machine-{key}"));
+    let unnamed = label == id.trim();
+    let words = if unnamed {
+        super::connections::short_id(&label, 8)
+    } else {
+        label.clone()
+    };
+    ui::machine_chip(words)
+        .id(selector.clone())
+        .debug_selector(move || selector.to_string())
+        .when(unnamed, |el| {
+            el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label.clone())).into())
+        })
 }
 
 /// An inline refusal message inside a form or card.

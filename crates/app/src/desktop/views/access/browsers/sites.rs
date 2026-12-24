@@ -51,7 +51,9 @@ impl Pane {
                             model::machine_name(model, &request.machine),
                             None,
                         )
-                        .map(ui::machine_chip),
+                        .map(|label| {
+                            super::super::machine_chip(&request.id, &request.machine, label)
+                        }),
                     )
                 });
             let about = About::Request(request.id.clone());
@@ -209,7 +211,15 @@ impl Pane {
                             sign_in.id
                         ))))
                     })
-                    .child(ui::text(div().text_color(c.text), &t.text.row_selected).child(title)),
+                    .child(
+                        // It wraps: the site can be long.
+                        ui::text(
+                            div().flex_1().min_w_0().text_color(c.text),
+                            &t.text.row_selected,
+                        )
+                        .debug_selector(|| "access-sign-in-title".into())
+                        .child(title),
+                    ),
             )
             .child(meta(body))
             .when(!unknown, |el| {
