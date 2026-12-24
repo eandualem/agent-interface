@@ -3094,6 +3094,12 @@ goes in above the line with the caret.
 
 A file that is empty says so. Click there or press **Enter** to type in it.
 
+To take one change back, rest the pointer on it under **Changed** and click **Undo
+change** at its right edge. The lines are then as they were before, and the file has
+unsaved changes: save it, or take this back with Cmd+Z (Ctrl+Z on Linux). **F7** goes
+on to the change that comes next. The button is not there in a new file, as nothing
+was there before.
+
 Save with Cmd+S (Ctrl+S on Linux). Nothing is written to the file before that. A file
 with unsaved changes has a dot beside it in the files column. You can open another
 file, close the pane or quit: what you typed is kept, and it is there again, with the

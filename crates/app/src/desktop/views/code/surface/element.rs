@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::{
-    Frame, Surface,
+    Frame, Surface, back,
     fold::{self, Button},
     lines::{Label, Lines, Piece, Side, Stretch, text as text_of, width},
     next,
@@ -84,15 +84,16 @@ impl Surface {
             bounds.size.height -= strip;
             text.size.height -= strip;
         }
+        let before = self.last;
         self.last = Frame {
             text,
             numbers: gutter,
             across: furthest(lines.longest),
-            pointed: None,
-            typed_at: None,
+            ..Frame::default()
         };
         self.go_to_wanted();
         self.follow_caret(&mut lines, window);
+        self.place_back(&before, pointer, &lines, window);
         self.last.pointed = self.pointed(pointer);
         let (heights, across) = (self.heights(), self.across.min(self.last.across));
 
@@ -301,6 +302,10 @@ impl Surface {
                 );
                 let pointed = self.last.pointed == Some(Button::Next);
                 next::draw(ground, next, pointed, &lines, window, cx);
+            }
+            if let Some(place) = self.last.back {
+                let pointed = matches!(self.last.pointed, Some(Button::Back(_)));
+                back::draw(place, pointed, &lines, window, cx);
             }
         });
 

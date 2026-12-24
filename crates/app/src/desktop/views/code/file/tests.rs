@@ -1,7 +1,8 @@
 use std::{fs, time::Instant};
 
+use agent_interface_code::git::fixtures::git;
 use agent_interface_code_text::unsaved::{Question, Stand};
-use gpui::{Render, TestAppContext, VisualTestContext, Window, div, px, size};
+use gpui::{Modifiers, Render, TestAppContext, VisualTestContext, Window, div, px, size};
 
 use super::*;
 
@@ -826,6 +827,56 @@ fn the_words_of_an_empty_file_bring_no_caret_to_the_next_one(cx: &mut TestAppCon
     let view = surface(&file, cx);
     let [shown, _] = view.read_with(cx, |view, _| view.texts());
     assert_eq!(shown.slice(0..shown.end()), "one\n");
+}
+
+/// Git keeps LF for the file and writes CRLF, and an agent has put in a line with LF.
+#[gpui::test]
+fn a_change_put_back_has_the_line_endings_of_the_checkout(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let worktree = folder.path().canonicalize().unwrap();
+    let at = worktree.join("a");
+    git(&worktree, &["init", "-q"]);
+    fs::write(worktree.join(".gitattributes"), "a text eol=crlf\n").unwrap();
+    fs::write(&at, "one\ntwo\nthree\nfour\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-qm", "first"]);
+    fs::remove_file(&at).unwrap();
+    git(&worktree, &["checkout", "--", "a"]);
+    let checkout = fs::read(&at).unwrap();
+    assert_eq!(checkout, b"one\r\ntwo\r\nthree\r\nfour\r\n");
+    fs::write(&at, "one\r\nother\nthree\r\nfour\r\n").unwrap();
+
+    let (_, file, cx) = pane(cx);
+    let base = Base::At {
+        commit: git(&worktree, &["rev-parse", "HEAD"]),
+        path: "a".to_owned(),
+    };
+    let target = Target {
+        worktree,
+        path: "a".to_owned(),
+    };
+    file.update(cx, |file, cx| {
+        file.by_hand = None;
+        file.open(target, base, Mode::Changed, Begin::Line(0), cx);
+    });
+    let settle = |is_done: &dyn Fn() -> bool, cx: &mut VisualTestContext| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !is_done() || !file.read_with(cx, |file, _| file.is_idle()) {
+            assert!(Instant::now() < deadline, "it takes too long");
+            std::thread::sleep(Duration::from_millis(2));
+            cx.run_until_parked();
+        }
+    };
+    settle(&|| true, cx);
+    let view = surface(&file, cx);
+    let places = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.places_of(0));
+    let [line, _] = places(cx);
+    cx.simulate_mouse_move(line.unwrap(), None, Modifiers::none());
+    cx.run_until_parked();
+    let [_, button] = places(cx);
+    cx.simulate_click(button.unwrap(), Modifiers::none());
+    cx.simulate_keystrokes("secondary-s");
+    settle(&|| fs::read(&at).unwrap() == checkout, cx);
 }
 
 #[gpui::test]
