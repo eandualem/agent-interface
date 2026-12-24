@@ -8,6 +8,7 @@ use agent_interface_roster::{
             Agent, AgentAccess, BulkResult, Capability, Entry, Extra, Grant, GrantEntry,
             GrantStatus, Mode, Overview, PendingRevocation, Placed, Reach, Refusal,
             RepositoryAccess, Role, ScopeKind, Source,
+            swarm_states::{Known, SwarmStates},
         },
         browsers::{Browser, Browsers, Request, Session, Site},
         github_identity::AgentGitHub,
@@ -179,10 +180,12 @@ fn merge(shown: &mut AgentAccess, mut record: AgentAccess, newer_or_equal: bool)
     if !record.complete() {
         if stale {
             shown.mark_incomplete();
+            doubt_swarms(shown);
             return false;
         }
         record.revision = record.revision.max(shown.revision);
         preserve_safer_statuses(shown, &mut record, true);
+        follow_swarms(shown, &mut record);
         if record.consequences.is_empty() {
             record.consequences = std::mem::take(&mut shown.consequences);
             record.warning = record.warning.or_else(|| shown.warning.take());
@@ -197,8 +200,23 @@ fn merge(shown: &mut AgentAccess, mut record: AgentAccess, newer_or_equal: bool)
         record.consequences = std::mem::take(&mut shown.consequences);
         record.warning = record.warning.or_else(|| shown.warning.take());
     }
+    follow_swarms(shown, &mut record);
     *shown = record;
     true
+}
+
+/// Have `record`, the agent's own or a change's reply, go on from what `shown`
+/// knew of its running swarms: what one still has is not forgotten for want of
+/// a list.
+fn follow_swarms(shown: &mut AgentAccess, record: &mut AgentAccess) {
+    let last = std::mem::take(&mut shown.swarm_states);
+    record.swarm_states = last.after(std::mem::take(&mut record.swarm_states));
+}
+
+/// The agent's own record or a change's reply didn't come, or can't be read.
+fn doubt_swarms(shown: &mut AgentAccess) {
+    let last = std::mem::take(&mut shown.swarm_states);
+    shown.swarm_states = last.after(SwarmStates::default());
 }
 
 /// Put an overview (`GET /api/agents`) `record` in place of `shown`.
@@ -225,6 +243,7 @@ fn merge_overview(
         record.development_access = shown.development_access.take();
         // It names the revision it was read at, not the list's newer one.
         record.swarm_access = shown.swarm_access.take();
+        record.swarm_states = std::mem::take(&mut shown.swarm_states);
     }
     // Nor does the list carry SSH grants, which only a detail or change reply
     // names. Either raises the revision, so the record is read again.
@@ -911,6 +930,7 @@ impl Model {
             agent.access.extras.clear();
             agent.access.development_access = None;
             agent.access.swarm_access = None;
+            agent.access.swarm_states = SwarmStates::default();
             agent.access.mark_incomplete();
             let entry = self.applied_seq.entry(name.to_owned()).or_insert(0);
             *entry = (*entry).max(seq);
@@ -925,6 +945,15 @@ impl Model {
         if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
             agent.access.extras.clear();
             agent.access.development_access = None;
+            agent.access.swarm_states.known = Known::NotReadYet;
+        }
+    }
+
+    /// The agent's own record didn't come: of its running swarms only what they
+    /// still have stays known.
+    pub fn doubt_swarms(&mut self, name: &str) {
+        if let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) {
+            doubt_swarms(&mut agent.access);
         }
     }
 
@@ -1045,6 +1074,7 @@ impl Model {
                 agent.access.mark_incomplete();
                 agent.access.extras.clear();
                 agent.access.development_access = None;
+                doubt_swarms(&mut agent.access);
                 let entry = self.applied_seq.entry(target.to_owned()).or_insert(0);
                 *entry = (*entry).max(started_seq);
                 true

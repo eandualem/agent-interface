@@ -1055,6 +1055,25 @@ setting, and an old setting sent at the newer revision would overwrite a
 change made elsewhere with no `409 stale_revision`. Without the token the
 client refuses the write locally.
 
+`swarm_access_live` says that the setting holds for the swarms that run already
+too. The agent's own record and a change's reply then carry `swarms`: for each,
+whether its members have it, wait for it or still have what was taken away
+(`ending`). `access/swarm_states.rs` reads the list entry by entry, by names
+that Core plans and may still change. `SwarmStates` is one of three things:
+read, not read since the agent was chosen, or in doubt, as the last answer had
+no list that can be read or didn't come. `SwarmStates::after` is the only rule
+for what stays known: a swarm that still had something goes on doing so until
+its own entry says otherwise or a whole list doesn't name it, and in doubt
+nothing else is known. `model.rs` calls it wherever a record arrives or fails
+to; the agents list never carries it and keeps what is shown.
+`views/access/swarm_lines.rs` has the order and the words, for the lines below
+the settings and for the warning on the closed row. While a line is ending,
+waiting or unknown, or the list is in doubt, the chosen agent's record is read
+again with the agents list, and so it is for an `agent.access` event at the same
+revision. All of it asks for the token first: an older Core never gives the
+list, and would be asked for the record with every poll. `state_row.rs` lays out
+these lines and the rows of **What a new member gets**.
+
 `views/access/swarms.rs` draws it as **Swarm access** in the detail of any agent
 that is not itself a swarm's. Each control sends the whole setting it was drawn
 from with one part changed. It adds with the forms that Folders and GitHub have:

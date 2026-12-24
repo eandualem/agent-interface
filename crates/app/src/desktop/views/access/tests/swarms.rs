@@ -4,6 +4,8 @@ use super::{
     *,
 };
 
+mod lines;
+
 const ROW: &str = "access-fold-Swarm access";
 const SWITCH: &str = "access-swarm-development";
 const PUT: &str = "/api/agents/worker/swarm-access";
@@ -66,7 +68,10 @@ fn open_from(
     capabilities: &[&str],
     record: &Value,
 ) -> AccessHarness {
-    let core = FakeCore::start_listing(label, capabilities);
+    open_on_core(cx, FakeCore::start_listing(label, capabilities), record)
+}
+
+fn open_on_core(cx: &mut gpui::TestAppContext, core: FakeCore, record: &Value) -> AccessHarness {
     let mut h = AccessHarness::open_on(cx, core, r#"{"items":[]}"#, |_| {});
     h.visual.simulate_resize(gpui::size(px(1100.0), px(1600.0)));
     serve(&mut h, record);
@@ -114,6 +119,20 @@ fn answered(h: &AccessHarness) -> Vec<String> {
         .unwrap();
     let from = texts.iter().position(|text| text == NOW);
     texts[from.expect("an answer") - 1..].to_vec()
+}
+
+/// The selectable texts drawn from `first` on, each with where it stands.
+fn drawn_from(h: &AccessHarness, first: &str) -> Vec<(String, gpui::Bounds<gpui::Pixels>)> {
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let selection = pane.selection.borrow();
+            let texts = selection.texts().into_iter().enumerate();
+            texts
+                .skip_while(|(_, text)| text != first)
+                .map(|(part, text)| (text, selection.painted_at(part).unwrap()))
+                .collect()
+        })
+        .unwrap()
 }
 
 /// Open the form `slot` at the access it opens with and type `text`.
@@ -560,17 +579,7 @@ fn an_answer_stays_inside_its_card_where_there_is_little_room(cx: &mut gpui::Tes
 
     // The detail's padding is what the card may not reach into.
     let edge = px(width - tokens().space.s24);
-    let drawn: Vec<_> = h
-        .window
-        .read_with(&h.visual, |pane, _| {
-            let selection = pane.selection.borrow();
-            let texts = selection.texts().into_iter().enumerate();
-            let answer = texts.skip_while(|(_, text)| text != NOW);
-            answer
-                .map(|(part, text)| (text, selection.painted_at(part).unwrap()))
-                .collect()
-        })
-        .unwrap();
+    let drawn = drawn_from(&h, NOW);
     assert!(
         drawn
             .iter()

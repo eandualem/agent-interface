@@ -12,6 +12,7 @@ use agent_interface_roster::{
             AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
             CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
             Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
+            swarm_states::Known,
         },
         browsers::{
             self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
@@ -43,6 +44,7 @@ mod restart;
 mod scope;
 mod ssh;
 mod state_row;
+mod swarm_lines;
 mod swarms;
 #[cfg(test)]
 mod tests;
@@ -1228,6 +1230,7 @@ impl Pane {
                         // What runs may have changed since the last record.
                         if let Some(model) = model {
                             model.forget_launch_settings(&name);
+                            model.doubt_swarms(&name);
                         }
                         if pane.selected.as_deref() == Some(name.as_str()) {
                             pane.record_retry = current.map(|reg| (name.clone(), reg));
@@ -1280,9 +1283,12 @@ impl Pane {
         }
     }
 
-    /// Both settings depend on the machine and can change without a new revision.
+    /// The first two depend on the machine, and what running swarms have on
+    /// their members: all can change without a new revision.
     fn has_launch_settings(&self) -> bool {
-        self.connection.runtime_extras_listed() || self.connection.development_access_listed()
+        self.connection.runtime_extras_listed()
+            || self.connection.development_access_listed()
+            || self.connection.swarm_access_live_listed()
     }
 
     fn settings_missing(&self, name: &str) -> bool {
@@ -1294,6 +1300,8 @@ impl Pane {
                     || (self.connection.development_access_listed()
                         && agent.access.development_access.is_none())
                     || (self.swarm_access_shown(agent) && agent.access.swarm_access.is_none())
+                    || (self.follows_swarms(agent)
+                        && agent.access.swarm_states.known != Known::Read)
             })
     }
 
@@ -1465,6 +1473,7 @@ impl Pane {
             if !mismatch_held
                 && (refresh_ssh
                     || self.restart.is_refreshing(agent)
+                    || self.swarms_unsettled(agent)
                     || restart::needs_detail_refresh(agent, pending_rev))
                 && !to_read.contains(&agent.name)
             {

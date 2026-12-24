@@ -174,26 +174,32 @@ impl Pane {
                 } else {
                     "What its swarms start with is unknown. Reopen this row to check again."
                 }))
-                .children(refused);
+                .children(refused)
+                .children(self.running_swarms(agent, cx));
         };
         let name = &agent.name;
         let writable = agent.access.writable();
         let on = setting.development_access;
         let switch = ui::switch(SWITCH, on).debug_selector(|| SWITCH.to_owned());
+        let whom = if self.follows_swarms(agent) {
+            format!(
+                "For each member of {name}'s swarms, running and new, even if {name} runs \
+                 unsandboxed. The agent itself gets nothing by it. A running member gets what \
+                 you add by its next start, and has what you take away until its next pause."
+            )
+        } else {
+            format!(
+                "For each member of the swarms {name} starts from now on, even if {name} runs \
+                 unsandboxed. The agent itself gets nothing by it, and swarms already running \
+                 keep what they have."
+            )
+        };
         let mut card = fold_card()
             .child(
                 ui::text(div().text_color(c.muted), &t.text.meta)
                     .px(px(t.space.s12))
                     .pb(px(t.space.s8))
-                    .child(selection::text(
-                        self,
-                        &format!(
-                            "For each member of the swarms {name} starts from now on, even if \
-                             {name} runs unsandboxed. The agent itself gets nothing by it, and \
-                             swarms already running keep what they have."
-                        ),
-                        cx,
-                    )),
+                    .child(selection::text(self, &whom, cx)),
             )
             .child(
                 line(false)
@@ -221,7 +227,8 @@ impl Pane {
                 card = card.child(self.add_line(false, slot, cx));
             }
         }
-        card.children(self.swarm_check(agent, cx))
+        card.children(self.running_swarms(agent, cx))
+            .children(self.swarm_check(agent, cx))
     }
 
     /// The line that takes every grant away at once. Core checks them all on

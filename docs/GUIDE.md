@@ -1568,7 +1568,8 @@ on cards, one row per kind. **AUTHORITY** holds **Role**, **Manages** and
 **Docker and SSH**, **Approved commands**, **Development Access** and **CLI
 extras** (each shown when Agent Interface Core offers it), and **Other** (only
 when it holds grants this version can't change). **ITS NEW SWARMS** holds
-**Swarm access**, when Agent Interface Core offers it. Each row says what it
+**Swarm access**, when Agent Interface Core offers it, and is called **ITS
+SWARMS** when the setting holds for running swarms too. Each row says what it
 holds, with a note beside it: **Folders** names the first folder with its level
 and how many more there are, a folder whose grant doesn't hold yet first,
 **Browsers** the first browser with its sites. A note is
@@ -1789,12 +1790,34 @@ moved to another machine, it is dimmed and says **Before the last change**.
 Choose **Check again** then. The tools are tried for the CLI a member gets when
 the swarm names none, which stands beside the machine.
 
-A change reaches only the swarms the agent starts after it. The agent itself
-gets nothing by it, and swarms already running keep what they have. Only the
-profile owner can change it. When Agent Interface Core refuses a change, the row
-says why, shows what is still saved and keeps what you typed. If the agent's
-access changed elsewhere first, nothing is overwritten: the row shows the
-setting as it is now, and you can make your change again.
+Which swarms a change reaches depends on Agent Interface Core, and the sentence
+above the settings says it. The agent itself gets nothing by it.
+
+- Under **ITS NEW SWARMS**, it reaches only the swarms the agent starts after it.
+  Swarms already running keep what they have, and only the profile owner can
+  change it.
+- Under **ITS SWARMS**, it holds for all of the agent's swarms, running ones too.
+  A running member gets what you add by its next start, and has what you take
+  away until its next pause: nothing is stopped in the middle of a turn. An
+  orchestrator can change it as well, for the agents below it.
+
+Under **ITS SWARMS**, each running swarm has a line below the settings:
+
+- **Revocation pending**: members still have something you took away. The line
+  says what, and how many of them. It stays until Agent Interface Core says that
+  it is gone, also when Core doesn't answer.
+- **Not known**: Core can't say, for example because a machine didn't answer.
+- **Refused** and **Partly**: a swarm didn't get it, or not all of it, and why.
+- **Waiting**: some members get it only by their next start.
+- **Has it**: every member has it.
+
+The closed row says the most pressing of these before what is set. A swarm that
+was running before Core had this may keep what it was given at its start.
+
+When Agent Interface Core refuses a change, the row says why, shows what is
+still saved and keeps what you typed. If the agent's access changed elsewhere
+first, nothing is overwritten: the row shows the setting as it is now, and you
+can make your change again.
 
 Core checks every grant again on each change. One it no longer accepts, such as
 a folder on a machine that left the profile or outside a Dedicated Workspace

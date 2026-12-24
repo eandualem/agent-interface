@@ -530,6 +530,11 @@ impl Pane {
                 .is_some_and(|(name, reg)| agent.name == *name && agent.registration_id == *reg);
         let mut cards = div().flex().flex_shrink_0().flex_col();
         for (heading, folds) in Fold::CARDS {
+            // Then the running ones have it too.
+            let heading = match folds {
+                [Fold::Swarms] if self.follows_swarms(agent) => "ITS SWARMS",
+                _ => heading,
+            };
             let mut card = ui::group_card();
             let mut first = true;
             for &fold in folds {
@@ -552,6 +557,16 @@ impl Pane {
                     };
                 if reading {
                     said = Said::new("Reading…", Summary::Quiet);
+                }
+                // What its running swarms still have, or may have, comes before
+                // what is set. Stacked there is too little room for both beside
+                // the label.
+                let mut warning = match fold {
+                    Fold::Swarms => self.swarm_warning(agent),
+                    _ => None,
+                };
+                if !stacked && let Some(warning) = warning.take() {
+                    said = Said::noted(warning, Summary::Warm, said.value, Summary::Quiet);
                 }
                 let is_open = open == Some(fold);
                 let body = is_open.then(|| match fold {
@@ -581,7 +596,7 @@ impl Pane {
                         .when(!first, |el| {
                             el.border_t(px(t.size.hairline)).border_color(c.line)
                         })
-                        .child(self.fold_head(fold, said, is_open, cx))
+                        .child(self.fold_head(fold, said, warning, is_open, cx))
                         .children(body.map(|body| {
                             // Under the labels too where the pane is too narrow
                             // to spare their column.
@@ -647,11 +662,13 @@ impl Pane {
     }
 
     /// An agent's row as it is closed: its label, what it holds and a note
-    /// on it, and the chevron that opens it in place, closing any other.
+    /// on it, and the chevron that opens it in place, closing any other. A
+    /// `warning` stands below them, over the whole width.
     fn fold_head(
         &self,
         fold: Fold,
         said: Said,
+        warning: Option<&'static str>,
         open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -661,6 +678,50 @@ impl Pane {
             Summary::Quiet => c.muted,
             Summary::Warm => c.accent_text,
         };
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s12))
+            .min_h(px(t.size.card_row))
+            .whitespace_nowrap()
+            .child(
+                ui::text(div().w(px(t.size.access_label)), &t.text.row_selected)
+                    .flex_shrink_0()
+                    .text_color(c.text)
+                    .child(fold.label()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .when(said.mono, |el| el.font_family(t.font.mono.clone()))
+                    .text_color(color(said.tone))
+                    .child(said.value),
+            )
+            // A note gives way to what it notes.
+            .children(said.note.map(|(note, tone)| {
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .flex_shrink(100.)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(color(tone)),
+                    &t.text.status,
+                )
+                .child(note)
+            }))
+            .child(div().flex_1())
+            .child(ui::icon(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                t.size.icon - 2.0,
+                c.muted,
+            ));
         ui::text(
             div()
                 .id(SharedString::from(format!("access-fold-{}", fold.label())))
@@ -670,54 +731,22 @@ impl Pane {
                 .aria_expanded(open)
                 .flex()
                 .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s12))
-                .min_h(px(t.size.card_row))
+                .flex_col()
                 .pl(px(t.space.s16))
                 .pr(px(t.space.s14))
                 .cursor_pointer()
-                .hover(|el| el.bg(colors().hover))
-                .whitespace_nowrap(),
+                .hover(|el| el.bg(colors().hover)),
             &t.text.row,
         )
-        .child(
-            ui::text(div().w(px(t.size.access_label)), &t.text.row_selected)
-                .flex_shrink_0()
-                .text_color(c.text)
-                .child(fold.label()),
-        )
-        .child(
+        .child(line)
+        .children(warning.map(|warning| {
             div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .when(said.mono, |el| el.font_family(t.font.mono.clone()))
-                .text_color(color(said.tone))
-                .child(said.value),
-        )
-        // A note gives way to what it notes.
-        .children(said.note.map(|(note, tone)| {
-            ui::text(
-                div()
-                    .min_w_0()
-                    .flex_shrink(100.)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(color(tone)),
-                &t.text.status,
-            )
-            .child(note)
+                .pb(px(t.space.s8))
+                .whitespace_normal()
+                .text_color(color(Summary::Warm))
+                .debug_selector(|| "access-fold-warning".to_owned())
+                .child(warning)
         }))
-        .child(div().flex_1())
-        .child(ui::icon(
-            if open {
-                "chevron-down"
-            } else {
-                "chevron-right"
-            },
-            t.size.icon - 2.0,
-            c.muted,
-        ))
         .on_click(cx.listener(move |pane, _, window, cx| {
             pane.fold = if pane.fold == Some(fold) {
                 None
