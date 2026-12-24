@@ -278,7 +278,11 @@ impl Code {
         self.start_read_if_stale(cx);
         self.sync_from_repos(cx);
         if let Some(chat) = self.chat().cloned() {
-            chat.update(cx, |chat, cx| chat.read_now(cx));
+            chat.update(cx, |chat, cx| {
+                chat.read_now(cx);
+                // What came while it was hidden it only kept, to be drawn now.
+                cx.notify();
+            });
         }
         cx.notify();
     }

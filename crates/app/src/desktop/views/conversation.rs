@@ -2992,15 +2992,20 @@ impl Conversation {
         .detach();
     }
 
+    /// Whether something lies over its thread, last drawn at `area`: without one, over
+    /// any part of its window.
+    pub(super) fn is_covered(&self, area: Option<gpui::Bounds<gpui::Pixels>>, cx: &App) -> bool {
+        self.viewing.is_some()
+            || ImageCover::covers(self.window_id, cx)
+            || ReadCover::covers(self.window_id, &self.visible, area, cx)
+    }
+
     /// A painted frame reached this entry; never include a later poll.
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
         // Where the thread was last painted, none before it is.
         let area =
             Some(self.thread.list.viewport_bounds()).filter(|area| area.size.height > px(0.));
-        let covered = self.viewing.is_some()
-            || ImageCover::covers(self.window_id, cx)
-            || ReadCover::covers(self.window_id, &self.visible, area, cx);
-        if !(self.open && self.shown()) || covered {
+        if !(self.open && self.shown()) || self.is_covered(area, cx) {
             return;
         }
         self.painted = self.painted.max(Some(painted_last));

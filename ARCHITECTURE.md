@@ -2186,7 +2186,11 @@ selection. As the agent reads the disk, lines of a text with unsaved changes are
 offered. `Code::follow_place` takes them back once the file named is typed in, and names
 those selected by then once it is saved. Text written before keeps its place where the
 panel is opened without new lines. The body measures the room that the panel leaves,
-which the files column goes by, and the bar goes by the pane. Nothing is typed into code
+which the files column goes by, and the bar goes by the pane. Beside the code the panel
+stays as it was drawn until the conversation changes, so that a letter typed in the code
+does not draw its thread (`Code::kept_at`). It is drawn with its view for news of the
+agents, of which nobody tells it, with a screen reader, and while something lies over the
+window: a thread is marked as read where it is painted. Nothing is typed into code
 that the panel covers: `Code::focus_file`, through which every control gives the file the
 keys, closes it, and in a pane that becomes too narrow for both the message box takes
 them.

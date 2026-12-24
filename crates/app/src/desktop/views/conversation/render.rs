@@ -1275,6 +1275,8 @@ fn look(parts: &impl std::hash::Hash) -> u64 {
 
 impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        crate::desktop::tests::count_draw(cx.entity_id());
         // Drawn after the view holding it, so it keeps its own day labels.
         super::super::Clock::begin();
         let drawn = self.panel(window, cx).into_any_element();
