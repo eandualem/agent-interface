@@ -1875,6 +1875,7 @@ fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool 
 mod tests {
     use super::*;
 
+    mod plans;
     mod workspaces;
 
     #[test]

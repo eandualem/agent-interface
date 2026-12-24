@@ -1600,6 +1600,7 @@ pub(super) fn article(name: &str) -> &'static str {
 /// A sign-in dialog's title.
 pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
     match action.state {
+        SignInState::Waiting if action.next_action == NextAction::ChoosePlan => "Choose a plan",
         SignInState::Waiting if action.url.is_some() => "Finish in your browser",
         SignInState::SignedIn => "Signed in",
         SignInState::Failed => "The sign-in failed",
@@ -1613,6 +1614,9 @@ pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
 /// alone.
 pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
     match (action.state, action.next_action) {
+        (SignInState::Waiting, NextAction::ChoosePlan) => {
+            "This account has more than one plan. Choose the one to sign in with.".into()
+        }
         (SignInState::Waiting, _) if action.url.is_none() => {
             format!("Starting {runtime}'s sign-in…")
         }
@@ -1638,7 +1642,7 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
                  the code it shows you back here."
             ),
         },
-        (SignInState::Waiting, NextAction::ChoosePlan | NextAction::None) => {
+        (SignInState::Waiting, NextAction::None) => {
             format!("Waiting for {runtime}…")
         }
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
@@ -1649,6 +1653,12 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
         (SignInState::SigningIn | SignInState::Unknown, _) => "Signing in…".into(),
     }
 }
+
+/// Said while whether Core has the plan chosen isn't known.
+pub(super) const PLAN_UNANSWERED: &str = "Checking whether your choice arrived\u{2026}";
+
+/// Said when Core can't take the plan chosen, and asks on.
+pub(super) const PLAN_REFUSED: &str = "That plan can't be used here. Choose another one.";
 
 /// Said when a renewal or existing-account sign-in fails verification and
 /// Core gives no message.

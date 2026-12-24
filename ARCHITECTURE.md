@@ -4944,7 +4944,7 @@ success; nonterminal `outcome_unknown` keeps polling the same sign-in ID
 while holding challenge actions and preserving deduplication guards and
 drafts (leaving Cancel/Close available). On real ends, local deadline
 expiry, and close, the dialog drops its own copies of ephemeral challenge
-fields (`url`, `user_code`, `copied`, `clipboard`, `opened`, `picked`,
+fields (`url`, `user_code`, `plans`, `copied`, `clipboard`, `opened`, `picked`,
 `draft`, and any open code field) and calls `Selection::forget` on its
 selection cache without touching the OS clipboard; GPUI's last frame can
 still retain rendered text until the next redraw. A hidden dialog stops polling at expiry and
@@ -4964,7 +4964,26 @@ confirmation; Core's `422 invalid_request` for a code of the wrong shape
 shows as a note and keeps the step open to paste again. If Core may have
 accepted the code or no longer expects one, the dialog hides the challenge
 until the next successful read without clearing browser/clipboard
-deduplication guards. A renewal whose answer was lost, or refused as
+deduplication guards.
+
+After the code Core can ask which of the account's plans to use: the sign-in
+is `waiting` again, with `next_action` `choose_plan`, no page and a list of
+`plans`. Core asks only in a sign-in whose start says `choose_plan`, which the
+app sends only where Core says it can: `plan_choice` among the CLI's
+capabilities on the machine for a new sign-in and a renewal, and in the
+agent's account for its own. An older Core refuses the field, so without it
+each start is sent as before. `sign_in/plan.rs` draws the question, takes its
+keys (`Dialog::key`, from both places that show the dialog) and sends the
+number chosen to `POST /api/runtime-accounts/sign-ins/{id}/plan`, once. After
+a lost answer or a 409 nothing is sent until a read says where the sign-in
+stands; if Core still asks, the owner chooses anew. A 422 takes the choice
+back and leaves the question. On another machine the plans are held back
+while it can't be reached, and the choice made stays for when it can. The
+question is a sign-in waiting for the owner: closing the dialog or quitting
+cancels it, while one whose choice was sent is left to finish on quitting, as
+after a code.
+
+A renewal whose answer was lost, or refused as
 `sign_in_running`, picks up that same account's non-pane sign-in
 (`registration_id` absent, matching ID, runtime, machine and account) from
 the machine's list instead of starting another; a new account's never takes
@@ -4986,7 +5005,8 @@ informational only and never blocks or delays starting. When `other_agents`
 is empty, the sign-in starts immediately; otherwise `other_agents` are named
 before starting (noting that a different account moves only this agent), and
 the owner goes on from there. Core chooses the account by the agent's name
-when `POST /api/agents/{name}/sign-in` with `{}` starts it: the agent's own
+when `POST /api/agents/{name}/sign-in` starts it, with nothing in it but
+`choose_plan` where that holds: the agent's own
 again, or its CLI's first on the machine. Going on reads the account again
 and starts only when the registration, machine, CLI, account and
 `other_agents` match what was shown; otherwise it shows what holds now. The
