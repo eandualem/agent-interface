@@ -1,6 +1,8 @@
 //! Somebody types in a file on the disk, in one of two panes beside each other.
 
-use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf, thread, time::Duration};
+use std::{
+    fs, os::unix::fs::PermissionsExt as _, path::PathBuf, sync::Arc, thread, time::Duration,
+};
 
 use agent_interface_code_text::{rows::Mode, write::Unwritten};
 use gpui::{
@@ -24,13 +26,29 @@ use crate::desktop::views::{
 const ELSEWHERE: &str = "This file has unsaved changes in another pane.";
 const CHANGED: &str = "This file has changed on disk.";
 const GONE: &str = "This file is no longer on disk. Your text is still here.";
+const READ_ONLY: &str = "Not saved: this file is read-only.";
+
+/// Where everything is stored in the tests of a restart, beside the file.
+const DRAFTS: &str = "drafts";
+
 const BRING: &str = "Bring them here";
 
-struct Panes([Entity<File>; 2]);
+/// So long that only a thread that hangs is not done by then.
+const LONG: Duration = Duration::from_secs(60);
+
+mod closing;
+mod left;
+
+struct Panes {
+    files: [Entity<File>; 2],
+    /// It is in a tab behind another one.
+    hides_first: bool,
+}
 
 impl Render for Panes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let views = self.0.iter().map(|file| {
+        let files = self.files.iter().skip(usize::from(self.hides_first));
+        let views = files.map(|file| {
             let view = file.read(cx).surface().cloned();
             div().w(px(400.0)).h_full().children(view)
         });
@@ -41,6 +59,7 @@ impl Render for Panes {
 /// A folder with the file `a`, which the first pane has open.
 struct Desk<'a> {
     folder: tempfile::TempDir,
+    panes: Entity<Panes>,
     files: [Entity<File>; 2],
     cx: &'a mut VisualTestContext,
 }
@@ -55,12 +74,20 @@ impl<'a> Desk<'a> {
             for file in &files {
                 cx.observe(file, |_, _, cx| cx.notify()).detach();
             }
-            Panes(files)
+            Panes {
+                files,
+                hides_first: false,
+            }
         });
         cx.update(|window, _| window.activate_window());
         cx.simulate_resize(size(px(800.0), px(400.0)));
-        let files = panes.read_with(cx, |panes, _| panes.0.clone());
-        let mut desk = Self { folder, files, cx };
+        let files = panes.read_with(cx, |panes, _| panes.files.clone());
+        let mut desk = Self {
+            folder,
+            panes,
+            files,
+            cx,
+        };
         desk.open(0);
         desk
     }
@@ -99,7 +126,8 @@ impl<'a> Desk<'a> {
         loop {
             self.cx.run_until_parked();
             let mut files = self.files.iter();
-            if files.all(|file| file.read_with(self.cx, |file, _| file.is_idle())) {
+            let is_done = |file: &File| file.is_idle() || file.by_hand.is_some();
+            if files.all(|file| file.read_with(self.cx, |file, _| is_done(file))) {
                 return;
             }
             assert!(Instant::now() < deadline, "nothing came to its end");
@@ -160,16 +188,32 @@ impl<'a> Desk<'a> {
             .update(|_, cx| holders::is_unsaved(&target.worktree, &target.path, cx))
     }
 
+    fn store(&mut self) -> Arc<Store> {
+        self.cx.update(|_, cx| holders::store(cx).unwrap())
+    }
+
     fn has_draft(&mut self) -> bool {
-        let target = self.target();
-        let store = self.cx.update(|_, cx| holders::store(cx).unwrap());
-        store.read(&target).unwrap().is_some()
+        self.draft().is_some()
+    }
+
+    /// The text that is stored. This waits for all that was handed to the store.
+    fn draft(&mut self) -> Option<String> {
+        let (target, store) = (self.target(), self.store());
+        let unsaved = Unsaved::from(store.read(&target).unwrap()?);
+        let text = unsaved.text();
+        Some(text.slice(0..text.end()).into_owned())
+    }
+
+    /// Wait until the store has told what came of each draft.
+    fn hear_of_the_store(&mut self) {
+        // What it says of each path is asked for elsewhere.
+        let _ = self.store().wait(LONG);
+        self.settle();
     }
 
     /// The texts of the person that were kept.
     fn kept(&mut self) -> Vec<String> {
-        let target = self.target();
-        let store = self.cx.update(|_, cx| holders::store(cx).unwrap());
+        let (target, store) = (self.target(), self.store());
         let (kept, _) = store.kept(Some(&target)).unwrap();
         let texts = kept.iter().map(|kept| store.text(kept).unwrap());
         texts.map(|text| String::from_utf8(text).unwrap()).collect()
@@ -179,6 +223,38 @@ impl<'a> Desk<'a> {
     fn store_in(&mut self, folder: PathBuf) {
         let store = Store::new(folder).unwrap();
         self.cx.update(|_, cx| holders::use_store(store, cx));
+    }
+
+    /// The app goes without a word and is started again. No file is open then.
+    fn crash(&mut self) {
+        let folder = self.folder.path().join(DRAFTS);
+        let store = Store::new(folder).unwrap();
+        self.cx.update(|_, cx| holders::restart(store, cx));
+        for pane in [0, 1] {
+            self.close(pane);
+        }
+    }
+
+    /// The app ends as it should and is started again.
+    fn restart(&mut self) {
+        self.cx
+            .update(|_, cx| super::closing::finish_saves(LONG, cx));
+        self.crash();
+    }
+
+    /// The files in which something is stored that end so.
+    fn stored_files(&self, ending: &str) -> Vec<PathBuf> {
+        let files = fs::read_dir(self.folder.path().join(DRAFTS)).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let is_one = |file: &PathBuf| file.extension().is_some_and(|end| end == ending);
+        files.filter(is_one).collect()
+    }
+
+    /// Let the file be written or not.
+    fn set_writable(&self, is_writable: bool) {
+        let mode = if is_writable { 0o644 } else { 0o444 };
+        let file = self.folder.path().join("a");
+        fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     fn strip(&mut self, pane: usize) -> Option<Strip> {
@@ -214,6 +290,11 @@ impl<'a> Desk<'a> {
             }
         });
         self.settle();
+    }
+
+    /// The smaller words below what is said.
+    fn more(&mut self, pane: usize) -> String {
+        self.strip(pane).unwrap().more.unwrap()
     }
 
     fn click(&mut self, pane: usize, button: &str) {
@@ -311,17 +392,15 @@ fn only_one_pane_has_something_unsaved_in_a_file(cx: &mut TestAppContext) {
 fn a_save_that_failed_is_said_until_one_succeeds(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.open(1);
-    let file = desk.folder.path().join("a");
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+    desk.set_writable(false);
     desk.keys(0, "enter x secondary-s");
-    let failed = says("Not saved: this file is read-only.", &["Try again"]);
-    assert_eq!(desk.says(0), failed);
+    assert_eq!(desk.says(0), says(READ_ONLY, &["Try again"]));
     assert_eq!(
         desk.says(1),
         says(ELSEWHERE, &[BRING]),
         "nothing to try there"
     );
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    desk.set_writable(true);
     desk.click(0, "Try again");
     assert_eq!((desk.says(0), desk.disk()), (None, "xone\n".into()));
 }
@@ -418,6 +497,23 @@ fn the_new_text_goes_in_once_theirs_is_kept(cx: &mut TestAppContext) {
         (None, kept),
         "only the line goes"
     );
+}
+
+/// Another day the same file changes once more.
+#[gpui::test]
+fn that_a_text_was_not_kept_is_not_said_of_a_later_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.keys(0, "enter x");
+    desk.write("two\n");
+    // Below a file nothing can be stored.
+    desk.store_in(desk.folder.path().join("a/drafts"));
+    desk.click(0, "Use the new text");
+    assert!(desk.more(0).starts_with("Your text could not be kept"));
+    desk.click(0, "Keep mine");
+    desk.keys(0, "secondary-s y");
+    assert_eq!(desk.disk(), "xone\n");
+    desk.write("three\n");
+    assert_eq!(desk.more(0), "Yours is then kept for 30 days.");
 }
 
 #[gpui::test]

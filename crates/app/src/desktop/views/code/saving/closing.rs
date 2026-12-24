@@ -92,6 +92,20 @@ pub(in crate::desktop) fn store_unsaved(cx: &mut App) -> Storing {
     Storing { store }
 }
 
+/// Somebody has typed in a file and left it, and it is to be stored in this folder.
+#[cfg(test)]
+pub(in crate::desktop) fn leave_unsaved_for_test(folder: std::path::PathBuf, cx: &mut App) {
+    use agent_interface_code_text::unsaved::Draft;
+
+    holders::use_store(Store::new(folder).unwrap(), cx);
+    let draft = Draft::from_bytes(b"code-text draft 1\n0 0 1 0\nx").unwrap();
+    let target = super::Target {
+        worktree: "/w".into(),
+        path: "a".to_owned(),
+    };
+    holders::pass_to(&target, Some(holders::Holder::Left(draft.into())), cx);
+}
+
 /// The app ends now, whatever comes of this: wait for the saves that run and until
 /// all else is stored, for each not longer than this. It runs on the thread of the
 /// interface, where the end of a save is dealt with too. So what a save has left

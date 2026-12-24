@@ -868,6 +868,48 @@ fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
 mod tests {
     use super::*;
 
+    /// Unsaved code is asked about as an unsent draft is, before the window closes.
+    #[gpui::test]
+    fn closing_asks_about_code_that_cannot_be_stored(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        // Below a file nothing can be stored.
+        let above = folder.path().join("above");
+        std::fs::write(&above, "").unwrap();
+        cx.update(|cx| code::leave_unsaved_for_test(above.join("drafts"), cx));
+        cx.add_empty_window();
+        let close = |cx: &mut gpui::TestAppContext| {
+            let window = cx.windows()[0];
+            cx.update(|cx| confirm_notes_exit(NotesExit::CloseWindow(window), cx));
+            cx.run_until_parked();
+        };
+        close(cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+
+        std::fs::remove_file(&above).unwrap();
+        std::fs::create_dir(&above).unwrap();
+        close(cx);
+        assert!(!cx.has_pending_prompt() && cx.windows().is_empty());
+        let stored = std::fs::read_dir(above.join("drafts")).unwrap();
+        assert_eq!(stored.count(), 1, "nothing was lost by the first answer");
+    }
+
+    /// There is one question, and its answer is about both.
+    #[test]
+    fn the_question_names_all_that_could_not_be_stored() {
+        let fails = |why: &str| Err(std::io::Error::other(why.to_owned()));
+        assert_eq!(not_stored(Ok(()), Ok(())), None);
+        let (title, detail) = not_stored(Ok(()), fails("full")).unwrap();
+        assert_eq!(title, "Your unsaved code could not be stored");
+        assert!(detail.starts_with("full\n\n"), "{detail}");
+        let (title, detail) = not_stored(fails("denied"), fails("full")).unwrap();
+        assert_eq!(title, "Unsent drafts could not be saved");
+        let both = "denied\n\nYour unsaved code could not be stored: full\n\n";
+        assert!(detail.starts_with(both), "{detail}");
+    }
+
     /// Wherever a draft is typed while the last window closes, closing asks
     /// when that draft cannot be saved.
     #[gpui::test]

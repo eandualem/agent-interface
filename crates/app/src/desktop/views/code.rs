@@ -43,6 +43,8 @@ use list::format_count;
 use open::*;
 use repositories::*;
 pub(super) use repositories::{Repositories, shared};
+#[cfg(test)]
+pub(in crate::desktop) use saving::closing::leave_unsaved_for_test;
 pub(in crate::desktop) use saving::closing::{edit_generation, finish_saves, store_unsaved};
 use workers::*;
 
