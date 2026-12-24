@@ -596,6 +596,10 @@ impl Onboarding {
     }
 
     fn apply_probe(&mut self, probe: Probe, cx: &mut Context<Self>) {
+        // First run was left while the check ran: nothing starts any more.
+        if self.leaving.is_some() {
+            return;
+        }
         if self.installing != Some(Installing::Running) && missing(&probe).is_empty() {
             self.installing = None;
         }
