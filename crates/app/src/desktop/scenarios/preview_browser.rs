@@ -9,9 +9,12 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use super::{close_browser, open_bound_browser, route_default_core, wait_for_request, wait_until};
-use crate::desktop::{
-    Browser,
-    tests::{FakeCore, FakeReply},
+use crate::{
+    agent_browser::Session,
+    desktop::{
+        Browser,
+        tests::{FakeCore, FakeReply},
+    },
 };
 
 const AGENT: &str = "web.builder";
@@ -84,12 +87,23 @@ fn a_preview_browser_has_its_own_rows_and_ends_alone(cx: &mut TestAppContext) {
         vcx.run_until_parked();
     };
     draw(&mut vcx);
-    // A new pane offers both too.
+    // A new pane offers both too, and a session file under the preview
+    // browser's session says nothing of it.
     window
-        .read_with(&vcx, |browser, cx| {
-            let offered = browser.chooser_browsers(cx);
-            assert_eq!(offered.len(), 2);
-            assert!(offered.iter().all(|(agent, _)| agent == AGENT));
+        .update(&mut vcx, |browser, _, cx| {
+            browser.agent_browsers = vec![Session {
+                name: "_preview_web_builder".into(),
+                pid: 1,
+                target: None,
+                address: Some("https://example.com/".into()),
+            }];
+            let offered: Vec<String> = browser
+                .chooser_browsers(cx)
+                .into_iter()
+                .filter(|(agent, _)| agent == AGENT)
+                .map(|(_, row)| row.label)
+                .collect();
+            assert_eq!(offered, ["Browser", "Preview browser"]);
         })
         .expect("read what a new pane offers");
 
