@@ -1257,9 +1257,9 @@ impl Onboarding {
             }
         }
         let by_keys = self.goes_by_keys(next);
-        if by_keys {
-            self.take_lost_keys(window, cx);
-        }
+        // The keys stay with first run while it gets things ready, for what
+        // comes next.
+        let waits = next.is_none() && self.stage != Stage::Scene && self.leaving.is_none();
         let back = self.can_ask_again(cx).then(|| self.back_control(cx));
         let scene = (self.stage == Stage::Scene).then(|| scene::Scene::at(self.clock.ms()));
         let height = f32::from(window.viewport_size().height);
@@ -1337,6 +1337,7 @@ impl Onboarding {
                     }))
                     .child(scene::ticker(self.clock.clone()))
             })
+            .when(waits, |root| root.track_focus(&self.focus))
             .when(by_keys, |root| {
                 root.track_focus(&self.focus)
                     .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
@@ -1536,9 +1537,10 @@ fn size_steps(row: gpui::Div) -> gpui::Div {
     let percent = super::zoom::percent();
     let sizes = super::zoom::SIZES;
     let at = sizes.iter().position(|v| *v == percent).unwrap_or(1);
+    // At the end of the sizes a step still keeps the keys it has: they would
+    // fall to the screen, whose main button the next Enter would press.
     let step = |id: &'static str, icon: &'static str, next: Option<u32>| {
-        div()
-            .id(id)
+        ui::stop_quiet(div().id(id))
             .size(px(t.size.revision_step))
             .rounded(px(t.radius.icon_button))
             .flex()
@@ -1547,8 +1549,7 @@ fn size_steps(row: gpui::Div) -> gpui::Div {
             .child(ui::icon(icon, t.size.icon, colors().muted))
             .opacity(if next.is_some() { 1. } else { 0.4 })
             .when_some(next, |el, next| {
-                ui::stop_quiet(el)
-                    .cursor_pointer()
+                el.cursor_pointer()
                     .hover(|el| el.bg(ui::wash(true)))
                     .on_click(move |_, _, cx| {
                         if super::terms::pending() {

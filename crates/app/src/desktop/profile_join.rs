@@ -144,8 +144,6 @@ pub(super) struct Pane {
     waits: bool,
     /// What the keyboard reaches in first run, which owns them.
     stops: Option<ui::Stops>,
-    /// The stage changed, and what had the keys may have gone with it.
-    turned: bool,
     pub focus: FocusHandle,
 }
 
@@ -205,7 +203,6 @@ impl Pane {
             first_run: false,
             waits: false,
             stops: None,
-            turned: false,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
             // sign-in goes too.
@@ -261,7 +258,6 @@ impl Pane {
         self.retry = None;
         self.following.store(false, Ordering::Release);
         self.stage = Stage::Asking;
-        self.turned = true;
         self.join = None;
         self.note = None;
         (self.busy, self.changed, self.cancelling) = (false, false, false);
@@ -457,7 +453,6 @@ impl Pane {
         (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining { name };
-        self.turned = true;
         self.note = None;
         self.ask(cx);
         self.follow();
@@ -695,9 +690,6 @@ impl Pane {
                 } else {
                     self.note = None;
                 }
-                // An answer that changes nothing leaves the keys where they are.
-                self.turned |=
-                    std::mem::discriminant(&self.stage) != std::mem::discriminant(&stage);
                 self.stage = stage;
                 true
             }
@@ -751,10 +743,7 @@ fn wait(period: Duration, going: &dyn Fn() -> bool) -> bool {
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.stops.clone() {
-            Some(stops) => {
-                self.keep_keys(window, cx);
-                stops.draw(cx, |cx| self.page(window, cx))
-            }
+            Some(stops) => stops.draw(cx, |cx| self.page(window, cx)),
             None => self.page(window, cx),
         }
     }

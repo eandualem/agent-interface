@@ -15,17 +15,6 @@ impl Pane {
         }
     }
 
-    /// After a stage changed, the page takes the keys what it drew before had:
-    /// a field or button of that stage is gone. Settings over it keeps its own.
-    pub(super) fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.turned) {
-            return;
-        }
-        if window.focused(cx).is_none() || self.focus.contains_focused(window, cx) {
-            window.focus(&self.focus, cx);
-        }
-    }
-
     /// Enter presses the stage's main button while the page itself has the keys.
     pub(super) fn main_key(
         &mut self,

@@ -131,20 +131,6 @@ impl Onboarding {
         shown && self.stage != Stage::Scene && self.leaving.is_none()
     }
 
-    /// The screen takes the keys nothing drawn has: what had them went with
-    /// the screen before. Settings, or a field over it, keeps its own.
-    pub(super) fn take_lost_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.way, Some(Way::Joining(_))) {
-            return;
-        }
-        let lost = window.focused(cx).is_none_or(|focused| {
-            self.stops.owns(&focused) && !self.focus.contains_focused(window, cx)
-        });
-        if lost {
-            window.focus(&self.focus, cx);
-        }
-    }
-
     /// Tab goes through the screen. A key still held from the one before is
     /// no answer to this one.
     pub(super) fn screen_key(

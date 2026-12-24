@@ -681,7 +681,10 @@ button of the shared makers a tab stop of GPUI's, also those of the Pro card.
 GPUI walks the stops of the whole window, so Tab passes over what lies under
 first run, and it scrolls nothing, so the stop reached scrolls itself into view.
 It presses a focused button as the key is let go, if it went down there; first
-run drops a held Enter or Esc for the rest.
+run drops a held Enter or Esc for the rest. When a focused button or field goes,
+the window gives the keys to the closest element around it that is still drawn
+(`Browser::keep_lost_focus`): the Join page, or first run itself, which
+therefore holds its focus also while it gets things ready.
 
 Join shows the Join page's own component (`profile_join::Pane`, below) and never
 sends `initialize`. Once Core has joined, first run saves the profile's ID as

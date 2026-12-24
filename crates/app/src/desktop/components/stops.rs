@@ -48,11 +48,6 @@ impl Stops {
         draw(cx)
     }
 
-    /// Whether `focus` is one of the screen's buttons, drawn now or before.
-    pub fn owns(&self, focus: &FocusHandle) -> bool {
-        self.handles.borrow().values().any(|own| own == focus)
-    }
-
     /// Tab and Shift+Tab go to the next stop inside `screen`. False for any
     /// other key.
     pub fn key<V>(
