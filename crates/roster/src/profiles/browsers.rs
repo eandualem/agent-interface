@@ -28,12 +28,11 @@ use std::time::Duration;
 pub mod handover;
 mod take_back;
 
-// Core's own budgets for these routes are 80 s to start a sign-in (Chrome
+// Core's own budgets for these routes are 185 s to start a sign-in (Chrome
 // starts first), 125 s to finish one or keep a new browser, and 50 s to
-// cancel one, take a browser back or change who may use a site (one order
-// to its machine); each
+// cancel one or change who may use a site (one order to its machine); each
 // wait here outlasts Core's so a slow success is not read as a failure.
-const SIGN_IN_START: Duration = Duration::from_secs(90);
+const SIGN_IN_START: Duration = Duration::from_secs(190);
 const SIGN_IN_FINISH: Duration = Duration::from_secs(135);
 const ONE_ORDER: Duration = Duration::from_secs(60);
 

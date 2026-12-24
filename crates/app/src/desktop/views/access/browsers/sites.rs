@@ -64,19 +64,27 @@ impl Pane {
                 _ => {
                     let (sign, decline) = (request.id.clone(), request.id.clone());
                     let ready = self.sending.is_none();
-                    let button = small(ui::button_if(
-                        self.browsing.new.is_none() && ready,
-                        SharedString::from(format!("access-request-sign-in-{sign}")),
-                        "Sign in",
-                        Button::Primary,
-                    ));
-                    // Not while a new browser's sheet hides the cards.
-                    line.child(button.when(self.browsing.new.is_none(), |el| {
-                        el.on_click(
-                            cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
-                        )
-                    }))
-                    .child(self.busy(
+                    let sign_key = format!("{SIGN_IN_REQUEST}{sign}");
+                    let button = if self.sending.as_ref() == Some(&sign_key) {
+                        let selector = format!("access-request-opening-{sign}");
+                        small(ui::busy_button(sign_key, "Opening…"))
+                            .debug_selector(move || selector)
+                    } else {
+                        // Not while a new browser's sheet hides the cards.
+                        let offered = self.browsing.new.is_none();
+                        small(ui::button_if(
+                            offered && ready,
+                            sign_key,
+                            "Sign in",
+                            Button::Primary,
+                        ))
+                        .when(offered, |el| {
+                            el.on_click(
+                                cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
+                            )
+                        })
+                    };
+                    line.child(button).child(self.busy(
                         ui::text_action_if(ready, decline_key.clone(), "Decline").on_click(
                             cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
                         ),
@@ -434,6 +442,9 @@ impl Pane {
             );
         };
         let small = |button: Stateful<Div>| button.h(px(t.size.chip + t.space.s4));
+        // The address as sent: one typed since is not what Chrome opens at.
+        let opening = self.browsing.pending_site_draft == Some(self.browsing.site_draft);
+        let cancel = ui::text_action_if(!opening, "access-browser-add-site-close", "Cancel");
         div()
             .flex()
             .flex_col()
@@ -450,20 +461,25 @@ impl Pane {
                             .h(px(t.size.chip + t.space.s4))
                             .child(hinted(&self.site_field, "https://site.com/sign-in", cx)),
                     )
-                    .child(
-                        ui::text_action("access-browser-add-site-close", "Cancel").on_click(
+                    .child(if opening {
+                        cancel.opacity(colors().pane_dim)
+                    } else {
+                        cancel.on_click(
                             cx.listener(|pane, _, window, cx| pane.close_add_site(window, cx)),
-                        ),
-                    )
-                    .child(
+                        )
+                    })
+                    .child(if opening {
+                        small(ui::busy_button("access-browser-add-site-go", "Opening…"))
+                            .debug_selector(|| "access-browser-add-site-opening".into())
+                    } else {
                         small(ui::button_if(
                             self.sending.is_none(),
                             "access-browser-add-site-go",
                             "Sign in",
                             Button::Primary,
                         ))
-                        .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx))),
-                    ),
+                        .on_click(cx.listener(|pane, _, _, cx| pane.add_site(cx)))
+                    }),
             )
             .child(meta(
                 "Chrome opens at this address for you to sign in. Done adds its site.".into(),

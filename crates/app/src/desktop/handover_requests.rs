@@ -37,6 +37,11 @@ pub(super) const LOST: &str = "Chrome restarts for this: open pages close, anyth
 /// turn on every platform.
 pub(super) const GIVE_BACK: &str = "Press Done when you are finished, or close that Chrome.";
 
+/// Said while a browser's window opens for the person, and while it closes once
+/// they are done: in a handover and in a sign-in for a request.
+pub(super) const OPENING: &str = "Opening Chrome for you…";
+pub(super) const CLOSING: &str = "Closing the window…";
+
 /// A step of a handover, which the person takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -51,8 +56,8 @@ impl Step {
     /// Said while it is under way.
     pub fn under_way(&self) -> &'static str {
         match self {
-            Self::Take => "Opening Chrome for you…",
-            Self::GiveBack(_) => "Closing the window…",
+            Self::Take => OPENING,
+            Self::GiveBack(_) => CLOSING,
         }
     }
 }
