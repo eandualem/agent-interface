@@ -416,7 +416,8 @@ pub(super) fn layer(
     } else {
         inset
     };
-    let height = f32::from(window.viewport_size().height);
+    let caption = super::window_controls::caption_height(window, cx);
+    let height = f32::from(window.viewport_size().height) - caption;
     let top = (height * SETTINGS_TOP).max(clear);
     let room = (height - top - inset).max(0.0);
     let editing = view.read(cx).fills();
@@ -2215,6 +2216,8 @@ impl Render for SettingsWindow {
 mod tests {
     use super::*;
     use gpui::point;
+
+    mod title_bar;
 
     /// Settings as a layer over its main window closes a menu or Jump left
     /// open under it; Esc, a press outside it and Close close it and give the keyboard back to what had it; Close while

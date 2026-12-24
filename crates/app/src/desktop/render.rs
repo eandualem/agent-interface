@@ -1469,7 +1469,8 @@ impl Render for Browser {
                         Some(shortcuts::Command::Jump) => {
                             // Open under the panel's workspace block.
                             let t = design::tokens();
-                            let below = browser.sidebar_top(window)
+                            let below = window_controls::caption_height(window, cx)
+                                + browser.sidebar_top(window)
                                 + t.size.workspace_tile
                                 + t.size.workspace_block_padding * 2.0
                                 + t.space.s8;
@@ -1580,7 +1581,10 @@ impl Render for Browser {
                     .as_ref()
                     .map(|(onboarding, _)| onboarding.clone()),
             )
-            .children(arriving_card)
+            // Its place is in the window, whose own title bar is over this.
+            .children(
+                arriving_card.map(|card| card.mt(px(-window_controls::caption_height(window, cx)))),
+            )
             .children(
                 // Deferred above the panes' own popovers and the image
                 // viewer, which a shortcut opening Settings leaves open.
