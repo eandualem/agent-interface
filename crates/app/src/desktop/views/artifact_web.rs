@@ -904,6 +904,46 @@ impl Surface {
         None
     }
 
+    /// Lay the page's own ground under it, after WebKit has laid one: on Linux
+    /// it puts its own white or near-black there each time a page turns light
+    /// or dark, and the scroll bar's track shows it. Called once a page has
+    /// loaded and each time it gets another theme.
+    pub fn ground_last(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(view) = &self.view {
+            use gtk::prelude::ObjectExt;
+            use webkit2gtk::WebViewExt;
+            use wry::WebViewExtUnix;
+            // The theme's, as the page has it, also in a quick view.
+            let ground = crate::desktop::design::tokens().colors.surface;
+            let native = view.webview();
+            let page = native.downgrade();
+            // Reading the page's style has WebKit work it out, and so lay its
+            // ground, before the answer comes.
+            native.run_javascript(
+                "getComputedStyle(document.documentElement).colorScheme",
+                gtk::gio::Cancellable::NONE,
+                move |_| {
+                    let Some(page) = page.upgrade() else {
+                        return;
+                    };
+                    // WebKit passes over the colour it was last given, also
+                    // when it has laid its own since: one beside it goes first.
+                    let step = 1. / 255.;
+                    let beside = if ground.r > 0.5 { -step } else { step };
+                    for red in [ground.r + beside, ground.r] {
+                        page.set_background_color(&gtk::gdk::RGBA::new(
+                            f64::from(red),
+                            f64::from(ground.g),
+                            f64::from(ground.b),
+                            1.,
+                        ));
+                    }
+                },
+            );
+        }
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn failure_handler(&self, cx: &gpui::App) -> impl Fn(String) + use<> {
         let failure = std::rc::Rc::downgrade(&self.failure);
@@ -1042,6 +1082,7 @@ impl Surface {
                         .map_err(|error| (self.page_generation, error.to_string()))?;
                     view.evaluate_script(theme)
                         .map_err(|error| (self.page_generation, error.to_string()))?;
+                    self.ground_last();
                 }
                 // In place again: show a parked page, cut where it now
                 // stands before it is mapped.
