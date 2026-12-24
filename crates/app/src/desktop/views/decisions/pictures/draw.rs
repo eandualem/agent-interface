@@ -7,7 +7,7 @@ use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px};
 use super::{
     super::{
         super::{ViewPane, selection::text as selectable},
-        open_link,
+        open_link, opens,
         queue::act,
     },
     Held, open, picture,
@@ -75,52 +75,9 @@ fn frame(
     document: gpui::Stateful<gpui::Div>,
     cx: &Context<ViewPane>,
 ) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     let id = SharedString::from(format!("waiting-image-{key}"));
-    let ground = || {
-        ui::text(
-            div()
-                .size_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_center()
-                .content_center()
-                .gap_x(px(t.space.s10))
-                .px(px(t.space.s16))
-                .rounded(px(t.radius.slot))
-                .bg(c.field)
-                .border(px(t.size.hairline))
-                .border_color(ui::rule())
-                .text_color(c.muted),
-            &t.text.status,
-        )
-    };
     let inside = match pane.reports.waiting.pictures.held.get(&source) {
-        None => ground().into_any_element(),
-        Some(Held::Gone) => ground()
-            .child(selectable(pane, "The picture is no longer there.", cx))
-            .into_any_element(),
-        Some(Held::Unshown) => ground()
-            .child(selectable(pane, "This picture can't be shown here.", cx))
-            .child(document)
-            .into_any_element(),
-        Some(Held::Failed) => {
-            let again = SharedString::from(format!("waiting-image-again-{key}"));
-            ground()
-                .child(selectable(pane, "The picture could not be read.", cx))
-                .child(
-                    act(again.clone())
-                        .debug_selector(move || again.to_string())
-                        .text_color(c.text)
-                        .child("Try again")
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.reports.waiting.pictures.held.remove(&source);
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
-        }
         Some(Held::Shown { image, size, .. }) => div()
             .id(id.clone())
             .debug_selector(move || id.to_string())
@@ -155,6 +112,12 @@ fn frame(
                 }),
             )
             .into_any_element(),
+        held => without(pane, key, source, held, cx, |ground| {
+            ground
+                .child(selectable(pane, "This picture can't be shown here.", cx))
+                .child(document)
+        })
+        .into_any_element(),
     };
     div()
         .flex_shrink_0()
@@ -166,16 +129,80 @@ fn frame(
         .child(inside)
 }
 
-/// A Video block: its title and length, with what it shows under them.
+/// The quiet ground where a picture is not, or not yet.
+fn ground() -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .size_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .content_center()
+            .gap_x(px(t.space.s10))
+            .px(px(t.space.s16))
+            .rounded(px(t.radius.slot))
+            .bg(c.field)
+            .border(px(t.size.hairline))
+            .border_color(ui::rule())
+            .text_color(c.muted),
+        &t.text.status,
+    )
+}
+
+/// What stands in the place of the picture at `source`, which is not `held`
+/// to be drawn: nothing while it is read, else why, with Try again where
+/// that can help. `unshown` says it of one that can't be drawn here.
+fn without(
+    pane: &ViewPane,
+    key: &str,
+    source: Source,
+    held: Option<&Held>,
+    cx: &Context<ViewPane>,
+    unshown: impl FnOnce(gpui::Div) -> gpui::Div,
+) -> gpui::Div {
+    match held {
+        None => ground(),
+        Some(Held::Gone) => ground().child(selectable(pane, "The picture is no longer there.", cx)),
+        Some(Held::Failed) => {
+            let again = SharedString::from(format!("waiting-image-again-{key}"));
+            ground()
+                .child(selectable(pane, "The picture could not be read.", cx))
+                .child(
+                    act(again.clone())
+                        .debug_selector(move || again.to_string())
+                        .text_color(colors().text)
+                        .child("Try again")
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            // Not a press on the Video it stands for too.
+                            cx.stop_propagation();
+                            pane.reports.waiting.pictures.held.remove(&source);
+                            cx.notify();
+                        })),
+                )
+        }
+        Some(Held::Unshown | Held::Shown { .. }) => unshown(ground()),
+    }
+}
+
+/// A Video block: its still with a play mark and its length, then its title
+/// and what it shows. The still's room has the Video's own shape from the
+/// first draw. One no longer found is its title and words alone.
 pub(in crate::desktop::views::decisions) fn video(
     pane: &ViewPane,
+    key: &str,
     block: &Block,
     cx: &Context<ViewPane>,
 ) -> AnyElement {
     let Block::Video {
+        video_id,
+        revision_id,
         title,
         state,
         duration_ms,
+        width,
+        height,
         text,
         ..
     } = block
@@ -184,15 +211,106 @@ pub(in crate::desktop::views::decisions) fn video(
     };
     let (t, c) = (tokens(), colors());
     let missing = *state == LinkState::Missing;
+    let screen = (!missing).then(|| {
+        let (across, down) = match (*width, *height) {
+            (0, _) | (_, 0) => (16.0, 9.0),
+            (width, height) => (width as f32, height as f32),
+        };
+        let fit = (t.size.decision_prose / across).min(t.size.decision_picture / down);
+        // Never larger than the Video, whose size says so when it is known.
+        let fit = if *width > 0 && *height > 0 {
+            fit.min(1.0)
+        } else {
+            fit
+        };
+        let source = picture(block).map(|(source, _)| source);
+        let held = source
+            .as_ref()
+            .and_then(|source| pane.reports.waiting.pictures.held.get(source));
+        let film = |ground: gpui::Div| ground.child(ui::icon("film", t.size.icon_large, c.muted));
+        let still = match (held, source) {
+            (Some(Held::Shown { image, .. }), _) => ground().p_0().child(
+                gpui::img(image.clone())
+                    .size_full()
+                    .rounded(px(t.radius.slot - t.size.hairline))
+                    .object_fit(gpui::ObjectFit::Contain),
+            ),
+            (held, Some(source)) => without(pane, key, source, held, cx, film),
+            (_, None) => film(ground()),
+        };
+        let play = matches!(held, Some(Held::Shown { .. })).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(t.size.decision_play))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(ui::over_picture())
+                        .child(ui::icon("agent-play", t.size.decision_play, c.text)),
+                )
+        });
+        let long = ui::text(
+            div()
+                .absolute()
+                .right(px(t.space.s8))
+                .bottom(px(t.space.s8))
+                .px(px(t.space.s6))
+                .rounded(px(t.radius.key))
+                .bg(ui::over_picture())
+                .text_color(c.text),
+            &t.text.meta,
+        )
+        .child(length(*duration_ms));
+        let link = Link {
+            target: Target::Video {
+                video_id: video_id.clone(),
+                revision_id: Some(*revision_id),
+            },
+            title: title.clone(),
+            state: *state,
+        };
+        let id = SharedString::from(format!("waiting-video-{key}"));
+        div()
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
+            .relative()
+            .flex_shrink_0()
+            .w(px(across * fit))
+            .max_w_full()
+            .aspect_ratio(across / down)
+            .child(still)
+            .children(play)
+            .child(long)
+            .when(opens(&link.target), |el| {
+                el.cursor_pointer()
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label(format!("Open Video: {title}"))
+                    .on_click(
+                        cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                            if !pane.selection.borrow().dragged(event) {
+                                open_link(pane, &link, window, cx);
+                            }
+                        }),
+                    )
+            })
+    });
     let named = if missing {
         format!("{title} (no longer found)")
     } else {
-        format!("{title} · {}", length(*duration_ms))
+        title.clone()
     };
     div()
         .flex()
         .flex_col()
-        .gap(px(t.space.s4))
+        .gap(px(t.space.s8))
+        .children(screen)
         .child(
             div()
                 .flex()

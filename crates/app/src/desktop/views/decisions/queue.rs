@@ -1089,7 +1089,7 @@ fn block_element(pane: &ViewPane, key: &str, block: &Block, cx: &Context<ViewPan
             div().child(selectable(pane, text, cx)).into_any_element()
         }
         Block::Image { .. } => pictures::image(pane, key, block, cx),
-        Block::Video { .. } => pictures::video(pane, block, cx),
+        Block::Video { .. } => pictures::video(pane, key, block, cx),
         Block::List { ordered, items } => div()
             .flex()
             .flex_col()

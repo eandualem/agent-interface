@@ -1,7 +1,7 @@
-//! The pictures of the decisions that are open: read and decoded away from
-//! the interface thread before the card draws them, in a frame whose height
-//! never changes, and let go of with the card. A press shows one over the
-//! whole window.
+//! The pictures of the decisions that are open, images and the stills of
+//! Videos: read and decoded away from the interface thread before the card
+//! draws them, and let go of with it. A press shows an image over the whole
+//! window.
 
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
@@ -9,7 +9,7 @@ use agent_interface_roster::{
     StreamCancel,
     profiles::Connection,
     views::decisions::{
-        Block, Decision, DecisionState,
+        Block, Decision, DecisionState, LinkState,
         pictures::{BYTES_LIMIT, Source, Unread, read},
     },
 };
@@ -183,20 +183,40 @@ fn picture(block: &Block) -> Option<(Source, u64)> {
             media_type,
             bytes,
             ..
-        } if *bytes <= BYTES_LIMIT
-            && matches!(
-                media_type.as_str(),
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            ) =>
-        {
+        } if *bytes <= BYTES_LIMIT && drawable(media_type) => {
             let source = Source::Document {
                 revision_id: *revision_id,
                 media_id: media_id.clone(),
             };
             Some((source, *bytes))
         }
+        Block::Video {
+            video_id,
+            revision_id,
+            state,
+            still: Some(still),
+            ..
+        } if *state != LinkState::Missing
+            && still.bytes <= BYTES_LIMIT
+            && drawable(&still.media_type) =>
+        {
+            let source = Source::Still {
+                video_id: video_id.clone(),
+                revision_id: *revision_id,
+                sha256: still.sha256.clone(),
+            };
+            Some((source, still.bytes))
+        }
         _ => None,
     }
+}
+
+/// Whether the app decodes pictures of `media_type`.
+fn drawable(media_type: &str) -> bool {
+    matches!(
+        media_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
 }
 
 /// The pictures of the decisions open in the pane, each once, in the order

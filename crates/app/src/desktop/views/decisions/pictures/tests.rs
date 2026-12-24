@@ -159,3 +159,34 @@ fn the_large_view_closes_with_its_decision(cx: &mut gpui::TestAppContext) {
     assert!(!h.read(|pane, cx| pane.covers_window(cx)));
     h.finish();
 }
+
+/// A still's room has the Video's shape before it is read, and keeps it
+/// without one. A Video no longer found has no room.
+#[gpui::test]
+fn a_still_has_the_shape_of_its_video(cx: &mut gpui::TestAppContext) {
+    const SCREEN: &str = "waiting-video-019b0d4e000004077a108b203c40d5e6-3";
+    const MISSING: &str = "waiting-video-019b0d4e000004077a108b203c40d5e6-4";
+    const STILL: &str = "/api/videos/019b4a10c2f07d138e5a6b7c8d9e2b01/revisions/57/still";
+    let gone = json!({"detail": {"reason": "missing"}});
+    let mut held = None;
+    let mut h = open(
+        "dec-still",
+        FakeReply::raw(200, DECISIONS),
+        |core| {
+            core.route("GET", BYTES, FakeReply::json(404, gone.clone()));
+            held = Some(core.enqueue_held("GET", STILL, FakeReply::json(404, gone)));
+        },
+        cx,
+    );
+    let held = held.unwrap();
+    held.wait_arrived();
+    let before = h.visual.debug_bounds(SCREEN).unwrap();
+    assert_eq!(f32::from(before.size.width), 640.0);
+    assert_eq!(f32::from(before.size.height), 360.0);
+    assert!(h.visual.debug_bounds(MISSING).is_none());
+    held.release();
+    h.wait_until(|pane, _| pane.reports.waiting.pictures.held.len() == 2);
+    h.draw();
+    assert_eq!(h.visual.debug_bounds(SCREEN), Some(before));
+    h.finish();
+}

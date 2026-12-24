@@ -511,14 +511,25 @@ def shot_block(name, text, media_type="image/png"):
                 media_type=media_type, bytes=48213, text=text)
 
 
+STILL = png(640, 360, lambda x, y: sketch(x * 480 // 640, y * 300 // 360))
+
+
+def video_block(name, title, text, still, state="found", width=1920, height=1080):
+    return dict(kind="video", video_id=uid(f"video {name}"), revision_id=57, title=title, state=state,
+                duration_ms=42000, width=width, height=height, text=text,
+                still=still and dict(media_type="image/png", bytes=len(still), sha256=hashlib.sha256(still).hexdigest()))
+
+
 if DECISIONS_MODE:
+    DECISIONS[0]["context"].append(
+        dict(kind="video", video_id=uid("video start"), title="A first start with Homebrew", state="found"))
     DECISIONS[0]["details"] = [
         dict(kind="paragraph", text="Both first screens are built. This is the page with Homebrew first."),
         shot_block("wide", "The four steps on a wide window, the second one marked"),
         shot_block("small", "The same on a small one"),
-        dict(kind="video", video_id=uid("video first start"), revision_id=57, title="A first start with Homebrew",
-             state="found", duration_ms=42000, width=1920, height=1080, still=None,
-             text="From the download page to an open agent"),
+        video_block("start", "A first start with Homebrew", "From the download page to an open agent", STILL),
+        video_block("phone", "The page on a phone", "Without a still, standing", None, width=1080, height=1920),
+        video_block("old", "The page in December", "No longer there", None, state="missing"),
         shot_block("gone", "The page as it was in December"),
         shot_block("failed", "The page on Linux"),
         shot_block("slow", "The page on a slow line"),
@@ -658,6 +669,14 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                     self.wfile.write(answer)
                     return
                 status, body = answer, dict(detail=dict(reason="missing" if answer == 404 else "offline"))
+            elif path == f"/api/videos/{uid('video start')}/revisions/57/still":
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("ETag", f'"{hashlib.sha256(STILL).hexdigest()}"')
+                self.send_header("Content-Length", str(len(STILL)))
+                self.end_headers()
+                self.wfile.write(STILL)
+                return
             elif path.startswith("/api/conversations"):
                 status, body = 404, dict(detail=dict(code="not_found"))
             elif path == "/api/sheets":
@@ -976,7 +995,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
             ui.shot("62-large-picture-closed")
         else:
             print("missing the picture")
-        for name in ("63-further-down", "64-gone-and-failed", "65-loading-and-not-shown", "66-foot"):
+        for name in ("63-further-down", "64-further-down", "65-further-down", "66-further-down", "67-further-down",
+                     "68-further-down", "69-foot"):
             ui.scroll(W // 2, H // 2, times=6)
             time.sleep(1)
             ui.shot(name)

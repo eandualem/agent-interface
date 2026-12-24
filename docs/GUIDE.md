@@ -2379,8 +2379,8 @@ click closes it, and the keys go back to your note if you were writing one. You
 can answer while a picture is still being read. When one could not be read,
 **Try again** reads it once more; one that is no longer there says so and keeps
 its text; and one the app can't draw, such as an AVIF picture or one over 32 MiB,
-has **Open its Document** instead. A Video shows its title, its length and what
-it is about.
+has **Open its Document** instead. A Video shows its picture with its length,
+then its title and what it is about.
 Under the background are the plan item your answer unblocks (choose it to open
 that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these
