@@ -232,7 +232,7 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
 | `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
-| `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
+| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
@@ -2525,7 +2525,7 @@ notes its inside for its window (`pane_cards` calls `artifact_web::note_card`;
 a window forgets its cards each time it renders, so a closed pane's card is
 never found). A web view whose bottom corners meet a card's handles only those
 corners: on macOS it rounds its own layer to the card's inner radius
-(`gpui_macos::round_bottom_corners`, beside `artifact_configuration`, since
+(`round_bottom_corners` in `webview-host`, beside `artifact_configuration`, since
 the app crate forbids unsafe code), choosing the corner pair from the layer's
 effective flip; on Linux, where the view is a separate X11 child window that
 can only be clipped to aliased steps, it stops one pane radius short of the
@@ -2598,9 +2598,7 @@ build-time advisory exception are described below.
   adapter starts with the window's current key status. A web page that is the
   window's first responder keeps plain Cmd+C and Cmd+A. Dragged images
   (PNG, TIFF or JPEG) are staged to private temporary PNG files via `tempfile`
-  3.27.0, and `src/artifact.rs` exposes `artifact_configuration`,
-  `round_bottom_corners` and `page_picture` (PNG snapshot of a Document's
-  `WKWebView`). Accessibility is primed
+  3.27.0. Accessibility is primed
   on window creation so the first external query sees the rendered text tree.
   This builds accessibility data during rendering even before a client connects;
   it trades some rendering work for reliable first-use dictation detection.
@@ -2696,10 +2694,12 @@ build-time advisory exception are described below.
   takes from it the kernel's reports of changed files (`inotify(7)`) and the
   wait for them, without `unsafe` code of its own. Test fixtures use it to
   check process liveness and probe private Unix sockets.
-- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by the
-  macOS bridge to configure WebKit peer connections and its
-  ephemeral data store before document execution. The app calls a safe bridge
-  function through the existing GPUI macOS package, pinned to 0.3.9.
+- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by
+  `webview-host` on macOS to configure WebKit peer connections and its
+  ephemeral data store before document execution. That crate also rounds a
+  Document's `WKWebView` and takes its picture as a PNG, with the workspace's
+  `objc2` 0.6.5, `block2` 0.6.2 and `objc2-foundation` 0.3.2 (each MIT); the
+  app calls its safe functions.
 - **`sha2` 0.10.9:** existing MIT OR Apache-2.0 workspace dependency, also used directly by
   `app` (document pictures, additions, shell bindings and profile request journals), by
   the document adapter to verify the server-provided HTML digest and by the
