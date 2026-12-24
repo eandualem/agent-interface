@@ -867,6 +867,57 @@ fn an_agent_pane_names_the_account_it_runs_on(cx: &mut TestAppContext) {
     agent.close();
 }
 
+/// An account's bars, shown over its button at the right of an agent's pane,
+/// reach into the pane beside it. A web page there lies above all that GPUI
+/// draws, so it is cut where they lie, for as long as they show.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_accounts_bars_are_cut_out_of_the_page_beside_its_pane(cx: &mut TestAppContext) {
+    use agent_interface_model::{View, ViewKind};
+
+    let mut agent = AgentPane::open("acc-over-page", ACCOUNTS_FIXTURE, cx);
+    let (window, vcx) = (agent.window, &mut agent.vcx);
+    window
+        .update(vcx, |browser, window, cx| {
+            let documents = View {
+                feed: Some(crate::desktop::views::Section::Documents),
+                ..View::of(ViewKind::Reports)
+            };
+            let beside = crate::desktop::Beside::View(documents);
+            browser.open_beside(&agent.pane_id, beside, window, cx);
+        })
+        .expect("open Documents beside the agent");
+    wait_for_save(window, vcx);
+    wait_until(vcx, window, |browser, _| {
+        let drawn = browser.pane_bounds.borrow();
+        browser.views.keys().any(|id| drawn.contains_key(id))
+    });
+    let (documents, room) = window
+        .read_with(vcx, |browser, _| {
+            let (id, (view, _)) = browser.views.iter().next().expect("the pane beside");
+            (view.clone(), browser.pane_bounds.borrow()[id])
+        })
+        .expect("read the pane beside");
+
+    let button = vcx.debug_bounds("pane-account").expect("the button");
+    vcx.simulate_mouse_move(button.center(), None, gpui::Modifiers::none());
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    vcx.run_until_parked();
+    let bars = vcx.debug_bounds("account-tip").expect("the account's bars");
+    assert!(bars.intersects(&room), "{bars:?} beside {room:?}");
+    let cut = documents.read_with(vcx, |pane, _| pane.tip_for_test());
+    assert_eq!(cut, Some(bars));
+
+    // The page is whole again in the frame that no longer shows them.
+    vcx.simulate_mouse_move(room.center(), None, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("account-tip").is_none());
+    let cut = documents.read_with(vcx, |pane, _| pane.tip_for_test());
+    assert_eq!(cut, None);
+    agent.close();
+}
+
 /// A quick second press on a button in a terminal's header is the button's
 /// too. Only the free part of the header expands the pane, as well where the
 /// header lies over the terminal while the pointer is there.
