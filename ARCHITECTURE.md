@@ -3743,6 +3743,14 @@ to 30 ms for the changes and the colours of both texts, and for the longest line
 in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
 
+After an edit only the lines around it are compared, up to the unchanged ones on
+both sides and before the next frame (`diff::follow`). More than 1,000 lines, or
+64 KiB, stand as one change until the background has compared all.
+`diff::put_back` gives the edit that puts the lines of the base back in the
+place of one change, whole and with their endings. `follow` knows such an edit
+by its bytes, and then compares nothing: this change goes and the others only
+move, however long they are.
+
 In Markdown and plain text, which `File` tells by the language and the name,
 lines are broken to fit the view (`surface/wrap.rs`), unless the person has said
 otherwise in the menu of the bar. There are two choices, one for prose and one for
