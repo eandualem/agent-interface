@@ -660,19 +660,6 @@ impl ViewPane {
         }
     }
 
-    /// What gives the note of `decision_id` the keys.
-    #[cfg(test)]
-    pub(in crate::desktop) fn decision_note_focus(
-        &self,
-        decision_id: &str,
-        cx: &gpui::App,
-    ) -> gpui::FocusHandle {
-        self.reports.waiting.notes[decision_id]
-            .read(cx)
-            .focus
-            .clone()
-    }
-
     #[cfg(test)]
     pub(in crate::desktop) fn pick_decision_option_for_test(
         &mut self,

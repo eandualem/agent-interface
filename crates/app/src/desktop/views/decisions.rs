@@ -506,6 +506,19 @@ impl State {
     }
 }
 
+#[cfg(test)]
+impl ViewPane {
+    /// What gives the note of `decision_id` the keys.
+    pub(in crate::desktop) fn decision_note_focus(
+        &self,
+        decision_id: &str,
+        cx: &gpui::App,
+    ) -> gpui::FocusHandle {
+        let note = &self.reports.waiting.notes[decision_id];
+        note.read(cx).focus.clone()
+    }
+}
+
 /// Review text for one answer inside an unconfirmed batch, showing the exact
 /// submitted option (including option-only siblings), wording revision, and
 /// note text that `Submit again` will send without storing question text. `read`
