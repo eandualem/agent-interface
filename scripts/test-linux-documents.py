@@ -301,7 +301,9 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 # the right one, what is typed over the left is the app's, here the key
                 # of the list's search and a word for it.
                 command('xdotool', 'windowsize', '--sync', window, '1700', '900')
-                click('Together')
+                # Not clicked: in a window this wide, tesseract reads no word of the
+                # sidebar beside the chooser that Detach left.
+                command('xdotool', 'key', 'ctrl+Next')
                 # The right card first: only this tab has one there.
                 for right in (True, False):
                     click('Renderer', right=right)
