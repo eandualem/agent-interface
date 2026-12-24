@@ -8,7 +8,8 @@ use gpui::{AnyElement, Context, PathPromptOptions, Window, div, prelude::*};
 
 use super::{
     Attaching, AttachmentEdit, Beside, Browser, Choice, Owed, Selection, SessionChooser, Target,
-    agent_status, navigation_origin, settings, split_resize, views, workspace, workspace_profiles,
+    agent_status, navigation_origin, settings, split_resize, terminal::Expected, views, workspace,
+    workspace_profiles,
 };
 use crate::library::{Library, WindowLayout};
 
@@ -31,6 +32,39 @@ pub(super) fn profile_attachment(
 }
 
 impl Browser {
+    /// Note which `agent` the pane `id`, attached as `attachment`, is to open. None
+    /// leaves what is noted, as a terminal does that is there. Only a remote pane that
+    /// has no terminal: one that has knows its agent itself, and a local one goes over
+    /// tmux.
+    pub(super) fn expect_agent(
+        &mut self,
+        id: &str,
+        attachment: Attachment,
+        agent: Option<Expected>,
+    ) {
+        let opens = attachment.remote_profile.is_some() && !self.terminals.contains_key(id);
+        if let Some(agent) = agent.filter(|_| opens) {
+            self.expected_agents
+                .insert(id.to_owned(), (attachment, agent));
+        }
+    }
+
+    /// [`Self::expect_agent`] for every pane of the tab selected in `layout` whose
+    /// agent has a `registration` by its name.
+    pub(super) fn expect_agents(
+        &mut self,
+        layout: &Layout,
+        registration: impl Fn(&str) -> Option<String>,
+    ) {
+        let leaves = layout.tab().map(|tab| tab.tree.leaves());
+        for leaf in leaves.unwrap_or_default() {
+            if let Some(attachment) = leaf.attachment.clone() {
+                let agent = registration(&attachment.session).map(Expected::Registered);
+                self.expect_agent(&leaf.id, attachment, agent);
+            }
+        }
+    }
+
     /// Open a terminal from an empty pane's chooser, only if the pane is
     /// still empty once shared changes are applied.
     pub(super) fn open_terminal_in_empty(

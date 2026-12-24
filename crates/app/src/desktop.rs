@@ -806,6 +806,9 @@ struct Browser {
     /// save is still deciding its choice.
     openings: HashMap<String, Owed>,
     section_saving: Option<String>,
+    /// What each remote pane without a terminal is attached to, and the agent that it
+    /// is to open there.
+    expected_agents: HashMap<String, (agent_interface_model::Attachment, terminal::Expected)>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
     /// Cached shaped text widths for `status_bar()` folding decisions.

@@ -256,6 +256,9 @@ pub(super) struct LocalMachine {
     pub runtime_skills_listed: bool,
     /// Whether it listed `setup_agent_mode_v1` there.
     pub setup_agent_mode_listed: bool,
+    /// Whether it listed `terminal_registration_v1` there, as a joined machine
+    /// does for itself.
+    pub terminal_registration_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -310,6 +313,7 @@ pub(super) fn verify(
         swarm_preflight_listed: listed("swarm_preflight_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
         setup_agent_mode_listed: listed("setup_agent_mode_v1"),
+        terminal_registration_listed: listed("terminal_registration_v1"),
     })
 }
 

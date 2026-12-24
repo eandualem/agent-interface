@@ -5,7 +5,7 @@ use agent_interface_model::{Leaf, Workspace};
 use gpui::Context;
 use std::time::Instant;
 
-use super::{LiveTerminal, Observation, Retry, Target};
+use super::{Failures, LiveTerminal, Observation, Retry, Target};
 use crate::{
     desktop::{
         agent_status::LiveAgents,
@@ -13,6 +13,65 @@ use crate::{
     },
     view::TerminalView,
 };
+
+/// A registration that Core refused an open for: its name was another agent's then,
+/// or nobody's.
+#[derive(Debug)]
+pub(super) struct Refused {
+    registration: String,
+    at: Instant,
+    /// When the roster first answered since, to a read that may be older.
+    answered: Option<Instant>,
+}
+
+impl Refused {
+    /// Whether the roster that answered at `read`, and lists `listed` under the
+    /// name, is newer than the refusal. One that no longer lists the agent refused
+    /// is. One that lists it is only if it was begun since: reads come one after
+    /// another, so that is the second one answered since.
+    fn is_over(&mut self, read: Instant, listed: Option<&str>) -> bool {
+        if listed != Some(self.registration.as_str()) {
+            return true;
+        }
+        read > self.at && read > *self.answered.get_or_insert(read)
+    }
+}
+
+/// A session that a person opened by the name alone, where the pane had known its
+/// agent before. Once a roster names the agent, there is none any more.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Unnamed {
+    #[default]
+    None,
+    Opened,
+    /// It was lost: the name can be a third agent's by now.
+    Lost,
+}
+
+/// Which agent a pane without a terminal is to open once it gets one.
+#[derive(Debug)]
+pub(in crate::desktop) enum Expected {
+    /// The one registered so, and no other of its name.
+    Registered(String),
+    /// Whichever has the name, as a person asked. No roster has named it yet.
+    Unnamed,
+    /// None before a person asks: the session of an agent that no roster had named
+    /// was lost, and this is what the pane says of it.
+    Nobody(String),
+}
+
+impl Expected {
+    /// Whether its pane may go where the roster places the agent `name` now, as
+    /// [`LiveTerminal::may_move`] says of one with a terminal. There it opens by the
+    /// name, so the roster has to name the agent.
+    pub fn may_move(&self, agents: &LiveAgents, name: &str) -> bool {
+        match self {
+            Self::Registered(own) => agents.registration_id(name).as_ref() == Some(own),
+            Self::Unnamed => true,
+            Self::Nobody(_) => false,
+        }
+    }
+}
 
 impl Target {
     /// Whether `leaf` of `space` is this pane with the same agent of its
@@ -31,6 +90,38 @@ impl Target {
 }
 
 impl LiveTerminal {
+    /// Open only `agent`: the one a person chose, or the one its pane went by before.
+    /// For a terminal just made, whose first open has not begun.
+    pub fn expect_agent(&mut self, agent: Expected) {
+        match agent {
+            Expected::Registered(registration) => self.registration = Some(registration),
+            Expected::Unnamed => self.unnamed = Unnamed::Opened,
+            Expected::Nobody(said) => {
+                self.unnamed = Unnamed::Lost;
+                self.connecting = false;
+                self.error = Some(said);
+                self.error_is_end = true;
+            }
+        }
+    }
+
+    /// Which agent the next terminal of its pane is to open, if this one knows. A
+    /// session that it still shows is lost with it.
+    pub fn expected_agent(&self, cx: &gpui::App) -> Option<Expected> {
+        if let Some(registration) = &self.registration {
+            return Some(Expected::Registered(registration.clone()));
+        }
+        match self.unnamed {
+            Unnamed::None => None,
+            Unnamed::Opened if !self.attached(cx) => Some(Expected::Unnamed),
+            Unnamed::Opened | Unnamed::Lost => {
+                let said = self.error.clone();
+                let lost = || crate::view::remote::CONNECTION_LOST.into();
+                Some(Expected::Nobody(said.unwrap_or_else(lost)))
+            }
+        }
+    }
+
     /// Whether the session this pane attached is still there.
     pub(super) fn attached(&self, cx: &gpui::App) -> bool {
         self.view.is_some() && !self.client_gone(cx)
@@ -55,7 +146,11 @@ impl LiveTerminal {
             return;
         }
         if self.registration.is_none() {
-            self.registration = agents.registration_id(name);
+            let listed = agents.registration_id(name);
+            self.registration = listed.filter(|listed| !self.is_refused(listed));
+            if self.registration.is_some() {
+                self.unnamed = Unnamed::None;
+            }
         }
         let listed = agents.machine(name).map(|machine| machine.id);
         let read = self.opened.zip(agents.observed_at());
@@ -82,12 +177,151 @@ impl LiveTerminal {
     }
 
     /// The name of this pane's agent while the roster lists another agent under
-    /// it, or did when it was last read. The pane then opens nothing by itself:
-    /// an open goes by the name.
+    /// it, or did when it was last read, as the pane then says.
     pub(super) fn another_agent(&self) -> Option<&str> {
         let name = self.target.leaf.attachment.as_ref()?.session.as_str();
         let agents = self.roster.as_ref()?;
         (!self.is_own(agents, name)).then_some(name)
+    }
+
+    /// Whether an open by itself could show another agent: its own has the name no
+    /// more, by the roster or by Core, which knows it first, or the pane lost a
+    /// session whose agent no roster had named. Only a person opens the next then.
+    pub(super) fn blocks_an_open(&self) -> bool {
+        self.lost_its_name() || self.unnamed == Unnamed::Lost
+    }
+
+    fn lost_its_name(&self) -> bool {
+        self.another_agent().is_some() || self.own_is_refused()
+    }
+
+    /// Whether Core refused the pane's agent, and no roster newer than that says
+    /// who has the name.
+    fn own_is_refused(&self) -> bool {
+        self.registration
+            .as_ref()
+            .is_some_and(|own| self.is_refused(own))
+    }
+
+    fn is_refused(&self, registration: &str) -> bool {
+        let refused = self.refused.as_ref();
+        refused.is_some_and(|refused| refused.registration == registration)
+    }
+
+    /// Whether a roster names another agent under the pane's name, not nobody.
+    pub(super) fn another_is_listed(&self) -> bool {
+        self.another_agent().is_some() && !self.nobody_listed()
+    }
+
+    /// What the pane says of its agent's name once the agent has it no more.
+    pub(super) fn said_of_its_name(&self) -> Option<String> {
+        if self.another_is_listed() {
+            let name = &self.target.leaf.attachment.as_ref()?.session;
+            return Some(format!("Another agent is registered as {name} now."));
+        }
+        self.lost_its_name().then(|| self.no_longer_registered())
+    }
+
+    /// Also true when nobody has the name: Core does not tell which.
+    fn no_longer_registered(&self) -> String {
+        let attachment = self.target.leaf.attachment.as_ref();
+        let name = attachment.map_or("", |attachment| attachment.session.as_str());
+        format!("This pane's agent is no longer registered as {name}.")
+    }
+
+    /// Core opened nothing, as the name is no longer that of the agent registered
+    /// as `sent`. That is no answer to a person who chose whichever has the name
+    /// while the open was under way: the pane goes on to that one.
+    pub(super) fn lose_the_name(&mut self, sent: Option<String>, cx: &mut Context<Self>) {
+        self.failures = Failures::default();
+        let chosen = self.registration != sent;
+        self.refused = sent.map(|registration| Refused {
+            registration,
+            at: Instant::now(),
+            answered: None,
+        });
+        if chosen {
+            self.session_over = true;
+            self.start(cx);
+            return;
+        }
+        self.error = Some(self.no_longer_registered());
+        self.error_is_end = false;
+        self.leave_the_name(cx);
+    }
+
+    /// The name is not its agent's now, so nothing opened. The pane goes on by
+    /// itself only once a roster lists its agent under the name again.
+    fn leave_the_name(&mut self, cx: &mut Context<Self>) {
+        self.shut();
+        self.awaits_name = self.target.remote().is_some();
+        self.restarts.attach_failed();
+        self.sync_reconnect_task(cx);
+    }
+
+    /// Open nothing by itself any more. The next session is another program's.
+    fn shut(&mut self) {
+        self.session_over = true;
+        self.remote_retry = false;
+        self.remote_restarting = false;
+        self.awaited = false;
+        self.lose_session();
+    }
+
+    /// Its session ended, whatever the reason. No later roster can name its agent.
+    pub(super) fn lose_the_unnamed(&mut self) {
+        if self.unnamed == Unnamed::Opened {
+            self.unnamed = Unnamed::Lost;
+            self.shut();
+        }
+    }
+
+    /// Hear from a roster who has the name since Core refused the pane's agent. An
+    /// agent can be given its earlier name again.
+    pub(super) fn hear_who_has_the_name(
+        &mut self,
+        agents: &LiveAgents,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(refused), Some(read)) = (&mut self.refused, agents.observed_at()) else {
+            return;
+        };
+        let listed = agents.registration_id(name);
+        if (listed.is_some() || agents.absent(name)) && refused.is_over(read, listed.as_deref()) {
+            self.refused = None;
+            self.redraw(cx);
+        }
+    }
+
+    /// Go on by itself once a roster that is newer than the refusal lists the pane's
+    /// own agent under the name again, in whatever state: Core checks whose terminal
+    /// it opens, and its answer says the rest.
+    pub(super) fn take_the_name_back(
+        &mut self,
+        agents: &LiveAgents,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let listed = agents.registration_id(name);
+        let own = listed.is_some() && listed == self.registration;
+        if !self.awaits_name || !own || self.own_is_refused() {
+            return;
+        }
+        self.awaits_name = false;
+        if self.placed_here(agents, name) == Some(false) {
+            // The pane moves there next. Until then it says how its session ended:
+            // an agent is stopped before its name changes.
+            self.error = Some(crate::view::remote::PROCESS_EXITED.into());
+            self.error_is_end = true;
+            self.remote_restarting = true;
+        } else {
+            self.error = None;
+            self.error_is_end = false;
+            self.retry = Retry::default();
+            self.start(cx);
+        }
+        self.redraw(cx);
     }
 
     /// Whether a session opened by the name now may be another agent's: one is
@@ -122,35 +356,44 @@ impl LiveTerminal {
     /// A person opens or starts whichever agent has the pane's name now.
     pub(super) fn choose_listed(&mut self, cx: &mut Context<Self>) {
         self.target.wait_no_more(cx);
-        self.registration = self.listed_registration();
+        let knew = self.registration.is_some() || self.refused.is_some();
+        let listed = self.listed_registration();
+        self.registration = listed.filter(|listed| !self.is_refused(listed));
+        self.unnamed = match self.registration {
+            None if knew || self.unnamed != Unnamed::None => Unnamed::Opened,
+            _ => Unnamed::None,
+        };
         self.renamed = false;
+        self.awaits_name = false;
     }
 
     /// The registration listed under the pane's name now, else the one the pane
-    /// knows. None while nobody is listed: a person takes what is there.
+    /// knows, unless another was listed last. None while nobody is listed: a
+    /// person takes what is there.
     fn listed_registration(&self) -> Option<String> {
         if self.nobody_listed() {
             return None;
         }
         let name = &self.target.leaf.attachment.as_ref()?.session;
         let listed = self.roster.as_ref()?.registration_id(name);
-        listed.or_else(|| self.registration.clone())
+        listed.or_else(|| self.registration.clone().filter(|_| !self.renamed))
     }
 
     /// An open by the name brought another agent's session, which is dropped.
-    /// The pane says so under what it said of its own agent's end.
+    /// The pane says so under what it said of its own agent's end, if it had a
+    /// session of it.
     pub(super) fn refuse_another(&mut self, cx: &mut Context<Self>) {
-        self.error
-            .get_or_insert_with(|| crate::view::remote::PROCESS_EXITED.into());
-        self.restarts.attach_failed();
-        self.sync_reconnect_task(cx);
+        if self.error.is_none() {
+            self.error = Some(self.no_longer_registered());
+        }
+        self.leave_the_name(cx);
     }
 
     /// Whether the pane may go where the roster places its agent `name` now. A
     /// session it still shows is never taken away; the first roster read after
     /// its end decides. An open under way holds none yet.
     pub fn may_move(&self, agents: &LiveAgents, name: &str, cx: &gpui::App) -> bool {
-        !self.attached(cx) && self.is_own(agents, name)
+        !self.attached(cx) && self.is_own(agents, name) && !self.blocks_an_open()
     }
 
     /// Its remote session ended, or an open found none: only a later roster
@@ -180,7 +423,8 @@ impl LiveTerminal {
         }
         let running = seen.running_since(self.gone)
             && self.placed_here(agents, name) != Some(false)
-            && self.is_own(agents, name);
+            && self.is_own(agents, name)
+            && !self.blocks_an_open();
         if running == self.running {
             return;
         }
@@ -227,7 +471,7 @@ impl LiveTerminal {
             self.restarts.disconnected();
         }
         // Drawn late, it may find the name another agent's by now.
-        if self.another_agent().is_none() {
+        if !self.blocks_an_open() {
             self.start(cx);
         }
         self.sync_maintenance(cx);
