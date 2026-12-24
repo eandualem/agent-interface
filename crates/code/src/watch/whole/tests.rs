@@ -10,6 +10,7 @@ use std::{
 
 use super::*;
 use crate::{
+    Until,
     git::{self, fixtures::git},
     place,
     watch::{
@@ -311,6 +312,8 @@ fn a_build_costs_neither_git_nor_a_call() {
 fn a_start_and_changed_rules_ask_git_no_more_than_they_need() {
     let repo = Repo::new();
     repo.write("target/out", "");
+    // Asked once for the whole process, so it is not to count here.
+    let _ = git::global_excludes_file(&Until::new(Instant::now() + SOON));
     let before = git::spawned_count();
     let case = Case::of(repo);
     let start = git::spawned_count() - before;
@@ -322,9 +325,9 @@ fn a_start_and_changed_rules_ask_git_no_more_than_they_need() {
 
     // Three questions find the folders to leave out: whether the repository names
     // rules of its own, what is ignored, and which of it as a whole folder. A
-    // start asks them twice, as another stream takes over, and once in a process
-    // where the person's rules are. A changed file is asked about itself.
-    assert_eq!([start, changed], [2 * 3 + 1, 3 + 1]);
+    // start asks them twice, as another stream takes over. A changed file is asked
+    // about itself.
+    assert_eq!([start, changed], [2 * 3, 3 + 1]);
 }
 
 #[test]
