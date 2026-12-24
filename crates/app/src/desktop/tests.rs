@@ -108,7 +108,7 @@ impl RecordedRequest {
 #[derive(Clone, Debug)]
 pub(in crate::desktop) struct FakeReply {
     pub status: u16,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 impl FakeReply {
@@ -119,15 +119,19 @@ impl FakeReply {
     pub fn json(status: u16, body: impl std::borrow::Borrow<serde_json::Value>) -> Self {
         Self {
             status,
-            body: body.borrow().to_string(),
+            body: body.borrow().to_string().into_bytes(),
         }
     }
 
     pub fn raw(status: u16, body: impl Into<String>) -> Self {
         Self {
             status,
-            body: body.into(),
+            body: body.into().into_bytes(),
         }
+    }
+
+    pub fn bytes(body: Vec<u8>) -> Self {
+        Self { status: 200, body }
     }
 
     pub fn refused(status: u16, code: &str, message: &str) -> Self {
@@ -937,7 +941,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     match action {
         Action::Dynamic(_) => unreachable!("dynamic handler already resolved"),
         Action::Reply(reply) => {
-            let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+            let _ = unix_http::write_bytes(&mut stream, reply.status, &reply.body);
             drop(stream);
         }
         Action::Held {
@@ -954,7 +958,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     while !*released {
                         released = condvar.wait(released).expect("wait on held reply gate");
                     }
-                    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+                    let _ = unix_http::write_bytes(&mut stream, reply.status, &reply.body);
                     drop(stream);
                 })
             {

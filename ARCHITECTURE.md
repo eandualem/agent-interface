@@ -2042,7 +2042,16 @@ Video it names, with that still's digest as `If-Match`. At most 32 MiB are
 read; a block that says more is refused before anything is sent. A 404, a 412
 and a 409 that says `changed` mean the picture is gone; anything else, as a
 machine that is offline or a refused profile binding, may pass and can be
-tried again. A document link reads only the document's metadata history for
+tried again. The app reads and decodes the pictures of the decisions that are open
+(`desktop/views/decisions/pictures.rs`), at most two at once and each on a thread
+of its own, before the pane is drawn, for the size its frame has at the window's
+scale; drawing only looks them up. They are held by where they lie, which names bytes
+that never change, so a poll of the queue reads none again. A card folded, its
+context hidden, another section or the pane leaving the layout stops the reads and
+lets go of the pixels, on the graphics card too. The large view is read anew at
+its own size, is drawn by the conversation's viewer, and closes when the keys go
+elsewhere or its picture is no longer among those open, so native pages, hidden
+while it is open, never stay hidden behind nothing. A document link reads only the document's metadata history for
 its newest revision and leaves the reader to read and check the HTML once; an
 issue or pull request link opens on GitHub only when its repository is a
 plain `owner/name`. Only the last link chosen opens, and only while Waiting

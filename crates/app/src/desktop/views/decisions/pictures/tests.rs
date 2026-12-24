@@ -1,0 +1,161 @@
+use std::io::Cursor;
+
+use gpui::Modifiers;
+use serde_json::{Value, json};
+
+use super::Held;
+use crate::desktop::views::{
+    Section,
+    test_core::{BoundViewHarness, FakeCore, FakeReply},
+};
+
+const DECISIONS: &str =
+    include_str!("../../../../../../roster/src/views/fixtures/decisions-pictures.json");
+const DECISION: &str = "019b0d4e000004077a108b203c40d5e6";
+const BYTES: &str = "/api/documents/412/media/019b4a10c2f07d138e5a6b7c8d9e2c01";
+const PICTURE: &str = "waiting-image-019b0d4e000004077a108b203c40d5e6-0";
+const AGAIN: &str = "waiting-image-again-019b0d4e000004077a108b203c40d5e6-0";
+const DOCUMENT: &str = "waiting-image-document-019b0d4e000004077a108b203c40d5e6-0";
+const OPTION: &str =
+    "waiting-option-019b0d4e000004077a108b203c40d5e6-019b0d4e000004117a108b203c40d5e6";
+
+fn png(width: u32, height: u32) -> FakeReply {
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    FakeReply::bytes(png)
+}
+
+fn open(
+    label: &str,
+    decisions: FakeReply,
+    setup: impl FnOnce(&FakeCore),
+    cx: &mut gpui::TestAppContext,
+) -> BoundViewHarness {
+    let mut h = BoundViewHarness::open_section(
+        label,
+        Section::Waiting,
+        |core| {
+            core.route("GET", "/api/decisions", decisions);
+            setup(core);
+        },
+        cx,
+    );
+    h.wait_until(|pane, _| pane.waiting_decision_ids().is_some());
+    h.draw();
+    h
+}
+
+/// How often the picture's bytes were asked for.
+fn asked(h: &BoundViewHarness) -> usize {
+    let requests = h.core.requests();
+    requests.iter().filter(|r| r.path == BYTES).count()
+}
+
+/// Wait until the only picture held is as `held` says, and draw it.
+fn wait_held(h: &mut BoundViewHarness, held: fn(&Held) -> bool) {
+    h.wait_until(|pane, _| pane.reports.waiting.pictures.held.values().any(held));
+    h.draw();
+}
+
+/// A picture that comes moves nothing, its question can be answered before,
+/// it is never drawn larger than it is, and it is read once.
+#[gpui::test]
+fn a_picture_comes_in_without_moving_the_answers(cx: &mut gpui::TestAppContext) {
+    // Without what else it holds, its options are in the window.
+    let mut decisions: Value = serde_json::from_str(DECISIONS).unwrap();
+    let details = decisions["items"][0]["details"].as_array_mut().unwrap();
+    details.truncate(1);
+    let mut held = None;
+    let mut h = open(
+        "dec-picture",
+        FakeReply::ok(decisions),
+        |core| held = Some(core.enqueue_held("GET", BYTES, png(64, 36))),
+        cx,
+    );
+    let held = held.unwrap();
+    held.wait_arrived();
+    let before = h.visual.debug_bounds(OPTION).unwrap();
+    assert!(h.visual.debug_bounds(PICTURE).is_none());
+    h.visual.simulate_click(before.center(), Modifiers::none());
+    assert!(h.read(|pane, _| pane.waiting_pick_option(DECISION).is_some()));
+
+    held.release();
+    wait_held(&mut h, |held| matches!(held, Held::Shown { .. }));
+    assert_eq!(h.visual.debug_bounds(OPTION), Some(before));
+    let picture = h.visual.debug_bounds(PICTURE).unwrap();
+    assert_eq!(f32::from(picture.size.width), 64.0);
+    assert_eq!(f32::from(picture.size.height), 36.0);
+
+    // Drawn again and again, and with the queue read anew.
+    let since = h.core.request_cursor();
+    h.update(|pane, _, cx| pane.refetch(false, cx));
+    h.drive_until_request(since, "GET", "/api/decisions");
+    h.draw();
+    assert_eq!(asked(&h), 1);
+
+    // Folded, it is let go of.
+    h.update(|pane, _, cx| {
+        pane.reports.waiting.open.insert(DECISION.into(), false);
+        cx.notify();
+    });
+    h.draw();
+    assert!(h.read(|pane, _| pane.reports.waiting.pictures.is_empty()));
+    h.finish();
+}
+
+/// One not read has another try; one that is gone has none.
+#[gpui::test]
+fn another_try_is_offered_where_it_can_help(cx: &mut gpui::TestAppContext) {
+    let offline = json!({"detail": {"reason": "offline"}});
+    let mut h = open(
+        "dec-picture-again",
+        FakeReply::raw(200, DECISIONS),
+        |core| core.route("GET", BYTES, FakeReply::json(503, offline)),
+        cx,
+    );
+    wait_held(&mut h, |held| matches!(held, Held::Failed));
+    let gone = json!({"detail": {"reason": "missing"}});
+    h.core.route("GET", BYTES, FakeReply::json(404, gone));
+    h.click(AGAIN);
+    wait_held(&mut h, |held| matches!(held, Held::Gone));
+    assert!(h.visual.debug_bounds(AGAIN).is_none());
+    assert_eq!(asked(&h), 2);
+    h.finish();
+}
+
+/// A picture this app can't draw is not read: its Document is the way to it.
+#[gpui::test]
+fn a_picture_not_shown_here_leads_to_its_document(cx: &mut gpui::TestAppContext) {
+    let mut decisions: Value = serde_json::from_str(DECISIONS).unwrap();
+    decisions["items"][0]["details"][0]["media_type"] = "image/avif".into();
+    let mut h = open("dec-avif", FakeReply::ok(decisions), |_| (), cx);
+    assert!(h.visual.debug_bounds(DOCUMENT).is_some());
+    assert_eq!(asked(&h), 0);
+    h.finish();
+}
+
+/// Its decision gone, the large view hides no native page any more.
+#[gpui::test]
+fn the_large_view_closes_with_its_decision(cx: &mut gpui::TestAppContext) {
+    let mut h = open(
+        "dec-picture-large",
+        FakeReply::raw(200, DECISIONS),
+        |core| core.route("GET", BYTES, png(320, 180)),
+        cx,
+    );
+    wait_held(&mut h, |held| matches!(held, Held::Shown { .. }));
+    h.click(PICTURE);
+    assert!(h.read(|pane, cx| pane.covers_window(cx)));
+    let none = json!({"items": [], "older": null});
+    h.core.route("GET", "/api/decisions", FakeReply::ok(none));
+    h.update(|pane, _, cx| pane.refetch(false, cx));
+    h.wait_until(|pane, _| {
+        pane.waiting_decision_ids()
+            .is_some_and(|ids| ids.is_empty())
+    });
+    h.draw();
+    assert!(!h.read(|pane, cx| pane.covers_window(cx)));
+    h.finish();
+}

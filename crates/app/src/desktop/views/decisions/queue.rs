@@ -12,8 +12,9 @@ use super::super::{
 };
 use super::{
     answer, asked, column, lock, note_field, note_text, open_link, opens, over_limit,
-    persist_note_edit, persist_note_metadata, plural, refused_characters, release_unconfirmed,
-    routing, submit, submitted_summary, unconfirmed_replay_block, unwanted_note,
+    persist_note_edit, persist_note_metadata, pictures, plural, refused_characters,
+    release_unconfirmed, routing, submit, submitted_summary, unconfirmed_replay_block,
+    unwanted_note,
 };
 use crate::desktop::{
     command_requests::{self, CommandRequests},
@@ -224,15 +225,7 @@ pub(super) fn queue(
         let field = decision
             .note_accepted
             .then(|| note_field(pane, decision, window, cx));
-        // The first card is open until the person folds it; the rest fold
-        // until opened.
-        let unfolded = pane
-            .reports
-            .waiting
-            .open
-            .get(&decision.decision_id)
-            .copied()
-            .unwrap_or(at == 0);
+        let unfolded = pane.reports.waiting.unfolded(&decision.decision_id, at);
         list = list.child(card(
             pane,
             decision,
@@ -814,6 +807,7 @@ fn option(
             .id(SharedString::from(format!(
                 "waiting-option-{id}-{option_id}"
             )))
+            .debug_selector(|| format!("waiting-option-{id}-{option_id}"))
             .min_h(px(t.size.decision_option))
             .flex()
             .items_start()
@@ -870,6 +864,7 @@ fn option(
 /// The prose blocks of a decision's details.
 pub(super) fn detail_prose<'a>(
     pane: &ViewPane,
+    decision: &Decision,
     details: impl IntoIterator<Item = &'a Block>,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
@@ -883,8 +878,9 @@ pub(super) fn detail_prose<'a>(
             .text_color(c.text_2),
         &t.text.doc_body,
     );
-    for block in details {
-        prose = prose.child(block_element(pane, block, cx));
+    for (at, block) in details.into_iter().enumerate() {
+        let key = format!("{}-{at}", decision.decision_id);
+        prose = prose.child(block_element(pane, &key, block, cx));
     }
     prose
 }
@@ -997,7 +993,7 @@ fn context(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
         return Some(tier);
     }
     if !background.is_empty() {
-        tier = tier.child(detail_prose(pane, background, cx));
+        tier = tier.child(detail_prose(pane, decision, background, cx));
     }
     let mut foot = ui::text(
         div()
@@ -1078,8 +1074,8 @@ pub(super) fn node_title(decision: &Decision, link: &Link) -> String {
         )
 }
 
-/// One text block, as plain text.
-pub(super) fn block_element(pane: &ViewPane, block: &Block, cx: &Context<ViewPane>) -> AnyElement {
+/// One block, its text as plain text. `key` names it among all drawn.
+fn block_element(pane: &ViewPane, key: &str, block: &Block, cx: &Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     match block {
         // Under the question, never over it: the body's size, in its weight.
@@ -1089,10 +1085,11 @@ pub(super) fn block_element(pane: &ViewPane, block: &Block, cx: &Context<ViewPan
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(selectable(pane, text, cx))
             .into_any_element(),
-        Block::Lead { text }
-        | Block::Paragraph { text }
-        | Block::Image { text, .. }
-        | Block::Video { text, .. } => div().child(selectable(pane, text, cx)).into_any_element(),
+        Block::Lead { text } | Block::Paragraph { text } => {
+            div().child(selectable(pane, text, cx)).into_any_element()
+        }
+        Block::Image { .. } => pictures::image(pane, key, block, cx),
+        Block::Video { .. } => pictures::video(pane, block, cx),
         Block::List { ordered, items } => div()
             .flex()
             .flex_col()

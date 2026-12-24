@@ -660,6 +660,19 @@ impl ViewPane {
         }
     }
 
+    /// What gives the note of `decision_id` the keys.
+    #[cfg(test)]
+    pub(in crate::desktop) fn decision_note_focus(
+        &self,
+        decision_id: &str,
+        cx: &gpui::App,
+    ) -> gpui::FocusHandle {
+        self.reports.waiting.notes[decision_id]
+            .read(cx)
+            .focus
+            .clone()
+    }
+
     #[cfg(test)]
     pub(in crate::desktop) fn pick_decision_option_for_test(
         &mut self,
@@ -889,9 +902,10 @@ impl ViewPane {
         (appeared, left)
     }
 
-    /// Let go of its conversations' images, as the pane leaves the layout;
-    /// they are read again when it shows.
+    /// Let go of its conversations' images and its decisions' pictures, as
+    /// the pane leaves the layout; they are read again when it shows.
     pub fn release_images(&mut self, cx: &mut Context<Self>) {
+        self.reports.waiting.pictures.release(cx);
         for conversation in self.conversations.values() {
             conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
         }
@@ -1018,12 +1032,14 @@ impl ViewPane {
     }
 
     /// Whether a conversation shown here, the open record's or an
-    /// interaction's or a workbook's, shows an image over the whole window,
-    /// above which no native page may draw.
+    /// interaction's or a workbook's, or a decision shows an image over the
+    /// whole window, above which no native page may draw.
     pub fn covers_window(&self, cx: &gpui::App) -> bool {
-        self.conversation
-            .as_ref()
-            .is_some_and(|conversation| conversation.read(cx).covers_window())
+        decisions::pictures::cover(self)
+            || self
+                .conversation
+                .as_ref()
+                .is_some_and(|conversation| conversation.read(cx).covers_window())
             || self
                 .interactions
                 .as_ref()
@@ -1358,6 +1374,7 @@ impl ViewPane {
         // Remove this pane's registered workspace folders from the shared Code
         // store on close without starting a new scan.
         cx.on_release(|pane: &mut Self, cx| {
+            pane.reports.waiting.pictures.release(cx);
             if let Some(repos) = &pane.code_repos {
                 let id = pane.code_pane_id;
                 repos.update(cx, |repos, _| repos.unregister_pane(id));
@@ -3093,6 +3110,7 @@ impl Render for ViewPane {
 
 impl ViewPane {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        decisions::pictures::settle(self, window, cx);
         // Only the Document reader sets what the Share menu sends; any other
         // section or list closes it before drawing.
         if (self.shown != Shown::Records || documents::selected(self).is_none())

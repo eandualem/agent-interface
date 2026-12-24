@@ -236,10 +236,13 @@ pub enum Target {
         /// Its number.
         number: u64,
     },
-    /// The latest version of a Video.
+    /// A Video.
     Video {
         /// The Video, the same through all its versions.
         video_id: String,
+        /// One version of it, numbered over all Videos; its latest without.
+        #[serde(default)]
+        revision_id: Option<u64>,
     },
     /// A kind this version does not know: its title, opening nothing.
     #[serde(other)]
@@ -710,7 +713,7 @@ mod tests {
         ));
         assert!(matches!(
             &queue.items[0].context[0].target,
-            Target::Video { video_id } if video_id == "019b4a10c2f07d138e5a6b7c8d9e2b01"
+            Target::Video { video_id, revision_id: None } if video_id == "019b4a10c2f07d138e5a6b7c8d9e2b01"
         ));
     }
 
