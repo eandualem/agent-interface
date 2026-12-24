@@ -1,52 +1,42 @@
 [
-  {"swarm": "web", "state": "has_it", "members": 2, "members_with_it": 2, "reason": null},
   {
-    "swarm": "app",
-    "state": "waiting",
-    "members": 5,
-    "members_with_it": 3,
-    "reason": null
+    "swarm": "web", "state": "has_it", "members": 2, "members_with_access": 2,
+    "reason": null, "older_copies": false
   },
   {
-    "swarm": "docs",
-    "state": "ending",
-    "members": 5,
-    "members_with_it": 2,
-    "still_have": {
+    "swarm": "app", "state": "waiting", "members": 5, "members_with_access": 3,
+    "reason": "app-coder has no session.", "older_copies": false
+  },
+  {
+    "swarm": "docs", "state": "ending", "members": 5, "members_with_access": 5,
+    "reason": "docs-coder is working.",
+    "still_has": {
       "development_access": true,
+      "members": 2,
       "grants": [
-        {
-          "kind": "folder",
-          "entry": "folder",
-          "machine": "5f2c9e0d1b7a4e38",
-          "machine_name": "laptop",
-          "path": "/home/user/work/docs",
-          "access": "read",
-          "external_read_only": false
-        }
+        {"kind": "folder", "machine": "M1", "path": "/home/user/work/docs", "access": "read"}
       ]
     },
-    "reason": null
+    "older_copies": false
   },
   {
-    "swarm": "site",
-    "state": "refused",
-    "members": 4,
-    "members_with_it": 0,
-    "reason": "the folder is not on the swarm's machine"
+    "swarm": "site", "state": "refused", "members": 4, "members_with_access": 0,
+    "reason": "The machine desk can't give it.", "older_copies": false
   },
   {
-    "swarm": "lab",
-    "state": "unknown",
-    "members": 3,
-    "members_with_it": null,
-    "reason": "desk did not answer"
+    "swarm": "lab", "state": "unknown", "members": 3, "members_with_access": 3,
+    "reason": "Made before the update.",
+    "still_has": {
+      "development_access": false,
+      "members": 3,
+      "grants": [
+        {"kind": "folder", "machine": "M1", "path": "/home/user/work/archive", "access": "read"}
+      ]
+    },
+    "older_copies": true
   },
   {
-    "swarm": "tools",
-    "state": "partly",
-    "members": 5,
-    "members_with_it": 3,
-    "reason": "the installed tools could not be read"
+    "swarm": "tools", "state": "partly", "members": 5, "members_with_access": 3,
+    "reason": "The machine desk has no such folder.", "older_copies": false
   }
 ]

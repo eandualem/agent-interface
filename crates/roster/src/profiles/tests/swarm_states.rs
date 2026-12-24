@@ -13,16 +13,22 @@ fn record(swarms: Option<Value>) -> Value {
     ))
     .unwrap();
     if let Some(swarms) = swarms {
-        record["swarms"] = swarms;
+        record["swarm_access"]["swarms"] = swarms;
     }
     record
 }
 
 fn states(swarms: Option<Value>) -> SwarmStates {
     let access: AgentAccess = serde_json::from_value(record(swarms)).unwrap();
-    // Whatever the list is, the rest of the record can be written.
+    // Whatever the list is, the setting is read and the record can be written.
     assert!(access.writable() && access.swarm_access.is_some());
     access.swarm_states
+}
+
+/// A swarm in each state.
+fn each_state() -> SwarmStates {
+    let list = include_str!("../access/fixtures/swarm-states.json");
+    states(Some(serde_json::from_str(list).unwrap()))
 }
 
 /// Each swarm's name and state, a missing name as "?".
@@ -35,36 +41,57 @@ fn shown(states: &SwarmStates) -> Vec<(&str, State)> {
 
 #[test]
 fn a_record_carries_each_running_swarm_with_what_it_still_has() {
-    let list: Value =
-        serde_json::from_str(include_str!("../access/fixtures/swarm-states.json")).unwrap();
-    let (_dir, c, server) = connect("swarm_access_live", vec![(200, record(Some(list)))]);
-    assert!(c.swarm_access_live_listed() && !c.swarm_access_listed());
-    let states = c.agent_access("lead").unwrap().swarm_states;
+    let mut sent = record(None);
+    sent["swarm_access"] =
+        serde_json::from_str(include_str!("../access/fixtures/swarm-access-running.json")).unwrap();
+    let (_dir, c, server) = connect("swarm_access_running_v1", vec![(200, sent)]);
+    assert!(c.swarm_access_running_listed() && !c.swarm_access_listed());
+    let access = c.agent_access("lead").unwrap();
     server.join().unwrap();
+    assert!(access.writable());
+    let setting = access.swarm_access.unwrap();
+    assert!(setting.development_access && setting.grants.len() == 1);
+
+    let states = access.swarm_states;
     assert_eq!(states.known, Known::Read);
     assert_eq!(
         shown(&states),
         [
-            ("web", State::HasIt),
-            ("app", State::Waiting),
-            ("docs", State::Ending),
-            ("site", State::Refused),
-            ("lab", State::Unknown),
-            ("tools", State::Partly),
+            ("checkout-fix", State::Ending),
+            ("docs-pass", State::HasIt),
+            ("remote-build", State::Ending),
+            ("spring-cleaning", State::Unknown),
+            ("weekly-report", State::Waiting),
         ]
     );
-    let docs = &states.swarms[2];
-    assert_eq!((docs.members, docs.members_with_it), (Some(5), Some(2)));
-    let still = docs.still_have.as_ref().unwrap();
-    assert!(still.development_access);
+    let fix = &states.swarms[0];
+    assert_eq!((fix.members, fix.members_with_access), (Some(4), Some(4)));
+    let still = fix.still_has.as_ref().unwrap();
+    assert_eq!((still.development_access, still.members), (false, Some(1)));
     assert!(matches!(
         still.grants[0].grant(),
-        Grant::Folder { path, .. } if path == "/home/user/work/docs"
+        Grant::Folder { path, .. } if path == "/work/handbook"
     ));
-    assert_eq!(
-        states.swarms[4].reason.as_deref(),
-        Some("desk did not answer")
-    );
+    let older = &states.swarms[3];
+    assert!(older.older_copies && older.still_has.is_some() && !fix.older_copies);
+    assert_eq!(states.swarms[1].reason, None);
+}
+
+#[test]
+fn the_setting_and_the_list_do_not_cost_each_other() {
+    let list = json!([{"swarm": "docs", "state": "ending"}]);
+    for (part, unreadable) in [("development_access", json!("yes")), ("grants", json!({}))] {
+        let mut sent = record(Some(list.clone()));
+        sent["swarm_access"][part] = unreadable;
+        let access: AgentAccess = serde_json::from_value(sent).unwrap();
+        assert_eq!(access.swarm_access, None);
+        assert_eq!(shown(&access.swarm_states), [("docs", State::Ending)]);
+    }
+    // No list at all is not an empty one. The setting is read beside each.
+    for list in [None, Some(Value::Null), Some(json!({"swarm": "a"}))] {
+        assert_eq!(states(list), SwarmStates::default());
+    }
+    assert_eq!(states(Some(json!([]))).known, Known::Read);
 }
 
 #[test]
@@ -73,8 +100,8 @@ fn an_entry_that_cannot_be_read_stays_and_costs_the_others_nothing() {
         7,
         {"swarm": "a", "state": "resting", "members": "many", "reason": " "},
         {"swarm": ["b"], "state": "has_it"},
-        {"swarm": "c", "state": "ending", "members": 2, "still_have": {"grants": []}},
-        {"swarm": "d", "state": "has_it"},
+        {"swarm": "c", "state": "ending", "members": 2, "still_has": {"grants": []}},
+        {"swarm": "d", "state": "has_it", "older_copies": "some"},
     ])));
     assert_eq!(read.known, Known::Read);
     assert_eq!(
@@ -87,98 +114,96 @@ fn an_entry_that_cannot_be_read_stays_and_costs_the_others_nothing() {
             ("d", State::HasIt),
         ]
     );
-    assert_eq!(
-        (read.swarms[1].members, &read.swarms[1].reason),
-        (None, &None)
-    );
+    let a = &read.swarms[1];
+    assert_eq!((a.members, &a.reason), (None, &None));
     // What it still has can't be told, but that it does can.
-    assert_eq!(read.swarms[3].still_have, None);
+    assert_eq!(read.swarms[3].still_has, None);
     // One grant this version can't read hides neither itself nor the others.
     let grants = json!([
         {"kind": "calendar", "calendar": "team"},
-        {"kind": "folder", "entry": "folder", "path": "/work/docs", "access": "read",
-         "external_read_only": false},
+        {"kind": "folder", "path": "/work/docs", "access": "read"},
     ]);
     let ending = states(Some(json!([{
         "swarm": "c", "state": "ending",
-        "still_have": {"development_access": false, "grants": grants}
+        "still_has": {"development_access": false, "grants": grants}
     }])));
-    let still = ending.swarms[0].still_have.as_ref().unwrap();
+    let still = ending.swarms[0].still_has.as_ref().unwrap();
     assert!(!still.grants[0].grant().readable() && still.grants[1].grant().readable());
-
-    // No list at all is not an empty one.
-    for list in [None, Some(Value::Null), Some(json!({"swarm": "a"}))] {
-        assert_eq!(states(list), SwarmStates::default());
-    }
-    assert_eq!(states(Some(json!([]))).known, Known::Read);
 }
 
 #[test]
-fn what_a_swarm_still_has_goes_only_once_something_certain_is_read() {
-    let ending = json!({
-        "swarm": "docs", "state": "ending", "members": 5, "members_with_it": 2,
-        "still_have": {"development_access": true, "grants": []}, "reason": "a member is busy"
-    });
-    let before = states(Some(json!([ending])));
-    let docs = |state: &str| json!({"swarm": "docs", "state": state, "reason": "Core's words"});
-    let other = json!({"swarm": "web", "state": "has_it"});
-    let still = |read: Option<Value>| -> Option<SwarmState> {
-        let now = before.clone().after(states(read)).swarms;
-        now.into_iter().find(|swarm| swarm.state == State::Ending)
+fn an_entry_counts_as_it_is_and_only_what_it_leaves_unknown_is_carried_on() {
+    let has = |path: &str| {
+        json!({"development_access": false, "members": 2, "grants": [
+        {"kind": "folder", "path": path, "access": "read"}]})
     };
+    let before = states(Some(json!([
+        {"swarm": "docs", "state": "ending", "members": 5, "still_has": has("/work/docs")}
+    ])));
+    let now = |read: Value| before.clone().after(states(Some(read)));
 
-    for certain in [
-        json!([docs("has_it")]),
-        json!([docs("waiting")]),
-        json!([docs("partly")]),
-        json!([docs("refused")]),
-        json!([other]),
-        json!([]),
-    ] {
-        assert_eq!(still(Some(certain.clone())), None, "{certain}");
+    // Core's word that nothing is known to be ending any more is believed.
+    let unknown = json!({"swarm": "docs", "state": "unknown", "reason": "desk is away"});
+    let docs = now(json!([unknown])).swarms.remove(0);
+    assert_eq!(docs.state, State::Unknown);
+    assert_eq!(docs.reason.as_deref(), Some("desk is away"));
+    // Of those who had it, some may have lost it since.
+    let mut still = before.swarms[0].still_has.clone().unwrap();
+    assert_eq!(still.members.take(), Some(2));
+    assert_eq!(docs.still_has, Some(still));
+    // What it says itself of what may be there counts, and so on from there.
+    let archive = json!([{"swarm": "docs", "state": "unknown", "still_has": has("/work/old")}]);
+    let archived = now(archive.clone());
+    assert_eq!(archived, states(Some(archive)));
+    let after = archived.after(states(Some(json!([unknown]))));
+    let still = after.swarms[0].still_has.as_ref().unwrap();
+    assert!(matches!(
+        still.grants[0].grant(),
+        Grant::Folder { path, .. } if path == "/work/old"
+    ));
+
+    // Any other state says that nothing is left, and so does a whole list.
+    for state in ["has_it", "waiting", "partly", "refused"] {
+        let read = json!([{"swarm": "docs", "state": state}]);
+        assert_eq!(now(read.clone()), states(Some(read)), "{state}");
     }
+    assert!(now(json!([])).swarms.is_empty());
+    let web = json!({"swarm": "web", "state": "has_it"});
+    assert_eq!(shown(&now(json!([web]))), [("web", State::HasIt)]);
+}
 
-    let kept = before.swarms[0].clone();
-    for uncertain in [
-        None,
-        Some(json!("none")),
-        Some(json!([other, 7])),
-        Some(json!([{"swarm": "docs", "state": "unknown"}])),
-    ] {
-        assert_eq!(
-            still(uncertain.clone()),
-            Some(kept.clone()),
-            "{uncertain:?}"
-        );
+#[test]
+fn what_may_still_be_there_stays_while_it_cannot_be_told_which_swarm_is_spoken_of() {
+    let ending = json!([
+        {"swarm": "docs", "state": "ending"},
+        {"swarm": "lab", "state": "unknown"},
+        {"swarm": "app", "state": "waiting"},
+    ]);
+    let part = json!([7, {"swarm": "web", "state": "has_it"}]);
+    // It stays one line, however often such a list is read.
+    let mut now = states(Some(ending));
+    for _ in 0..3 {
+        now = now.after(states(Some(part.clone())));
     }
-    // With what Core says now, if it says why.
-    let now = still(Some(json!([docs("resting")]))).unwrap();
-    assert_eq!(now.reason.as_deref(), Some("Core's words"));
-    assert_eq!((now.still_have, now.members), (kept.still_have, Some(5)));
-
-    // Which swarm it is needn't be told for that.
+    assert_eq!(
+        shown(&now),
+        [
+            ("?", State::Unknown),
+            ("web", State::HasIt),
+            ("docs", State::Ending),
+            ("lab", State::Unknown),
+        ]
+    );
     let nameless = |state: &str| states(Some(json!([{"state": state}])));
     assert_eq!(
         shown(&nameless("ending").after(nameless("has_it"))),
         [("?", State::Ending)]
     );
-
-    // It stays one line however often nothing certain is read.
-    let mut states_now = before;
-    for _ in 0..3 {
-        states_now = states_now.after(states(Some(json!([7, docs("unknown")]))));
-    }
-    assert_eq!(
-        shown(&states_now),
-        [("?", State::Unknown), ("docs", State::Ending)]
-    );
 }
 
 #[test]
-fn without_a_list_only_what_a_swarm_still_has_stays_known_until_one_is_read() {
-    let list: Value =
-        serde_json::from_str(include_str!("../access/fixtures/swarm-states.json")).unwrap();
-    let read = states(Some(list));
+fn without_a_list_only_what_may_still_be_there_stays_known_until_one_is_read() {
+    let read = each_state();
     let doubted = read.clone().after(SwarmStates::default());
     assert_eq!(doubted.known, Known::InDoubt);
     assert_eq!(
@@ -192,15 +217,25 @@ fn without_a_list_only_what_a_swarm_still_has_stays_known_until_one_is_read() {
             ("tools", State::Unknown),
         ]
     );
-    // With its counts and what it is; of the others only the name is left.
+    // As it was; of the others only the name is left.
     assert_eq!(doubted.swarms[2], read.swarms[2]);
+    assert_eq!(doubted.swarms[4], read.swarms[4]);
     let site = SwarmState {
         swarm: Some("site".into()),
         ..Default::default()
     };
     assert_eq!(doubted.swarms[3], site);
     assert_eq!(doubted.after(read.clone()), read);
-    // That none runs is in doubt too.
+    // What the setting never takes away is still so.
+    let older = json!([{"swarm": "web", "state": "has_it", "members": 2, "older_copies": true}]);
+    let doubted = states(Some(older)).after(SwarmStates::default());
+    let web = SwarmState {
+        swarm: Some("web".into()),
+        older_copies: true,
+        ..Default::default()
+    };
+    assert_eq!(doubted.swarms, [web]);
+    // That none has anything is in doubt too.
     let none = states(Some(json!([]))).after(SwarmStates::default());
     assert_eq!((none.known, none.swarms.len()), (Known::InDoubt, 0));
 }
