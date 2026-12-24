@@ -778,7 +778,7 @@ fn remote_machine_form_blocks_agent_name_already_taken_on_profile(cx: &mut gpui:
     assert!(form.update(cx, |view, _| view.take_served()).is_none());
 }
 
-fn setup_guide_fixture(
+pub(in crate::desktop::profile_management) fn setup_guide_fixture(
     label: &str,
     root: &std::path::Path,
     ready_event: Option<(i32, &Value)>,
@@ -1677,7 +1677,7 @@ mod pictures {
                         .font_family(t.font.ui.clone())
                         .child(ui::setup_stage(
                             "picture",
-                            ui::setup_top(height),
+                            ui::setup_top(height, 0.),
                             scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0),
                             ui::setup_title("Start your orchestrator"),
                             ui::setup_line("Your orchestrator learns what you\u{2019}re working on and proposes the agents for it. You approve each one."),

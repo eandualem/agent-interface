@@ -741,7 +741,8 @@ screen after the scene finishes. Interface size stays at the bottom right.
 
 First run and New profile share `components::setup_stage`. A column up to
 `setup_column` (460) wide sits on the window gradient. Its top is
-`max(titlebar + s12, (window height − setup_stage) / 2)`. The face rests at
+`max(titlebar + s12, (window height − setup_stage) / 2)` from the window's top,
+also under a title bar the app draws itself on Linux. The face rests at
 `setup_mark` (56) above a `setup_title` (22) and a muted `scene_line` (14).
 The subtitle reserves two lines to keep the card in place as the words
 change. Short windows scroll the entire column.

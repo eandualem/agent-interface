@@ -35,6 +35,21 @@ pub(in crate::desktop) fn three() -> Value {
     )
 }
 
+/// What makes New profile's guide on `profile`. It keeps its files in `root`.
+pub(super) fn guide(
+    root: PathBuf,
+    (profile, connection, client): (Profile, Connection, Client),
+) -> impl FnOnce(&mut Window, &mut Context<Flow>) -> Flow {
+    move |window: &mut Window, cx: &mut Context<Flow>| {
+        let (directory, git) = (Some(root.clone()), (String::new(), String::new()));
+        let mut flow = Flow::for_test(client, directory, String::new(), None, git, window, cx);
+        flow.screen = Screen::Guide;
+        flow.connection = Some(connection);
+        flow.show_guide(root, profile, window, cx);
+        flow
+    }
+}
+
 /// A Core whose sign-in asks for one of `plans`, and what makes New profile's
 /// guide on it, whose tool has no account yet. The guide keeps its files in
 /// `dir`.
@@ -56,15 +71,7 @@ pub(in crate::desktop) fn asking(
     });
     server.route("POST", &path(""), FakeReply::ok(&question));
     server.route("GET", &path("/s1"), FakeReply::ok(&question));
-    let made = move |window: &mut Window, cx: &mut Context<Flow>| {
-        let (directory, git) = (Some(root.clone()), (String::new(), String::new()));
-        let mut flow = Flow::for_test(client, directory, String::new(), None, git, window, cx);
-        flow.screen = Screen::Guide;
-        flow.connection = Some(connection);
-        flow.show_guide(root, profile, window, cx);
-        flow
-    };
-    (server, made)
+    (server, guide(root, (profile, connection, client)))
 }
 
 /// New profile with the question, in a window as it first opens.

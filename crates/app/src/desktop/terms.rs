@@ -259,6 +259,7 @@ impl Terms {
     fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, c) = (tokens(), colors());
         let height = f32::from(window.viewport_size().height);
+        let caption = super::window_controls::caption_height(window, cx);
         let mut points = div()
             .w_full()
             .flex()
@@ -447,6 +448,7 @@ impl Terms {
         let stage = onboarding::opening_content(
             "terms",
             height,
+            caption,
             scene,
             Some((title.into(), line.into(), card.into_any_element())),
             false,
