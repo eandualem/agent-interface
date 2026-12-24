@@ -972,34 +972,31 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
         ui.open_record("sandboxed", "/api/documents/3", exact=True)
         if not ui.find("Decisions", min_y=H - 48):
             ui.click("you", min_y=H - 48, tries=5)  # A narrow status row folds it under For you.
-        if not ui.click("Decisions", min_x=W // 5, tries=5, last=True):
+        if not ui.click("Decisions", min_y=H - 48, tries=5, last=True):
             ui.shot("60-no-decisions")
             return
         ui.poll(lambda: ui.requested("/api/documents/3/media/", 0), 15)
         time.sleep(3)
         ui.shot("60-decision-pictures")
-        # The wide picture stands under the paragraph that names it, in the
-        # smallest window below its foot until it is scrolled up.
-        said = ui.find("built", max_y=H - 48)
-        for _ in range(8):
-            if said and said["top"] < H * 0.45:
+        # The wide picture stands right over the words "The four steps": down to them.
+        said = ui.find("four", min_x=W // 4, max_y=H - 48)
+        for _ in range(20):
+            if said:
                 break
             ui.scroll(W // 2, H // 2, times=1)
-            time.sleep(1)
-            said = ui.find("built", max_y=H - 48)
+            said = ui.find("four", min_x=W // 4, max_y=H - 48)
         if said:
             ui.shot("60b-wide-picture")
-            ui.click_at(said["left"], said["top"] + 100, settle=3)
+            ui.click_at(said["left"] + 40, said["top"] - 60, settle=3)
             ui.shot("61-large-picture")
             ui.key("Escape", settle=2)
             ui.shot("62-large-picture-closed")
         else:
             print("missing the picture")
-        for name in ("63-further-down", "64-further-down", "65-further-down", "66-further-down", "67-further-down",
-                     "68-further-down", "69-foot"):
-            ui.scroll(W // 2, H // 2, times=6)
-            time.sleep(1)
-            ui.shot(name)
+        # The rest of the card, each shot about where the one before ended.
+        for at in range(16 if H < 600 else 7):
+            ui.scroll(W // 2, H // 2, times=3 if H < 600 else 6)
+            ui.shot(f"{63 + at}-further-down")
 
     # --- Run B: one Sheets pane. ----------------------------------------------
 
