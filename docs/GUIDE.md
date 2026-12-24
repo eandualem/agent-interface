@@ -1407,6 +1407,11 @@ Chrome**. A page you chose stays the page you watch, as with a clean browser.
 The browser's row in the chooser, and **Watch** below, show the page the
 agent is using, or the page you chose from a row while it is open.
 
+An agent that holds a signed-in browser on another machine has one row for
+it: the browser's name, then **watch on** and the machine's name. The row
+opens nothing here; watch the browser in Agent Interface on that machine. It
+goes when the hold ends, like the others.
+
 **Access**, **Browsers** offers the same view: a browser an agent is using on
 this computer has **Watch** on its card, whether or not the card is open. The
 app asks Agent Interface Core where to watch at the moment you press it. If
@@ -2927,13 +2932,15 @@ remembers its mode, file, line, and open folders.
 Beside the files column, Code shows the chosen file, read-only and in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
-lines to open it. **All files** shows the whole file. **F7** and **Shift+F7**
+lines to open it. **All files** shows the whole file. The lines of Markdown and
+plain text wrap to the width of the pane; long lines of code go on past its
+edge. **F7** and **Shift+F7**
 go to the next change and the one before, and past the last or the first one to
 the next changed file or the one before. Under **Changed** they also lead on from
 a file whose changes were taken back while you read it, and a row below the last
 change names the next file; click it to go there. After a click on a file the
 keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
-scroll, the left and right arrows along a long line, and Cmd+A and Cmd+C (Ctrl
+scroll, the left and right arrows along a long line of code, and Cmd+A and Cmd+C (Ctrl
 on Linux) select all of it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. On Linux it follows the

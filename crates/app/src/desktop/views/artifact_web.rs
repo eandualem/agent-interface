@@ -860,8 +860,13 @@ impl Surface {
                 use wry::WebViewExtMacOS;
                 let webview = view.webview();
                 let object: &objc2::runtime::AnyObject = &webview;
-                gpui_macos::page_picture(object, f64::from(WIDTH), f64::from(RATIO), done)
-                    .then_some(receive)
+                agent_interface_webview_host::page_picture(
+                    object,
+                    f64::from(WIDTH),
+                    f64::from(RATIO),
+                    done,
+                )
+                .then_some(receive)
             }
             #[cfg(target_os = "linux")]
             {
@@ -1070,7 +1075,7 @@ impl Surface {
                 #[cfg(target_os = "macos")]
                 let builder = builder
                     .with_webview_configuration(
-                        gpui_macos::artifact_configuration()
+                        agent_interface_webview_host::artifact_configuration()
                             .map_err(|error| (generation, error))?,
                     )
                     .with_on_web_content_process_terminate_handler({
@@ -1140,7 +1145,7 @@ impl Surface {
                     let webview = view.webview();
                     let object: &objc2::runtime::AnyObject = &webview;
                     let restore = self.clipped.unwrap_or(false);
-                    if let Some(before) = gpui_macos::round_bottom_corners(
+                    if let Some(before) = agent_interface_webview_host::round_bottom_corners(
                         object,
                         corners,
                         f64::from(rounded.1),

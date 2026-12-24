@@ -131,7 +131,6 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-apple",
  "gpui-pre-linux",
- "gpui-pre-macos",
  "gpui-pre-platform",
  "gtk",
  "html5ever",
@@ -328,7 +327,11 @@ dependencies = [
 name = "agent-interface-webview-host"
 version = "0.5.5"
 dependencies = [
+ "block2 0.6.2",
  "glib",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "raw-window-handle",
 ]
 
@@ -2828,7 +2831,6 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
- "objc2-web-kit",
  "parking_lot",
  "raw-window-handle",
  "semver",

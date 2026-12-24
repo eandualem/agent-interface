@@ -9,6 +9,9 @@
 //! says how wide it is, so there a piece starts where the shaped pieces before
 //! it end, and only far into a long line at an estimate. A line that a change
 //! leaves as it is keeps those widths, so nobody who reads it is moved.
+//!
+//! Where a line is broken to fit the view, each of its screen lines is drawn as
+//! if it were a line of its own: from the left, with tabs that count from there.
 
 use std::{
     cell::RefCell,
@@ -25,8 +28,11 @@ use agent_interface_code_text::{
     open::Open,
     stops::Stops,
     text::Text,
+    walk::sight::Shown,
 };
-use gpui::{Font, FontWeight, Pixels, Rgba, ShapedLine, SharedString, TextRun, Window, px};
+use gpui::{
+    Font, FontWeight, Pixels, Rgba, ShapedLine, SharedString, TextRun, TextSystem, Window, px,
+};
 
 use super::next::Next;
 use crate::{
@@ -42,6 +48,33 @@ use crate::{
 pub(super) enum Side {
     Base,
     Current,
+}
+
+/// What stands on a screen line: some of a line, or all of it. What is kept for
+/// it is found by all of these, so what was drawn for a view of another width
+/// is never taken for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Stretch {
+    pub(super) side: Side,
+    pub(super) line: usize,
+    /// The bytes of the line before it.
+    pub(super) before: usize,
+    /// Its bytes, in the text its line is of.
+    pub(super) start: usize,
+    pub(super) end: usize,
+}
+
+impl Stretch {
+    pub(super) fn new(side: Side, line: usize, shown: &Shown) -> Self {
+        let Range { start, end } = shown.part.bytes;
+        Self {
+            side,
+            line,
+            before: start - shown.line.start,
+            start,
+            end,
+        }
+    }
 }
 
 /// The pieces at the start of a line that are shaped to know where the next one
@@ -69,7 +102,7 @@ pub(super) struct Lines {
     pub(super) advance: Pixels,
     pub(super) digit: Pixels,
     /// The width of a character that is thought to take two columns.
-    wide: Pixels,
+    pub(super) wide: Pixels,
     /// A letter of the text, which says where all that is on its row stands.
     pub(super) letter: ShapedLine,
     /// Where the line that goes on furthest ends, of all that were in sight.
@@ -79,11 +112,11 @@ pub(super) struct Lines {
     /// The whole text was measured again, so after the next frame `longest`
     /// counts only the lines in that one.
     pub(super) measured: bool,
-    lines: Kept<(Side, usize), Rc<Line>>,
+    lines: Kept<Stretch, Rc<Line>>,
     /// The same lines by their text.
     same: HashMap<Box<str>, Rc<Line>>,
-    /// By text, line and piece of the line.
-    pieces: Kept<(Side, usize, usize), Rc<Piece>>,
+    /// By the number of the piece as well.
+    pieces: Kept<(Stretch, usize), Rc<Piece>>,
     labels: Kept<Label, Rc<ShapedLine>>,
     /// The changed words, by the number of the change.
     changed: Kept<usize, Rc<Changed>>,
@@ -97,25 +130,22 @@ pub(super) struct Lines {
     /// How far sideways the last frame was drawn.
     #[cfg(test)]
     pub(super) across: f64,
+    /// The bytes that the last frame drew, by screen lines.
+    #[cfg(test)]
+    pub(super) drawn: Vec<Range<usize>>,
 }
 
 impl Lines {
     pub(super) fn new(window: &Window) -> Self {
         let (design, text) = (tokens(), window.text_system());
-        let mut font = terminal_font(text, &design.font.mono.clone().into());
-        font.weight = design.text.code.weight();
-        let id = text.resolve_font(&font);
-        let advance = |style: &TextStyle| {
-            let advance = text.advance(id, style.size(), 'M');
-            advance.map_or(style.size() * 0.6, |advance| advance.width)
-        };
+        let font = code_font(text, design);
         let wide = run("界".len(), &font, colors().text_2);
         let wide = text.shape_line("界".into(), design.text.code.size(), &[wide], None);
         let letter = run("M".len(), &font, colors().text_2);
         let letter = text.shape_line("M".into(), design.text.code.size(), &[letter], None);
         Self {
-            advance: advance(&design.text.code),
-            digit: advance(&design.text.clock),
+            advance: advance(text, &font, &design.text.code),
+            digit: advance(text, &font, &design.text.clock),
             design,
             colours: colors(),
             font,
@@ -135,6 +165,8 @@ impl Lines {
             frames: 0,
             #[cfg(test)]
             across: 0.0,
+            #[cfg(test)]
+            drawn: Vec::new(),
         }
     }
 
@@ -169,10 +201,9 @@ impl Lines {
         }
     }
 
-    pub(super) fn line(&mut self, open: &Open, side: Side, line: usize) -> Rc<Line> {
-        self.lines.get(&(side, line), || {
-            let text = text(open, side);
-            let words = text.slice(text.line(line));
+    pub(super) fn line(&mut self, open: &Open, stretch: Stretch) -> Rc<Line> {
+        self.lines.get(&stretch, || {
+            let words = text(open, stretch.side).slice(stretch.start..stretch.end);
             if let Some(same) = self.same.get(&*words) {
                 return same.clone();
             }
@@ -188,7 +219,7 @@ impl Lines {
     pub(super) fn first(
         &mut self,
         open: &Open,
-        (side, number): (Side, usize),
+        stretch: Stretch,
         line: &Line,
         across: f64,
         window: &Window,
@@ -203,8 +234,7 @@ impl Lines {
             // They are asked for in every frame, so they are kept with those
             // in sight, and an edit does not shape them again.
             let width = if piece < NEAR {
-                self.piece(open, (side, number, piece), line, x, window)
-                    .width
+                self.piece(open, (stretch, piece), line, x, window).width
             } else {
                 line.widths.borrow()[piece]
             };
@@ -226,20 +256,21 @@ impl Lines {
         line.widths.borrow()[piece..].iter().sum()
     }
 
-    /// The byte of a line that a click at `x` in it puts the cursor at.
+    /// The byte of a stretch that a click at `x` in it puts the cursor at, from
+    /// its start.
     pub(super) fn byte_at(
         &mut self,
         open: &Open,
-        (side, number): (Side, usize),
+        stretch: Stretch,
         x: f64,
         window: &Window,
     ) -> usize {
-        let line = self.line(open, side, number);
+        let line = self.line(open, stretch);
         if line.columns.width() == 0 {
             return 0;
         }
-        let (piece, start) = self.first(open, (side, number), &line, x, window);
-        let shaped = self.piece(open, (side, number, piece), &line, start, window);
+        let (piece, start) = self.first(open, stretch, &line, x, window);
+        let shaped = self.piece(open, (stretch, piece), &line, start, window);
         line.columns.bytes(piece).start + shaped.byte_at(x - start)
     }
 
@@ -247,15 +278,15 @@ impl Lines {
     pub(super) fn piece(
         &mut self,
         open: &Open,
-        (side, number, piece): (Side, usize, usize),
+        (stretch, piece): (Stretch, usize),
         line: &Line,
         x: f64,
         window: &Window,
     ) -> Rc<Piece> {
-        let shaped = self.pieces.get(&(side, number, piece), || {
+        let shaped = self.pieces.get(&(stretch, piece), || {
             let bytes = line.columns.bytes(piece);
             let past = x % (TAB as f64 * width(self.advance));
-            let words = Words::of(open, side, number, bytes, past);
+            let words = Words::of(open, stretch, bytes, past);
             match self.shaped.entry(words) {
                 Entry::Occupied(same) => same.get().clone(),
                 Entry::Vacant(new) => {
@@ -538,10 +569,18 @@ struct Words {
 }
 
 impl Words {
-    fn of(open: &Open, side: Side, line: usize, bytes: Range<usize>, past: f64) -> Self {
-        let text = text(open, side);
-        let start = text.line(line).start;
-        let words = text.slice(start + bytes.start..start + bytes.end);
+    /// Of some bytes of a stretch, from its start.
+    fn of(open: &Open, stretch: Stretch, bytes: Range<usize>, past: f64) -> Self {
+        let Stretch {
+            side,
+            line,
+            before,
+            start,
+            ..
+        } = stretch;
+        let words = text(open, side).slice(start + bytes.start..start + bytes.end);
+        // The colours are asked for by the bytes of the line.
+        let bytes = before + bytes.start..before + bytes.end;
         let mut runs = Runs {
             words: &words,
             start: bytes.start,
@@ -639,7 +678,20 @@ fn colour(class: Option<Class>) -> Rgba {
     }
 }
 
-fn run(len: usize, font: &Font, colour: Rgba) -> TextRun {
+/// The font of the code.
+pub(super) fn code_font(text: &TextSystem, design: &Design) -> Font {
+    let mut font = terminal_font(text, &design.font.mono.clone().into());
+    font.weight = design.text.code.weight();
+    font
+}
+
+/// The width of a character of that font.
+pub(super) fn advance(text: &TextSystem, font: &Font, style: &TextStyle) -> Pixels {
+    let advance = text.advance(text.resolve_font(font), style.size(), 'M');
+    advance.map_or(style.size() * 0.6, |advance| advance.width)
+}
+
+pub(super) fn run(len: usize, font: &Font, colour: Rgba) -> TextRun {
     TextRun {
         len,
         font: font.clone(),
@@ -652,7 +704,36 @@ fn run(len: usize, font: &Font, colour: Rgba) -> TextRun {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use agent_interface_code_text::rows::Mode;
+
+    use super::{super::tests::compared, *};
+
+    #[test]
+    fn a_stretch_has_the_colours_it_has_in_its_line() {
+        let text = Text::new("use one;\nlet quay = \"some words\"; // and 3 more\n");
+        let open = compared(text.clone(), text, Mode::Whole);
+        let line = open.text().line(1);
+        let of = |bytes: Range<usize>| {
+            let stretch = Stretch {
+                side: Side::Current,
+                line: 1,
+                before: bytes.start,
+                start: line.start + bytes.start,
+                end: line.start + bytes.end,
+            };
+            Words::of(&open, stretch, 0..bytes.len(), 0.0)
+        };
+        let all = of(0..line.len());
+        assert!(all.runs.len() > 4, "{:?}", all.runs);
+        for at in 1..line.len() {
+            for bytes in [0..at, at..line.len()] {
+                let wanted: Vec<_> = within(&all.runs, &bytes).collect();
+                let part = of(bytes.clone());
+                assert_eq!(part.runs, wanted, "{bytes:?}");
+                assert_eq!(&*part.text, &all.text[bytes]);
+            }
+        }
+    }
 
     #[test]
     fn what_is_kept_does_not_grow_with_the_way_scrolled() {

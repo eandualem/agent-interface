@@ -24,6 +24,8 @@ pub mod text;
 pub mod typing;
 pub mod undo;
 pub mod unsaved;
+pub mod walk;
+pub mod wraps;
 pub mod write;
 
 #[cfg(test)]
