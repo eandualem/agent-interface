@@ -2089,7 +2089,12 @@ impl Render for LiveTerminal {
 
 /// The terminal font and colours from the current settings and design tokens.
 pub(super) fn appearance() -> Appearance {
-    let (tokens, terminal) = (design::tokens(), design::terminal());
+    appearance_in(design::tokens())
+}
+
+/// The terminal font and colours in the theme `tokens`.
+pub(crate) fn appearance_in(tokens: &design::Design) -> Appearance {
+    let terminal = &tokens.terminal;
     Appearance {
         font_family: tokens.font.mono.clone().into(),
         font_size: super::settings::font_size(),

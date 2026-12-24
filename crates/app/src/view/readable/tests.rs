@@ -3,11 +3,12 @@
 use agent_interface_term::{Attributes, Color, Style, Underline};
 use gpui::{Hsla, Rgba, Size};
 
-use super::{DIM, TEXT};
+use super::{DIM, TEXT, seen};
 use crate::{
     desktop::{
         reads::contrast,
-        themes::{BUNDLED, resolve},
+        terminal_appearance,
+        themes::{BUNDLED, resolve, resolve_text},
     },
     view::{Appearance, PaintStyle},
 };
@@ -22,17 +23,7 @@ const KINDS: [&[Attributes]; 4] = [
 
 /// Theme `id` as the desktop hands it to the grid.
 fn appearance(id: &str) -> Appearance {
-    let terminal = resolve(id).expect(id).terminal;
-    Appearance {
-        font_family: "Menlo".into(),
-        font_size: 13.0,
-        foreground: terminal.text,
-        background: terminal.background,
-        cursor: terminal.cursor,
-        selection: terminal.selection,
-        selection_text: terminal.selection_text,
-        palette: terminal.palette,
-    }
+    terminal_appearance(&resolve(id).expect(id))
 }
 
 fn themes() -> impl Iterator<Item = (&'static str, Appearance)> {
@@ -191,6 +182,7 @@ fn drawings_and_hidden_text_keep_the_colour_a_program_chose() {
 #[test]
 fn selected_text_and_the_text_under_the_cursor_keep_the_themes_colours() {
     let font = gpui::font("Menlo");
+    let mut faults = Vec::new();
     for (id, theme) in themes() {
         let paint = PaintStyle {
             appearance: &theme,
@@ -198,10 +190,67 @@ fn selected_text_and_the_text_under_the_cursor_keep_the_themes_colours() {
             batch_ascii: true,
             font: &font,
         };
-        let faint = style(Color::Palette(8), Color::Default, &[Attributes::FAINT]);
-        let selected = paint.text_run(faint, "a", true, true).color;
-        assert_eq!(selected, Hsla::from(theme.selection_text), "{id}, selected");
-        let cursor = paint.text_run(faint, "a", false, true).color;
-        assert_eq!(cursor, Hsla::from(theme.background), "{id}, the cursor");
+        // What covers the cell: the selection also where the cursor is.
+        let covers = [
+            (true, true, theme.selection_text, theme.selection),
+            (true, false, theme.selection_text, theme.selection),
+            (false, true, theme.background, theme.cursor),
+        ];
+        for colour in (0..=255).map(Color::Palette) {
+            for own_ground in [Color::Default, rgb(0x00_5f87)] {
+                for attributes in KINDS {
+                    let style = style(colour, own_ground, attributes);
+                    let dim = style.attributes.contains(Attributes::FAINT);
+                    let least = if dim { DIM } else { TEXT };
+                    for (selected, cursor, letters, cover) in covers {
+                        let run = paint.text_run(style, "a", selected, cursor);
+                        assert_eq!(run.color, Hsla::from(letters), "{id} {style:?}");
+                        let under = run.underline.and_then(|line| line.color).unwrap();
+                        let through = run.strikethrough.and_then(|line| line.color).unwrap();
+                        assert_eq!(under, through, "{id} {style:?}");
+                        let now = reads(under.into(), cover);
+                        if now < least - 0.001 {
+                            faults.push(format!(
+                                "{id} {style:?}, selected {selected}: lines with {now:.3}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let first = faults.iter().take(20).cloned().collect::<Vec<_>>();
+    assert!(faults.is_empty(), "{}:\n{}", faults.len(), first.join("\n"));
+}
+
+#[test]
+fn the_grid_gets_a_see_through_theme_as_it_is_seen_on_the_pane() {
+    let pane = resolve("light").unwrap().colors.surface;
+    let palette = format!("{:?}", ["#ff000080"; 16]);
+    let theme = format!(
+        r##"{{ "extends": "light", "terminal": {{ "background": "#00000000",
+            "text": "#2f3033", "cursor": "#00000080", "selection": "#0000ff40",
+            "palette": {palette} }} }}"##
+    );
+    let theme = terminal_appearance(&resolve_text("mine", &theme).unwrap());
+    // Dark text on Light's pane, though its ground is black by its numbers.
+    let plain = style(Color::Default, Color::Default, &[]);
+    let (now, chosen, _) = drawn(&theme, plain, "a");
+    assert_eq!(now, Hsla::from(chosen));
+    for (colour, written) in [
+        (theme.background, 0x0000_0000),
+        (theme.cursor, 0x0000_0080),
+        (theme.selection, 0x0000_ff40),
+        (theme.palette[1], 0xff00_0080),
+    ] {
+        assert!(
+            colour.a > 0.999,
+            "{written:08x} still lets the pane through"
+        );
+        assert_eq!(
+            seen(colour, colour),
+            seen(gpui::rgba(written), pane),
+            "{written:08x}"
+        );
     }
 }

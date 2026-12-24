@@ -69,6 +69,8 @@ mod site_requests;
 mod split_resize;
 mod status;
 mod terminal;
+#[cfg(test)]
+pub(crate) use terminal::appearance_in as terminal_appearance;
 mod terms;
 mod theme_editor;
 pub(crate) mod themes;
