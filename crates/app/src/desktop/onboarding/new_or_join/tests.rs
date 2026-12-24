@@ -154,6 +154,7 @@ fn first_run_on(
     let probe = machine.probe();
     window
         .update(&mut vcx, |browser, window, cx| {
+            browser.keep_lost_focus(window, cx);
             browser.start_onboarding_with_probe(probe, true, window, cx)
         })
         .unwrap();
@@ -483,6 +484,18 @@ fn alone<'a>(
     };
     preferences.apply();
     let (view, cx) = cx.add_window_view(|_, cx| Onboarding::for_test(&preferences, true, cx));
+    // It has the keys as it opens, and the window gives them back when what had
+    // them goes: as `new` and the app's own window do.
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus, cx);
+        cx.on_focus_lost(window, |_, window, cx| {
+            if let Some(focus) = window.focus_lost_restore_target(cx) {
+                window.focus(&focus, cx);
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        })
+        .detach();
+    });
     let bound = Rc::new(RefCell::new(Vec::new()));
     let seen = bound.clone();
     cx.update(|_, cx| {

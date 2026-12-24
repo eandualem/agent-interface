@@ -220,3 +220,82 @@ fn enter_opens_a_joined_profile_only_when_pressed_anew(cx: &mut TestAppContext) 
     press("enter", cx);
     assert_eq!(*bound.borrow(), ["profile-team"]);
 }
+
+#[gpui::test]
+fn a_join_without_an_answer_is_tried_again_and_cancelled_with_keys(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (_view, _bound, cx) = alone(&machine, None, cx);
+    // Core says nothing that can be read: Try again shows, and Cancel.
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    assert_eq!(machine.actions(), ["join_profile"]);
+
+    // Try again goes as it is pressed, and the answer brings another stage.
+    let waiting = json!({
+        "join_id": "__ID__", "profile_id": "profile-team", "profile_name": "team",
+        "fingerprint": "SHA256:4A7F:9C12", "exchange": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f90",
+        "expires_at": "2026-12-24T12:05:00Z",
+    });
+    let answer = ("action_required", "approval_required", "same_request");
+    machine.answers("join_profile", 3, answer, &waiting);
+    let cancelled = json!({"cancelled_request_id": "__ID__", "can_start_new_request": true});
+    let answer = ("completed", "join_cancelled", "new_request");
+    machine.answers("cancel_join_profile", 0, answer, &cancelled);
+    press("tab", cx);
+    press("enter", cx);
+    assert!(machine.actions().len() > 1, "Try again");
+
+    press("tab", cx);
+    press("enter", cx);
+    assert!(
+        machine
+            .actions()
+            .iter()
+            .any(|sent| sent == "cancel_join_profile")
+    );
+    press("enter", cx);
+    assert!(shows("join-folder", cx), "Start again");
+}
+
+#[gpui::test]
+fn enter_on_the_last_interface_size_answers_nothing_else(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (view, _bound, cx) = alone(&machine, None, cx);
+    // The larger step is the screen's last stop.
+    press("shift-tab", cx);
+    for _ in 0..crate::desktop::zoom::SIZES.len() + 2 {
+        press("enter", cx);
+        assert_asked(cx);
+    }
+    assert!(view.read_with(cx, |view, _| view.flow.is_none()));
+    // Tab goes on from there, round to the first answer.
+    press("tab", cx);
+    press("enter", cx);
+    assert!(shows("profile-flow-continue", cx));
+    assert!(machine.sent().is_empty());
+}
+
+#[gpui::test]
+fn the_keys_come_through_while_a_joined_profile_is_opened(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    machine.joins(true, &[machine.team(Some(false))]);
+    machine.team.unroute("GET", "/api/agents");
+    let (_library, window, mut vcx) = first_run_on(&machine, cx);
+    let cx = &mut vcx;
+    fill_by_keys(&machine.dir.path().join("work"), cx);
+    press("enter", cx);
+    let view = window.read_with(cx, |browser, _| {
+        browser.onboarding.as_ref().unwrap().0.clone()
+    });
+    let view = view.unwrap();
+    wait_until(cx, window, |_, cx| {
+        matches!(view.read(cx).service, Service::Failed(_))
+    });
+    settle(cx);
+    assert_not_reached(&view, cx);
+    view.update(cx, |view, _| view.checking = true);
+    press("enter", cx);
+    let again = view.read_with(cx, |view, _| view.recheck);
+    assert!(again, "Enter is Try again");
+    close_browser(window, cx);
+}
