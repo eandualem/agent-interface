@@ -85,7 +85,7 @@ enum Command {
 pub struct Refused {
     /// The service's refusal code, such as `not_found`.
     pub code: String,
-    /// What the pane shows: the service's message and its code.
+    /// What the pane shows: the service's message, without its code.
     pub reason: String,
 }
 
@@ -501,9 +501,15 @@ fn open(
                 let refused = serde_json::from_slice::<crate::DetailBody<Detail>>(&body)
                     .ok()
                     .map(|body| Refused {
-                        reason: format!("{} ({})", body.detail.message, body.detail.code),
+                        reason: body.detail.message,
                         code: body.detail.code,
                     });
+                tracing::debug!(
+                    event = "terminal_open_refused",
+                    status = status.as_u16(),
+                    code = refused.as_ref().map(|refused| refused.code.as_str()),
+                    "Terminal service refused an open"
+                );
                 let unread = || format!("Terminal service returned {status}");
                 if failed {
                     let reason = refused.map_or_else(unread, |refused| refused.reason);
