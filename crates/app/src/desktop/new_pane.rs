@@ -44,7 +44,9 @@ use catalog::*;
 pub(super) enum NewPaneEvent {
     OpenTerminal,
     Attach(String),
-    Remote(String, String),
+    /// An agent or a run's view on another machine, through this profile, and the
+    /// registration of the agent whose row it was, if the row had one.
+    Remote(String, String, Option<String>),
     /// An agent's card, as a quick view asks for its first tab.
     OpenView(View),
     /// The documents or the sheets.
@@ -618,24 +620,29 @@ impl NewPane {
             let score = rank(&row).unwrap_or(u8::MAX);
             let top = row.depth() == 0;
             let choosable = choosable(&row);
-            let machine = match &row {
+            let whose = match &row {
                 // Run rows come from the live roster. A move must disarm
                 // the selected row even before the next team poll.
-                agent_groups::Row::Review { agent, .. } => self
-                    .agents
-                    .machine(agent)
-                    .map(|machine| machine.id)
-                    .unwrap_or_default(),
-                agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
-                    listed_first
-                        .get(name.as_str())
-                        .and_then(|member| member.machine.as_ref())
-                        .map(|machine| machine.id.clone())
-                        .unwrap_or_default()
+                agent_groups::Row::Review { agent, .. } => {
+                    let machine = self.agents.machine(agent);
+                    Whose {
+                        machine: machine.map(|machine| machine.id).unwrap_or_default(),
+                        registration: None,
+                    }
                 }
-                _ => String::new(),
+                agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
+                    let member = listed_first.get(name.as_str());
+                    let machine = member.and_then(|member| member.machine.as_ref());
+                    Whose {
+                        machine: machine
+                            .map(|machine| machine.id.clone())
+                            .unwrap_or_default(),
+                        registration: member.and_then(|member| member.registration_id.clone()),
+                    }
+                }
+                _ => Whose::default(),
             };
-            let row = Row::Tree(Box::new(row), choosable, machine);
+            let row = Row::Tree(Box::new(row), choosable, whose);
             match groups.last_mut() {
                 Some((best, rows)) if !top => {
                     *best = (*best).min(score);
@@ -1020,6 +1027,17 @@ impl NewPane {
     }
 
     #[cfg(test)]
+    pub(super) fn offers_agent(&self, name: &str) -> bool {
+        self.choices().into_iter().any(|row| {
+            matches!(
+                row,
+                Row::Tree(entry, true, _)
+                    if matches!(entry.as_ref(), agent_groups::Row::Agent { name: n, .. } if n == name)
+            )
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn offers_swarm(&self, name: &str) -> bool {
         self.choices().into_iter().any(|row| {
             matches!(
@@ -1033,13 +1051,15 @@ impl NewPane {
     fn choose(&mut self, row: Row, cx: &mut Context<Self>) {
         match row {
             Row::Heading(..) | Row::Tree(_, false, _) => {}
-            Row::Tree(row, true, machine) => match *row {
+            Row::Tree(row, true, whose) => match *row {
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
                     // Counted as gone to only once the workspace takes the
                     // attach: see `chose_agent`.
                     self.chose_agent = Some(name.clone());
                     match self.remote(&name) {
-                        Some(remote) => cx.emit(NewPaneEvent::Remote(name, remote)),
+                        Some(remote) => {
+                            cx.emit(NewPaneEvent::Remote(name, remote, whose.registration))
+                        }
                         None => cx.emit(NewPaneEvent::Attach(name)),
                     }
                 }
@@ -1068,10 +1088,10 @@ impl NewPane {
                     let host = self.agents.machine(&agent);
                     if let Some(view) = review.view
                         && let Some(connection) = self.origin.connection()
-                        && host.as_ref().map_or("", |m| m.id.as_str()) == machine
+                        && host.as_ref().map_or("", |m| m.id.as_str()) == whose.machine
                     {
                         match host.and_then(|m| m.remote_profile(connection.identity())) {
-                            Some(profile) => cx.emit(NewPaneEvent::Remote(view, profile)),
+                            Some(profile) => cx.emit(NewPaneEvent::Remote(view, profile, None)),
                             None => cx.emit(NewPaneEvent::Attach(view)),
                         }
                     }

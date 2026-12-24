@@ -299,3 +299,30 @@ fn a_new_pane_left_to_a_person_before_it_opens_is_opened_by_one(cx: &mut TestApp
         .update(cx, |terminal, cx| terminal.reopen_remote(cx));
     pane.wait("open that a person asked for", NO_TICK, cx, attached);
 }
+
+/// Core refuses the agent that the pane had before. That is no answer to a person
+/// who chose, while that open was under way, whichever has the name now.
+#[gpui::test]
+fn a_person_who_chose_during_an_open_gets_what_they_chose(cx: &mut TestAppContext) {
+    let core = FakeCore::start_listing("chosen-meanwhile", &["terminal_registration_v1"]);
+    core.enable_remote_terminal("worker", "type", 80, 24, b"ready".to_vec());
+    core.register("worker", Some("another"));
+    let profile = core.profile_id().to_owned();
+    let pane = show(core, "worker", Some(profile), cx);
+    pane.wait("first open", NO_TICK, cx, attached);
+    let first = pane.view(cx);
+    pane.terminal.update(cx, |terminal, cx| {
+        terminal.registration = Some("own".into());
+        terminal.start(cx);
+        // Nothing is listed yet, so this goes by the name.
+        terminal.reopen_remote(cx);
+        assert!(terminal.connecting && terminal.registration.is_none());
+    });
+    pane.wait("open of the one chosen", NO_TICK, cx, attached_again(first));
+    let asked = pane.core.requests();
+    let opens = asked.iter().filter(|r| r.path == "/api/terminals/open");
+    let expected: Vec<_> = opens
+        .map(|open| open.json().get("expected_registration_id").cloned())
+        .collect();
+    assert_eq!(expected, [None, Some("own".into()), None]);
+}
