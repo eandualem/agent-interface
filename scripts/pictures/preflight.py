@@ -44,11 +44,12 @@ def fixture(path):
 
 RECORD = fixture("access/fixtures/agent-access-swarm-access.json")
 LEAD = f"/api/agents/{RECORD['name']}"
-# The one folder is the one the answers speak of.
+# What the usual answer says that members have, or lack, from Swarm access.
 RECORD.update(consequences={name: "What it may do." for name in RECORD["capabilities"]},
               swarm_access=dict(development_access=False, grants=[
                   dict(kind="folder", entry="folder", machine=HERE["id"], machine_name=HERE["name"], path="/Users/alice/work/docs",
-                       access="read", external_read_only=False)]))
+                       access="read", external_read_only=False),
+                  dict(kind="repository", repo="example/tracker", access="read_issues")]))
 # What Core answers, press by press; the first waits for the picture of the check.
 AWAY, NO_COMMAND, USUAL = (fixture(f"swarm_preflight/fixtures/swarm-preflight{kind}.json") for kind in ("-away", "-no-command", ""))
 TRIED = [AWAY, NO_COMMAND, USUAL]
@@ -190,7 +191,7 @@ with tempfile.TemporaryDirectory(prefix="ai-preflight-") as d:
 
             press(again)
             came(asked, "the second check")
-            again = see(ui, "again", "Turn", "Internet", down=beside, **lower)[0]
+            again = see(ui, "again", "something_newer", "Internet", down=beside, **lower)[0]
             ui.shot("5-no-command", rest=False)
 
             press(again)
