@@ -476,7 +476,10 @@ DECISIONS = [
         note_accepted=True,
         details=[],
         holds_up=[],
-        context=[],
+        context=[
+            dict(kind="document", document_id=uid("document first-screens"),
+                 title="The first screen with each install line, side by side", state="found"),
+        ],
         work=[],
         answer=None,
         timeline=[dict(at=ago(45), kind="posted")],

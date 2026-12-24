@@ -2205,7 +2205,11 @@ gone until it is read again, so `Repositories::is_worktree_gone` keeps what the 
 of the worktree itself have found. The place is that of the next message only, and
 comes back with one taken back to edit. An agent the person chose is kept by its ID and
 gets the message though another is responsible by then; once it takes part no more, the
-person chooses again.
+person chooses again. The choice lies in the draft, so after a restart it holds for text that
+was not sent. The agents to choose from are shown while nobody is responsible, or once the
+name in the header is pressed and as long as there is another one (`is_choosing`). Then
+Escape puts them away first, wherever the keys are in the conversation, and the
+conversation only with a second press, not while the key is held.
 
 Once Git has a worktree no more, Core is told that as well
 (`DELETE /api/code/worktrees/{id}`), for each one whose conversation the pane still has,
