@@ -755,7 +755,7 @@
     }
     if (!scoped) S.scoped = nonTop;
     for (const [style, rule, element] of all) {
-      if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json')) continue;
+      if ((rule && kept.has(rule)) || element?.closest('svg, .ai-git, .ai-json, .ai-video')) continue;
       const raw = style.getPropertyValue('color');
       if (!raw || KEEP.has(raw.trim().toLowerCase())) continue;
       let fg = parse(raw);
@@ -779,7 +779,7 @@
       } else {
         let image = false;
         for (const el of matched) {
-          if (el.closest('.ai-git, .ai-json')) continue;
+          if (el.closest('.ai-git, .ai-json, .ai-video')) continue;
           const computed = parse(getComputedStyle(el).color);
           if (!computed || css(computed, computed.a) !== fgCss) continue;
           const bg = el.parentElement?.closest('svg') ? null : behind(el, cache);
@@ -898,8 +898,8 @@
       const variables = Object.entries(T.variables || {})
         .map(([name, value]) => `--ai-${name}:${value}!important;`)
         .join('');
-      // Inline Git and JSON views follow the reader's colour scheme.
-      const view = `.ai-git.ai-git,.ai-json.ai-json{color-scheme:${T.scheme}!important}`;
+      // Inline Git and JSON views and videos' cards follow the reader's colour scheme.
+      const view = `.ai-git.ai-git,.ai-json.ai-json,.ai-video.ai-video{color-scheme:${T.scheme}!important}`;
       const css = `:root{color-scheme:${T.scheme}!important;${variables}}${T.css}${view}${
         selecting ? '' : SELECTION
       }${held}`;

@@ -443,6 +443,7 @@ pub(super) fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Contex
         .connection
         .as_ref()
         .is_some_and(agent_interface_roster::profiles::Connection::document_streams_listed);
+    pane.leave_videos(cx);
     super::documents::select(&mut pane.documents, &mut pane.reports, item, streamed);
     pane.refetch(false, cx);
     super::documents::watch_unread(pane, cx);

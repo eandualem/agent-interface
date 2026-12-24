@@ -277,7 +277,7 @@ pub(super) fn escape_limited(text: &str, out: &mut String, limit: usize) -> bool
 }
 
 /// `text` as HTML text or an attribute value.
-fn escape(text: &str, out: &mut String) {
+pub(crate) fn escape(text: &str, out: &mut String) {
     let _ = escape_limited(text, out, usize::MAX);
 }
 

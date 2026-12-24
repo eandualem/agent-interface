@@ -68,8 +68,8 @@ pub(super) mod peer_rows {
 }
 mod conversation;
 pub(super) use conversation::{
-    ImageCover, ImageSource, Lies, ReadCover, THUMBNAIL, image_sources, image_still, load_image,
-    read_image,
+    ImageCover, ImageSource, Lies, ReadCover, THUMBNAIL, image_jpeg, image_sources, image_still,
+    load_image, read_image,
 };
 mod document_list;
 mod documents;
@@ -1090,7 +1090,12 @@ impl ViewPane {
 
     /// Whether its page is shown now: not hidden under something nor parked.
     pub(super) fn page_shown(&self) -> bool {
-        self.documents.surface.borrow().placing.shown() && self.video.borrow().shown()
+        let video = self.video.borrow();
+        // A Document's page is parked while a video opened from it is there.
+        if video.view().is_some() {
+            return video.shown();
+        }
+        self.documents.surface.borrow().placing.shown()
     }
 
     /// Cut what lies `over` part of its page, in the window, out of the page.
@@ -1782,7 +1787,8 @@ impl ViewPane {
     fn switch_section(&mut self, shown: Shown, cx: &mut Context<Self>) {
         // A link chosen in Waiting on You and not yet open stays closed.
         self.reports.waiting.drop_links();
-        if shown != Shown::Videos {
+        // Chosen again, Videos keeps its open video; a Document's ends.
+        if (self.shown, shown) != (Shown::Videos, Shown::Videos) {
             self.leave_videos(cx);
         }
         self.shown = shown;
@@ -1863,6 +1869,9 @@ impl ViewPane {
     /// Close the open record, and with it a Document's page and its work,
     /// as every section switch does, and read for the section shown.
     fn leave_reader(&mut self, cx: &mut Context<Self>) {
+        if self.shown != Shown::Videos {
+            self.leave_videos(cx);
+        }
         leave(&mut self.documents, &mut self.reports);
         self.reports.dismiss_agents();
         self.from_interactions = false;
@@ -2034,24 +2043,18 @@ impl ViewPane {
         cx.notify();
     }
 
-    fn show_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self
+    /// Its Videos, made when first asked for: the list, and the player that a
+    /// Document opens too.
+    fn videos(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<videos::Videos>> {
+        let connection = self
             .connection
             .clone()
-            .filter(|connection| self.agents.belongs_to(connection.identity()))
-        else {
-            return;
-        };
-        self.interactions_shown(false, cx);
-        self.reviews_shown(false, cx);
-        self.plans_shown(false, cx);
-        self.sheets_shown(false, cx);
-        self.code_shown(false, cx);
-        self.switch_section(Shown::Videos, cx);
-        if let Some(videos) = &self.videos {
-            // Nothing told it meanwhile what was published.
-            videos.update(cx, |videos, cx| videos.changed(cx));
-        } else {
+            .filter(|connection| self.agents.belongs_to(connection.identity()))?;
+        if self.videos.is_none() {
             let source = Arc::new(agent_interface_roster::videos::Client::bound(connection));
             let videos = cx.new(|cx| videos::Videos::new(source, window, cx));
             self.video = videos.read(cx).placing.clone();
@@ -2065,14 +2068,36 @@ impl ViewPane {
                 }));
             self.videos = Some(videos);
         }
+        self.videos.clone()
+    }
+
+    /// Its Videos while they have the pane: the list, or a video opened from
+    /// the Document that is under it.
+    fn videos_shown(&self, cx: &gpui::App) -> Option<Entity<videos::Videos>> {
+        self.videos
+            .clone()
+            .filter(|videos| self.shown == Shown::Videos || videos.read(cx).opened().is_some())
+    }
+
+    fn show_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(videos) = self.videos(window, cx) else {
+            return;
+        };
+        self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
+        self.plans_shown(false, cx);
+        self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
+        self.switch_section(Shown::Videos, cx);
+        // Nothing told it meanwhile what was published.
+        videos.update(cx, |videos, cx| videos.changed(cx));
         cx.notify();
     }
 
-    /// Another section takes the pane from Videos, or the pane is closed.
+    /// Something else takes the pane from Videos or from the Document that
+    /// opened one, or the pane is closed.
     pub(super) fn leave_videos(&self, cx: &mut Context<Self>) {
-        if self.shown == Shown::Videos
-            && let Some(videos) = &self.videos
-        {
+        if let Some(videos) = &self.videos {
             videos.update(cx, |videos, cx| videos.leave(cx));
         }
     }
@@ -2954,6 +2979,18 @@ impl ViewPane {
         if key.modifiers.modified() {
             return false;
         }
+        // An open video goes back to the list or its Document first.
+        if let Some(videos) = self
+            .videos
+            .clone()
+            .filter(|videos| videos.read(cx).opened().is_some())
+        {
+            if key.key != "escape" {
+                return false;
+            }
+            videos.update(cx, |videos, cx| videos.back(window, cx));
+            return true;
+        }
         // An open menu of the reader's bar takes the reader's keys: Escape
         // closes it, and the rest wait until it is closed.
         if self.shown == Shown::Records
@@ -3036,18 +3073,6 @@ impl ViewPane {
                     return false;
                 }
                 return code.update(cx, |code, cx| code.escape(cx));
-            }
-            // An open video goes back to the Videos list first.
-            if let Some(videos) = self
-                .videos
-                .clone()
-                .filter(|videos| self.shown == Shown::Videos && videos.read(cx).opened().is_some())
-            {
-                if key.key != "escape" {
-                    return false;
-                }
-                videos.update(cx, |videos, cx| videos.back(window, cx));
-                return true;
             }
             return self.leave_on(key, cx);
         }
@@ -3173,7 +3198,9 @@ impl ViewPane {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Only the Document reader sets what the Share menu sends; any other
         // section or list closes it before drawing.
-        if (self.shown != Shown::Records || documents::selected(self).is_none())
+        let videos = self.videos_shown(cx);
+        let document = self.shown == Shown::Records && documents::selected(self).is_some();
+        if (!document || videos.is_some())
             && let Some(share) = &self.share
         {
             share.update(cx, |share, cx| share.show(None, cx));
@@ -3249,7 +3276,7 @@ impl ViewPane {
         }
         let sheets = self.sheets.clone().filter(|_| self.shown == Shown::Sheets);
         let plans = self.plans.clone().filter(|_| self.shown == Shown::Plans);
-        if (sheets.is_some() || matches!(self.shown, Shown::Code | Shown::Videos))
+        if (sheets.is_some() || self.shown == Shown::Code || videos.is_some())
             && let Some(conversation) = self.conversation.take()
         {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
@@ -3278,7 +3305,7 @@ impl ViewPane {
             };
             return div().size_full().bg(colors().surface).child(frame);
         }
-        if let Some(videos) = self.videos.clone().filter(|_| self.shown == Shown::Videos) {
+        if let Some(videos) = videos {
             self.selection.take();
             let opened = videos.read(cx).opened();
             let frame = match opened {
