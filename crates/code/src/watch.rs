@@ -16,6 +16,8 @@ mod records;
 mod rules;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+#[cfg(all(test, target_os = "linux"))]
+mod whole;
 
 use std::{
     collections::BTreeSet,

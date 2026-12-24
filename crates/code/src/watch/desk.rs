@@ -41,7 +41,8 @@ pub(super) struct Desk {
     /// where it would end.
     running: bool,
     again: bool,
-    /// The thread that reads events is gone.
+    /// Nothing more is heard: the thread that reads events is gone, or a folder
+    /// it hears of.
     cut: bool,
     bell: Option<Bell>,
     /// Whether every folder was gone through once. Nothing is told before.
@@ -156,6 +157,7 @@ impl Desk {
     }
 
     /// A folder that was not watched was deleted or moved away.
+    #[cfg(target_os = "linux")]
     pub(super) fn folder_gone(&mut self, path: PathBuf) {
         if self.out.all {
             return;
@@ -199,9 +201,10 @@ impl Desk {
 
     /// Keep what Git said of the names in `work`, unless the rules or the index
     /// have changed since that work was taken, or a folder above a name has come.
-    pub(super) fn answered(&mut self, work: &Work, ignored: impl Fn(&PathBuf) -> bool) {
+    /// Says whether the answers still hold.
+    pub(super) fn answered(&mut self, work: &Work, ignored: impl Fn(&PathBuf) -> bool) -> bool {
         if self.answers != work.answers {
-            return;
+            return false;
         }
         if self.ignored.len() + work.names.len() > 4 * MOST {
             self.ignored.clear();
@@ -212,6 +215,7 @@ impl Desk {
                 self.ignored.insert(name.clone(), ignored(name));
             }
         }
+        true
     }
 }
 
@@ -287,6 +291,8 @@ impl Shared {
         desk.cut = false;
         desk.bell = Some(bell);
         desk.covered = false;
+        // Another worktree may stand there now, with rules of its own.
+        desk.forget_answers();
         // The first call says `all`, so nothing has to be named before it.
         desk.out.lose();
         desk.work = Work::all();
@@ -296,11 +302,34 @@ impl Shared {
         }
     }
 
-    /// The thread that reads events is gone.
+    /// Nothing more is heard. Nor is anything told until all was gone through
+    /// anew, as what is asked now may be of something that is there no more.
     pub(super) fn cut(&self) {
+        let mut desk = self.desk();
+        desk.cut = true;
+        desk.covered = false;
         self.set_complete(false);
-        self.desk().cut = true;
         self.woken.notify_all();
+    }
+
+    /// Say whether every change is told from here on. If nothing is heard any
+    /// more, that stands.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn settle(&self, complete: bool) {
+        let desk = self.desk();
+        if !desk.cut {
+            self.set_complete(complete);
+        }
+    }
+
+    /// Nothing can be watched now, so everything counts as changed. This is told
+    /// by the next `tell`, which has to come before the thread leaves.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn give_up(&self) {
+        let mut desk = self.desk();
+        self.set_complete(false);
+        desk.covered = true;
+        desk.out.lose();
     }
 
     /// Whether the thread that asks Git has to end. If not, it begins again.
@@ -341,6 +370,9 @@ impl Shared {
     /// The questions of one `Work` are answered, and `learned` came of them.
     pub(super) fn finish(&self, learned: Touched) {
         let mut desk = self.desk();
+        if desk.cut {
+            return;
+        }
         desk.covered = true;
         desk.out.merge(learned);
         if !desk.out.is_empty() {

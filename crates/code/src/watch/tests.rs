@@ -25,18 +25,18 @@ use crate::{
 };
 
 /// How long a call may take on a busy machine.
-const SOON: Duration = Duration::from_secs(20);
+pub(super) const SOON: Duration = Duration::from_secs(20);
 /// After this long without a call no more is expected.
-const QUIET: Duration = Duration::from_millis(500);
+pub(super) const QUIET: Duration = Duration::from_millis(500);
 
 /// A repository on disk with one commit.
-struct Repo {
+pub(super) struct Repo {
     _root: TempDir,
-    top: PathBuf,
+    pub(super) top: PathBuf,
 }
 
 impl Repo {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let top = root.path().canonicalize().unwrap().join("repo");
         fs::create_dir(&top).unwrap();
@@ -49,26 +49,26 @@ impl Repo {
         repo
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(super) fn write(&self, name: &str, text: &str) {
         let file = self.top.join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
     }
 
-    fn place(&self) -> Place {
+    pub(super) fn place(&self) -> Place {
         place::find(&self.top).unwrap()
     }
 
     /// A folder beside the worktree, on the same disk.
-    fn outside(&self, name: &str) -> PathBuf {
+    pub(super) fn outside(&self, name: &str) -> PathBuf {
         self.top.parent().unwrap().join(name)
     }
 }
 
 /// A `Watch` and the calls it makes.
-struct Told {
-    watch: Watch,
-    calls: Receiver<(Instant, Touched)>,
+pub(super) struct Told<W = Watch> {
+    pub(super) watch: W,
+    pub(super) calls: Receiver<(Instant, Touched)>,
 }
 
 impl Told {
@@ -88,9 +88,11 @@ impl Told {
         });
         Self { watch, calls }
     }
+}
 
+impl<W> Told<W> {
     /// Everything told until `enough` says so.
-    fn until(&self, enough: impl Fn(&Touched) -> bool) -> Touched {
+    pub(super) fn until(&self, enough: impl Fn(&Touched) -> bool) -> Touched {
         let end = Instant::now() + SOON;
         let mut told = Touched::default();
         while !enough(&told) {
@@ -103,12 +105,12 @@ impl Told {
         told
     }
 
-    fn until_named(&self, names: &[&str]) -> Touched {
+    pub(super) fn until_named(&self, names: &[&str]) -> Touched {
         self.until(|told| names.iter().all(|name| told.has(Path::new(name))))
     }
 
     /// Let the calls about what a test has done so far go by.
-    fn quiet(&self) {
+    pub(super) fn quiet(&self) {
         while self.calls.recv_timeout(QUIET).is_ok() {}
     }
 
@@ -123,14 +125,14 @@ impl Told {
     }
 }
 
-fn named(names: &[&str]) -> Touched {
+pub(super) fn named(names: &[&str]) -> Touched {
     Touched {
         paths: names.iter().map(PathBuf::from).collect(),
         ..Touched::default()
     }
 }
 
-fn wait_for(what: &str, done: impl Fn() -> bool) {
+pub(super) fn wait_for(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + SOON;
     while !done() {
         assert!(Instant::now() < end, "{what}");
