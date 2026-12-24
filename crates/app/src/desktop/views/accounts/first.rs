@@ -122,12 +122,23 @@ impl Render for FirstSignIn {
         div()
             .w_full()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|first, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    first.dialog.update(cx, |dialog, cx| dialog.close(cx));
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(
+                cx.listener(|first, event: &gpui::KeyDownEvent, window, cx| {
+                    // A code field copies its own text.
+                    let text = first.focus.is_focused(window);
+                    let handled = first.dialog.update(cx, |dialog, cx| {
+                        if event.keystroke.key == "escape" {
+                            dialog.close(cx);
+                            return true;
+                        }
+                        text && dialog.selection.borrow_mut().key(&event.keystroke, cx)
+                    });
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            // Where a menu has the same keys, they arrive as actions.
             .on_action(cx.listener(|first, _: &crate::desktop::Copy, _, cx| {
                 first
                     .dialog

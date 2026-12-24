@@ -979,9 +979,11 @@ impl Dialog {
                     Ok(action) if leaving && dialog.matches_target(&action) => {
                         dialog.adopted = recovered;
                         dialog.stage = Stage::Running(action);
+                        // It may have finished first: then this reads how.
+                        dialog.follow(cx);
                         dialog.close(cx);
                     }
-                    _ if leaving => cx.emit(Ended::Closed),
+                    Err(failure) if leaving && !lost(&failure) => cx.emit(Ended::Closed),
                     Ok(action) => {
                         dialog.adopted = recovered;
                         dialog.take(action, cx);

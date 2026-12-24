@@ -1183,8 +1183,15 @@ fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::
             json!({"runtime": "codex", "surface": "usage"})
         );
         assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
-        cx.dispatch_action(crate::desktop::SelectAll);
-        cx.dispatch_action(crate::desktop::Copy);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        if click {
+            cx.dispatch_action(crate::desktop::SelectAll);
+            cx.dispatch_action(crate::desktop::Copy);
+        } else if cfg!(target_os = "macos") {
+            cx.simulate_keystrokes("cmd-a cmd-c");
+        } else {
+            cx.simulate_keystrokes("ctrl-a ctrl-c");
+        }
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert!(copied.is_some_and(|text| text.contains("Codex")));
         if click {
@@ -1266,6 +1273,21 @@ fn a_sign_in_cancelled_before_core_answers_leaves_none_behind(cx: &mut gpui::Tes
         assert!(view.signing_in.is_none());
         assert!(view.name_focus(cx).is_focused(window));
     });
+
+    // Core's answer is lost: one may be under way, so it stays to say so.
+    let lost = json!({"detail": {"code": "internal", "message": "Interrupted."}});
+    server.route(
+        "POST",
+        SIGN_INS,
+        crate::desktop::tests::FakeReply::json(500, lost),
+    );
+    press("enter", cx);
+    press("escape", cx);
+    settle(cx);
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_none()));
 }
 
 #[gpui::test]
