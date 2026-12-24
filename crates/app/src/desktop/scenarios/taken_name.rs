@@ -269,7 +269,10 @@ fn a_pane_says_that_another_agent_has_its_name_only_once_a_roster_does(cx: &mut 
     pass_a_minute(&mut lost.vcx);
     assert_eq!(terminal_opens(&lost.core), lost.opens + 1, "by itself");
 
-    unlist_worker(&lost.core);
+    // Its error stays, so nothing but that read says that it is to be drawn.
+    wait_for_a_draw(lost.window, &mut lost.vcx, &lost.pane, || {
+        unlist_worker(&lost.core);
+    });
     lost.read_until_listed(None);
     assert!(!lost.names_another(), "nobody has it any more");
     close_browser(lost.window, &mut lost.vcx);
