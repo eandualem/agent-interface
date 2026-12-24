@@ -14,7 +14,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use agent_interface_model::{Attachment, Direction, Feed, View, ViewKind};
-use gpui::{AppContext as _, HeadlessAppContext, WindowHandle, px, size};
+use gpui::{AppContext as _, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use serde_json::{Value, json};
 
 use super::{register_app_actions, route_default_core, seed_library, test_shell_environment};
@@ -42,10 +42,12 @@ enum Shown {
 
 /// The terminal of an agent on another machine: open, lost after its screen
 /// came, or never open. Core then answers each open with this status, code and
-/// message. Or nothing is known of the agent: its machine is out of reach, or
+/// message. Or it was lost and is open again, with a person reading above its
+/// screen. Or nothing is known of the agent: its machine is out of reach, or
 /// has not reported it since it exited.
 enum Remote {
     Open,
+    Again,
     Lost(Refusal),
     Never(Refusal),
     Away,
@@ -62,6 +64,9 @@ const SCREEN: &str = "\x1b[1m> Run the tests and tell me what fails\x1b[0m\r\n\r
     I am running the whole suite. Two tests fail in the parser,\r\n\
     both on an empty line at the end of a file.\r\n\r\n\
     \x1b[32m1342 passed\x1b[0m, \x1b[31m2 failed\x1b[0m\r\n\r\n> ";
+/// The screen of the session opened after the one with [`SCREEN`].
+const NEXT_SCREEN: &str = "\x1b[1m> This screen came with the new connection\x1b[0m\r\n\r\n\
+    Both tests are mended.\r\n\r\n\x1b[32m1344 passed\x1b[0m\r\n\r\n> ";
 
 fn sample_core() -> FakeCore {
     let core = FakeCore::start("pictures");
@@ -199,7 +204,7 @@ fn picture(name: &str, shown: Shown) {
         let refusal = match remote {
             Remote::Lost(refusal) | Remote::Never(refusal) => Some(*refusal),
             Remote::Away => Some(AWAY),
-            Remote::Open | Remote::Unreported => None,
+            Remote::Open | Remote::Again | Remote::Unreported => None,
         };
         if let Some((status, code, message)) = refusal {
             let refused = FakeReply::refused(status, code, message);
@@ -211,7 +216,15 @@ fn picture(name: &str, shown: Shown) {
             _ => {}
         }
         if !matches!(remote, Remote::Never(_)) {
-            core.enable_remote_terminal(ELSEWHERE, "type", 72, 40, SCREEN.into());
+            // More lines than its 40 rows hold.
+            let older: String = match remote {
+                Remote::Again => (1..=100)
+                    .map(|n| format!("test {n:>3} ... ok\r\n"))
+                    .collect(),
+                _ => String::new(),
+            };
+            let screen = older + SCREEN;
+            core.enable_remote_terminal(ELSEWHERE, "type", 72, 40, screen.into());
         }
     }
     let dir = tempfile::tempdir().unwrap();
@@ -277,6 +290,40 @@ fn picture(name: &str, shown: Shown) {
         core.stop_remote_terminal(ELSEWHERE);
         settle(window, &mut cx, |_, _, _| {});
     }
+    if let Shown::Remote(Remote::Again) = shown {
+        let view = |browser: &Browser, cx: &gpui::App| {
+            let pane = &browser.layout.as_ref().unwrap().model().pane().unwrap().id;
+            let view = browser.terminals[pane].read(cx).terminal_view();
+            view.expect("a session")
+        };
+        let lost = window
+            .update(&mut cx, |browser, window, cx| {
+                let lost = view(browser, cx);
+                assert!(lost.update(cx, |lost, cx| lost.focus_terminal(window, cx)));
+                lost.entity_id()
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_keystroke(Keystroke::parse("shift-pageup").unwrap(), cx)
+        })
+        .unwrap();
+        settle(window, &mut cx, |_, _, _| {});
+        core.enable_remote_terminal(ELSEWHERE, "type", 72, 40, NEXT_SCREEN.into());
+        core.end_remote_terminal("connection_lost");
+        settle(window, &mut cx, |_, _, _| {});
+        // A mark that is still there would show only after a moment.
+        cx.advance_clock(Duration::from_secs(2));
+        settle(window, &mut cx, |_, _, _| {});
+        // The lines above a screen look the same before and after.
+        window
+            .update(&mut cx, |browser, _, cx| {
+                let next = view(browser, cx);
+                assert!(next.entity_id() != lost, "{name} was not opened again");
+                let next = next.read(cx);
+                assert!(next.has_screen() && !next.shows_last_screen(), "{name}");
+            })
+            .unwrap();
+    }
     if let Shown::Remote(Remote::Lost(_) | Remote::Away) = shown {
         core.withdraw_remote_terminal(ELSEWHERE);
         core.end_remote_terminal("connection_lost");
@@ -324,6 +371,7 @@ pictures! {
     stopped: Shown::Stopped("reviewer"),
     remote: Shown::Remote(Remote::Open),
     remote_reconnecting: Shown::Remote(Remote::Lost(AWAY)),
+    remote_scrolled_up_open_again: Shown::Remote(Remote::Again),
     remote_without_a_screen: Shown::Remote(Remote::Never(AWAY)),
     remote_refused: Shown::Remote(Remote::Lost(REFUSED)),
     remote_machine_away: Shown::Remote(Remote::Away),

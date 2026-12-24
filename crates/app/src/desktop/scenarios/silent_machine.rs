@@ -91,6 +91,13 @@ fn an_agent_that_its_machine_has_not_reported_is_not_called_stopped(cx: &mut Tes
     assert_not_called_stopped(window, &mut vcx, &pane);
 
     list_machine(&core, "online", 1);
+    read_again(window, &mut vcx);
+    window
+        .read_with(&vcx, |browser, _| {
+            let agents = browser.active_agents().unwrap();
+            agents.read_again_after(Duration::from_secs(120));
+        })
+        .unwrap();
     wait_until(&mut vcx, window, |browser, cx| {
         browser.terminals[&pane].read(cx).shows_stopped_agent()
     });

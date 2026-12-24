@@ -396,12 +396,24 @@ impl FakeCore {
         received
     }
 
-    /// Send the open terminal its screen, up to the repaint's end.
+    /// Send the open terminal its screen, up to the repaint's end. Only for one
+    /// that has had none yet: a second end breaks the protocol, and the app
+    /// gives up the connection. More output comes with
+    /// [`Self::print_to_remote_terminal`].
     pub fn repaint_remote_terminal(&self, output: &[u8]) {
+        self.send_to_remote_terminal(&repaint_frames(output));
+    }
+
+    /// Print `output` to the open terminal, whose screen has been sent.
+    pub fn print_to_remote_terminal(&self, output: &[u8]) {
+        self.send_to_remote_terminal(&output_frame(output));
+    }
+
+    fn send_to_remote_terminal(&self, frames: &str) {
         use std::io::Write;
         let mut streams = self.upgraded_sockets.lock().unwrap();
         let stream = streams.last_mut().expect("open terminal");
-        stream.write_all(repaint_frames(output).as_bytes()).unwrap();
+        stream.write_all(frames.as_bytes()).unwrap();
     }
 
     pub fn end_remote_terminal(&self, reason: &str) {
@@ -713,12 +725,17 @@ fn serve_loop(listener: std::os::unix::net::UnixListener, ctx: ServeContext) {
     }
 }
 
-/// The frames of a remote terminal's whole screen.
-fn repaint_frames(output: &[u8]) -> String {
+/// The frame of what a remote terminal prints.
+fn output_frame(output: &[u8]) -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let data = STANDARD.encode(output);
     let output = serde_json::json!({"type": "output", "data_b64": data});
-    format!("{output}\n{{\"type\":\"repaint_end\"}}\n")
+    format!("{output}\n")
+}
+
+/// The frames of a remote terminal's whole screen.
+fn repaint_frames(output: &[u8]) -> String {
+    format!("{}{{\"type\":\"repaint_end\"}}\n", output_frame(output))
 }
 
 fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeContext) {

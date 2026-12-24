@@ -11,9 +11,9 @@ use super::core_terminals::{
 };
 use super::moved_agents::{open_worker, place_worker, worker_listed};
 use super::{
-    bind_workspace, close_browser, end_session, open_bound_browser, open_browser,
-    route_default_core, seed_library, terminal_screen_text, wait_for_browser_loaded, wait_for_save,
-    wait_for_terminal_text, wait_until,
+    bind_workspace, close_browser, end_session, focus_terminal_pane, open_bound_browser,
+    open_browser, route_default_core, seed_library, terminal_screen_text, wait_for_browser_loaded,
+    wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::{
     desktop::{
@@ -661,5 +661,147 @@ fn a_pane_whose_agent_exited_waits_for_the_roster_before_it_says_so(cx: &mut Tes
         browser.terminals[&pane].read(cx).shows_stopped_agent()
     });
     assert_eq!(drawn("stopped-card", window, &mut vcx, &pane), (true, None));
+    close_browser(window, &mut vcx);
+}
+
+/// Let the open terminal print 60 more lines, which push its first screen and
+/// 40 of them above its 20 rows.
+fn print_older_lines(
+    core: &FakeCore,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+    pane: &str,
+) {
+    let lines: Vec<_> = (0..60).map(|line| format!("\r\nOLD_LINE_{line}")).collect();
+    core.print_to_remote_terminal(lines.concat().as_bytes());
+    wait_for_terminal_text(window, vcx, pane, "OLD_LINE_59");
+}
+
+/// Wait until `pane` shows a screen of the session it opened last.
+fn wait_for_its_own_screen(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, pane: &str) {
+    wait_until(vcx, window, |browser, cx| {
+        let terminal = browser.terminals[pane].read(cx);
+        let own = terminal.terminal_view().is_some_and(|view| {
+            let view = view.read(cx);
+            view.has_screen() && !view.shows_last_screen()
+        });
+        own && terminal.error().is_none() && !terminal.is_connecting()
+    });
+}
+
+/// Core sends a session that is opened again its screen alone. The lines above
+/// it stay where they were, and so does a person reading them, also when an
+/// open fails first or the connection is lost before the screen has come.
+#[gpui::test]
+fn a_person_scrolled_up_reads_on_after_a_reconnect(cx: &mut TestAppContext) {
+    let core = FakeCore::start("reads-on");
+    let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+    print_older_lines(&core, window, &mut vcx, &pane);
+    focus_terminal_pane(window, &mut vcx, &pane);
+    vcx.simulate_keystrokes("shift-home");
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    let read = terminal_screen_text(window, &vcx, &pane);
+
+    core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    wait_for_its_own_screen(window, &mut vcx, &pane);
+    assert_eq!(terminal_screen_text(window, &vcx, &pane), read, "at once");
+
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away.");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    pass_a_minute(&mut vcx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let terminal = browser.terminals[&pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    core.enable_remote_terminal("worker", "type", 80, 20, b"THIRD_SCREEN".to_vec());
+    end_session(window, &mut vcx, &pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    pass_a_minute(&mut vcx);
+    wait_for_its_own_screen(window, &mut vcx, &pane);
+    assert_eq!(
+        terminal_screen_text(window, &vcx, &pane),
+        read,
+        "in the end"
+    );
+
+    focus_terminal_pane(window, &mut vcx, &pane);
+    vcx.simulate_keystrokes("shift-end");
+    wait_for_terminal_text(window, &mut vcx, &pane, "THIRD_SCREEN");
+    close_browser(window, &mut vcx);
+}
+
+/// What another program printed is not above the screen of the next one, nor
+/// what the agent's session on the machine before did.
+#[gpui::test]
+fn no_line_of_a_session_that_is_over_stands_above_the_next_one(cx: &mut TestAppContext) {
+    for (reason, machine) in [
+        ("process_exited", "other-machine"),
+        ("connection_lost", "third-machine"),
+    ] {
+        let core = FakeCore::start("nothing-kept");
+        let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+        print_older_lines(&core, window, &mut vcx, &pane);
+        place_worker(&core, machine, "busy");
+        wait_until(&mut vcx, window, |browser, _| {
+            let agents = browser.active_agents();
+            let listed = agents.and_then(|agents| agents.machine("worker"));
+            listed.is_some_and(|at| at.id == machine)
+        });
+
+        core.enable_remote_terminal("worker", "type", 80, 20, b"NEXT_PROGRAM".to_vec());
+        end_session(window, &mut vcx, &pane, || {
+            core.end_remote_terminal(reason);
+        });
+        wait_for_terminal_text(window, &mut vcx, &pane, "NEXT_PROGRAM");
+        let top = window
+            .read_with(&vcx, |browser, cx| {
+                let view = browser.terminals[&pane].read(cx).terminal_view();
+                view.expect("a screen").read(cx).screen_top()
+            })
+            .unwrap();
+        assert_eq!(top, Some(0), "after {reason}");
+        close_browser(window, &mut vcx);
+    }
+}
+
+/// Core opens a terminal at the size it is asked for, has the program draw at
+/// it and sends that screen. A pane that opens again asks for the size its last
+/// session had: at another one the program is drawn anew twice, and the lines
+/// above its screen wrap elsewhere.
+#[gpui::test]
+fn a_pane_that_opens_again_asks_for_the_size_its_last_session_had(cx: &mut TestAppContext) {
+    let core = FakeCore::start("same-size");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    core.enable_remote_terminal("worker", "type", 100, 30, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    let asked = || {
+        let mut requests = core.requests().into_iter();
+        let open = requests.rfind(|request| request.path == OPEN);
+        let open = open.expect("an open").json();
+        (open["cols"].as_u64(), open["rows"].as_u64())
+    };
+    assert_eq!(asked(), (Some(80), Some(24)), "the first time");
+
+    // The next program is drawn in the same pane.
+    for (reason, next) in [
+        ("connection_lost", "SECOND_SCREEN"),
+        ("process_exited", "NEXT_PROGRAM"),
+    ] {
+        core.enable_remote_terminal("worker", "type", 100, 30, next.into());
+        end_session(window, &mut vcx, &pane, || {
+            core.end_remote_terminal(reason);
+        });
+        wait_for_terminal_text(window, &mut vcx, &pane, next);
+        assert_eq!(asked(), (Some(100), Some(30)), "after {reason}");
+    }
     close_browser(window, &mut vcx);
 }

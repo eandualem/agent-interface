@@ -393,7 +393,7 @@ impl Writer<'_> {
 /// Appends the SGR sequences that set exactly `style` and `underline_color`
 /// directly into `out`. The colours go in sequences of their own, as the
 /// engine reads at most 24 parameters in one.
-fn write_sgr(out: &mut Vec<u8>, style: &Style, underline_color: Color) {
+pub(crate) fn write_sgr(out: &mut Vec<u8>, style: &Style, underline_color: Color) {
     if *style == Style::default() && underline_color == Color::Default {
         out.extend_from_slice(b"\x1b[0m");
         return;

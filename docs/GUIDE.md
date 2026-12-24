@@ -985,7 +985,8 @@ Core lists its agent running. Meanwhile it keeps its last screen, and shows
 **Reconnecting…** at its top right once that takes more than a moment. When the
 agent's machine is out of reach, it says that there, and when the machine was last
 seen. **No report from its machine yet** means that Agent Interface Core has
-restarted and has not heard from that machine since. In both cases nobody knows
+restarted and that machine has not reported the agent since, which can take a
+minute or so. In both cases nobody knows
 whether the agent runs, so the pane does not call it stopped.
 If Agent Interface Core refuses the access, or fails
 five times in a row to open the terminal, the pane shows the reason and waits for
@@ -996,7 +997,9 @@ agent to another machine, its open panes follow it there, and back, and show its
 last screen until then. What you type while a pane has no session is not sent, and
 the pane says so. After a dropped connection to an agent on another machine, the last
 screen stays until the new one has arrived, and what you type once the pane is
-connected again is sent then. If another agent has been registered under the name
+connected again is sent then. The lines above the screen stay as well, without what
+went by meanwhile, and if you had scrolled up, you go on reading where you were.
+If another agent has been registered under the name
 since, the pane says that instead of trying, and **Open again** opens that agent.
 When the pane shows a stopped Agent Interface Core agent, a card over its last
 output says how long ago it stopped.

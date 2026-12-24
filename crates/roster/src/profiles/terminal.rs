@@ -281,7 +281,14 @@ impl Connection {
     /// agents and leaves. So away from the home a terminal is asked for only
     /// after a read that the home has just answered, whoever wants it. That
     /// makes it unlikely to meet a home that is stopping, not impossible.
-    pub fn open_terminal(&self, agent: &str) -> io::Result<(Stream, Writer, Close)> {
+    ///
+    /// A typing grant gives the session `size`, in columns and rows. Without
+    /// one that a terminal can have, it is 80 x 24.
+    pub fn open_terminal(
+        &self,
+        agent: &str,
+        size: Option<(u16, u16)>,
+    ) -> io::Result<(Stream, Writer, Close)> {
         if !crate::valid_agent(agent) {
             return Err(invalid());
         }
@@ -306,8 +313,11 @@ impl Connection {
         } else {
             Some(self.hear_from_home()?)
         };
+        let (cols, rows) = size
+            .filter(|(cols, rows)| valid_dimensions(*cols, *rows))
+            .unwrap_or((80, 24));
         let (mut stream, writer, close) =
-            open(&self.socket, &self.identity.profile_id, agent, 80, 24).map_err(|error| {
+            open(&self.socket, &self.identity.profile_id, agent, cols, rows).map_err(|error| {
                 // Nobody removes the home, and nobody else removes a machine. So
                 // it is the agent's machine that is stopping.
                 if refusal_code(&error) == Some("machine_removed")

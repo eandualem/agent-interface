@@ -122,20 +122,33 @@ one. Once the roster is reported as not answering, the workspace's menu offers
 the connection the picker has just verified. Its panes close only if that is
 another machine or socket than theirs, not because the service restarted.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
+Core repaints the screen alone, so the worker takes the newest 10,000 lines above
+it out of the old engine as terminal output and writes them into the new one before the
+repaint, whose leading reset it leaves out. A person who had scrolled up sees
+the same lines again, or the oldest one kept, or the live end if the width
+changed. Lines that passed
+during the loss are missing, and so are those that meanwhile scrolled off the
+pane's own screen or that a lower screen pushed up, up to one screen. Links and
+underline colours of older lines are lost.
 A repaint that does not end within 15 seconds of the pane being shown, or a
 write the host does not take in time, counts as a lost connection. Showing the
 pane again starts that time anew, except while typed input waits for the
 repaint, so that it never arrives long after it was typed.
 A stream that opens again sends its whole screen before anything else, which on
-a slow link takes seconds. The new view shows the last one's screen until then,
-at its size, and the terminal holds what is typed. That screen is not the
+a slow link takes seconds. The pane asks for it at the size its last session had,
+as Core repaints nothing after a resize; a first open asks for 80 x 24.
+The new view shows the last one's screen until then,
+at its size, and the terminal holds what is typed. The lines above the screen
+come along as after an overrun: the last worker leaves them behind when its stream
+ends, and the new one takes up nothing of its own before the pane has handed them
+over or said that there are none. The last screen is not the
 session's own: nothing selected in it is kept, and the first screen is reported
 only once the session has sent one. Once the last session is known to be over
 (its process exited, an open found none, or the agent stopped, restarted, moved
-or gave its name to another), the next one is another program: its view stays
-blank and refuses keys until its own screen is there. The pane knows its agent's
-registration over every session, and the machine of the last screen for as long as
-it shows that, also if a session ends before a roster was read.
+or gave its name to another), the next one is another program: its view gets no
+older lines, and stays blank and refuses keys until its own screen is there. The
+pane knows its agent's registration over every session, and the machine of the last
+screen for as long as it shows that, also if a session ends before a roster was read.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal, or an end that waits for a person, leaves the reason and an explicit
@@ -148,7 +161,9 @@ the source, until its machine has reported it, and of a machine out of reach it
 lists what it last heard. `silence.rs` decides for `LiveAgents` what such a read is
 worth. Said by any other source, the agent has stopped. By `default`, it has only
 once its machine's `last_seen` differs from the one in the first read that listed
-it so (while the machines could never be read, it has not), and five seconds have passed for the machine's report. A failed read begins
+it so (while the machines could never be read, it has not), and 65 seconds have
+passed: the machine is also heard from when it connects or has news of one agent,
+and reports them all once a minute. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on

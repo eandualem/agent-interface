@@ -42,7 +42,8 @@ Partial scenario or fixture selections do not establish full recovery coverage.
 ### Headless microbenchmarks
 
 Component-level microbenchmarks for terminal screen extraction and key encoding
-(`perf_r2_load4_read_screen`, `perf_r2_load4_encode_input`), bounded tmux
+(`perf_r2_load4_read_screen`, `perf_r2_load4_encode_input`), carrying a remote
+terminal's history into a new engine (`perf_r2_carried_history`), bounded tmux
 command capture and cold attach (`perf_r2_load4_capture_limited`), Document
 decoding (`perf_r2_load2_doc_decode`), local UDS transport and SSE
 cancellation (`perf_r2_load1_uds_transport`), grid painting

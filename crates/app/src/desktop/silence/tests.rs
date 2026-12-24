@@ -6,9 +6,11 @@ const ONLINE: &str = "online";
 /// How the home lists an agent that its machine has not reported.
 const DEFAULT: (&str, &str) = ("offline", "default");
 
-/// A profile's home, read once a second.
+/// A profile's home, read so rarely that a machine has reported its agents by
+/// the read after the one that heard from it.
 struct Home {
     silences: Silences,
+    every: Duration,
     /// The machine `worker` is on.
     machine: &'static str,
     now: Instant,
@@ -18,6 +20,7 @@ impl Home {
     fn new() -> Self {
         Self {
             silences: Silences::default(),
+            every: Duration::from_secs(65),
             machine: OTHER,
             now: Instant::now(),
         }
@@ -42,7 +45,7 @@ impl Home {
             .to_string()
         });
         snapshot.update_machines(machines.as_ref().map(|text| text.as_bytes()));
-        self.now += Duration::from_secs(1);
+        self.now += self.every;
         snapshot.observed_at = Some(self.now);
         snapshot
     }
@@ -88,6 +91,28 @@ fn an_agent_listed_by_default_has_stopped_only_once_its_machine_was_heard_since(
     // It ran again, so the next time it waits again.
     assert_eq!(home.read(("busy", "push"), (ONLINE, 4)), None);
     assert_eq!(home.read(DEFAULT, (ONLINE, 5)), UNREPORTED);
+}
+
+/// A machine is heard from whenever it connects, sends a note or has news of one
+/// agent, but it reports all of them only once a minute.
+#[test]
+fn an_agent_waits_a_whole_minute_for_its_machines_next_report() {
+    let heard_for_a_minute = || {
+        let mut home = Home::new();
+        home.every = Duration::from_secs(1);
+        assert_eq!(home.read(DEFAULT, (ONLINE, 1)), UNREPORTED, "not heard");
+        for second in 0..60 {
+            let said = home.read(DEFAULT, (ONLINE, 2 + second / 10));
+            assert_eq!(said, UNREPORTED, "heard {second} seconds ago");
+        }
+        home
+    };
+    let mut home = heard_for_a_minute();
+    assert_eq!(home.read(("busy", "push"), (ONLINE, 8)), None, "it ran");
+
+    let mut home = heard_for_a_minute();
+    home.every = Duration::from_secs(6);
+    assert_eq!(home.read(DEFAULT, (ONLINE, 8)), None, "it was left out");
 }
 
 /// The request for the machines can fail beside the one for the agents. Then
