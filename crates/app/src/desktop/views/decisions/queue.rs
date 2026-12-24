@@ -407,6 +407,12 @@ fn card(
     let waiting = &pane.reports.waiting;
     let id = decision.decision_id.clone();
     let who = decision.asked_by.name().to_owned();
+    // Said beside a note that can be written alone: not once the decision
+    // takes none, nor while an answer is on its way, from any window.
+    let pictured = open
+        && note.is_some()
+        && !waiting.in_flight.contains(&id)
+        && waiting.pictured.as_ref() == Some(&id);
     let fold = {
         let id = id.clone();
         cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
@@ -492,6 +498,7 @@ fn card(
                 )
                 .child(selectable(pane, &decision.outline, cx)),
             )
+            .children(documents(pane, decision, cx))
             .children(context(pane, decision, cx))
             .child(choices(pane, decision, submitted, cx))
             .children(note.map(|field| {
@@ -516,6 +523,17 @@ fn card(
                 &t.text.row,
             )
             .child(selectable(pane, &decision.outline, cx)),
+        );
+    }
+    if pictured {
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status)
+                .debug_selector(|| "waiting-picture".into())
+                .child(selectable(
+                    pane,
+                    "The picture was not added: a note takes text only.",
+                    cx,
+                )),
         );
     }
     if let Some(count) = over {
@@ -869,6 +887,59 @@ pub(super) fn detail_prose<'a>(
         prose = prose.child(block_element(pane, block, cx));
     }
     prose
+}
+
+/// The Documents the agent links to as its context, each opening from the
+/// question: what the person is to judge by stands neither behind the
+/// context nor among its sources. Nothing without one that can be opened.
+fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Option<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let links: Vec<&Link> = decision
+        .context
+        .iter()
+        .filter(|link| {
+            matches!(link.target, Target::Document { .. })
+                && link.state != decisions::LinkState::Missing
+        })
+        .collect();
+    if links.is_empty() {
+        return None;
+    }
+    let rows = ui::text(
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(t.space.s6))
+            .text_color(c.info),
+        &t.text.row,
+    );
+    Some(
+        rows.children(links.into_iter().enumerate().map(|(i, link)| {
+            let id = &decision.decision_id;
+            let title = row_text(pane, &link_text(link), cx);
+            let link = link.clone();
+            div()
+                .id(SharedString::from(format!("waiting-document-{id}-{i}")))
+                .debug_selector(|| format!("waiting-document-{id}-{i}"))
+                .flex()
+                .max_w_full()
+                .gap(px(t.space.s6))
+                .cursor_pointer()
+                .hover(|el| el.underline())
+                // On the first line of a title that wraps.
+                .child(ui::icon("file-text", t.size.icon - 1.0, c.info).mt(px(t.space.s4)))
+                .child(title.min_w_0())
+                .on_click(
+                    cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                        if pane.selection.borrow().dragged(event) {
+                            return;
+                        }
+                        open_link(pane, &link, window, cx);
+                    }),
+                )
+        })),
+    )
 }
 
 /// What the agent wrote behind its outline, shown until the person hides it:
