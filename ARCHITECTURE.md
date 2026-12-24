@@ -3487,6 +3487,12 @@ too with a stream in the test's hand. Its parts:
   another stream, which has not heard what was written just before it began: the
   new one starts, the old one ends, everything is asked anew, and then one `all`
   is told.
+  As each brings an `all`, one that only leaves out more folders starts once a
+  minute at most; one that has to hear a folder ignored no more starts at once.
+  If the system refuses the first kind, the stream that runs stays, as the ear
+  drops the rest. If it refuses the second, one that leaves out nothing but
+  Git's `objects` is tried, and only if that is refused too is the watch no
+  longer complete.
 
 A loss is one `all`, with everything asked anew. When a root is moved or replaced
 the watch is not complete until a new stream runs and all was gone through again,
