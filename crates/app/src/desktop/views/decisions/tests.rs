@@ -89,7 +89,7 @@ fn batch(ids: &[&str]) -> Batch {
 mod view_tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use super::{Link, Target, open_link};
+    use super::{Link, Target};
 
     use crate::desktop::{
         agent_status::{LiveAgents, start_bound},
@@ -245,6 +245,7 @@ mod view_tests {
     /// The first card is open as it comes, with the agent's background and
     /// what each option sets in motion; folding it or hiding its context
     /// takes exactly that out of what is shown, and so of what is copied.
+    /// The Document it links to stays with the question, context or not.
     #[gpui::test]
     fn a_card_shows_and_copies_what_is_unfolded(cx: &mut gpui::TestAppContext) {
         let mut harness = WaitingHarness::open(cx, "copy-decision");
@@ -292,6 +293,11 @@ mod view_tests {
                     assert_eq!(
                         text.contains("What is happening"),
                         unfolded && context,
+                        "{open:?} {context}"
+                    );
+                    assert_eq!(
+                        text.contains("How the queue works"),
+                        unfolded,
                         "{open:?} {context}"
                     );
                     // An option's explanation stands on the option, once.
@@ -935,18 +941,12 @@ mod view_tests {
             serde_json::from_str(DOCUMENT_SUMMARY_FIXTURE).expect("parse document-summary fixture");
         let doc_id = doc["document_id"].as_str().unwrap().to_owned();
         let cursor = h.core.request_cursor();
-        let link = Link {
-            title: doc["title"].as_str().unwrap().into(),
-            target: Target::Document {
-                document_id: doc_id.clone(),
-            },
-            state: Default::default(),
-        };
-        h.window
-            .update(&mut h.visual, |pane, window, cx| {
-                open_link(pane, &link, window, cx);
-            })
-            .unwrap();
+        // The Document stands on the open card, before anything is unfolded.
+        let row = h
+            .visual
+            .debug_bounds("waiting-document-019b0d4e000004017a108b203c40d5e6-0")
+            .expect("the Document stands at the question");
+        h.visual.simulate_click(row.center(), Modifiers::none());
         h.visual.run_until_parked();
 
         assert_eq!(opened.borrow().len(), 1);
