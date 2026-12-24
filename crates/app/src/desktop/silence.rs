@@ -2,7 +2,8 @@
 //! The home goes on listing what it last heard from a machine that is out of
 //! reach. After a restart it lists every such agent as stopped until the agent's
 //! machine has reported it, and one that did stop is listed no other way. Only a
-//! machine heard from since tells the two apart.
+//! machine heard from since tells the two apart. The home may also list such an
+//! agent as not known, and as stopped only once its machine has reported it.
 
 use agent_interface_roster::{MachineState, ProfileMachine, Snapshot, views::epoch_seconds};
 use std::{
@@ -28,6 +29,23 @@ pub(super) enum Silence {
     },
     /// Its machine has not reported it yet.
     Unreported,
+}
+
+impl Silence {
+    /// What is said of the agent instead of a state, wherever one is shown.
+    pub(super) fn words(&self) -> String {
+        match self {
+            Self::Away {
+                machine,
+                seen: Some(seen),
+            } => format!("{machine} is out of reach, last seen {seen}"),
+            Self::Away {
+                machine,
+                seen: None,
+            } => format!("{machine} is out of reach"),
+            Self::Unreported => "No report from its machine yet".into(),
+        }
+    }
 }
 
 /// An agent listed as stopped that waits for its machine's word.
@@ -82,10 +100,11 @@ impl Silences {
                 elsewhere.then_some((on, machine))
             });
             let source = details.state_source.as_deref();
-            let offline = snapshot
-                .states
-                .get(name)
-                .is_some_and(|state| state == "offline");
+            let state = snapshot.states.get(name).map(String::as_str);
+            let offline = state == Some("offline");
+            // The home may say so itself, and then lists the agent as stopped
+            // only once its machine has reported it.
+            let unknown = state == Some("unknown") && source == Some("default");
             let Some((on, machine)) = elsewhere else {
                 // The machines were never read, so nothing says that its own was
                 // heard, or that it is the home. What it reported itself counts.
@@ -93,12 +112,12 @@ impl Silences {
                 let on = details
                     .machine
                     .as_ref()
-                    .filter(|on| unread && offline && local != Some(on.id.as_str()));
+                    .filter(|on| unread && (offline || unknown) && local != Some(on.id.as_str()));
                 if let Some(on) = on {
                     match source {
                         // Out of reach, it can have started the agent since.
                         Some("stale") => {}
-                        Some("default") if self.stopped.get(name) != Some(&on.id) => {
+                        Some("default") if unknown || self.stopped.get(name) != Some(&on.id) => {
                             of.insert(name.clone(), Silence::Unreported);
                         }
                         _ => {
@@ -116,6 +135,10 @@ impl Silences {
                     seen: seen.map(|seen| relative_seen(now - seen)),
                 };
                 of.insert(name.clone(), away);
+                continue;
+            }
+            if unknown {
+                of.insert(name.clone(), Silence::Unreported);
                 continue;
             }
             // A machine that is never said to be seen could not prove anything.

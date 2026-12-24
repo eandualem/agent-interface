@@ -171,7 +171,12 @@ and reports them all once a minute. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on
-opening the terminal.
+opening the terminal. A home may also list such an agent as `unknown`, by
+`default`, until its machine has reported it: that is read the same way.
+Plans, the card of what an agent is on, Team and an agent's menu ask
+`LiveAgents::known`, which gives such an agent the state unknown and the pane's
+words for why (`Silence::words`), so none of them calls it stopped or offers to
+start it. The agents panel lists it as the home does.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each

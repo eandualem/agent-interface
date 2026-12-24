@@ -249,3 +249,16 @@ fn an_agent_that_the_home_does_not_know_waits_for_its_machines_report() {
     let unread = home.roster(UNKNOWN, None);
     assert_eq!(home.take(&unread), UNREPORTED, "no machines were read");
 }
+
+#[test]
+fn a_machine_out_of_reach_is_named_with_when_it_was_last_seen() {
+    let away = |seen: Option<&str>| Silence::Away {
+        machine: "build-box".into(),
+        seen: seen.map(Into::into),
+    };
+    assert_eq!(
+        away(Some("5m ago")).words(),
+        "build-box is out of reach, last seen 5m ago"
+    );
+    assert_eq!(away(None).words(), "build-box is out of reach");
+}

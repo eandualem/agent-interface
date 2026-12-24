@@ -88,6 +88,9 @@ pub(super) struct Status {
     pub stale: bool,
     /// Sanitized evidence explaining why the state is stale (e.g. report age).
     pub stale_reason: Option<String>,
+    /// Why nothing is known of the agent, in words, where that stands in the
+    /// place of a state: only in [`LiveAgents::known`].
+    pub silence: Option<String>,
     pub label: String,
     pub since: Option<f64>,
     pub reason: Option<String>,
@@ -113,6 +116,7 @@ impl Status {
             online: state.online(),
             stale: false,
             stale_reason: None,
+            silence: None,
             label: state.word().into(),
             since: None,
             reason: None,
@@ -571,6 +575,25 @@ impl LiveAgents {
                     .observed_at
                     .is_some_and(|read| read.elapsed() < TOLERANCE)
                 && !snapshot.states.contains_key(name)
+        })
+    }
+
+    /// How the agent `name` is, as far as anybody knows: one that the home lists
+    /// as stopped before its machine has said so may run. Its state is then not
+    /// known, and the status says why.
+    pub fn known(&self, name: &str) -> Rc<Status> {
+        let status = self.get(name);
+        let unproven = matches!(status.state, AgentState::Offline | AgentState::Unknown);
+        let silence = self.silence(name).filter(|_| unproven && !status.stale);
+        let Some(silence) = silence else {
+            return status;
+        };
+        Rc::new(Status {
+            state: AgentState::Unknown,
+            silence: Some(silence.words()),
+            label: AgentState::Unknown.word().into(),
+            since: None,
+            ..(*status).clone()
         })
     }
 

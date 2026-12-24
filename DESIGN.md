@@ -240,8 +240,11 @@ extending an existing component to drawing a similar one in a view.
   known of the agent because of its machine (`silence.rs`), the tag, or that
   reason, says so: **build-box is out of reach, last seen 5m ago**, or **No
   report from its machine yet**. It ends in an ellipsis where the pane is too
-  narrow, and no card calls such an agent stopped. Only what needs a person is said in
-  `attention_text` with a filled **Open again**, at once, and once: under the
+  narrow, and no card calls such an agent stopped. The same words stand in Team's
+  tip in the place of the state, under the agent's name in its menu and on the card of
+  what it is on, both then **unknown**, and on its row in Plans under **STATE NOT
+  KNOWN**, `plan_name` wide at most; none of them offers Resume or Start new.
+  Only what needs a person is said in `attention_text` with a filled **Open again**, at once, and once: under the
   terminal, not over it too. What was typed and not sent is still said over it.
   The bar says **Can type** or **Watch only** only while there is a session.
 - **Status row** (`status.rs`): under the panes only, a well (`well`,

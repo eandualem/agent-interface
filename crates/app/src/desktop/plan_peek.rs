@@ -224,7 +224,7 @@ impl Browser {
     /// The card, over everything but a menu.
     pub(super) fn peek_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.peek.open.as_ref().filter(|open| open.shown)?;
-        let status = self.active_agents()?.get(&open.agent);
+        let status = self.active_agents()?.known(&open.agent);
         let t = tokens();
         let body = with_lifted(|| card(&open.agent, &status, open.read.as_ref(), open.planned));
         let drawn = self.peek.drawn.clone();
@@ -343,6 +343,12 @@ fn card(
                             )
                             .child(standing(status)),
                         ),
+                )
+                .children(
+                    status
+                        .silence
+                        .clone()
+                        .map(|why| quiet(why).debug_selector(|| "plan-peek-silence".into())),
                 )
                 .children(
                     peek.map(|peek| peek.purpose.trim())

@@ -19,12 +19,8 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 
-fn state(member: &Member, pane: &ViewPane) -> AgentState {
-    pane.agents.get(&member.name).state
-}
-
 fn rank(member: &Member, pane: &ViewPane) -> (u8, String) {
-    let status = pane.agents.get(&member.name);
+    let status = pane.agents.known(&member.name);
     (status.rank(), member.name.to_ascii_lowercase())
 }
 
@@ -337,12 +333,12 @@ enum Place {
     Alone,
 }
 
-/// What the row no longer spells out, for its tip: the agent's state and
-/// what it waits on, its tags, its machine when that is another one, and
-/// its folder.
+/// What the row no longer spells out, for its tip: the agent's state, or why
+/// it is not known, and what it waits on, its tags, its machine when that is
+/// another one, and its folder.
 fn about(pane: &ViewPane, member: &Member) -> String {
-    let status = pane.agents.get(&member.name);
-    let mut state = status.label.clone();
+    let status = pane.agents.known(&member.name);
+    let mut state = status.silence.as_ref().unwrap_or(&status.label).clone();
     if status.state == AgentState::Offline {
         let age = since(status.since);
         if !age.is_empty() {
@@ -379,8 +375,8 @@ fn agent_row(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let status = pane.agents.get(&member.name);
-    let state = state(member, pane);
+    let status = pane.agents.known(&member.name);
+    let state = status.state;
     let name = member.name.clone();
     let registration = member.registration_id.clone();
     let busy = pane.team_actions_in_flight.contains(&name);

@@ -345,7 +345,7 @@ fn status(plan: &Plan, agents: &LiveAgents) -> Option<std::rc::Rc<Status>> {
     agents
         .registration_id(name)
         .is_none_or(|id| id == plan.author_id)
-        .then(|| agents.get(name))
+        .then(|| agents.known(name))
 }
 
 /// The plans in the groups they are drawn in, each in the fleet's order. A
@@ -569,19 +569,22 @@ fn agent_row(
         let width = tree.pane.split.get();
         width > 0. && width < t.size.quick_split
     };
-    let since = (group == Group::Stopped)
-        .then(|| plan_words::stopped(status.as_deref()))
-        .flatten()
-        .map(|since| {
-            ui::text(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(c.muted),
-                &t.text.status,
-            )
-            .child(row_text(tree.pane, &since, cx))
-        });
+    let since = match group {
+        Group::Stopped => plan_words::stopped(status.as_deref()),
+        Group::Unknown => status.as_ref().and_then(|status| status.silence.clone()),
+        _ => None,
+    };
+    let since = since.map(|since| {
+        ui::text(
+            // A machine's name can be long: the words wrap beside the work.
+            div()
+                .flex_shrink_0()
+                .max_w(px(t.size.plan_name))
+                .text_color(c.muted),
+            &t.text.status,
+        )
+        .child(row_text(tree.pane, &since, cx))
+    });
     let chevron = if opened {
         "chevron-down"
     } else {

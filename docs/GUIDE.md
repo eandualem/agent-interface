@@ -1140,7 +1140,9 @@ machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
-**Resume** and **Start new** when it is offline. The Team view can group
+**Resume** and **Start new** when it is offline. When its machine is out of reach,
+or has not reported it since Agent Interface Core restarted, nobody knows whether it
+runs: the menu says so and does not offer to start it. The Team view can group
 agents by **Machine**, and Jump shows each agent's state and machine.
 
 An offline machine can still have a running agent. If the agent's menu
@@ -2761,7 +2763,9 @@ Agents are grouped by how they are, each group on its own card:
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last
   session.
-- **State not known**: the app cannot say how it is.
+- **State not known**: the app cannot say how it is. When that is because of the
+  agent's machine, the row says why: the machine is out of reach, or has not
+  reported the agent yet.
 
 Each row shows the agent's name and the work it is on. Under the work is the
 step it is on (**Now** while it works, **Next** while it does not) or what
