@@ -373,8 +373,11 @@ pub(super) struct LiveTerminal {
     /// The registration of the agent it was last attached to, once the roster
     /// has given one.
     registration: Option<String>,
-    /// The machine that agent's session ran on, noted at the same time.
+    /// The machine that the session on the screen runs on, or ran.
     machine: Option<String>,
+    /// When a session opened over the last one's screen, until a roster read since
+    /// then has said on which machine it runs.
+    opened: Option<Instant>,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
@@ -926,6 +929,7 @@ impl LiveTerminal {
             gone: None,
             registration: None,
             machine: None,
+            opened: None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,
@@ -1195,8 +1199,13 @@ impl LiveTerminal {
         }
         // Another window of a session still shown is no new session.
         if !self.attached(cx) {
-            self.registration = None;
-            self.machine = None;
+            // With the last screen it takes over the machine, which may be
+            // another by now. Else the roster names it, once.
+            let takes_over = view.read(cx).shows_last_screen();
+            self.opened = takes_over.then(Instant::now);
+            if !takes_over {
+                self.machine = None;
+            }
         }
         self.view = Some(view);
         self.sync_reconnect_task(cx);
@@ -1237,8 +1246,9 @@ impl LiveTerminal {
                 let Some(roster) = &terminal.roster else {
                     return Route::Unavailable;
                 };
-                // A copy goes by the name, which is another agent's now.
-                if terminal.another_agent().is_some() {
+                // A copy goes by the name, which is another agent's now, or
+                // to the machine that this one runs on since.
+                if terminal.another_agent().is_some() || terminal.runs_elsewhere() {
                     return Route::Unavailable;
                 }
                 if !remote && roster.absent(&name) {
@@ -1654,6 +1664,7 @@ impl LiveTerminal {
             gone: None,
             registration: None,
             machine: None,
+            opened: None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,

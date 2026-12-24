@@ -2,13 +2,17 @@
 //! background worker never chooses another pane or follows a new connection.
 
 use super::{Input, PaneId, TerminalView, backend::Backend, clipboard};
-use agent_interface_roster::profiles::{AddError, Connection, Error, files::LIMIT};
+use agent_interface_roster::profiles::{
+    AddError, Connection, Error,
+    files::{Bytes, LIMIT},
+};
 use gpui::{App, ClipboardEntry, ClipboardItem, Context, ExternalPaths};
 use std::{
     io::Read,
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 pub(super) type Destination = Box<dyn Fn(&App) -> Route>;
@@ -242,31 +246,43 @@ impl TerminalView {
                     Source::Path(_) => media_type(&name),
                 };
                 let read = cx.background_executor().spawn(async move { file.read() });
-                let read = read.await;
+                let bytes = match read.await {
+                    Ok(bytes) => Bytes::from(bytes),
+                    Err(reason) => {
+                        errors.push(format!("{name}: {reason}"));
+                        continue;
+                    }
+                };
                 // To read it can take long.
                 if !same(cx) {
                     break;
                 }
-                let (connection, agent, backend) =
-                    (connection.clone(), agent.clone(), backend.clone());
-                let sent = name.clone();
-                let answer = cx.background_executor().spawn(async move {
-                    read.and_then(|bytes| {
-                        connection
-                            .drop_file(
-                                &agent,
-                                &sent,
-                                bytes,
-                                mime,
-                                &uuid::Uuid::now_v7().simple().to_string(),
-                                || live(&backend),
-                            )
-                            .map_err(refusal)
+                let id = uuid::Uuid::now_v7().simple().to_string();
+                let executor = cx.background_executor().clone();
+                let send = || {
+                    let (connection, agent) = (connection.clone(), agent.clone());
+                    let (name, bytes, id) = (name.clone(), bytes.clone(), id.clone());
+                    let backend = backend.clone();
+                    executor.spawn(async move {
+                        // It may start some time after it was asked for.
+                        if !live(&backend) {
+                            return Err(Error::Unavailable.into());
+                        }
+                        connection.drop_file(&agent, &name, bytes, mime, &id)
                     })
-                });
-                match answer.await {
+                };
+                let mut answer = send().await;
+                if answer.as_ref().is_err_and(|failed| failed.again) {
+                    let pause = async { std::thread::sleep(Duration::from_millis(250)) };
+                    executor.spawn(pause).await;
+                    // Core can have been busy with it for long.
+                    if same(cx) {
+                        answer = send().await;
+                    }
+                }
+                match answer {
                     Ok(path) => paths.0.push(path.into()),
-                    Err(reason) => errors.push(format!("{name}: {reason}")),
+                    Err(failed) => errors.push(format!("{name}: {}", refusal(failed.reason))),
                 }
             }
             let _ = this.update(cx, |view, cx| {
