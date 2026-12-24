@@ -594,6 +594,7 @@ mod gpui_tests {
             name: "Work".into(),
             agent: "lead".into(),
             since: since.into(),
+            elsewhere: None,
         };
         harness
             .window

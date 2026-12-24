@@ -1,12 +1,69 @@
 //! The rows of an agent's browsers in the agents panel, of every kind.
 
-use gpui::{AnyElement, Context, Div, SharedString, prelude::*};
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
 use super::super::{
     Browser,
     browser_view::{BrowserRoute, asker},
     components as ui,
+    design::{colors, tokens},
 };
+
+/// The row of the signed-in browser `id`, called `name`, that an agent, a
+/// member of `swarm` when given, holds on `machine`, another one: it says
+/// where to watch it and opens nothing. The browser's name gives way before
+/// the machine's, down to two fifths of the row, as an agent's does.
+pub(super) fn elsewhere_row(
+    (id, swarm): (&str, Option<&str>),
+    symbol: Option<Div>,
+    name: &str,
+    machine: &str,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let tip = SharedString::from(format!("Watch it in Agent Interface on {machine}"));
+    ui::text(
+        div()
+            .id(SharedString::from(format!(
+                "browser-{}/held/{id}/elsewhere",
+                swarm.unwrap_or_default()
+            )))
+            .debug_selector(|| format!("watch-{id}-on-{machine}"))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.row))
+            .px(px(t.space.s10))
+            .overflow_hidden()
+            .whitespace_nowrap(),
+        &t.text.row,
+    )
+    .children(symbol)
+    .child(
+        div()
+            .flex_1()
+            .w(gpui::relative(0.4))
+            .text_ellipsis()
+            .text_color(c.text_2)
+            .child(name.to_owned()),
+    )
+    .child(
+        ui::text(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(c.muted),
+            &t.text.meta,
+        )
+        .child(format!("watch on {machine}")),
+    )
+    .tooltip(move |_, cx| {
+        let tip = tip.clone();
+        cx.new(|_| ui::Tip::new(tip)).into()
+    })
+    .into_any_element()
+}
 
 impl Browser {
     /// The row of a browser of `agent`, a member of `swarm` when given, or

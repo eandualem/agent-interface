@@ -1948,6 +1948,11 @@ impl super::Browser {
         let mut listed: Vec<Listed> = tree
             .iter()
             .filter_map(|row| match row {
+                // One on another machine is not watched here, so nothing
+                // is read of it.
+                super::agent_groups::Row::Browser {
+                    elsewhere: Some(_), ..
+                } => None,
                 super::agent_groups::Row::Browser {
                     named: Some((id, since)),
                     ..

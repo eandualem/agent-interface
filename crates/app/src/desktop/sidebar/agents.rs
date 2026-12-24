@@ -702,6 +702,13 @@ impl Browser {
                 }
             }
             agent_groups::Row::Browser {
+                swarm,
+                label: name,
+                named: Some((id, _)),
+                elsewhere: Some(machine),
+                ..
+            } => super::browser_rows::elsewhere_row((id, swarm.as_deref()), symbol, name, machine),
+            agent_groups::Row::Browser {
                 agent,
                 swarm,
                 page,

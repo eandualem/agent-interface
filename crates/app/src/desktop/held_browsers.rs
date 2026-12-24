@@ -1,17 +1,23 @@
-//! The signed-in browsers that agents hold: which there are, their rows in
-//! the agents panel, and opening one in a Browser view for as long as its
-//! hold lasts.
+//! The signed-in browsers that agents hold, on every machine of the profile:
+//! which there are, their rows in the agents panel, and opening one of this
+//! machine in a Browser view for as long as its hold lasts. Only one on this
+//! machine can be watched: Core gives the owner its Chrome's endpoint on that
+//! machine's loopback.
 use super::{
     Browser,
+    agent_groups::{HeldRow, machine_display_name},
     browser_view::{Watched, asker, named_key, page_label},
     site_requests::SiteRequests,
     workspace_profiles::Route,
 };
 use crate::agent_browser;
-use agent_interface_roster::profiles::{Connection, Error};
+use agent_interface_roster::profiles::{Connection, Error, browsers};
 use gpui::{Context, Entity, Window};
 
-/// A signed-in browser on this machine that an agent holds.
+#[cfg(test)]
+mod tests;
+
+/// A signed-in browser that an agent holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Held {
     /// The browser, by ID.
@@ -23,14 +29,36 @@ pub(super) struct Held {
     /// Since when, as the service gives it: what tells one hold from the
     /// next.
     pub since: String,
+    /// The machine it is on, by name, when that is not this one.
+    pub elsewhere: Option<String>,
 }
 
-/// This machine's signed-in browsers that agents hold, by name; none when
-/// they cannot be read. Only one on this machine can be watched: Core gives
-/// the owner its Chrome's endpoint on that machine's loopback.
+impl Held {
+    /// The hold `browser` is in, as the machine `local` sees it; none while
+    /// no agent holds it.
+    fn of(browser: browsers::Browser, local: &str) -> Option<Self> {
+        let holder = browser.holder?;
+        let elsewhere = (browser.machine != local).then(|| {
+            machine_display_name(
+                browser.machine_name.as_deref().unwrap_or_default(),
+                &browser.machine,
+            )
+        });
+        Some(Self {
+            agent: holder.agent?,
+            since: holder.since,
+            id: browser.id,
+            name: browser.name,
+            elsewhere,
+        })
+    }
+}
+
+/// The signed-in browsers that agents hold, by name, read at once for every
+/// machine; none when they cannot be read.
 pub(super) fn held(c: &Connection) -> Option<Vec<Held>> {
     let local = &c.identity().installation_id;
-    let browsers = match c.browsers(Some(local)) {
+    let browsers = match c.browsers(None) {
         Ok(browsers) => browsers,
         // A service without browsers, or one that doesn't show them to this
         // app, has none held here.
@@ -45,17 +73,7 @@ pub(super) fn held(c: &Connection) -> Option<Vec<Held>> {
     let mut held: Vec<Held> = browsers
         .items
         .into_iter()
-        // Asked for this machine's only; one of another is never listed.
-        .filter(|browser| &browser.machine == local)
-        .filter_map(|browser| {
-            let holder = browser.holder?;
-            Some(Held {
-                agent: holder.agent?,
-                since: holder.since,
-                id: browser.id,
-                name: browser.name,
-            })
-        })
+        .filter_map(|browser| Held::of(browser, local))
         .collect();
     held.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
     Some(held)
@@ -69,11 +87,9 @@ pub(super) fn held_pages_key(profile: &str, id: &str, since: &str) -> String {
 
 impl Browser {
     /// The rows of the signed-in browser `held`: one for each page as last
-    /// read, named with the browser, else one for the browser.
-    pub(super) fn held_browser_rows(
-        &self,
-        held: &Held,
-    ) -> Vec<(String, (String, String), Option<String>)> {
+    /// read, named with the browser, else one for the browser. The pages of
+    /// one on another machine are never read, so it has the one.
+    pub(super) fn held_browser_rows(&self, held: &Held) -> Vec<HeldRow> {
         let pages = self
             .active_agents()
             .and_then(|agents| agents.profile_id())
@@ -83,21 +99,26 @@ impl Browser {
             })
             .and_then(Option::as_deref)
             .unwrap_or_default();
-        let hold = (held.id.clone(), held.since.clone());
+        let row = |label: String, page: Option<String>| HeldRow {
+            label,
+            hold: (held.id.clone(), held.since.clone()),
+            page,
+            elsewhere: held.elsewhere.clone(),
+        };
         if pages.is_empty() {
-            return vec![(held.name.clone(), hold, None)];
+            return vec![row(held.name.clone(), None)];
         }
         pages
             .iter()
             .map(|page| {
                 let label = format!("{} · {}", page_label(page), held.name);
-                (label, hold.clone(), Some(page.id.clone()))
+                row(label, Some(page.id.clone()))
             })
             .collect()
     }
 
-    /// The signed-in browsers on this machine that agents of the active
-    /// workspace's profile hold.
+    /// The signed-in browsers that agents of the active workspace's profile
+    /// hold, on this machine and on others.
     pub(super) fn held_browsers<'a>(&self, cx: &'a gpui::App) -> &'a [Held] {
         self.layout
             .as_ref()
@@ -113,7 +134,8 @@ impl Browser {
     /// `page` when a row chose one, and only that page; else the page the
     /// service says its holder is on. Nothing is shown once the workspace or
     /// the library changed, or the agent let it go, while the service was
-    /// asked, nor of another hold than the one chosen, held since `since`.
+    /// asked, nor of another hold than the one chosen, held since `since`,
+    /// nor of a browser on another machine.
     pub(super) fn open_held_browser(
         &mut self,
         id: &str,
@@ -142,7 +164,7 @@ impl Browser {
         if !self
             .held_browsers(cx)
             .iter()
-            .any(|held| held.id == id && held.since == since)
+            .any(|held| held.id == id && held.since == since && held.elsewhere.is_none())
         {
             return;
         }

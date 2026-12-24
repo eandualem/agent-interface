@@ -460,7 +460,7 @@ impl NewPane {
     }
 
     /// The running agent-browser sessions, by name with their pages' hosts,
-    /// and the signed-in browsers agents hold.
+    /// and the signed-in browsers agents hold on this machine.
     pub fn set_browsers(
         &mut self,
         browsers: Vec<(String, String)>,
@@ -586,9 +586,11 @@ impl NewPane {
                     .held
                     .iter()
                     .filter(|held| held.agent == name && local(name))
-                    .map(|held| {
-                        let hold = (held.id.clone(), held.since.clone());
-                        (held.name.clone(), hold, None)
+                    .map(|held| agent_groups::HeldRow {
+                        label: held.name.clone(),
+                        hold: (held.id.clone(), held.since.clone()),
+                        page: None,
+                        elsewhere: held.elsewhere.clone(),
                     })
                     .collect(),
             },

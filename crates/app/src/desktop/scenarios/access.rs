@@ -22,6 +22,7 @@ use super::{
 };
 use crate::desktop::{
     Browser,
+    agent_groups::HeldRow,
     quick::Quick,
     tests::{FakeCore, FakeReply},
     views::ViewPane,
@@ -1227,8 +1228,7 @@ fn a_watch_answered_after_access_gave_the_keys_away_opens_nothing(cx: &mut TestA
     held["devtools"] = json!("ws://127.0.0.1:9/devtools/browser/held");
     let id = held["browser"]["id"].as_str().unwrap().to_owned();
     let listed = FakeReply::ok(json!({ "items": [held["browser"]] }));
-    core.route("GET", "/api/browsers", listed.clone());
-    core.route_prefix("GET", "/api/browsers?machine=", listed);
+    core.route("GET", "/api/browsers", listed);
     core.route(
         "GET",
         "/api/browser-requests?state=open",
@@ -1330,9 +1330,9 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
     let mut other = held["browser"].clone();
     other["id"] = json!("studio");
     other["name"] = json!("Studio");
-    core.route_prefix(
+    core.route(
         "GET",
-        "/api/browsers?machine=",
+        "/api/browsers",
         FakeReply::ok(json!({ "items": [held["browser"], other] })),
     );
     // Nothing listens there: the view made for it finds its browser gone.
@@ -1400,16 +1400,17 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
         .read_with(&vcx, |browser, cx| {
             let name = held["browser"]["name"].as_str().unwrap();
             let since = browser.held_browsers(cx)[0].since.clone();
-            let hold = (id.clone(), since);
+            let row = |label: String, page: &str| HeldRow {
+                label,
+                hold: (id.clone(), since.clone()),
+                page: Some(page.into()),
+                elsewhere: None,
+            };
             assert_eq!(
                 rows(browser, cx).unwrap(),
                 [
-                    (format!("Example · {name}"), hold.clone(), Some("P1".into())),
-                    (
-                        format!("mail.example.com · {name}"),
-                        hold,
-                        Some("P2".into())
-                    ),
+                    row(format!("Example · {name}"), "P1"),
+                    row(format!("mail.example.com · {name}"), "P2"),
                 ]
             );
         })
@@ -1515,7 +1516,7 @@ fn a_held_browser_opens_at_the_endpoint_read_when_asked(cx: &mut TestAppContext)
             Some(items) => FakeReply::ok(json!({ "items": items })),
             None => FakeReply::raw(500, ""),
         };
-        core.route_prefix("GET", "/api/browsers?machine=", reply);
+        core.route("GET", "/api/browsers", reply);
     };
     let read_held = |vcx: &mut VisualTestContext| {
         let read = |browser: &Browser, cx: &gpui::App| {

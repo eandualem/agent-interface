@@ -1401,6 +1401,11 @@ agent opens and closes them; they appear when the hold starts and go when the
 agent lets the browser go or you take it back, and a view still open then
 says **The agent no longer holds this browser.**
 
+An agent that holds a signed-in browser on another machine has one row for
+it: the browser's name, then **watch on** and the machine's name. The row
+opens nothing here; watch the browser in Agent Interface on that machine. It
+goes when the hold ends, like the others.
+
 Clicking a row opens the same Browser view on that page, and you can watch
 and use the page as above; the view doesn't resize it and has no **Open in
 Chrome**. A page you chose stays the page you watch, as with a clean browser.

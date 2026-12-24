@@ -33,10 +33,22 @@ pub(super) struct Started {
     /// Its browser's rows: each page's label and id, or one row without a
     /// page while its pages are unknown; empty without a browser.
     pub browsers: Vec<(String, Option<String>)>,
-    /// The rows of the signed-in browsers it holds: each one's label, the
-    /// hold (the browser's ID and since when) and its page's id, or one row
-    /// without a page for a browser whose pages are unknown.
-    pub held: Vec<(String, (String, String), Option<String>)>,
+    /// The rows of the signed-in browsers it holds: one for each page, or
+    /// one for a browser whose pages are unknown.
+    pub held: Vec<HeldRow>,
+}
+
+/// A row of a signed-in browser an agent holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct HeldRow {
+    /// What it says.
+    pub label: String,
+    /// The hold: the browser's ID and since when.
+    pub hold: (String, String),
+    /// Its page's id; none while its pages are unknown.
+    pub page: Option<String>,
+    /// The machine it is on, by name, when that is not this one.
+    pub elsewhere: Option<String>,
 }
 
 impl Started {
@@ -48,11 +60,7 @@ impl Started {
     /// How many browsers it has: its own, and each signed-in one it holds,
     /// whatever their pages.
     fn browser_count(&self) -> usize {
-        let held: HashSet<&str> = self
-            .held
-            .iter()
-            .map(|(_, (id, _), _)| id.as_str())
-            .collect();
+        let held: HashSet<&str> = self.held.iter().map(|row| row.hold.0.as_str()).collect();
         usize::from(!self.browsers.is_empty()) + held.len()
     }
 }
@@ -158,6 +166,9 @@ pub(super) enum Row {
         /// tells it from a later hold of the same browser; none for its own
         /// browser.
         named: Option<(String, String)>,
+        /// The machine of a signed-in browser, by name, when that is not
+        /// this one: it is watched there and opens nothing here.
+        elsewhere: Option<String>,
     },
     /// A swarm under its expanded initiator, with every member for its tab.
     Swarm {
@@ -408,20 +419,17 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
                 label,
                 page,
                 named: None,
+                elsewhere: None,
             }),
     );
-    rows.extend(
-        started
-            .held
-            .into_iter()
-            .map(|(label, hold, page)| Row::Browser {
-                agent: agent.to_owned(),
-                swarm: swarm.map(str::to_owned),
-                label,
-                page,
-                named: Some(hold),
-            }),
-    );
+    rows.extend(started.held.into_iter().map(|held| Row::Browser {
+        agent: agent.to_owned(),
+        swarm: swarm.map(str::to_owned),
+        label: held.label,
+        page: held.page,
+        named: Some(held.hold),
+        elsewhere: held.elsewhere,
+    }));
 }
 
 /// Offline agents whose running swarms still have a listed member. Listing
@@ -660,7 +668,12 @@ mod tests {
                     ("Docs".into(), Some("PAGE1".into())),
                     ("example.com".into(), Some("PAGE2".into())),
                 ],
-                held: vec![("Work".into(), ("work".into(), "T1".into()), None)],
+                held: vec![HeldRow {
+                    label: "Work".into(),
+                    hold: ("work".into(), "T1".into()),
+                    page: None,
+                    elsewhere: Some("Remote".into()),
+                }],
             },
             _ => Started::default(),
         };
@@ -733,9 +746,9 @@ mod tests {
         assert!(
             matches!(&rows[6], Row::Browser { label, page: Some(page), .. } if label == "example.com" && page == "PAGE2")
         );
-        // Then the signed-in browser it holds, by its name.
+        // Then the signed-in browser it holds, by its name, with its machine.
         assert!(
-            matches!(&rows[7], Row::Browser { agent, label, page: None, named: Some((id, _)), .. } if agent == "sw-coder" && label == "Work" && id == "work")
+            matches!(&rows[7], Row::Browser { agent, label, page: None, named: Some((id, _)), elsewhere: Some(machine), .. } if agent == "sw-coder" && label == "Work" && id == "work" && machine == "Remote")
         );
 
         // Collapsing swarm hides its members and their children.
