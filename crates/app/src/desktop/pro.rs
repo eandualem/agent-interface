@@ -744,11 +744,13 @@ pub(super) fn phase(status: &Status) -> Phase {
 }
 
 /// The button beside Pro that is on or has ended; `None` where there is
-/// nothing to press.
+/// nothing to press. Pro that is on is offered to keep only while it can be
+/// bought; after its end a sign-in stays, for an account that has Pro again.
 pub(super) fn renew_label(status: &Status) -> Option<&'static str> {
+    let sold = status.billing_open == Some(true);
     match (phase(status), status.plan) {
-        (Phase::Ended, _) => Some("Renew Pro"),
-        (Phase::Ending, _) | (Phase::On, Plan::ProTrial) => Some("Keep Pro"),
+        (Phase::Ended, _) => Some(if sold { "Renew Pro" } else { "Sign in" }),
+        (Phase::Ending, _) | (Phase::On, Plan::ProTrial) => sold.then_some("Keep Pro"),
         _ => None,
     }
 }

@@ -1,5 +1,6 @@
 //! The strip at the top of workspace windows around the end of Pro: in its
-//! last days, with Keep Pro, then waiting in place for the browser sign-in;
+//! last days, with Keep Pro while it is sold, then waiting in place for the
+//! browser sign-in;
 //! once, when Pro has just ended; and for a few seconds when Pro goes on or
 //! is back. Closing it lasts until the day count or the phase moves.
 use super::{Flash, Phase, Session, Step, card::with_session, copy, phase, renew_label, session};
@@ -18,9 +19,9 @@ const COMPACT: f32 = 760.0;
 /// What the strip is about.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// Pro's last days: Keep Pro.
+    /// Pro's last days: Keep Pro, while it is sold.
     Ending,
-    /// Pro has just ended: Renew Pro.
+    /// Pro has just ended: Renew Pro, or Sign in.
     Ended,
     /// Pro went on or is back, for a few seconds.
     Flash,

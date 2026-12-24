@@ -2061,9 +2061,11 @@ shows the plan and asks Agent Interface Core to sign in.
 **Settings → Pro** shows the plan (Free, Pro Trial, Pro or Owner), what it
 allows next to what Pro adds, when it ends and the account's email. On Free it
 offers **Start free trial**, or **Claim your free month** while the Founding
-Member offer is open, and **Sign in** for an account that already has Pro; in
-Pro's last days and after it ends the button reads **Keep Pro** or **Renew
-Pro**. The website opens in your browser, and the app waits while you finish
+Member offer is open, and **Sign in** for an account that already has Pro. Once
+Pro can be bought, the button reads **Keep Pro** during a trial and in Pro's
+last days, and **Renew Pro** after it ends; until then there is none while Pro
+is on, and **Sign in** after it ends. A Founding Member's plan says until when
+it is free. The website opens in your browser, and the app waits while you finish
 there, then shows your plan. **Open browser again** reopens the website, and
 **Cancel** stops signing in. If the browser can't hand the sign-in back, the
 website shows a one-time code: choose **Paste a one-time code**, paste it and
@@ -2084,18 +2086,18 @@ share, and goes on by itself once Pro is on. Signing in carries on if you
 close the card; the place you left then waits for one click to go on.
 
 In Pro's last 7 days a banner in each workspace window says when it ends, with
-**Keep Pro** and **Plan details**. **Keep Pro** signs in right in the banner,
-which says "Pro continues" for a few seconds once it's done; **×** hides the
-banner until the days left change. When Pro ends while the app is open, or on
-the day it ends, the banner says so, with **Renew Pro** and **See what's
-locked**, which opens Settings → Profiles. When Pro comes back, it says how
+**Plan details** and, once Pro can be bought, **Keep Pro**. That signs in right
+in the banner, which says "Pro continues" for a few seconds once it's done;
+**×** hides the banner until the days left change. When Pro ends while the app
+is open, or on the day it ends, the banner says so, with **Renew Pro** or
+**Sign in**, and **See what's locked**, which opens Settings → Profiles. When Pro comes back, it says how
 many profiles are unlocked. In a narrow window the banner keeps a shorter
 sentence and its button.
 
 When Pro ends, your main profile, the machine's first, stays fully usable.
 Other profiles are locked and their sign-ins are signed out: they show as
-**Locked** in Settings → Profiles, under a **Renew Pro** card, and in the
-profile picker, where choosing one opens its card with **Renew Pro** and an
+**Locked** in Settings → Profiles, under a card with **Renew Pro** or **Sign
+in**, and in the profile picker, where choosing one opens the same card with an
 action that uses your main profile instead. Machine links stop, and Connections
 stop. Nothing is deleted, and renewing unlocks them.
 
