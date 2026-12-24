@@ -20,7 +20,8 @@ pub(super) fn elsewhere_row(
     machine: &str,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let tip = SharedString::from(format!("Watch it in Agent Interface on {machine}"));
+    // Both names whole, however little of them the row has room for.
+    let tip = SharedString::from(format!("Watch {name} in Agent Interface on {machine}"));
     ui::text(
         div()
             .id(SharedString::from(format!(
