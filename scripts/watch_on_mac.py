@@ -144,13 +144,14 @@ def size(folder: Path) -> int:
 
 
 def say_room(when: str, target: Path) -> int:
-    """The free bytes where Cargo builds and where what is temporary goes, which can
-    be two disks. Gives the smaller number."""
+    """The free bytes where Cargo builds, where Zig does, which is in the checkout, and
+    where what is temporary goes. These can be three disks. Gives the smallest."""
     # It may not be there yet.
     while not target.exists():
         target = target.parent
     room = []
-    for name, folder in (("target", target), ("temporary", tempfile.gettempdir())):
+    places = {"target": target, "checkout": ROOT, "temporary": tempfile.gettempdir()}
+    for name, folder in places.items():
         room.append(shutil.disk_usage(folder).free)
         print(f"disk_free_gb.{when}.{name} {room[-1] / GB:.1f}")
     return min(room)
