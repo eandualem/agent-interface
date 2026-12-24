@@ -322,8 +322,9 @@ impl LiveTerminal {
         if self.target.connection.is_none() || self.target.leaf.attachment.is_none() {
             return;
         }
-        // Its own restart opens it again by itself, and is followed until then.
-        if self.restarts.under_way() {
+        // Its own restart opens it again by itself, and is followed until then. A
+        // pane that waits for its agent's name has no session that one could end.
+        if self.restarts.under_way() && !self.awaits_name {
             return;
         }
         let running = seen.running_since(self.gone)
