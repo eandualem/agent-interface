@@ -48,6 +48,10 @@ impl Blocks {
         asked: Range<u64>,
         cancel: &StreamCancel,
     ) -> Result<(Range<u64>, Vec<u8>), Error> {
+        // Kept blocks ask nobody who would look.
+        if !cancel.is_live() {
+            return Err(Error::Cancelled);
+        }
         if asked.start >= asked.end || asked.end > self.size() {
             return Err(Error::Unsatisfiable);
         }

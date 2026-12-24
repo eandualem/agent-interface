@@ -145,6 +145,9 @@ fn small_ranges_get_their_bytes_out_of_blocks_that_are_read_once() {
     for bad in [0..0, size..size + 1, size - 1..size + 1] {
         assert_eq!(blocks.read(bad, &cancel), Err(Error::Unsatisfiable));
     }
+    // Stopped, it gives nothing, also of what is kept.
+    cancel.stop();
+    assert_eq!(blocks.read(0..2, &cancel), Err(Error::Cancelled));
     let block = |number: u64| {
         let end = size.min((number + 1) * BLOCK);
         format!("{}-{}", number * BLOCK, end - 1)
