@@ -303,19 +303,26 @@ fn compare(
             times[side].push(frame(&mut pages[side], n));
         }
     }
-    let [plain, coloured] = times.map(|mut times| {
+    // Frame by frame, or the few that cost more are lost among other slow ones.
+    let pairs = times[0].iter().zip(&times[1]);
+    let mut added: Vec<f64> = pairs.map(|(plain, coloured)| coloured - plain).collect();
+    let sorted = |times: &mut [f64], parts: [usize; 3]| {
         times.sort_by(f64::total_cmp);
-        [50, 99, 100].map(|part| times[(samples * part / 100).min(samples - 1)])
-    });
+        parts.map(|part| times[samples * part / 100 - 1])
+    };
+    let [plain, coloured] = times.map(|mut times| sorted(&mut times, [50, 99, 100]));
+    let added = sorted(&mut added, [50, 99, 1]);
     println!(
-        "  {what}: plain {:.2}, {:.2}, {:.2}; coloured {:.2}, {:.2}, {:.2}; 99th {:+.2}",
+        "  {what}: plain {:.2}, {:.2}, {:.2}; coloured {:.2}, {:.2}, {:.2}; added {:+.2}, {:+.2}, {:+.2}",
         plain[0],
         plain[1],
         plain[2],
         coloured[0],
         coloured[1],
         coloured[2],
-        coloured[1] - plain[1]
+        added[0],
+        added[1],
+        added[2]
     );
     let more = pages
         .each_mut()
@@ -384,6 +391,7 @@ fn frames() {
     }
 
     println!("milliseconds a frame: the middle one, 99th of 100, the slowest");
+    println!("added to the same frame by the colours: the middle one, 99th of 100, the 1st");
     let languages: [(&str, Line); 2] = [("rust", rust), ("ts", typescript)];
     for (fence, line) in languages {
         // The last one is over the limit, to see how the time grows.
