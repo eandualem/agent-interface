@@ -4026,6 +4026,48 @@ const SIGNING_IN_FIXTURE: &str =
 const REQUESTS_FIXTURE: &str =
     include_str!("../../../../../roster/src/profiles/browsers/fixtures/browser-requests.json");
 const DEFAULT_ID: &str = "signed-in-browser";
+
+/// A check of days ago must not read like one of today.
+#[test]
+fn an_old_check_of_the_sign_ins_says_its_day() {
+    let mut detail: Detail = serde_json::from_str(SIGNING_IN_FIXTURE).unwrap();
+    let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap();
+    let said = |detail: &Detail, now: &str| browsers::checked(&detail.browser, &at(now));
+    assert_eq!(
+        said(&detail, "2026-11-27T23:59:00Z"),
+        "session checked 10:11"
+    );
+    assert_eq!(
+        said(&detail, "2026-11-28T00:01:00Z"),
+        "session checked yesterday 10:11"
+    );
+    assert_eq!(
+        said(&detail, "2026-12-23T19:20:00Z"),
+        "session checked 27 Nov 10:11"
+    );
+
+    detail.browser.checked_at = None;
+    assert_eq!(
+        said(&detail, "2026-11-27T12:00:00Z"),
+        "check the session now"
+    );
+}
+
+/// A view left open over midnight says the day of a check from then on.
+#[test]
+fn a_check_says_its_day_after_midnight_without_a_new_read() {
+    let mut detail: Detail = serde_json::from_str(SIGNING_IN_FIXTURE).unwrap();
+    // The sessions say their own day.
+    detail.recent.clear();
+    let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap();
+    let browsing = browsers::Browsing {
+        detail: Some(detail),
+        ..Default::default()
+    };
+    let drawn = |now: &str| age_digest(None, &browsing, &at(now));
+    assert_eq!(drawn("2026-11-27T12:00:00Z"), drawn("2026-11-27T23:59:00Z"));
+    assert_ne!(drawn("2026-11-27T23:59:00Z"), drawn("2026-11-28T00:01:00Z"));
+}
 const DEFAULT_PATH: &str = "/api/browsers/signed-in-browser";
 
 impl AccessHarness {

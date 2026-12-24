@@ -59,6 +59,28 @@ pub(crate) fn asked_at(request: &Request) -> Option<chrono::DateTime<chrono::Fix
     chrono::DateTime::parse_from_rfc3339(&request.created_at).ok()
 }
 
+/// When `request` was made, as its card says it on the clock of `now`.
+pub(crate) fn asked(
+    request: &Request,
+    now: &chrono::DateTime<chrono::FixedOffset>,
+) -> Option<String> {
+    asked_at(request).map(|at| moment(&at.with_timezone(&now.timezone()), now))
+}
+
+/// A time that may lie days back: "10:12" today, "yesterday 10:12", or with
+/// its date, "16 Dec 10:12".
+pub(crate) fn moment(
+    at: &chrono::DateTime<chrono::FixedOffset>,
+    now: &chrono::DateTime<chrono::FixedOffset>,
+) -> String {
+    let time = at.format("%H:%M");
+    match (now.date_naive() - at.date_naive()).num_days() {
+        0 => time.to_string(),
+        1 => format!("yesterday {time}"),
+        _ => format!("{} {time}", at.format("%-d %b")),
+    }
+}
+
 /// What an answer is.
 #[derive(Clone, Copy)]
 enum Answer {
@@ -499,9 +521,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
         )
         .when(!sending, |el| el.on_click(answer(then)))
     };
-    let at = chrono::DateTime::parse_from_rfc3339(&request.created_at)
-        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
-        .unwrap_or_default();
+    let at = asked(request, &chrono::Local::now().fixed_offset()).unwrap_or_default();
     // Its Chrome window opens on the agent's machine.
     let remote = (request.machine != requests.service.identity().installation_id).then(|| {
         requests
@@ -624,7 +644,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, READ_AGAIN, SiteRequests, asked_at};
+    use super::{Answer, READ_AGAIN, SiteRequests, asked, asked_at};
     use crate::desktop::tests::{FakeCore, FakeReply};
     use gpui::{Entity, TestAppContext};
     use serde_json::{Value, json};
@@ -671,6 +691,27 @@ mod tests {
         let first = requests[1].id.clone();
         requests.sort_by_cached_key(asked_at);
         assert_eq!(requests[0].id, first);
+    }
+
+    /// A request of another day must not read like one of today.
+    #[test]
+    fn an_old_request_says_its_day() {
+        let mut request: agent_interface_roster::profiles::browsers::Request =
+            serde_json::from_value(
+                serde_json::from_str::<Value>(REQUESTS).unwrap()["items"][0].clone(),
+            )
+            .unwrap();
+        request.created_at = "2026-12-22T10:32:00Z".into();
+        let said = |now: &str| {
+            asked(
+                &request,
+                &chrono::DateTime::parse_from_rfc3339(now).unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(said("2026-12-22T23:59:00Z"), "10:32");
+        assert_eq!(said("2026-12-23T00:01:00Z"), "yesterday 10:32");
+        assert_eq!(said("2026-12-24T09:00:00Z"), "22 Dec 10:32");
     }
 
     #[gpui::test]
