@@ -1939,7 +1939,8 @@ fn until_clicked(said: &str) -> String {
 /// so a live terminal's frame reads the session's state once. While
 /// `quiet`, as when its agent restarts, an ended session's failure is no
 /// error, nor is input that failed because of it. That typed input was not
-/// sent, or only in part, is still said, and so is a rejection of input.
+/// sent, or only in part, is still said, and so is a rejection of input, the
+/// two together. A rejection hides any other error of input.
 fn painted(
     rejection: Option<&str>,
     input_error: Option<&str>,
@@ -1948,12 +1949,16 @@ fn painted(
     closed: impl Fn() -> bool,
     failure: impl Fn() -> Option<String>,
 ) -> Option<String> {
+    let unsent =
+        input_error.and_then(|error| UNSENT.into_iter().find(|said| error.starts_with(said)));
     if let Some(rejection) = rejection {
-        return Some(rejection.into());
+        return Some(match unsent {
+            Some(unsent) if !rejection.starts_with(unsent) => format!("{unsent} {rejection}"),
+            _ => rejection.into(),
+        });
     }
     if let Some(error) = input_error
-        && (UNSENT.iter().any(|said| error.starts_with(said))
-            || !(quiet && (finished() || closed() || failure().is_some())))
+        && (unsent.is_some() || !(quiet && (finished() || closed() || failure().is_some())))
     {
         return Some(error.into());
     }
