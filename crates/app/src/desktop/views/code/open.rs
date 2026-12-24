@@ -52,6 +52,14 @@ pub(super) struct ChangedRow {
     pub(super) binary: bool,
 }
 
+impl ChangedRow {
+    /// The lines put in and taken out, where they were counted.
+    pub(super) fn counts(&self) -> Option<(u64, u64)> {
+        let counts = (self.added.unwrap_or(0), self.removed.unwrap_or(0));
+        (!self.binary).then_some(counts)
+    }
+}
+
 /// Per-worktree state remembered while the pane lives, keyed by `(common, top)`.
 #[derive(Clone, Debug)]
 pub(super) struct WorktreeMemory {
@@ -379,6 +387,7 @@ impl Code {
             return;
         }
 
+        self.close_menu(cx);
         self.save_open_memory(cx);
         let prev = self.open.take();
         let same_repo = prev.as_ref().is_some_and(|p| p.common == common);
@@ -624,6 +633,7 @@ impl Code {
     /// or tree job. Clicking the already-open file quietly rereads it in place, or
     /// the changes if they say that it is deleted, as it can be back.
     pub(super) fn select_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.close_menu(cx);
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -959,6 +969,11 @@ impl Code {
             }
             (read_advanced, start)
         };
+        // Else the menu of a name comes back by itself when its button does, as
+        // with the next change after a commit.
+        if !self.has_menu(cx) {
+            self.menu.leave_names();
+        }
 
         if let Some((due, newest)) = start_for {
             let wait = due.saturating_duration_since(Instant::now());
