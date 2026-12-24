@@ -49,7 +49,7 @@ impl LiveTerminal {
         Doubt {
             unheard: self.remote_restarting && since == Some(false),
             unknown: self.remote_restarting && since.is_none(),
-            silence: silence.as_ref().map(words),
+            silence: silence.as_ref().map(Silence::words),
         }
     }
 
@@ -87,21 +87,6 @@ impl LiveTerminal {
     }
 }
 
-/// What a pane says of its agent's machine while nothing is known of the agent.
-fn words(silence: &Silence) -> String {
-    match silence {
-        Silence::Away {
-            machine,
-            seen: Some(seen),
-        } => format!("{machine} is out of reach, last seen {seen}"),
-        Silence::Away {
-            machine,
-            seen: None,
-        } => format!("{machine} is out of reach"),
-        Silence::Unreported => "No report from its machine yet".into(),
-    }
-}
-
 /// What the bar over a remote terminal says: also what one can do in it, while
 /// its session is `attached`.
 pub(super) fn bar(access: Access, attached: bool) -> &'static str {
@@ -121,18 +106,5 @@ mod tests {
         assert_eq!(bar(Access::Type, true), "Remote terminal · Can type");
         assert_eq!(bar(Access::Type, false), "Remote terminal");
         assert_eq!(bar(Access::Watch, false), "Remote terminal");
-    }
-
-    #[test]
-    fn a_machine_out_of_reach_is_named_with_when_it_was_last_seen() {
-        let away = |seen: Option<&str>| Silence::Away {
-            machine: "build-box".into(),
-            seen: seen.map(Into::into),
-        };
-        assert_eq!(
-            words(&away(Some("5m ago"))),
-            "build-box is out of reach, last seen 5m ago"
-        );
-        assert_eq!(words(&away(None)), "build-box is out of reach");
     }
 }

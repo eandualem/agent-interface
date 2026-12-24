@@ -25,6 +25,8 @@ pub(in super::super) enum Act {
     /// Of the question with this number, the one that was drawn.
     KeepMine(Reading),
     UseNew,
+    /// Of a file that is gone.
+    SaveAnew,
     CopyMine,
     Discard,
     TryAgain,
@@ -45,6 +47,7 @@ impl Act {
         match self {
             Self::KeepMine(_) => ("code-strip-keep", "Keep mine"),
             Self::UseNew => ("code-strip-use", "Use the new text"),
+            Self::SaveAnew => ("code-strip-anew", "Save it again"),
             Self::CopyMine | Self::CopyPutAway => ("code-strip-copy", "Copy it"),
             Self::Discard => ("code-strip-discard", "Discard"),
             Self::TryAgain => ("code-strip-again", "Try again"),
@@ -97,7 +100,7 @@ impl Strip {
         if let Some(saving) = saving
             && let Some(asked) = saving.asked()
         {
-            return Some(Self::ask(asked, saving));
+            return Some(Self::ask(asked, saving, holders::failure(target, cx)));
         }
         // Not where this pane has them already and is about to show them.
         if holders::is_held_elsewhere(target, file.views(), cx) {
@@ -129,7 +132,7 @@ impl Strip {
         ))
     }
 
-    fn ask(asked: Asked, saving: &Saving) -> Self {
+    fn ask(asked: Asked, saving: &Saving, failure: Option<(u64, &Unwritten)>) -> Self {
         let mut strip = match asked {
             Asked::Changed(number) => Self {
                 more: Some("Yours is then kept for 30 days.".to_owned()),
@@ -139,11 +142,17 @@ impl Strip {
                     None,
                 )
             },
-            Asked::Gone => Self::new(
-                "This file is no longer on disk. Your text is still here.",
-                &[Act::CopyMine, Act::Discard],
-                None,
-            ),
+            Asked::Gone => Self {
+                more: Some(match failure {
+                    Some((_, why)) => format!("It could not be saved: {why}."),
+                    None => "Saved again, it can be read by you alone.".to_owned(),
+                }),
+                ..Self::new(
+                    "This file is no longer on disk. Your text is still here.",
+                    &[Act::SaveAnew, Act::CopyMine, Act::Discard],
+                    None,
+                )
+            },
             Asked::Unreadable => Self::new(
                 "This file cannot be read any more. Your text is still here.",
                 &[Act::CopyMine, Act::Discard],

@@ -228,7 +228,7 @@ fn what_is_unsaved_is_there_again_after_a_restart(cx: &mut TestAppContext) {
     desk.restart();
     fs::remove_file(desk.folder.path().join("a")).unwrap();
     desk.open(0);
-    let gone = says(GONE, &["Copy it", "Discard"]);
+    let gone = says(GONE, &["Save it again", "Copy it", "Discard"]);
     assert_eq!(typed(&mut desk), ("xone\n".into(), gone));
 
     // Somebody has saved the same elsewhere.

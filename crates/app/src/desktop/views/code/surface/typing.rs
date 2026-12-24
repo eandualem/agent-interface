@@ -142,6 +142,11 @@ impl Surface {
                 self.saving.disk.keep_mine(&mut self.open, number);
                 self.settle(cx);
             }
+            Act::SaveAnew => {
+                self.saving.save_anew(self.open.text(), cx);
+                // The question is answered.
+                self.settle(cx);
+            }
             Act::UseNew => self.saving.choose(Choice::UseNew, self.open.text(), cx),
             Act::Discard => self.saving.choose(Choice::Discard, self.open.text(), cx),
             Act::TryAgain => self.save(cx),

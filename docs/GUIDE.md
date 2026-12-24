@@ -543,7 +543,9 @@ agent's row offers **Resume**, and the menu at a row's end holds **Open its
 card**, **Start a new session** for a stopped agent, and **Restart (new
 session)**, **Restart (resume)**, which goes on with its conversation where that
 can be resumed, and **Stop** for a running one. After **Stop**, there and on an agent's card,
-choose **Stop agent** to confirm, or **Keep** to leave it running.
+choose **Stop agent** to confirm, or **Keep** to leave it running. While an agent's
+machine is out of reach, or has not reported it yet, neither calls it stopped or offers
+to start it, and both say why.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
 policies and usage;
@@ -1018,6 +1020,11 @@ The lines above the screen stay as well, without what
 went by meanwhile, and if you had scrolled up, you go on reading where you were.
 If another agent has been registered under the name
 since, the pane says that instead of trying, and **Open again** opens that agent.
+It may first say only that its own agent is no longer registered under the name,
+until the list of agents shows who has it now. If its own agent gets the name back,
+the pane goes on by itself.
+The same holds for a new pane: it opens the agent on another machine whose row you
+chose, or says that this one no longer has the name.
 When the pane shows a stopped Agent Interface Core agent, a card over its last
 output says how long ago it stopped.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
@@ -1135,7 +1142,9 @@ machine, only while its reviews or swarms go on; it is dimmed and listed last
 unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart (new session)**,
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
-**Resume** and **Start new** when it is offline. The Team view can group
+**Resume** and **Start new** when it is offline. When its machine is out of reach,
+or has not reported it since Agent Interface Core restarted, nobody knows whether it
+runs: the menu says so and does not offer to start it. The Team view can group
 agents by **Machine**, and Jump shows each agent's state and machine.
 
 An offline machine can still have a running agent. If the agent's menu
@@ -2776,7 +2785,9 @@ Agents are grouped by how they are, each group on its own card:
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last
   session.
-- **State not known**: the app cannot say how it is.
+- **State not known**: the app cannot say how it is. When that is because of the
+  agent's machine, the row says why: the machine is out of reach, or has not
+  reported the agent yet.
 
 Each row shows the agent's name and the work it is on. Under the work is the
 step it is on (**Now** while it works, **Next** while it does not) or what
@@ -3116,6 +3127,12 @@ goes in above the line with the caret.
 
 A file that is empty says so. Click there or press **Enter** to type in it.
 
+To take one change back, rest the pointer on it under **Changed** and click **Undo
+change** at its right edge. The lines are then as they were before, and the file has
+unsaved changes: save it, or take this back with Cmd+Z (Ctrl+Z on Linux). **F7** goes
+on to the change that comes next. The button is not there in a new file, as nothing
+was there before.
+
 Save with Cmd+S (Ctrl+S on Linux). Nothing is written to the file before that. A file
 with unsaved changes has a dot beside it in the files column. You can open another
 file, close the pane or quit: what you typed is kept, and it is there again, with the
@@ -3128,9 +3145,12 @@ An agent can write a file while you type in it. Without unsaved changes its text
 into the view as in any other file. With some, nothing of either is written over, and
 a line below the text asks what is to happen: **Keep mine** goes on with yours, and
 your next save puts it in the place of the other, while **Use the new text** shows the
-one on the disk and keeps yours for 30 days. If the file was deleted meanwhile you can
-copy your text or discard it. If a file cannot be saved, the line says why, and **Try
-again** saves it once the reason is gone.
+one on the disk and keeps yours for 30 days. If the file was deleted meanwhile, **Save it
+again** makes a new one with your text. It never takes the place of anything that is
+there by then, and nobody else can read it until you change that. You can also copy your
+text or discard it. If a file cannot be saved, the line says why, and **Try again** saves
+it once the reason is gone. A text over 16 MB is not saved, as Code could not open it
+again: the line says how much has to go.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
 this. It is there as long as something is in it. Click a file under **Unsaved

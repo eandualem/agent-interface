@@ -18,7 +18,7 @@ use agent_interface_code_text::{
     open::Open,
     text::Text,
     undo::Unmade,
-    unsaved::{Disk, OnDisk, Question, Reading, Stand, Unsaved},
+    unsaved::{Disk, OnDisk, Question, Reading, Save, Stand, Unsaved},
 };
 use gpui::{App, Context, Task};
 
@@ -380,14 +380,28 @@ impl Saving {
     /// Save this text, if it is unsaved and nothing has to be answered before. The
     /// save goes on to its end also if this view goes.
     pub(super) fn save(&mut self, text: &Text, cx: &mut Context<Surface>) {
+        // A save that runs takes this text along.
+        self.run_save(|disk| disk.save(text), cx);
+    }
+
+    /// Have the file there again with this text, as the person was told that it is
+    /// gone.
+    pub(super) fn save_anew(&mut self, text: &Text, cx: &mut Context<Surface>) {
+        self.run_save(|disk| disk.save_anew(text), cx);
+    }
+
+    fn run_save(
+        &mut self,
+        begin: impl FnOnce(&mut Disk) -> Option<Save>,
+        cx: &mut Context<Surface>,
+    ) {
         let Some(target) = self.target.clone() else {
             return;
         };
         // First, as the save is to have it too.
         self.disk
             .accompany(|disk| holders::ticket(&target, disk.look(), cx));
-        // A save that runs takes this text along.
-        let Some(save) = self.disk.save(text) else {
+        let Some(save) = begin(&mut self.disk) else {
             return;
         };
         let running = holders::save_begins(&target, cx);

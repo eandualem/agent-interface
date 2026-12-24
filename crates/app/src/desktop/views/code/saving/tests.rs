@@ -6,8 +6,8 @@ use std::{
 
 use agent_interface_code_text::{rows::Mode, write::Unwritten};
 use gpui::{
-    Entity, EntityInputHandler as _, Focusable as _, Modifiers, Render, TestAppContext,
-    VisualTestContext, Window, div, point, prelude::*, px, size,
+    ClipboardItem, Entity, EntityInputHandler as _, Focusable as _, Modifiers, Render,
+    TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, size,
 };
 
 use super::{
@@ -36,6 +36,7 @@ const BRING: &str = "Bring them here";
 /// So long that only a thread that hangs is not done by then.
 const LONG: Duration = Duration::from_secs(60);
 
+mod anew;
 mod closing;
 mod late;
 mod left;
@@ -406,6 +407,24 @@ fn a_save_that_failed_is_said_until_one_succeeds(cx: &mut TestAppContext) {
     assert_eq!((desk.says(0), desk.disk()), (None, "xone\n".into()));
 }
 
+/// Saved it could not be opened again.
+#[gpui::test]
+fn a_text_that_grew_too_large_is_not_saved_and_there_after_a_restart(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.store_in(desk.folder.path().join(DRAFTS));
+    // 16 MB, to which the line that is there comes.
+    let pasted = ("x".repeat(1023) + "\n").repeat(16 << 10);
+    desk.cx
+        .write_to_clipboard(ClipboardItem::new_string(pasted.clone()));
+    desk.keys(0, "enter secondary-v secondary-s");
+    let words = "Not saved: this text was 1 KB over the 16 MB that Code can open.";
+    assert_eq!(desk.says(0), says(words, &["Try again"]));
+    assert_eq!(desk.disk(), "one\n");
+    desk.restart();
+    desk.open(0);
+    assert!(desk.text(0) == pasted + "one\n" && desk.is_unsaved());
+}
+
 /// It can be the only place that says where another program's text is.
 #[gpui::test]
 fn a_name_under_which_a_text_was_left_is_said_until_it_is_closed(cx: &mut TestAppContext) {
@@ -523,7 +542,7 @@ fn a_file_that_is_gone_leaves_what_was_typed_until_it_is_given_up(cx: &mut TestA
     desk.keys(0, "enter x");
     fs::remove_file(desk.folder.path().join("a")).unwrap();
     desk.refresh(&Base::Same);
-    let gone = says(GONE, &["Copy it", "Discard"]);
+    let gone = says(GONE, &["Save it again", "Copy it", "Discard"]);
     assert_eq!(
         (desk.says(0), desk.text(0)),
         (gone.clone(), "xone\n".into())

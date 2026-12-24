@@ -1,7 +1,7 @@
 //! From one change to the next or to a line, and where the reader is.
 
 use agent_interface_code_text::{
-    rows::{At, Row},
+    rows::{At, Hunk, Row},
     walk::sight::Shown,
     wraps,
 };
@@ -15,6 +15,19 @@ const PUT_AT: f64 = 0.3;
 /// How far down the view a change has to start for the reader to be at it.
 const READ_AT: f64 = 0.4;
 
+/// What the reader was led to last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Stepped {
+    /// This change. They are at it even where another starts nearer to where they
+    /// read: at the end of a file a change cannot be put there, and in the whole
+    /// file several can share a row. Not its number, which another change above it
+    /// moves.
+    To(Hunk),
+    /// Where a change was put back. The cursor stands there, and goes along with what
+    /// an agent writes, so nothing else is noted. No longer once they put it elsewhere.
+    Back,
+}
+
 impl Surface {
     /// Go to the change after the one the reader is at. After the last one it
     /// asks for the next file. Before the first comparison nobody knows which
@@ -27,11 +40,15 @@ impl Surface {
         self.go_to_wanted();
         // Not the change the reader is said to be at: that can be the first
         // one while it is still far below.
-        let from = match self.stepped_to() {
-            Some(change) => At::Change(change),
-            None => At::Row(self.row_read()),
+        let rows = self.open.rows();
+        let next = match (self.above_put_back(), self.stepped_to()) {
+            // By lines, as one that starts just below would be passed over by where
+            // they read.
+            (Some(above), _) => Some(above).filter(|next| *next < rows.changes().len()),
+            (None, Some(change)) => rows.next_change(At::Change(change)),
+            (None, None) => rows.next_change(At::Row(self.row_read())),
         };
-        match self.open.rows().next_change(from) {
+        match next {
             Some(change) => {
                 self.put(change);
                 cx.notify();
@@ -62,6 +79,10 @@ impl Surface {
                 rows.previous_change(At::Change(at))
             }
         });
+        let to = match self.above_put_back() {
+            Some(above) => above.checked_sub(1),
+            None => to,
+        };
         match to {
             Some(change) => {
                 self.put(change);
@@ -186,7 +207,7 @@ impl Surface {
         if let Some(row) = rows.row_of_change(number) {
             self.open.scroll_to(heights, row, 0, PUT_AT * heights.view);
         }
-        self.stepped = Some(change);
+        self.stepped = Some(Stepped::To(change));
         // Also where nothing had to be scrolled.
         self.switched = None;
     }
@@ -216,13 +237,32 @@ impl Surface {
 
     /// The change last gone to, if it is still one and the reader did not scroll.
     pub(super) fn stepped_to(&self) -> Option<usize> {
-        let change = self.stepped.as_ref()?;
+        let Some(Stepped::To(change)) = &self.stepped else {
+            return None;
+        };
         let changes = self.open.rows().changes();
         let start = change.current.start;
         let number = changes
             .binary_search_by_key(&start, |change| change.current.start)
             .ok()?;
         (changes[number] == *change).then_some(number)
+    }
+
+    /// How many changes start above the line where the last one was put back, if that
+    /// was the last thing done.
+    fn above_put_back(&self) -> Option<usize> {
+        if self.stepped != Some(Stepped::Back) {
+            return None;
+        }
+        let line = self.open.text().line_of(self.open.selection().head);
+        let changes = self.open.rows().changes();
+        Some(changes.partition_point(|change| change.current.start < line))
+    }
+
+    /// The cursor goes elsewhere, or somebody types, so a step no longer goes from
+    /// where a change was put back.
+    pub(super) fn leave_put_back(&mut self) {
+        self.stepped.take_if(|stepped| *stepped == Stepped::Back);
     }
 
     /// The row the reader is taken to read.
