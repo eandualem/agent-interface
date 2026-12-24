@@ -1422,6 +1422,15 @@ impl LiveAgents {
         agents
     }
 
+    /// Take the newest read in once more, as if it had come `later`.
+    #[cfg(test)]
+    pub(super) fn read_again_after(&self, later: std::time::Duration) {
+        let snapshot = self.0.current.borrow().snapshot.clone();
+        let mut snapshot = snapshot.expect("a roster");
+        snapshot.observed_at = snapshot.observed_at.map(|at| at + later);
+        self.update(snapshot);
+    }
+
     #[cfg(test)]
     pub(super) fn set_activity(&self, name: &str, activity: Activity) {
         self.0
@@ -1739,26 +1748,27 @@ mod tests {
     fn a_heartbeat_changes_the_roster_only_once_it_proves_that_an_agent_stopped() {
         let agents = LiveAgents::default();
         let start = std::time::Instant::now();
-        let read = |second: u8| {
+        let read = |minute: u8| {
             let mut snapshot = Snapshot::default();
             snapshot.update(
                 br#"{"items":[{"name":"worker","state":"offline","state_source":"default",
                      "machine":{"id":"b","name":"laptop"}}]}"#,
             );
             let machines = format!(
-                r#"{{"machines":[{{"id":"b","name":"laptop","home":false,"state":"online","last_seen":"2026-11-22T12:00:{second:02}Z"}}]}}"#
+                r#"{{"machines":[{{"id":"b","name":"laptop","home":false,"state":"online","last_seen":"2026-11-22T12:{minute:02}:00Z"}}]}}"#
             );
             snapshot.update_machines(Some(machines.as_bytes()));
-            snapshot.observed_at = Some(start + std::time::Duration::from_secs(second.into()));
+            let after = std::time::Duration::from_secs(60 * u64::from(minute));
+            snapshot.observed_at = Some(start + after);
             snapshot
         };
         assert!(agents.update(read(1)));
         assert!(!agents.update(read(2)), "a heartbeat");
         assert!(!agents.stopped("worker"));
-        assert!(agents.update(read(3)), "nothing else came");
+        assert!(agents.update(read(4)), "nothing else came");
         assert!(agents.stopped("worker"));
 
-        let mut missed = read(3);
+        let mut missed = read(4);
         missed.unavailable();
         assert!(!agents.update(missed));
         assert!(agents.stopped("worker"));
