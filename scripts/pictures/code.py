@@ -814,6 +814,10 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 shots("24-code-gone", "Discard")
                 file.write_text(original)
                 time.sleep(4)
+                # The text that is back is another one, so this is asked first.
+                if not require_click("Keep", "25-code-not-saved", tries=8, min_x=PANEL, min_y=H // 2):
+                    return
+                ui.still()
 
                 # A folder that takes no new file: saving fails.
                 write("let third = 9; ")
@@ -824,13 +828,26 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 file.parent.chmod(0o755)
                 file.chmod(0o644)
 
+                # A program that has the file open writes on into it after a save has
+                # replaced it. The read after the next save looks for that.
+                with file.open("a") as held:
+                    ui.key("ctrl+s")
+                    ui.still()
+                    time.sleep(3)
+                    held.write("// Written on by a program that had this open.\n")
+                    held.flush()
+                    write("let fourth = 3; ")
+                    ui.key("ctrl+s")
+                    shots("26-code-written-late", "Another")
+                write("let fifth = 1; ")
+
                 # The first Escape puts the caret away, the second leaves the file.
                 ui.key("Escape")
                 ui.key("Escape")
                 ui.still()
                 column = dict(min_x=PANEL, max_x=PANEL + 260, min_y=60)
-                if require_click("saved", "26-code-not-saved-list", tries=8, **column):
-                    shots("26-code-not-saved-list")
+                if require_click("saved", "27-code-not-saved-list", tries=8, **column):
+                    shots("27-code-not-saved-list")
 
             if TYPING:
                 wait_for(lambda: polls["n"] >= 1, "initial agents poll", 60)
