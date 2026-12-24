@@ -85,7 +85,7 @@ fn fifty_long_plans_leave_continue_and_cancel_in_reach_in_new_profile(
     choose_last(cx);
     cx.simulate_keystrokes("enter");
     settle(cx);
-    assert_eq!(chosen(), [last.clone()]);
+    assert_eq!(chosen(), std::slice::from_ref(&last));
 
     // Core refuses it. What the dialog says of that, Continue and Cancel stand
     // above the status row, and both take a press where they stand.
