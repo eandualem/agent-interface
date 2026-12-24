@@ -264,7 +264,7 @@ impl Render for When {
                 .child(said.times.clone())
                 .child(div().text_color(c.muted).child(said.length.clone()))
         };
-        ui::text(ui::menu(), &t.text.status)
+        ui::over_pages(ui::text(ui::menu(), &t.text.status))
             .min_w_0()
             .max_w(px(t.size.plan_peek))
             .flex_col()
@@ -1282,6 +1282,20 @@ mod tests {
         })
         .unwrap();
         close_window(&mut visual, view);
+    }
+
+    /// A page beside Activity covers what is not noted as a tooltip.
+    #[gpui::test]
+    fn what_a_bar_says_is_noted_for_the_pages_it_reaches(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, _| {
+            When(vec![Said {
+                name: Some("cargo".into()),
+                times: "12:00 to 12:10".into(),
+                length: "10 min".into(),
+            }])
+        });
+        let noted = window.update(cx, |_, window, _| ui::take_tip(window));
+        assert!(noted.unwrap().is_some());
     }
 
     #[test]
