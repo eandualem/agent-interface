@@ -16,6 +16,9 @@
     'revert-layer', 'none', 'auto',
   ]);
   const COLOR = /(?:^|-)color$|^background-image$/;
+  // Properties that draw a line, and the kind `mapped` takes their colour as.
+  const LINES = /^(?:border|outline|column-rule)/;
+  const LINE = 'line';
   // Colour functions up to three parentheses deep, as with nested fallbacks.
   const TOKEN =
     /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\)|\b[a-z]+\b/gi;
@@ -155,9 +158,10 @@
   // sheet over the page that holds the text sits; 0 without one.
   let page = { from: 1, span: -1, sheet: 0 };
 
-  // `color` in the theme. `fill` says whether it is a background (true), a
-  // foreground such as text or a border (false), or unknown (null), as in a
-  // custom property, where a colour close to the page is taken as a fill.
+  // `color` in the theme. `fill` says whether it is a background (true), a line
+  // such as a border (LINE), another foreground such as text (false), or unknown
+  // (null), as in a custom property, where a colour close to the page is taken as
+  // a fill.
   const mapped = (color, fill) => {
     const { l, c, h } = oklch(color);
     // Map the colour only. The browser composites it over the actual backdrop.
@@ -169,14 +173,14 @@
       // colour was, so a deep badge under light text stays deep and dark text
       // on a pale badge stays dark. A foreground reaches the full colour by
       // halfway to the text colour, where most text colours sit.
-      const asFill = fill === null ? at < 0.35 : fill;
+      const asFill = fill === null ? at < 0.35 : fill === true;
       const reach = asFill ? hue.at : Math.min(hue.at, 0.55);
       const amount = Math.min(1, Math.max(0.16, at / reach));
       return css(mix(theme.page, hue.color, amount), color.a);
     }
     // A sheet that holds the text takes the theme's page. The fills from there to
     // the first fifth of the way to the text move up in step, the body at most to
-    // the tint; no text or border does.
+    // the tint, and so do lines, which would vanish in them; no text does.
     if (page.sheet < -0.005 && fill !== false && at < 0.2) {
       const body = Math.min(0.07, (0.2 * page.sheet) / (page.sheet - 0.2));
       at = at < 0 ? Math.max(0, body * (1 - at / page.sheet)) : body + at * (1 - body / 0.2);
@@ -396,7 +400,7 @@
           next = recolor(value, null);
         }
       } else if (COLOR.test(name) || (SHORTHAND.test(name) && value.includes('var('))) {
-        next = recolor(value, name.startsWith('background'));
+        next = recolor(value, name.startsWith('background') || (LINES.test(name) && LINE));
       }
       if (next && next !== value) changes.push([name, value, style.getPropertyPriority(name), next]);
     }
