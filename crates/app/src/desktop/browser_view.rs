@@ -31,8 +31,10 @@ use gpui::{
 };
 
 use super::{
+    agent_groups::{BrowserOf, Row},
     components as ui,
     design::{colors, tokens},
+    own_browsers::{BrowserRecords, BrowserRoute, OwnBrowser, OwnKind},
 };
 use agent_interface_roster::profiles::agent_browser::BrowserPage;
 
@@ -90,13 +92,13 @@ pub(super) struct BrowserView {
     /// The page point the person last pressed, near which the input method
     /// shows its window.
     caret: Option<(f32, f32)>,
-    /// The agent's clean browser this view watches.
-    clean: Option<CleanView>,
+    /// The agent's own browser this view watches.
+    own: Option<OwnView>,
 }
 
-/// What a view of an agent's clean browser shows of it.
-struct CleanView {
-    browser: Clean,
+/// What a view of an agent's own browser shows of it.
+struct OwnView {
+    browser: OwnBrowser,
     /// Set once the service records it closed.
     ended: bool,
 }
@@ -147,7 +149,7 @@ impl BrowserView {
             typed: None,
             marked: None,
             caret: None,
-            clean: None,
+            own: None,
         };
         view.set_session(session, cx);
         view
@@ -176,19 +178,19 @@ impl BrowserView {
         view
     }
 
-    /// Make this view one of `browser`, an agent's clean browser.
-    pub fn set_clean(&mut self, browser: Clean) {
-        self.clean = Some(CleanView {
+    /// Make this view one of `browser`, an agent's own.
+    pub fn set_own(&mut self, browser: OwnBrowser) {
+        self.own = Some(OwnView {
             browser,
             ended: false,
         });
     }
 
-    /// The service records its clean browser closed: the view stops
-    /// watching it and says so.
+    /// The service records its browser closed: the view stops watching it
+    /// and says so.
     pub fn end(&mut self, cx: &mut Context<Self>) {
-        match &mut self.clean {
-            Some(clean) => clean.ended = true,
+        match &mut self.own {
+            Some(own) => own.ended = true,
             // A browser the service runs for a hold that ended.
             None if self.watched.is_some() => {}
             None => return,
@@ -562,15 +564,14 @@ impl BrowserView {
     }
 }
 
-/// What the header shows of an agent's clean browser: since when it is
+/// What the header shows of an agent's own browser: since when it is
 /// open, or that it closed. The agent alone opens and closes it, always
 /// headless, so the header says nothing of either.
-fn clean_header(clean: &CleanView) -> Vec<gpui::AnyElement> {
-    if clean.ended {
+fn own_header(own: &OwnView) -> Vec<gpui::AnyElement> {
+    if own.ended {
         return vec![ui::tag("Closed", ui::Tone::Quiet).into_any_element()];
     }
-    clean
-        .browser
+    own.browser
         .started_at
         .as_deref()
         .and_then(since)
@@ -586,9 +587,17 @@ fn clean_header(clean: &CleanView) -> Vec<gpui::AnyElement> {
 }
 
 /// The header's mark on a page hidden behind the one its agent uses: its
-/// picture is a screenshot, and the page takes no input until it shows.
-fn view_only(stale: bool) -> impl IntoElement {
-    let (id, label, tone, tip) = if stale {
+/// picture is a screenshot, and the page takes no input until it shows. Also
+/// on a `silent` one, whose last picture stays until another comes.
+fn view_only(stale: bool, silent: bool) -> impl IntoElement {
+    let (id, label, tone, tip) = if silent {
+        (
+            "browser-silent",
+            "View only · Refresh failed",
+            ui::Tone::Attention,
+            "The browser sends no new picture, so this one may be out of date. You can use the page once a new one comes.",
+        )
+    } else if stale {
         (
             "browser-refresh-failed",
             "View only · Refresh failed",
@@ -736,15 +745,20 @@ impl Render for BrowserView {
             )
             .when_some(site, |names, site| names.child("·").child(named(site)));
         let stale = self.stream.as_ref().is_some_and(Stream::stale_picture);
+        let silent = self.stream.as_ref().is_some_and(Stream::silent);
+        let state = self.stream.as_ref().map(Stream::state);
+        // Without a picture, the body says that none comes, or that the page
+        // is out of reach.
+        let tagged = self.stream.as_ref().is_some_and(Stream::still)
+            && !(silent && self.frame.is_none())
+            && state != Some(State::Unreachable);
         let header = ui::view_header("globe", "Browser")
             .child(names)
             // Core's own browser is shown to the person from the Access quick view.
             .when(self.watched.is_none(), |header| header.child(open))
-            .when(self.stream.as_ref().is_some_and(Stream::still), |header| {
-                header.child(view_only(stale))
-            })
-            .when_some(self.clean.as_ref(), |header, clean| {
-                header.children(clean_header(clean))
+            .when(tagged, |header| header.child(view_only(stale, silent)))
+            .when_some(self.own.as_ref(), |header, own| {
+                header.children(own_header(own))
             });
         let quiet = |text: &'static str| {
             ui::text(
@@ -761,8 +775,7 @@ impl Render for BrowserView {
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .child(text)
         };
-        let state = self.stream.as_ref().map(Stream::state);
-        let ended = self.clean.as_ref().is_some_and(|clean| clean.ended);
+        let ended = self.own.as_ref().is_some_and(|own| own.ended);
         let body = match (&self.session, &self.frame, state) {
             _ if ended => quiet("The agent's browser was closed.").into_any_element(),
             (None, _, _) if self.watched.is_none() => {
@@ -777,6 +790,9 @@ impl Render for BrowserView {
                 quiet("Can't reach the browser's page. Trying again…").into_any_element()
             }
             (_, _, Some(State::Closed)) => quiet("This page was closed.").into_any_element(),
+            (_, None, _) if silent => {
+                quiet("The browser sends no picture. Waiting for one…").into_any_element()
+            }
             (_, None, _) if stale => {
                 quiet("Couldn't refresh the picture. Trying again…").into_any_element()
             }
@@ -1672,18 +1688,14 @@ fn site_name(title: Option<&str>, address: Option<&str>) -> Option<String> {
     title.or_else(|| host(address?)).map(str::to_owned)
 }
 
-/// The host of `address`, without its user, port, path, query or fragment.
+/// The host of `address` with the port it names, without its user, path,
+/// query or fragment. The pages an agent serves itself differ by port alone.
 fn host(address: &str) -> Option<&str> {
     let (_, rest) = address.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority
+    let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    let host = match authority.find(']') {
-        // An IPv6 address keeps its brackets.
-        Some(end) if authority.starts_with('[') => &authority[..=end],
-        _ => authority.split(':').next()?,
-    };
     (!host.is_empty()).then_some(host)
 }
 
@@ -1705,10 +1717,10 @@ pub(super) struct Watched {
     /// Whether only `target` is shown, as the person chose it: once it
     /// closes the view says so rather than show another page.
     pub strict: bool,
-    /// The agent whose clean browser it is; none for a named browser.
-    pub clean: Option<Clean>,
-    /// Set once the service records its clean browser closed, or the hold
-    /// watched ended: a view of it says so and watches nothing.
+    /// The agent whose own browser it is; none for a named browser.
+    pub own: Option<OwnBrowser>,
+    /// Set once the service records an agent's own browser closed, or the
+    /// hold watched ended: a view of it says so and watches nothing.
     pub ended: bool,
     /// The hold watched of a signed-in browser an agent holds: the
     /// browser's ID and since when. Its endpoint is that hold's alone.
@@ -1717,60 +1729,6 @@ pub(super) struct Watched {
     /// this hold is still there: one begun before the hold was seen, in
     /// Access, may not list it yet.
     pub listed_after: u64,
-}
-
-/// An agent's clean browser, as the service last read it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Clean {
-    /// The profile the agent is in.
-    pub profile: String,
-    /// The agent.
-    pub agent: String,
-    /// When it opened, in RFC 3339.
-    pub started_at: Option<String>,
-}
-
-/// A workspace's clean browsers on record by agent: none while a profile's
-/// roster is unread; `bound` when the workspace has a profile.
-pub(super) struct BrowserRecords {
-    recorded: Option<HashMap<String, agent_interface_roster::AgentBrowserLink>>,
-    bound: bool,
-}
-
-impl BrowserRecords {
-    /// `agent`'s clean browser on record.
-    pub(super) fn link(&self, agent: &str) -> Option<&agent_interface_roster::AgentBrowserLink> {
-        self.recorded.as_ref()?.get(agent)
-    }
-
-    /// How `agent`'s Browser opens: as the clean browser on record for it;
-    /// from the sessions found here when the roster is read and records
-    /// none for the agent or under its name, or when the workspace has no
-    /// profile; and not at all while a profile's roster is unread.
-    pub(super) fn route(&self, agent: &str) -> Option<BrowserRoute> {
-        match &self.recorded {
-            Some(recorded) if recorded.contains_key(agent) => Some(BrowserRoute::Clean),
-            // Another agent's clean browser holds that session.
-            Some(recorded) if recorded.values().any(|link| link.session == agent) => None,
-            Some(_) => Some(BrowserRoute::Session),
-            None if self.bound => None,
-            None => Some(BrowserRoute::Session),
-        }
-    }
-}
-
-/// Where an agent's Browser opens from: see [`BrowserRecords::route`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BrowserRoute {
-    /// The clean browser the service records.
-    Clean,
-    /// An agent-browser session found on this machine.
-    Session,
-}
-
-/// The key a Browser pane holds for `agent`'s clean browser in `profile`.
-fn clean_key(profile: &str, agent: &str) -> String {
-    format!("agent-browser:{profile}/{agent}")
 }
 
 /// The key a Browser pane holds for the named browser `id` of `profile`:
@@ -1782,8 +1740,8 @@ pub(super) fn named_key(profile: &str, id: &str) -> String {
 /// A browser whose rows the agents panel lists, so its pages are read.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Listed {
-    /// This agent's clean browser.
-    Clean(String),
+    /// This agent's own browser of this kind.
+    Own(OwnKind, String),
     /// The signed-in browser with this ID, as an agent holds it since
     /// this time.
     Held(String, String),
@@ -1793,7 +1751,7 @@ impl Listed {
     /// The key a Browser pane holds for it in `profile`.
     fn key(&self, profile: &str) -> String {
         match self {
-            Self::Clean(agent) => clean_key(profile, agent),
+            Self::Own(kind, agent) => kind.key(profile, agent),
             Self::Held(id, since) => super::held_browsers::held_pages_key(profile, id, since),
         }
     }
@@ -1806,8 +1764,8 @@ pub(super) fn asker(pane: Option<&str>) -> String {
     format!("\0{}", pane.unwrap_or_default())
 }
 
-/// What a page's row says: its title, else its address's host, else its
-/// address.
+/// What a page's row says: its title, else its address's host and port,
+/// else its address.
 pub(super) fn page_label(page: &BrowserPage) -> String {
     [
         page.title.as_str(),
@@ -1827,7 +1785,7 @@ fn holds_nothing(leaf: &agent_interface_model::Leaf) -> bool {
 
 impl super::Browser {
     /// Look for agent-browser sessions while the window is open, and read
-    /// the pages of the clean browsers whose rows are listed.
+    /// the pages of the browsers whose rows are listed.
     pub(super) fn watch_agent_browsers(&mut self, cx: &mut Context<Self>) {
         self._browser_pages = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -1908,41 +1866,12 @@ impl super::Browser {
             .map_or_else(|| self.agent_browser_label(session, cx), str::to_owned)
     }
 
-    /// The rows of `agent`'s clean browser, open on this machine as `link`
-    /// records it: one for each page as last read, else one for the browser.
-    pub(super) fn clean_browser_rows(
-        &self,
-        agent: &str,
-        link: &agent_interface_roster::AgentBrowserLink,
-        cx: &gpui::App,
-    ) -> Vec<(String, Option<String>)> {
-        let pages = self
-            .active_agents()
-            .and_then(|agents| agents.profile_id())
-            .and_then(|profile| self.browser_pages.get(&clean_key(profile, agent)))
-            .and_then(Option::as_deref);
-        match pages {
-            Some([]) => vec![("Browser".to_owned(), None)],
-            Some(pages) => pages
-                .iter()
-                .map(|page| (page_label(page), Some(page.id.clone())))
-                .collect(),
-            None => {
-                let label = self.agent_browser(&link.session).map_or_else(
-                    || "Browser".to_owned(),
-                    |session| self.agent_browser_host(session, cx),
-                );
-                vec![(label, None)]
-            }
-        }
-    }
-
-    /// Note the browsers whose rows `tree` lists, an agent's clean browser
-    /// as `records` routes it or a signed-in one it holds, so their pages
-    /// are read; one not read yet is read now.
+    /// Note the browsers whose rows `tree` lists, an agent's own as
+    /// `records` routes them or a signed-in one it holds, so their pages are
+    /// read; one not read yet is read now.
     pub(super) fn listed_browsers(
         &mut self,
-        tree: &[super::agent_groups::Row],
+        tree: &[Row],
         records: &BrowserRecords,
         cx: &mut Context<Self>,
     ) {
@@ -1951,17 +1880,19 @@ impl super::Browser {
             .filter_map(|row| match row {
                 // One on another machine is not watched here, so nothing
                 // is read of it.
-                super::agent_groups::Row::Browser {
+                Row::Browser {
                     elsewhere: Some(_), ..
                 } => None,
-                super::agent_groups::Row::Browser {
-                    named: Some((id, since)),
+                Row::Browser {
+                    browser: BrowserOf::Held(id, since),
                     ..
                 } => Some(Listed::Held(id.clone(), since.clone())),
-                super::agent_groups::Row::Browser { agent, .. }
-                    if records.route(agent) == Some(BrowserRoute::Clean) =>
-                {
-                    Some(Listed::Clean(agent.clone()))
+                Row::Browser {
+                    agent,
+                    browser: BrowserOf::Own(kind),
+                    ..
+                } if records.route(*kind, agent) == Some(BrowserRoute::Recorded) => {
+                    Some(Listed::Own(*kind, agent.clone()))
                 }
                 _ => None,
             })
@@ -2042,8 +1973,8 @@ impl super::Browser {
                     .spawn(async move {
                         let machine = &connection.identity().installation_id;
                         match listed {
-                            Listed::Clean(agent) => connection
-                                .agent_browser(&agent)
+                            Listed::Own(kind, agent) => kind
+                                .read(&connection, &agent)
                                 .map(|read| read.pages.filter(|_| read.open)),
                             // Another hold's pages are not this one's, nor
                             // are those of a browser of another machine.
@@ -2122,7 +2053,7 @@ impl super::Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.end_closed_clean_browsers(cx);
+        self.end_closed_own_browsers(cx);
         self.end_let_go_browsers(cx);
         if let Some(model) = self.layout.as_ref().map(|layout| layout.model()) {
             // A pane opened by a save that has not landed is not in the model yet.
@@ -2178,7 +2109,7 @@ impl super::Browser {
                         });
                         let target = (target, watched.strict);
                         let (name, endpoint) = (watched.name.clone(), watched.endpoint.clone());
-                        let (clean, ended) = (watched.clean.clone(), watched.ended);
+                        let (own, ended) = (watched.own.clone(), watched.ended);
                         cx.new(|cx| {
                             let mut view = if ended {
                                 // Closed: it says so, and nothing is watched.
@@ -2188,8 +2119,8 @@ impl super::Browser {
                             } else {
                                 BrowserView::watching(agent, name, endpoint, target, shapes, cx)
                             };
-                            if let Some(clean) = clean {
-                                view.set_clean(clean);
+                            if let Some(own) = own {
+                                view.set_own(own);
                             }
                             if ended {
                                 view.end(cx);
@@ -2264,7 +2195,7 @@ impl super::Browser {
             session: watch.session.clone(),
             strict: chosen.is_some(),
             target: chosen.or_else(|| watch.target.clone()),
-            clean: None,
+            own: None,
             ended: false,
             hold: watch.since.clone().map(|since| (watch.id.clone(), since)),
             listed_after,
@@ -2310,215 +2241,6 @@ impl super::Browser {
         }
     }
 
-    /// The active workspace's clean browsers on record, read once, to
-    /// route each agent's Browser by.
-    pub(super) fn browser_records(&self) -> BrowserRecords {
-        let bound = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-            .is_some_and(|space| space.profile_id.is_some());
-        BrowserRecords {
-            recorded: self
-                .active_agents()
-                .and_then(super::agent_status::LiveAgents::browsers)
-                .map(|recorded| recorded.into_iter().collect()),
-            bound,
-        }
-    }
-
-    /// How `agent`'s Browser opens in the active workspace: see
-    /// [`BrowserRecords::route`].
-    pub(super) fn browser_route(&self, agent: &str) -> Option<BrowserRoute> {
-        self.browser_records().route(agent)
-    }
-
-    /// The browsers a new pane offers, by agent, with what each shows. In a
-    /// workspace with a profile: the clean browsers it records open on this
-    /// machine, and the sessions found here in none it records as an agent's
-    /// clean browser, but nothing until its roster is read. Elsewhere: the
-    /// sessions found here.
-    pub(super) fn chooser_browsers(&self, cx: &gpui::App) -> Vec<(String, String)> {
-        let bound = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-            .is_some_and(|space| space.profile_id.is_some());
-        let recorded = match self
-            .active_agents()
-            .and_then(super::agent_status::LiveAgents::browsers)
-        {
-            Some(recorded) => recorded,
-            None if bound => return Vec::new(),
-            None => Vec::new(),
-        };
-        let held: HashSet<&str> = recorded
-            .iter()
-            .flat_map(|(agent, link)| [agent.as_str(), link.session.as_str()])
-            .collect();
-        let mut shown: Vec<(String, String)> = recorded
-            .iter()
-            .filter(|(agent, link)| link.open && self.clean_browser_here(agent))
-            .map(|(agent, link)| {
-                let label = self.agent_browser(&link.session).map_or_else(
-                    || "Browser".to_owned(),
-                    |session| self.agent_browser_host(session, cx),
-                );
-                (agent.clone(), label)
-            })
-            .collect();
-        shown.extend(
-            self.agent_browsers
-                .iter()
-                .filter(|session| !held.contains(session.name.as_str()))
-                .map(|session| (session.name.clone(), self.agent_browser_host(session, cx))),
-        );
-        shown.sort_by(|a, b| a.0.cmp(&b.0));
-        shown
-    }
-
-    /// Whether `agent`'s clean browser, which runs on its machine, runs on
-    /// this one as the active workspace's roster records it: the owner's
-    /// DevTools endpoint is on that machine's loopback.
-    pub(super) fn clean_browser_here(&self, agent: &str) -> bool {
-        self.active_agents()
-            .is_some_and(|agents| agents.runs_here(agent))
-    }
-
-    /// Whether the active workspace's roster records `agent`'s clean browser
-    /// open on this machine: what opening it needs, before and after the
-    /// service is asked.
-    fn clean_browser_open_here(&self, agent: &str) -> bool {
-        self.clean_browser_here(agent)
-            && self
-                .active_agents()
-                .and_then(|agents| agents.browser_open(agent))
-                == Some(true)
-    }
-
-    /// Show `agent`'s clean browser, which the active workspace's profile
-    /// records open, through the DevTools endpoint the service gives the
-    /// owner: its `page` only when one is chosen, else the page the agent
-    /// last used; in the empty pane `pane` when its chooser asked, else as
-    /// an agent's browser is shown. Only one on this machine can be
-    /// reached, and nothing is shown once the workspace, its connection or
-    /// the library changed while the service was asked.
-    pub(super) fn open_clean_browser(
-        &mut self,
-        agent: &str,
-        pane: Option<&str>,
-        page: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(origin) = self.selected_navigation_origin() else {
-            return;
-        };
-        if pane.is_some_and(|pane| !self.pane_origin_is_current(pane, Some(&origin)))
-            || !self.clean_browser_open_here(agent)
-        {
-            return;
-        }
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
-            return;
-        };
-        let super::workspace_profiles::Route::Bound(connection) =
-            self.workspace_profiles.route(space)
-        else {
-            return;
-        };
-        let connection = connection.clone();
-        let profile = connection.identity().profile_id.clone();
-        let (agent, pane, page) = (
-            agent.to_owned(),
-            pane.map(str::to_owned),
-            page.map(str::to_owned),
-        );
-        let generation = self.library_generation;
-        // A chooser's pane, or the sidebar, asks on its own, for any
-        // browser; the agent's own count says which ask of any is the latest.
-        let asker = asker(pane.as_deref());
-        let [ask, latest] = [asker.clone(), agent.clone()].map(|key| {
-            let ask = self.clean_asks.entry(key).or_default();
-            *ask += 1;
-            *ask
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let asked = agent.clone();
-            let read = cx
-                .background_executor()
-                .spawn(async move { connection.agent_browser(&asked) })
-                .await;
-            let _ = this.update_in(cx, |browser, window, cx| {
-                // The person moved on, or asked again, or the agent did, or
-                // its browser closed, while it was read.
-                let current = browser.library_generation == generation
-                    && browser.clean_asks.get(&asker) == Some(&ask)
-                    && browser.selected_origin_is_current(Some(&origin))
-                    && pane
-                        .as_deref()
-                        .is_none_or(|pane| browser.pane_origin_is_current(pane, Some(&origin)))
-                    && browser.clean_browser_open_here(&agent);
-                if !current {
-                    return;
-                }
-                let read = match read {
-                    Ok(read) if read.open => read,
-                    Ok(_) => return,
-                    Err(error) => {
-                        tracing::warn!(event = "clean_browser_read_failed", ?error);
-                        return;
-                    }
-                };
-                let Some(endpoint) = read
-                    .devtools
-                    .filter(|devtools| agent_browser::watchable(devtools))
-                else {
-                    return;
-                };
-                let key = clean_key(&profile, &agent);
-                // A chooser's answer read before a later ask changes no
-                // choice: it shows the browser as it is now watched.
-                let later = page.is_none() && browser.clean_asks.get(&agent) != Some(&latest);
-                if later
-                    && let Some(watched) = browser
-                        .watched_browsers
-                        .get(&key)
-                        .filter(|watched| !watched.ended)
-                {
-                    let watched = watched.clone();
-                    browser.watch(key, watched, pane.as_deref(), window, cx);
-                    return;
-                }
-                // Shown without a page, as a chooser shows it, it keeps the
-                // page another pane chose while that page is still open.
-                let chosen =
-                    page.or_else(|| browser.kept_page(&key, &endpoint, read.pages.as_deref(), cx));
-                let watched = Watched {
-                    name: agent.clone(),
-                    endpoint,
-                    session: Some(read.session),
-                    strict: chosen.is_some(),
-                    target: chosen.or(read.target),
-                    clean: Some(Clean {
-                        profile: profile.clone(),
-                        agent: agent.clone(),
-                        started_at: read.started_at,
-                    }),
-                    ended: false,
-                    hold: None,
-                    listed_after: 0,
-                };
-                browser.watch(key, watched, pane.as_deref(), window, cx);
-            });
-        })
-        .detach();
-    }
-
     /// The page a person chose of the browser watched as `key`, while it is
     /// still that browser at `endpoint` and the page is open, among `pages`
     /// when the service lists them.
@@ -2543,9 +2265,9 @@ impl super::Browser {
         .then(|| target.clone())
     }
 
-    /// Stop watching the browser held as `key`, an agent's clean browser or
-    /// a signed-in one whose hold ended: its views say so, as does one made again while its pane holds it, and showing
-    /// it anew reads it again.
+    /// Stop watching the browser held as `key`, an agent's own or a
+    /// signed-in one whose hold ended: its views say so, as does one made
+    /// again while its pane holds it, and showing it anew reads it again.
     pub(super) fn end_clean_browser(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some(watched) = self.watched_browsers.get_mut(key) {
             watched.ended = true;
@@ -2554,32 +2276,6 @@ impl super::Browser {
             if view.read(cx).agent == key {
                 view.update(cx, |view, cx| view.end(cx));
             }
-        }
-    }
-
-    /// End the clean browsers whose profile's roster, read, no longer
-    /// records them open. One whose roster is not read here, or not read
-    /// yet, or whose last read failed, is left as it is.
-    fn end_closed_clean_browsers(&mut self, cx: &mut Context<Self>) {
-        let closed: Vec<String> = self
-            .watched_browsers
-            .iter()
-            .filter_map(|(key, watched)| {
-                let clean = watched.clean.as_ref().filter(|_| !watched.ended)?;
-                let mut read = self
-                    .workspace_rosters
-                    .values()
-                    .map(|(_, agents)| agents)
-                    .filter(|agents| agents.profile_id() == Some(clean.profile.as_str()))
-                    .filter_map(|agents| agents.browser_open(&clean.agent))
-                    .peekable();
-                read.peek()?;
-                let open = read.any(|open| open);
-                (!open).then(|| key.clone())
-            })
-            .collect();
-        for key in closed {
-            self.end_clean_browser(&key, cx);
         }
     }
 
@@ -2821,6 +2517,11 @@ mod tests {
         assert_eq!(
             page_label(&page("https://example.com/a", " ")),
             "example.com"
+        );
+        // Pages an agent serves itself differ by their port alone.
+        assert_eq!(
+            page_label(&page("http://127.0.0.1:42010/", "")),
+            "127.0.0.1:42010"
         );
         assert_eq!(page_label(&page("about:blank", "")), "about:blank");
         assert_eq!(page_label(&page("", "")), "Browser");

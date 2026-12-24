@@ -4,9 +4,11 @@ use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
 use super::super::{
     Browser,
-    browser_view::{BrowserRoute, asker},
+    agent_groups::BrowserOf,
+    browser_view::asker,
     components as ui,
     design::{colors, tokens},
+    own_browsers::BrowserRoute,
 };
 
 /// The row of the signed-in browser `id`, called `name`, that an agent, a
@@ -57,7 +59,7 @@ pub(super) fn elsewhere_row(
                 .text_color(c.muted),
             &t.text.meta,
         )
-        .child(format!("watch on {machine}")),
+        .child(format!("on {machine}")),
     )
     .tooltip(move |_, cx| {
         let tip = tip.clone();
@@ -67,33 +69,31 @@ pub(super) fn elsewhere_row(
 }
 
 impl Browser {
-    /// The row of a browser of `agent`, a member of `swarm` when given, or
-    /// of its open page `page`, drawn with `symbol` and `label`: its own
-    /// browser, or a signed-in one in the hold `named`, by the browser's ID
-    /// and since when. A click opens it.
+    /// The row of the browser `of` `agent`, a member of `swarm` when given,
+    /// or of its open page `page`, drawn with `symbol` and `label`. A click
+    /// opens it.
     pub(super) fn browser_row(
         &self,
         (agent, swarm): (&str, Option<&str>),
         page: Option<&str>,
-        named: Option<&(String, String)>,
+        of: &BrowserOf,
         (symbol, label): (Option<Div>, Option<Div>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row_el = ui::nav_row(
-            SharedString::from(format!(
-                "browser-{}/{agent}/{}{}",
-                swarm.unwrap_or_default(),
-                page.unwrap_or_default(),
-                named
-                    .map(|(id, _)| format!("/held/{id}"))
-                    .unwrap_or_default()
-            )),
-            false,
-        )
-        .children(symbol)
-        .children(label);
-        // A signed-in browser is opened in the hold listed here.
-        let named = named.cloned();
+        let which = match of {
+            BrowserOf::Own(kind) => kind.id().to_owned(),
+            BrowserOf::Held(id, _) => format!("held/{id}"),
+        };
+        let id = format!(
+            "browser-{}/{agent}/{which}/{}",
+            swarm.unwrap_or_default(),
+            page.unwrap_or_default()
+        );
+        let row_el = ui::nav_row(id.clone(), false)
+            .debug_selector(|| id)
+            .children(symbol)
+            .children(label);
+        let of = of.clone();
         let (agent_name, page) = (agent.to_owned(), page.map(str::to_owned));
         match self.selected_navigation_origin() {
             Some(origin) => row_el
@@ -102,12 +102,17 @@ impl Browser {
                     if !browser.selected_origin_is_current(Some(&origin)) {
                         return;
                     }
-                    if let Some((id, since)) = &named {
-                        browser.open_held_browser(id, since, None, page.as_deref(), window, cx);
-                        return;
-                    }
-                    match browser.browser_route(&agent_name) {
-                        Some(BrowserRoute::Clean) => browser.open_clean_browser(
+                    let kind = match &of {
+                        BrowserOf::Own(kind) => *kind,
+                        // Opened in the hold listed here.
+                        BrowserOf::Held(id, since) => {
+                            browser.open_held_browser(id, since, None, page.as_deref(), window, cx);
+                            return;
+                        }
+                    };
+                    match browser.browser_route(kind, &agent_name) {
+                        Some(BrowserRoute::Recorded) => browser.open_own_browser(
+                            kind,
                             &agent_name,
                             None,
                             page.as_deref(),

@@ -151,7 +151,9 @@ The navigation panel on the left stands on the window, the full height of it. It
 shows the current workspace (click it for the workspace menu) with its tab count
 and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
-every workspace. Each tab shows a small picture of its panes, coloured where an
+every workspace. Parts of words are enough, in any order: `ri spl` finds
+**Split right**. Each group shows its best answer first, and an agent is found
+by its machine too. Each tab shows a small picture of its panes, coloured where an
 agent needs you or is working. Pinned tabs stay at the top in a shaded block,
 which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
 below. When a tab that needs you is scrolled out of sight, an arrow at the end
@@ -746,8 +748,8 @@ offers what you copied since it opened and sends it only once you choose
 **Send code**. If the app loses the reply, it checks the sign-in before
 offering the page again. Closing the dialog asks Core to cancel a sign-in
 under way. If Core can't confirm, you can close again to leave the dialog.
-Closing the window also cancels one this dialog started that is still waiting
-for you. A renewal that was already under way when you opened the dialog, or
+Closing the window, or quitting the app, also cancels one this dialog started
+that is still waiting for you. A renewal that was already under way when you opened the dialog, or
 that the app found again after losing the reply that started it, keeps waiting:
 choose **Close** in the dialog to cancel it.
 Once the sign-in expires, choose **Close** to dismiss it immediately.
@@ -1387,8 +1389,25 @@ one the agent is using doesn't show live, so its view shows a picture that
 refreshes every second, the header marks it **View only**, and it takes no
 input until it shows live again. If the header says **Refresh failed**,
 the picture may be out of date. The app keeps trying and clears the warning
-when a new picture arrives. When the browser closes the view says
+when a new picture arrives. The same warning shows over the last picture when
+the browser stops sending any for another reason, and the page takes no input
+until a new one comes; if none has come yet, the view says **The browser sends no
+picture. Waiting for one…** When the browser closes the view says
 **The agent's browser was closed.** and its rows go.
+
+### An agent's preview browser
+
+A sandboxed agent can open a preview browser through Agent Interface Core, to
+look at pages it serves itself. It has none of your sign-ins, reads none of
+your files and opens no other website. While it is open and the agent runs on
+this computer, the agent lists its pages as it does a clean browser's, and you
+watch and use them the same way. A page without a title is named by its site and
+port, such as `127.0.0.1:42010`; until the pages are known, or while there is
+none, the row says **Preview browser**. An empty pane's chooser lists it too.
+
+An agent can have a clean and a preview browser at once. The clean one's rows
+come first, each opens in a view of its own, and closing one leaves the other
+open.
 
 ### A signed-in browser an agent holds
 
@@ -1409,7 +1428,7 @@ The browser's row in the chooser, and **Watch** below, show the page the
 agent is using, or the page you chose from a row while it is open.
 
 An agent that holds a signed-in browser on another machine has one row for
-it: the browser's name, then **watch on** and the machine's name. The row
+it: the browser's name, then **on** and the machine's name. The row
 opens nothing here; watch the browser in Agent Interface on that machine. It
 goes when the hold ends, like the others.
 

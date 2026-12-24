@@ -1,0 +1,31 @@
+{
+  "initiator": "lead",
+  "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop", "os": "macos"},
+  "runtime": "claude",
+  "confinement": {"available": true, "why": null},
+  "development_access": {"enabled": false, "available": true, "why": null},
+  "tools": [
+    {"name": "git", "label": "Git", "runs": "yes", "version": "git version 2.50.1", "why": null, "with_development_access": null},
+    {"name": "uv", "label": "uv", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "yes"},
+    {"name": "python", "label": "Python", "runs": "unknown", "version": null, "why": "the machine has an older version of Core", "with_development_access": "unknown"},
+    {"name": "node", "label": "Node", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "yes"}
+  ],
+  "clean_browser": {"opens": "yes", "why": null, "localhost": false},
+  "network": {"internet": true, "localhost": "machine", "why": null},
+  "folders": [
+    {"path": "/work/handbook", "access": "read", "from": "swarm_access", "given": false, "why": "it is not there"}
+  ],
+  "repositories": [
+    {"repo": "example/app", "access": "write", "from": "swarm", "given": true, "why": null}
+  ],
+  "turn_on": [
+    {
+      "what": "development_access",
+      "who": "owner",
+      "command": "agent-interface access swarm-access lead --development-access",
+      "tools": ["uv", "node"]
+    }
+  ],
+  "warnings": ["Members start without Development Access: uv and node do not run."],
+  "checked_at": "2026-12-24T10:12:00Z"
+}

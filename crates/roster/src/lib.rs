@@ -118,6 +118,9 @@ pub struct AgentDetails {
     /// Its clean browser, in short, while it has one; absent from an older
     /// service.
     pub browser: Option<AgentBrowserLink>,
+    /// Its preview browser, in short, while it has one: beside a clean
+    /// browser, never instead of it.
+    pub preview_browser: Option<AgentBrowserLink>,
 }
 
 impl AgentDetails {
@@ -131,9 +134,11 @@ impl AgentDetails {
     }
 }
 
-/// An agent's clean browser, in short, as its record carries it and the
-/// stream's `agent.browser.changed` pushes it.
-/// [`profiles::Connection::agent_browser`] reads the whole of it.
+/// An agent's clean browser or its preview browser, in short, as its record
+/// carries it and the stream's `agent.browser.changed` or
+/// `agent.preview_browser.changed` pushes it.
+/// [`profiles::Connection::agent_browser`] and
+/// [`profiles::Connection::preview_browser`] read the whole of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct AgentBrowserLink {
     /// The agent-browser session it is driven in, as the service names it.
@@ -473,12 +478,18 @@ impl Snapshot {
             self.presence = Some(presence.clone());
             return true;
         }
-        if let Change::Browser { agent, browser } = change {
+        if let Change::Browser { agent, browser } | Change::PreviewBrowser { agent, browser } =
+            change
+        {
             // The event names no registration: the agent of that name now.
             let Some(details) = self.details.get_mut(agent) else {
                 return false;
             };
-            details.browser = Some(browser.clone());
+            let held = match change {
+                Change::PreviewBrowser { .. } => &mut details.preview_browser,
+                _ => &mut details.browser,
+            };
+            *held = Some(browser.clone());
             return true;
         }
         let (Change::State {
@@ -533,7 +544,10 @@ impl Snapshot {
                     details.queued = *queued;
                 }
             }
-            Change::Read | Change::Presence(_) | Change::Browser { .. } => {}
+            Change::Read
+            | Change::Presence(_)
+            | Change::Browser { .. }
+            | Change::PreviewBrowser { .. } => {}
         }
         true
     }
@@ -570,6 +584,11 @@ fn decode(response: &[u8]) -> Option<Decoded> {
             .unwrap_or_else(|| "unknown".into());
         // The last valid occurrence of an agent wins.
         let field = |key: &str| item.get(key).map(|value| value.get());
+        let browser = |key: &str| {
+            field(key)
+                .and_then(object::<AgentBrowserLink>)
+                .filter(|browser| !browser.session.is_empty())
+        };
         details.insert(
             name.clone(),
             AgentDetails {
@@ -611,9 +630,8 @@ fn decode(response: &[u8]) -> Option<Decoded> {
                     .and_then(|value| serde_json::from_str(value).ok())
                     .unwrap_or(0),
                 restart: field("restart").and_then(object),
-                browser: field("browser")
-                    .and_then(object::<AgentBrowserLink>)
-                    .filter(|browser| !browser.session.is_empty()),
+                browser: browser("browser"),
+                preview_browser: browser("preview_browser"),
             },
         );
         states.insert(name, state);

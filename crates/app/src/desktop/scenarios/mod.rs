@@ -8,10 +8,12 @@
 
 mod access;
 mod core_terminals;
+mod ended_code;
 mod input_and_resize;
 mod moved_agents;
 #[cfg(target_os = "macos")]
 pub(in crate::desktop) mod pictures;
+mod preview_browser;
 mod reconnecting;
 mod roster_redraw;
 mod silent_machine;

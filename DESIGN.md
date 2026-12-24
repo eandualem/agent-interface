@@ -161,7 +161,7 @@ extending an existing component to drawing a similar one in a view.
   lines joining the levels. A swarm's row is one line, its name, a merge
   glyph while it merges, its count and its fold; what stage it is at is its
   tooltip. A signed-in browser held on another machine is its name and, muted,
-  `watch on` with the machine's: it opens nothing here, so it has no pointer
+  `on` with the machine's: it opens nothing here, so it has no pointer
   and no wash. A fold's target is a little smaller than an icon button and
   nearer the row's end. In a panel too short for all of it, the unpinned
   tabs give way first, down to two rows, then the agents list, down to one,
@@ -773,7 +773,8 @@ Check again as a text action.
 When the orchestrator's pane opens, the card expands toward the focused pane
 as the stage fades over `reveal_ms`. The navigation panel eases in from 24 px
 to the left. New profile, from the menu,
-shows the same screens across the content area.
+shows the same screens across the content area of one workspace: the one it was
+opened from, then the one it makes. Other workspaces show as they are.
 
 ## Interaction patterns
 
@@ -783,7 +784,8 @@ shows the same screens across the content area.
 - Double-click renames the selected tab or the workspace in place; the status
   row shows the editing keys.
 - Command-K opens Jump: tabs, attached panes, agents and commands across every
-  workspace; Up and Down move, Enter goes, Escape closes.
+  workspace, found by parts of words in any order, the best first in each group;
+  Up and Down move, Enter goes, Escape closes.
 - Drag the panel's right edge or the gap between panes to resize; sizes are
   saved when the drag ends.
 - Settings (Command-comma or the switcher's gear) apply at once to every

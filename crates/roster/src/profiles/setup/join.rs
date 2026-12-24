@@ -392,7 +392,14 @@ impl Decoder {
             _ => None,
         };
         // A result that says nothing yet is always sent again as it was.
-        if matches!(code, "service_unavailable" | "outcome_unknown") && retry != "same_request" {
+        // But a join where no login service can run has not begun: it takes a
+        // new request, once Core was started another way.
+        let not_begun =
+            self.action == Action::Join && (code, retry) == ("service_unavailable", "new_request");
+        if matches!(code, "service_unavailable" | "outcome_unknown")
+            && retry != "same_request"
+            && !not_begun
+        {
             return Err(Error::Invalid);
         }
         match expected {

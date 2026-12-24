@@ -1080,6 +1080,22 @@ change, in Core's words, as only they say which grant it was. For
 own words name the folder that Core quotes. An overview keeps the setting shown, and as it depends on no machine, so
 does a failed read.
 
+`swarm_preflight_v1` lets Core say what a member of a swarm would get if the
+agent started one now. `GET /api/agents/{name}/swarm-preflight` creates nothing,
+but runs each tool in a member's sandbox, for up to 12 seconds, so it is for a
+person to ask for, never a poll. `profiles::swarm_preflight` reads it, waiting 15
+seconds and no longer than its caller still wants the answer. Core answers with
+yes, no or unknown, or with true, false or `null`: both read as one `Answer`, of
+which anything missing, unreadable or not known here is the unknown one, never a
+no. A list that is missing is not an empty one, and an entry that can't be read
+stays in its list as unknown. `swarm_preflight/rows.rs` puts the answer in rows
+without a word of its own: what keeps members from starting, what they go
+without, what is not known, what they have. Tools that stand the same for one
+reason share a row, as does all that is not known for one reason. The network
+has one reason for two answers, which goes only with one that is not a yes. What
+would turn a tool on is a row only where the app has no switch for it, with
+Core's command if a single one fits. No view shows it yet.
+
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane
 reads it when shown and after a dismissal (`DELETE /api/cleanup-notices/{id}`),
@@ -1206,7 +1222,10 @@ changes Core's named browsers (separate Chrome profiles the owner signs in
 to once and gives to agents through grants naming them, while the
 `named_browsers` capability lets an agent give them out) on the `/api/browsers` routes,
 and follows `browser.changed`, `browser.request.changed`, `agent.access` and `resync` on the push
-stream on a worker of the pane's own while it lives. Its Browsers view is one
+stream on a worker of the pane's own while it lives. A browser says whether its
+window shows on its machine (`window_state`: `shown`, `hidden` or `none`); a
+missing, `null` or unknown value is read as not known and never costs the
+record. No view shows it yet. The pane's Browsers view is one
 column of cards drawn from the browser list, with only the chosen card open,
 since one browser's detail is read at a time; a new browser is drawn as the
 top card until it is saved or discarded. A browser's limits are sent whole,
@@ -1278,7 +1297,9 @@ on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. An `agent.browser.changed` event carries no registration and
-updates an agent already in the roster by name. A `presence` event (the owner's presence, chosen in the app
+updates an agent already in the roster by name, and so does
+`agent.preview_browser.changed`, which is asked for only from a Core that lists
+`preview_browsers_v1`. A `presence` event (the owner's presence, chosen in the app
 or elsewhere) replaces the roster's presence the same way, unless its `set_at`
 is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
@@ -3406,6 +3427,28 @@ and is cancelled through its `Until`, which is looked at before each file, for
 each MB and after each find. `cargo run --release -p agent-interface-code
 --example search_bench` measures it on 50,000 files.
 
+`finder::rank` says which of many names or paths a person means by a few
+letters, the best first. What is typed is parted at every space and `/`, and
+each part has to be in the text, capital or small, so a folder between two
+others can be left out. A part counts most at the start of the file's name,
+then at the start of a word in it, then elsewhere in it, and after that in the
+same three steps for the whole path. The steps of all parts are added up, and a
+text typed in full comes before all others. Of equally good ones those come
+first whose whole name was typed, with or without its ending, then those in
+fewer folders, since the tree lists a folder's files after its folders, and then
+it is the order given. `desktop::jump` gives it each of its groups alone, in the
+order the group has with nothing typed. An agent is `machine/name` there and
+Access is `Browsers/Access`, so both words find it and the name counts first. No
+view goes to a file with it yet. `cargo run --release -p agent-interface-code
+--example finder_bench` compares it with what Jump did before: by twenty
+searches, by every file of this repository typed in three ways, and among up to
+200,000 paths. The library `frizbee` 0.13.0 (MIT) was tried there too and not
+taken: it forgives `shorcuts` and finds New workspace by `new ws`, but its
+letters may stand apart, so `set` put four others before Settings in Jump, and
+with a folder left out the file came first less often. Among 200,000 paths `rank`
+takes a median of 12 to 31 ms, so a list that long has to be ranked off the
+interface thread.
+
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
 `Repositories` GPUI entity per profile (held strongly in a global map keyed by
@@ -4185,7 +4228,8 @@ header says only since when it has been open, and the app never closes one.
 The same answer lists the browser's pages (`pages`: id, address and title,
 in Chrome's order, the id being Chrome's target id), owner-only; a missing
 list means unknown and an empty one means no page. The agents panel draws
-one row per page, named by its title, else its host, else its address; with
+one row per page, named by its title, else its host with the port its address
+names, else its address; with
 the list unknown it draws one row as before, and with no page one
 `Browser` row. A signed-in browser an agent holds on this machine is listed
 the same way from `pages` and `target` of `GET /api/browsers/{id}`, each row
@@ -4227,6 +4271,26 @@ this machine, while it was read. A workspace's Browser panes close when its
 profile changes or becomes unavailable. Agents with no link on record keep
 session-file discovery, though in a workspace with a profile the chooser
 lists no browser until its roster is read.
+
+A sandboxed agent can open a preview browser through Core, to look at pages it
+serves itself on the ports set aside for it. `profiles::preview_browser` reads it
+from `GET /api/agents/{name}/preview-browser`: the fields of a clean browser, in
+the same types, and those ports (`port_range`, its last port included; missing
+when it has none), which the read gives while the browser is closed too. The
+agents list carries it in short as `preview_browser`, beside `browser`: an agent
+can have both, and a change of one leaves the other. All of it needs
+`preview_browsers_v1` in the profile's capabilities; without it the route is not
+asked, the event is not subscribed to and the field in a record is dropped. The
+app never opens or closes one.
+
+All that is said above of a clean browser on record holds for a preview browser
+too, and for each by itself. `own_browsers::OwnKind` says which of the two is
+meant: which link of the record counts, which route is read, and what a row
+without a page says (`Browser`, `Preview browser`). The kind is part of a row's
+ID and of the key its view and its pages are kept under, so one of them opening,
+closing or changing its page leaves the other as it is. The preview browser's
+rows come after the clean one's, and it is never looked for among session files.
+The ports set aside are not shown: a page without a title is named with its own.
 
 The Browser view is a pane that stays in memory: the library saves it as an
 empty pane, so earlier readers can open the library and the view is not
@@ -4347,6 +4411,28 @@ tell the page's scale, so a page of a 2x browser that is hidden when the view
 opens fills a pane both wider and taller than the page (1440x900 points)
 until its first live frame, larger than its own size and, on a 2x screen,
 slightly soft.
+
+Chrome answers every start of the screencast with a frame, also of a page that
+stands still. `stream::owed` holds it to that: when a start has brought no frame
+that can be shown within five seconds, the page is silent. On macOS the page of
+a minimised or hidden Chrome window is. The wait begins when a start is sent and
+goes on through further starts and an immediate new connection, so that quick
+restarts don't put its end off. It ends when a frame that came after the last
+start is put in the view's slot, not when one arrives, since an outdated or
+unreadable one is never shown. While Chrome calls the page hidden, or a frame
+lies in the slot because the view is not painting, the time does not count, and
+a page out of reach owes nothing until the next start. The view then says that
+the browser sends no picture, or, over the last one, **View only** and **Refresh
+failed**, and the client drops the person's input as on a hidden page, until the
+view draws a new frame. While it is silent the client starts the screencast
+again every five seconds, since a page that can be drawn again but stands still
+sends nothing by itself, and the input that would start it is dropped. Before
+that no request is sent for this: the client starts the screencast at a rest, at
+the input that ends it and at a new address anyway. A known limit: a page that
+rests on a good picture and then stops at the same address is found only by the
+next input or resize, so that first click is still sent; typing without a pause
+puts the rest off, so those keys are sent until about six seconds after the last
+one; and a browser that answers with an old picture is not found at all.
 
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
@@ -5073,6 +5159,14 @@ missing one counts as false, and then Pro that is on has no such button and Pro
 that ended has **Sign in** (`renew_label` in `pro.rs`). An Agent Interface Core without the `pro` commands, or none, shows no banner
 and a Pro page that says so.
 
+The banner's field for a one-time code goes as its sign-in ends, often while
+the rest of a code is still being typed. `desktop/ended_code.rs` then holds the
+keys on a focus of its own, drawn in the window's body wherever the banner is:
+shortcuts work, and what is typed goes to no terminal that connects, no finder
+and no field. A shortcut or a press acts from it as from the panel. What happens
+by itself takes the keys neither from the field nor from there: a terminal that
+connects, or New profile as its agent is up, which closes and goes to the agent.
+
 ### Joining a profile from this machine
 
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
@@ -5123,6 +5217,11 @@ A broken stream asks once and is followed again after a growing wait, up to 30
 seconds; with no service folder to follow, the page asks every five seconds. A
 request that gets no answer is asked again five seconds later, since a step the
 stream already showed is not shown again.
+Where no login service can run, as in WSL without systemd, Core answers a join
+with `service_unavailable` and `new_request`: nothing began, so the join ends
+with Core's own sentence, which says how to start its service, and **Start
+again** sends a new request. That holds also where Cancel or Back was pressed
+before the answer came: there is nothing to cancel.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
@@ -5134,13 +5233,31 @@ back only once no join is in progress, and never closes Settings over one: nor
 does a press outside Settings, Close, or Settings moving to another window.
 A page closed with a join in progress, by Back again, another Settings tab,
 Settings' close button or the window, sends the cancellation from a thread of
-its own a few times. Quitting
-the app, or closing its last window, first waits up to three seconds for those
-cancellations' first attempt. After a broken stream, the page asks again once
+its own a few times, and quitting waits for the first attempt (below). After a
+broken stream, the page asks again once
 it follows the stream anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. The page asks for
 nothing on the local network; first run alone sends `discover_profiles`, to
 have a Core from before `start_service` start its service.
+
+### What quitting gives up
+
+A join, an account's sign-in and a sign-in to Pro wait for a person, so one
+nobody is left to finish is cancelled at Core: once, also when the app quits,
+which waits for that up to three seconds, for everything together
+(`desktop/giving_up.rs`). What it waits for is counted, from before a request
+is sent: a start in flight, and the first attempt of a cancel. With nothing
+counted, quitting waits for nothing.
+
+The answer to a start goes through one lock (`Reply`) before the interface
+hears of it. The interface takes it over there, or it is given up there, by
+Cancel, by the dialog that goes or by quitting; then it is cancelled, by the
+thread that asked if Core had not answered yet, and nothing comes of it.
+Whether an answer is ours to cancel is decided by the thread that asked, as
+before: not a renewal found again after a lost reply, nor one that no longer
+waits. The page, the dialogs and Pro's session say what they give up
+(`on_quit`): one `on_app_quit` hook asks them all, then waits. A sign-in whose
+code was given, or is being checked, is left to finish.
 
 ### Where profile terminals start
 
@@ -5796,8 +5913,15 @@ handshake. Fresh first-agent setup choices remain separate from saved-request
 recovery.
 
 New profile runs as two screens across its workspace's content area: name, then
-its orchestrator.
-While that workspace is shown, the screen has the keyboard as a pane would:
+its orchestrator. It shows in one workspace only: the one it was opened from,
+and once it has connected to its profile the one made for that, which it knows
+by its ID from before the save that makes it (`Flow::workspace_proposed`), for
+as long as that is on this profile: Change profile keeps the ID. Another
+workspace on the same profile shows its own content. If the workspace it was
+opened from is deleted before that, in this window or another, it goes on in
+the one shown then, with what was typed. Once the profile's own workspace is
+gone, it is not shown over another one.
+While its workspace is shown, the screen has the keyboard as a pane would:
 `Flow::focus_handle` names what takes it, the screen's field or, where a sign-in
 or a wait shows none, the screen itself. It is given when the workspace is shown
 again, however it was chosen, and never taken from another field of the screen.

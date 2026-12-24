@@ -139,6 +139,8 @@ pub(in crate::desktop) struct Flow {
     /// The workspace it was opened from, where it shows until it has connected
     /// to its profile.
     pub home: Option<String>,
+    /// The workspace made for its profile, where it shows from then on.
+    own: Option<String>,
     name: Entity<NameField>,
     /// The folder the profile's work lives in on this computer, which every
     /// profile after the first needs; empty to send none.
@@ -273,6 +275,7 @@ impl Flow {
             directory,
             workspace,
             home,
+            own: None,
             name,
             root,
             _fields: fields,
@@ -481,6 +484,34 @@ impl Flow {
     /// It is made before that, and connecting to it can fail.
     pub fn connected_profile(&self) -> Option<&str> {
         self.connection.as_ref().and_then(|_| self.profile_id())
+    }
+
+    /// Whether it shows in `space`: where it was opened from until it has
+    /// connected, then in its profile's own workspace, for as long as that is
+    /// on this profile.
+    pub fn shows_in(&self, space: &agent_interface_model::Workspace) -> bool {
+        match self.connected_profile() {
+            Some(profile) => {
+                space.profile_id.as_deref() == Some(profile) && self.own.as_ref() == Some(&space.id)
+            }
+            None => self.home.as_ref() == Some(&space.id),
+        }
+    }
+
+    /// `workspace` is about to be saved with `profile`, beside those in
+    /// `layout`. It is this profile's own unless that is there already: a
+    /// later one changes nothing, and one whose save came to nothing is
+    /// replaced by the next.
+    pub fn workspace_proposed(
+        &mut self,
+        profile: &str,
+        workspace: &str,
+        layout: &agent_interface_model::Layout,
+    ) {
+        let there = |own: &String| layout.workspaces.iter().any(|space| space.id == *own);
+        if self.connected_profile() == Some(profile) && !self.own.as_ref().is_some_and(there) {
+            self.own = Some(workspace.to_owned());
+        }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -1844,6 +1875,8 @@ fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool 
 mod tests {
     use super::*;
 
+    mod workspaces;
+
     #[test]
     fn first_run_offers_terminals_from_every_stalled_state() {
         for (index, stalled) in [
@@ -3035,7 +3068,7 @@ exit 2
         changed(cx);
         cx.simulate_input("6");
         assert_eq!(name(cx), "");
-        leave_and_return(&flow, true, cx);
+        leave_and_return(&flow, false, cx);
 
         // Change opens the Git name, which was not drawn before, and gives it
         // the keys.

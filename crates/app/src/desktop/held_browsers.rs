@@ -263,7 +263,7 @@ impl Browser {
                     session: holder.agent_browser_session,
                     strict: chosen.is_some(),
                     target: chosen.or(detail.target),
-                    clean: None,
+                    own: None,
                     ended: false,
                     hold: Some((id, since)),
                     listed_after: 0,
