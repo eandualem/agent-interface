@@ -269,3 +269,35 @@ fn service_wire_examples_over_private_sockets() {
         server.join().unwrap();
     }
 }
+
+/// The error of reading a frame when the service sent `wire`, and its
+/// connection was then cut.
+fn cut_after(wire: &[u8]) -> io::ErrorKind {
+    let (mut service, socket) = UnixStream::pair().unwrap();
+    let wire = wire.to_vec();
+    let service = thread::spawn(move || {
+        let _ = service.write_all(&wire);
+    });
+    let mut reader = BufReader::new(Cursor::new(Bytes::new()).chain(socket));
+    let error = read_frame(&mut reader).err().expect("no whole frame");
+    service.join().unwrap();
+    error.kind()
+}
+
+#[test]
+fn a_frame_cut_short_is_a_lost_connection_and_not_a_broken_protocol() {
+    let output = br#"{"type":"output","data_b64":"eA=="}"#;
+    for end in [1, output.len() / 2, output.len()] {
+        assert_eq!(
+            cut_after(&output[..end]),
+            io::ErrorKind::UnexpectedEof,
+            "cut after {end} bytes"
+        );
+    }
+    let mut endless = vec![b'{'];
+    endless.resize(FRAME, b' ');
+    let broken: [&[u8]; 3] = [&endless, b"{}\n", b"output"];
+    for wire in broken {
+        assert_eq!(cut_after(wire), io::ErrorKind::InvalidData);
+    }
+}

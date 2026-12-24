@@ -4,10 +4,12 @@
 use std::sync::Mutex;
 
 use agent_interface_model::Attachment;
+use agent_interface_roster::Snapshot;
 use agent_interface_test_support::TmuxServer;
 use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
+use super::core_terminals::{pass_a_minute, terminal_opens};
 use super::{
     bind_workspace, close_browser, end_session, focus_terminal_pane, open_bound_browser,
     open_browser, reload_layout, route_default_core, start_tmux_session, terminal_screen_text,
@@ -29,6 +31,17 @@ pub(super) fn place_worker(core: &FakeCore, machine: &str, state: &str) {
 
 /// [`place_worker`], with the name `registered` to another agent since.
 fn list_worker(core: &FakeCore, machine: &str, state: &str, registered: Option<&str>) {
+    let agents = worker_listed(core, machine, state, registered);
+    core.route("GET", "/api/agents", agents);
+}
+
+/// The roster [`list_worker`] serves.
+pub(super) fn worker_listed(
+    core: &FakeCore,
+    machine: &str,
+    state: &str,
+    registered: Option<&str>,
+) -> FakeReply {
     let mut agents: Value = serde_json::from_str(AGENTS_FIXTURE).unwrap();
     for agent in agents["items"].as_array_mut().unwrap() {
         agent["machine"]["id"] = json!(core.connection().identity().installation_id);
@@ -40,7 +53,7 @@ fn list_worker(core: &FakeCore, machine: &str, state: &str, registered: Option<&
             }
         }
     }
-    core.route("GET", "/api/agents", FakeReply::ok(agents));
+    FakeReply::ok(agents)
 }
 
 /// Wait until `window` has read that the worker's name is another agent's.
@@ -569,5 +582,104 @@ fn a_pane_moved_here_leaves_another_agent_of_its_name_to_a_person(cx: &mut TestA
     away.vcx
         .simulate_click(again.center(), gpui::Modifiers::none());
     wait_for_terminal_text(away.window, &mut away.vcx, &away.pane, "SOMEONE_ELSE");
+    close_browser(away.window, &mut away.vcx);
+}
+
+/// The roster can list a move while the stream from the machine before is still
+/// up. Nobody draws a pane in a hidden tab between the loss of that stream and
+/// the next open, and it keeps no screen of another machine's program all the
+/// same.
+#[gpui::test]
+fn a_hidden_pane_keeps_no_screen_of_the_machine_its_agent_left(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-hidden", cx);
+    let (core, window, vcx, pane) = (&away.core, away.window, &mut away.vcx, &away.pane);
+    let other = window
+        .update(vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            assert!(proposed.add_tab(Some("Other".into()), "/".into(), true));
+            let other = proposed.tab().unwrap().id.clone();
+            browser.save_edit((base, proposed), window, cx);
+            other
+        })
+        .unwrap();
+    wait_for_save(window, vcx);
+    window
+        .update(vcx, |browser, _, cx| {
+            let layout = browser.layout.as_mut().unwrap();
+            assert!(layout.navigate_mut(|model| model.choose_tab(&other)));
+            cx.notify();
+        })
+        .unwrap();
+    place_worker(core, "second-machine", "busy");
+    wait_until(vcx, window, |browser, cx| {
+        let machine = browser.active_agents().unwrap().machine("worker");
+        !browser.terminals[pane].read(cx).is_shown()
+            && machine.is_some_and(|at| at.id == "second-machine")
+    });
+    // No later read tells the pane once more.
+    let listed = worker_listed(core, "second-machine", "busy", None);
+    let read = core.enqueue_held("GET", "/api/agents", listed);
+    read.wait_arrived();
+    vcx.run_until_parked();
+    vcx.refresh().unwrap();
+
+    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    end_session(window, vcx, pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    wait_until(vcx, window, |browser, cx| {
+        let terminal = browser.terminals[pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    assert!(!terminal_screen_text(window, vcx, pane).contains("ON_THE_FIRST"));
+    read.release();
+    close_browser(window, vcx);
+}
+
+/// The roster says that the name changed hands also while it does not know the
+/// other agent's state. The pane remembers it once no roster can be read.
+#[gpui::test]
+fn a_name_that_changed_hands_is_remembered_while_no_roster_can_be_read(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-renamed-unknown", cx);
+    let core = &away.core;
+    core.withdraw_remote_terminal("worker");
+    let refused = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    core.route("POST", "/api/terminals/open", refused);
+    end_session(away.window, &mut away.vcx, &away.pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    wait_until(&mut away.vcx, away.window, |browser, cx| {
+        let terminal = browser.terminals[&away.pane].read(cx);
+        let refused = terminal.error().is_some_and(|said| said.contains("away"));
+        refused && !terminal.is_connecting()
+    });
+    list_worker(
+        core,
+        "first-machine",
+        "unknown",
+        Some("another-registration"),
+    );
+    wait_for_another_worker(away.window, &mut away.vcx);
+
+    // As after half a minute of failed reads, which only the real clock brings.
+    let read = core.enqueue_held("GET", "/api/agents", FakeReply::raw(503, ""));
+    read.wait_arrived();
+    away.vcx.run_until_parked();
+    away.window
+        .update(&mut away.vcx, |browser, _, cx| {
+            browser.active_agents().unwrap().update(Snapshot {
+                error: Some("Agents are unavailable"),
+                ..Default::default()
+            });
+            cx.notify();
+        })
+        .unwrap();
+    let before = terminal_opens(core);
+    away.serve_someone_else();
+    pass_a_minute(&mut away.vcx);
+    assert_eq!(terminal_opens(core), before, "by itself");
+    let screen = terminal_screen_text(away.window, &away.vcx, &away.pane);
+    assert!(!screen.contains("SOMEONE_ELSE"));
+    read.release();
     close_browser(away.window, &mut away.vcx);
 }

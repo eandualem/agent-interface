@@ -150,6 +150,8 @@ struct State {
     /// because the panes are being dropped.
     finished: bool,
     failure: Option<String>,
+    /// Whether typed input came after the end, and was not sent.
+    unsent: bool,
     /// A pipe failure is reported without abandoning already queued output.
     transport_failure: Option<String>,
     gone: Vec<PaneId>,
@@ -946,6 +948,7 @@ impl Panes {
         input: Input,
         reservation: Option<Arc<crate::view::InputReservation>>,
     ) -> io::Result<()> {
+        let typed = matches!(input, Input::Key(_) | Input::Paste(_) | Input::Place(_));
         let (op, paste_text) = match input {
             Input::Paste(text) => (
                 InputOp::PreparePaste {
@@ -975,7 +978,14 @@ impl Panes {
         {
             let mut state = self.shared.lock();
             if state.closed || state.cancelled || state.finished || state.failure.is_some() {
-                return Err(io::Error::other(crate::view::remote::NOT_SENT));
+                // A scroll or a click over the last screen loses nothing, and
+                // leaves what was said of the typed input before it.
+                state.unsent |= typed;
+                return if state.unsent {
+                    Err(io::Error::other(crate::view::remote::NOT_SENT))
+                } else {
+                    Ok(())
+                };
             }
             state.push_urgent_input(request);
         }
@@ -2353,6 +2363,25 @@ mod tests {
         server
             .run(&["has-session", "-t", TmuxServer::SESSION])
             .unwrap();
+    }
+
+    #[test]
+    fn a_client_that_has_gone_says_only_of_typed_input_that_it_was_not_sent() {
+        let server = TmuxServer::start().unwrap();
+        let layout = layout(&server);
+        let (panes, _woken) = start_panes(&server, &layout);
+        let pane = layout.panes[0].id;
+        panes.shutdown();
+        let wheel = || {
+            let wheel = Input::Wheel(Default::default(), -1);
+            panes.send_reserved_input(pane, wheel, None)
+        };
+        wheel().expect("a wheel over the last screen says nothing");
+        let typed = panes.send_reserved_input(pane, Input::Paste("typed".into()), None);
+        // The next wheel does not take back what was said of it.
+        for said in [typed, wheel()] {
+            assert_eq!(said.unwrap_err().to_string(), crate::view::remote::NOT_SENT);
+        }
     }
 
     #[test]
