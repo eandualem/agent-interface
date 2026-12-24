@@ -4,7 +4,7 @@
 //! None of them is there, and Core is asked for nothing, before somebody opens one. What
 //! is chosen as they ask is what the message is about: it does not follow the selection.
 
-use std::{cell::Cell, mem, rc::Rc};
+use std::{mem, rc::Rc};
 
 use agent_interface_code::known::KnownWorktree;
 use agent_interface_roster::{
@@ -36,8 +36,6 @@ pub(super) struct Asking {
     chats: RetainedConversations,
     /// The one about the open worktree.
     chat: Option<Entity<Conversation>>,
-    /// The revision of the agents that it was last drawn with beside the code.
-    drawn_with: Cell<u64>,
 }
 
 impl Default for Asking {
@@ -46,7 +44,6 @@ impl Default for Asking {
             core: None,
             chats: RetainedConversations::new(RETAINED_CONVERSATION_CAP),
             chat: None,
-            drawn_with: Cell::default(),
         }
     }
 }
@@ -291,13 +288,10 @@ impl Code {
     /// it of the agents. As it was drawn it has nothing for a screen reader, and does not
     /// learn that nothing lies over it any more, which is when its thread is read.
     fn kept_at(&self, chat: &Conversation, window: &Window, cx: &App) -> Option<StyleRefinement> {
-        let (_, agents) = self.asking.core.as_ref()?;
-        let revision = agents.revision();
-        let knows_agents = self.asking.drawn_with.replace(revision) == revision;
         let (width, least, most) = ui::conversation_widths(self.pane.get(), chat.page_min());
         let width = width.min(most?).max(least);
-        let is_kept = knows_agents
-            && chat.panel_is_open()
+        let is_kept = chat.panel_is_open()
+            && chat.knows_agents()
             && !window.is_a11y_active()
             && !chat.is_covered(None, cx);
         is_kept.then(|| {

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use agent_interface_code::place;
-use agent_interface_roster::conversations::code::Place;
+use agent_interface_roster::{Snapshot, conversations::code::Place};
 use gpui::{EntityInputHandler as _, MouseButton, TestAppContext, point, px, size};
 use serde_json::{Value, json};
 
@@ -543,6 +543,26 @@ fn the_chat_beside_the_code_hears_that_its_agent_works(cx: &mut TestAppContext) 
     desk.harness
         .wait_until(|pane, _| pane.agents.get("builder").state.working());
     assert!(desk.draws() > before);
+    desk.close();
+}
+
+#[gpui::test]
+fn the_chat_is_not_kept_before_it_was_drawn_with_news_of_the_agents(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(core("ask-twice"), cx);
+    desk.ask();
+    desk.draws_at_rest();
+    let is_kept = |desk: &mut Desk| {
+        desk.update(|code, window, cx| {
+            let chat = code.chat().unwrap().read(cx);
+            code.kept_at(chat, window, cx).is_some()
+        })
+    };
+    assert!(is_kept(&mut desk));
+    let mut busy = Snapshot::default();
+    busy.states.insert("builder".into(), "busy".into());
+    assert!(desk.harness.read(|pane, _| pane.agents.update(busy)));
+    assert!(!is_kept(&mut desk));
+    assert!(!is_kept(&mut desk), "a frame can be laid out twice");
     desk.close();
 }
 

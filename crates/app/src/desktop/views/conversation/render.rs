@@ -1277,6 +1277,7 @@ impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         crate::desktop::tests::count_draw(cx.entity_id());
+        self.drawn_with = self.agents.revision();
         // Drawn after the view holding it, so it keeps its own day labels.
         super::super::Clock::begin();
         let drawn = self.panel(window, cx).into_any_element();

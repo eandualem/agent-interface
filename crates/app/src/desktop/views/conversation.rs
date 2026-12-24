@@ -334,6 +334,8 @@ pub(super) struct Conversation {
     /// column, rather than a share of a reader.
     pub(super) fills: bool,
     agents: crate::desktop::agent_status::LiveAgents,
+    /// The revision of the agents that it was last drawn with.
+    drawn_with: u64,
     /// The record messages are about and where to send them; `None` when the
     /// owning view delivers them itself.
     record: Option<(ReportItem, feedback::Client)>,
@@ -1394,6 +1396,7 @@ impl Conversation {
         Self {
             fills: false,
             agents: crate::desktop::agent_status::LiveAgents::default(),
+            drawn_with: 0,
             record: None,
             agent: String::new(),
             anchor: None,
@@ -2990,6 +2993,11 @@ impl Conversation {
             });
         })
         .detach();
+    }
+
+    /// Whether it was drawn since the last news of the agents, whose state it shows.
+    pub(super) fn knows_agents(&self) -> bool {
+        self.drawn_with == self.agents.revision()
     }
 
     /// Whether something lies over its thread, last drawn at `area`: without one, over
