@@ -126,6 +126,7 @@ dependencies = [
  "agent-interface-webview-host",
  "base64 0.23.1",
  "chrono",
+ "cosmic-text",
  "futures",
  "gdkx11",
  "gpui-pre",

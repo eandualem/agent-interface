@@ -194,6 +194,10 @@ pub struct FontFallbackIter<'a> {
     other_i: usize,
     end: bool,
     ideal_weight: fontdb::Weight,
+    /// A face that has none of these characters is of no use, if there are any.
+    wanted: Vec<char>,
+    /// The faces that have one, sorted, once they were looked up.
+    helpers: Option<Vec<fontdb::ID>>,
 }
 
 impl<'a> FontFallbackIter<'a> {
@@ -221,7 +225,30 @@ impl<'a> FontFallbackIter<'a> {
             other_i: 0,
             end: false,
             ideal_weight,
+            wanted: Vec::new(),
+            helpers: None,
         }
+    }
+
+    /// The next face. Once no name for the script has helped, those that have
+    /// none of the `wanted` characters are left out, if there are any; the order
+    /// of the others stays. Most characters are found by such a name, so nothing
+    /// is asked or looked up before that. Which characters a face has is not read
+    /// before all of them are to be tried.
+    pub(crate) fn next_with(&mut self, wanted: &dyn Fn() -> Vec<char>) -> Option<Arc<Font>> {
+        let mut fallbacks = mem::take(&mut self.font_system.fallbacks);
+        let item = self.next_item(&fallbacks, wanted);
+        mem::swap(&mut fallbacks, &mut self.font_system.fallbacks);
+        item
+    }
+
+    /// Whether no face of a name helps, whichever of them it stands for.
+    fn is_of_no_use(&self, family_name: &str) -> bool {
+        self.helpers.as_ref().is_some_and(|helpers| {
+            !helpers
+                .iter()
+                .any(|id| self.face_contains_family(*id, family_name))
+        })
     }
 
     pub fn check_missing(&self, word: &str) {
@@ -286,7 +313,11 @@ impl<'a> FontFallbackIter<'a> {
             .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
     }
 
-    fn next_item(&mut self, fallbacks: &Fallbacks) -> Option<<Self as Iterator>::Item> {
+    fn next_item(
+        &mut self,
+        fallbacks: &Fallbacks,
+        wanted: &dyn Fn() -> Vec<char>,
+    ) -> Option<<Self as Iterator>::Item> {
         if let Some(fallback_info) = self.font_system.monospace_fallbacks_buffer.pop_first() {
             if let Some(font) = self
                 .font_system
@@ -431,6 +462,9 @@ impl<'a> FontFallbackIter<'a> {
             while self.script_i.1 < script_families.len() {
                 let script_family = script_families[self.script_i.1];
                 self.script_i.1 += 1;
+                if !self.font_system.has_family(script_family) {
+                    continue;
+                }
                 for m_key in font_match_keys_iter(false) {
                     if self.face_contains_family(m_key.id, script_family) {
                         if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
@@ -450,10 +484,20 @@ impl<'a> FontFallbackIter<'a> {
             self.script_i.1 = 0;
         }
 
+        if self.wanted.is_empty() {
+            self.wanted = wanted();
+            if self.font_system.coverage.is_some() && !self.wanted.is_empty() {
+                self.helpers = Some(self.font_system.faces_with(&self.wanted));
+            }
+        }
+
         let common_families = fallbacks.common_fallback();
         while self.common_i < common_families.len() {
             let common_family = common_families[self.common_i];
             self.common_i += 1;
+            if self.is_of_no_use(common_family) {
+                continue;
+            }
             for m_key in font_match_keys_iter(false) {
                 if self.face_contains_family(m_key.id, common_family) {
                     if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
@@ -467,9 +511,15 @@ impl<'a> FontFallbackIter<'a> {
         //TODO: do we need to do this?
         //TODO: do not evaluate fonts more than once!
         let forbidden_families = fallbacks.forbidden_fallback();
+        if self.helpers.is_none() && !self.wanted.is_empty() {
+            self.helpers = Some(self.font_system.faces_with(&self.wanted));
+        }
         while self.other_i < self.font_match_keys.len() {
             let id = self.font_match_keys[self.other_i].id;
             self.other_i += 1;
+            if matches!(&self.helpers, Some(helpers) if helpers.binary_search(&id).is_err()) {
+                continue;
+            }
             if forbidden_families
                 .iter()
                 .all(|family_name| !self.face_contains_family(id, family_name))
@@ -488,9 +538,6 @@ impl<'a> FontFallbackIter<'a> {
 impl Iterator for FontFallbackIter<'_> {
     type Item = Arc<Font>;
     fn next(&mut self) -> Option<Self::Item> {
-        let mut fallbacks = mem::take(&mut self.font_system.fallbacks);
-        let item = self.next_item(&fallbacks);
-        mem::swap(&mut fallbacks, &mut self.font_system.fallbacks);
-        item
+        self.next_with(&Vec::<char>::new)
     }
 }

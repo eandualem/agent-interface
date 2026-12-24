@@ -2,6 +2,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+use crate::coverage;
 use crate::fallback::FontFallbackIter;
 use crate::{
     math, Align, Attrs, AttrsList, CacheKeyFlags, Color, DecorationMetrics, DecorationSpan,
@@ -325,7 +326,14 @@ fn shape_run(
 
     //TODO: improve performance!
     while !missing.is_empty() {
-        let Some(font) = font_iter.next() else {
+        let wanted = || {
+            if span_rtl {
+                return Vec::new();
+            }
+            let starts = missing.iter().map(|start| start - start_run);
+            coverage::wanted(&line[start_run..end_run], starts).unwrap_or_default()
+        };
+        let Some(font) = font_iter.next_with(&wanted) else {
             break;
         };
 

@@ -14,6 +14,7 @@ use skrifa::MetadataProvider;
 pub use fontdb;
 pub use harfrust;
 
+use super::coverage::Coverage;
 use super::fallback::{Fallback, Fallbacks, MonospaceFallbackInfo, PlatformFallback};
 
 // The fields are used in the derived Ord implementation for sorting fallback candidates.
@@ -153,6 +154,12 @@ pub struct FontSystem {
     /// Cache for font matches.
     font_matches_cache: HashMap<FontMatchAttrs, Arc<Vec<FontMatchKey>>>,
 
+    /// Which faces have a character, once that was asked.
+    pub(crate) coverage: Option<Coverage>,
+
+    /// Whether any face has a name, for those that were asked for.
+    families: HashMap<&'static str, bool>,
+
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
 
@@ -262,6 +269,8 @@ impl FontSystem {
             per_script_monospace_font_ids,
             font_cache: HashMap::default(),
             font_matches_cache: HashMap::default(),
+            coverage: None,
+            families: HashMap::default(),
             font_codepoint_support_info_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),
             #[cfg(feature = "shape-run-cache")]
@@ -290,7 +299,25 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.coverage = None;
+        self.families.clear();
         &mut self.db
+    }
+
+    /// The faces that may have any of some characters, sorted. Those of which
+    /// that cannot be said are always among them.
+    pub fn faces_with(&mut self, characters: &[char]) -> Vec<fontdb::ID> {
+        self.coverage
+            .get_or_insert_with(|| Coverage::new(&self.db))
+            .faces_with(characters)
+    }
+
+    /// Whether any face, of whatever weight, has this name.
+    pub(crate) fn has_family(&mut self, name: &'static str) -> bool {
+        *self.families.entry(name).or_insert_with(|| {
+            let mut faces = self.db.faces();
+            faces.any(|face| face.families.iter().any(|(family, _)| family == name))
+        })
     }
 
     /// Consume this [`FontSystem`] and return the locale and database.
