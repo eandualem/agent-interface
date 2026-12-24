@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowHandle, px};
 use serde_json::{Value, json};
 
 use agent_interface_roster::profiles::browsers::Detail;
@@ -19,8 +19,10 @@ use super::{
 };
 use crate::desktop::{
     Browser,
+    design::tokens,
     held_browsers::following::Pause,
     quick::Quick,
+    settings,
     tests::{FakeCore, FakeReply, draws},
     views::WatchBrowser,
 };
@@ -562,6 +564,54 @@ fn an_agent_that_asks_for_the_person_waits_on_them(cx: &mut TestAppContext) {
     route(&core, &given, &[]);
     press(&mut vcx, "handover-done-signed-in-browser");
     drawn(&mut vcx, "waiting-none");
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// The row of a swarm member's browser is the narrowest there is: in the
+/// narrowest panel it still shows, whole, that the agent asks.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_members_narrowest_row_shows_whole_that_its_agent_asks(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-member");
+    // The worker, which holds the browser, is in the lead's swarm.
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let mut worker = agents["items"][0].clone();
+    worker["machine"]["id"] = held["browser"]["machine"].clone();
+    let mut lead = worker.clone();
+    lead["name"] = json!("lead");
+    lead["session"] = json!("lead");
+    lead["registration_id"] = json!("abcdef1234567890abcdef1234567890");
+    agents["items"] = json!([lead, worker]);
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let swarm = json!({
+        "name": "docs", "status": "active", "initiator": "lead", "members": ["worker"],
+    });
+    core.route(
+        "GET",
+        "/api/swarms",
+        FakeReply::ok(json!({ "items": [swarm] })),
+    );
+    route(&core, &hold(&held, Some("asked"), None), &[]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let least = tokens().size.panel_min;
+    settings::set_sidebar_width(least as u32);
+    let row = drawn(&mut vcx, "browser-docs/worker/held/signed-in-browser/");
+    let mark = drawn(&mut vcx, "browser-asked");
+    assert!(
+        row.size.width < px(least),
+        "the panel is not narrow: {row:?}"
+    );
+    assert!(
+        mark.left() >= row.left() && mark.right() <= row.right(),
+        "the mark {mark:?} is cut by its row {row:?}"
+    );
 
     close_browser(window, &mut vcx);
     drop(core);

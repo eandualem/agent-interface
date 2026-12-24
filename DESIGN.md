@@ -163,7 +163,8 @@ extending an existing component to drawing a similar one in a view.
   tooltip. A signed-in browser held on another machine is its name and, muted,
   `on` with the machine's: it opens nothing here, so it has no pointer
   and no wash. A signed-in browser whose agent asks for the person ends its
-  first row with the needs-you mark; while the person has its window it is one
+  first row with the needs-you mark, to which the names give way and then the
+  globe; while the person has its window it is one
   row that ends in a muted `with you`, with the whole sentence as its tooltip. A fold's target is a little smaller than an icon button and
   nearer the row's end. In a panel too short for all of it, the unpinned
   tabs give way first, down to two rows, then the agents list, down to one,

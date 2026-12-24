@@ -12,6 +12,22 @@ use super::super::{
     own_browsers::BrowserRoute,
 };
 
+/// The needs-you mark that ends a browser's row while its agent asks.
+fn asked_mark() -> Div {
+    super::needs_you_mark().debug_selector(|| "browser-asked".into())
+}
+
+/// The `symbol` of a browser's row. While its agent asks it gives way to the
+/// mark, once the names have: the row of a swarm's member has no room for both
+/// in the narrowest panel.
+fn row_symbol(symbol: Option<Div>, handover: Option<HandoverState>) -> Option<Div> {
+    symbol.map(|symbol| {
+        symbol.when(handover == Some(HandoverState::Asked), |el| {
+            el.flex_shrink_1().min_w_0().overflow_hidden()
+        })
+    })
+}
+
 /// The row of the signed-in browser `id`, called `name`, that an agent, a
 /// member of `swarm` when given, holds on `machine`, another one: it says
 /// where to watch it and opens nothing. The browser's name gives way before
@@ -50,7 +66,7 @@ pub(super) fn elsewhere_row(
             .whitespace_nowrap(),
         &t.text.row,
     )
-    .children(symbol)
+    .children(row_symbol(symbol, handover))
     .child(
         div()
             .flex_1()
@@ -79,7 +95,7 @@ pub(super) fn elsewhere_row(
                 .child(format!("on {machine}")),
             ),
     )
-    .children((handover == Some(HandoverState::Asked)).then(super::needs_you_mark))
+    .children((handover == Some(HandoverState::Asked)).then(asked_mark))
     .tooltip(move |_, cx| {
         let tip = tip.clone();
         cx.new(|_| ui::Tip::new(tip)).into()
@@ -117,11 +133,11 @@ impl Browser {
         });
         let row_el = ui::nav_row(id.clone(), false)
             .debug_selector(|| id)
-            .children(symbol)
+            .children(row_symbol(symbol, handover))
             .children(label)
             .children(handover.map(|state| {
                 match state {
-                    HandoverState::Asked => super::needs_you_mark(),
+                    HandoverState::Asked => asked_mark(),
                     HandoverState::WithPerson => ui::text(
                         div()
                             .min_w_0()
