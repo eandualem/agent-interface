@@ -8,6 +8,7 @@
 use super::{
     components as ui,
     design::{colors, tokens},
+    held_browsers::{Held, held},
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
@@ -35,20 +36,6 @@ const READ_AGAIN: Duration = Duration::from_secs(5);
 /// sign-ins could be read, the names of other machines asking, and this
 /// machine's browsers that agents hold, none when they could not be read.
 type Read = Result<(Vec<Request>, HashMap<String, SignIn>, bool, Machines), Error>;
-
-/// A signed-in browser on this machine that an agent holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Held {
-    /// The browser, by ID.
-    pub id: String,
-    /// Its name.
-    pub name: String,
-    /// The agent holding it.
-    pub agent: String,
-    /// Since when, as the service gives it: what tells one hold from the
-    /// next.
-    pub since: String,
-}
 
 /// Machine names by ID.
 type Machines = HashMap<String, String>;
@@ -428,42 +415,6 @@ fn read(c: &Connection) -> Read {
         machines = listed.into_iter().map(|m| (m.id, m.name)).collect();
     }
     Ok((open, sign_ins, whole, machines))
-}
-
-/// This machine's signed-in browsers that agents hold, by name; none when
-/// they cannot be read. Only one on this machine can be watched: Core gives
-/// the owner its Chrome's endpoint on that machine's loopback.
-fn held(c: &Connection) -> Option<Vec<Held>> {
-    let local = &c.identity().installation_id;
-    let browsers = match c.browsers(Some(local)) {
-        Ok(browsers) => browsers,
-        // A service without browsers, or one that doesn't show them to this
-        // app, has none held here.
-        Err(Error::Unsupported | Error::Refused(403 | 404)) => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    // An entry that could not be read may be a hold: without it the list
-    // does not say that one ended.
-    if browsers.incomplete {
-        return None;
-    }
-    let mut held: Vec<Held> = browsers
-        .items
-        .into_iter()
-        // Asked for this machine's only; one of another is never listed.
-        .filter(|browser| &browser.machine == local)
-        .filter_map(|browser| {
-            let holder = browser.holder?;
-            Some(Held {
-                agent: holder.agent?,
-                since: holder.since,
-                id: browser.id,
-                name: browser.name,
-            })
-        })
-        .collect();
-    held.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-    Some(held)
 }
 
 /// The card's heading: who asks for which site.

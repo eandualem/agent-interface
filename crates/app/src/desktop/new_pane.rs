@@ -132,7 +132,7 @@ pub(super) struct NewPane {
     /// Running agent-browser sessions by name, each with its page's host.
     browsers: Vec<(String, String)>,
     /// The signed-in browsers agents hold on this machine.
-    held: Vec<super::site_requests::Held>,
+    held: Vec<super::held_browsers::Held>,
     /// Agents opened in this list, by name: its own folds, apart from the panel's.
     expanded: HashSet<String>,
     /// Swarms folded in this list, by [`agent_groups::swarm_key`]; a swarm is
@@ -464,7 +464,7 @@ impl NewPane {
     pub fn set_browsers(
         &mut self,
         browsers: Vec<(String, String)>,
-        held: Vec<super::site_requests::Held>,
+        held: Vec<super::held_browsers::Held>,
         cx: &mut Context<Self>,
     ) {
         if self.browsers != browsers || self.held != held {

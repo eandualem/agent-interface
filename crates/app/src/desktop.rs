@@ -29,6 +29,7 @@ mod earlier_folders;
 mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
+mod held_browsers;
 mod icons;
 mod join_requests;
 mod jump;
