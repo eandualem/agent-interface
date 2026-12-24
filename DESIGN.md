@@ -399,10 +399,10 @@ read; hidden text; and the theme's own colours of selected text and of the
 cursor, where the line under or through a text is held to the colour it is on.
 
 A pair under its floor stands in the test by name with the contrast it has.
-Three are Dark's and six are Light's, on purpose, and so is Nord's `attention`
+Three are Dark's and five are Light's, on purpose, and so is Nord's `attention`
 as a shape: it stays the red of Nord's palette and shows by its hue, with words
-beside it. The others are faults of the bundled themes that are not mended yet.
-A new pair of colour and ground gets a row in the test.
+beside it. No other theme has one. A new pair of colour and ground gets a row in
+the test.
 
 `[font].terminal_size` in `tokens.toml` is the built-in terminal text size
 that fresh settings start from; it is not a theme setting, since the terminal

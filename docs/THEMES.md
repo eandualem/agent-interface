@@ -43,7 +43,9 @@ group and token names below:
 - Without `extends`, a theme extends Dark. Without `name`, it is named after
   its file's id.
 - Anything left out comes from the extended theme, except a colour that
-  [follows from others](#colours-made-from-others) the theme sets. `type` (`"dark"` or
+  [follows from others](#colours-made-from-others) the theme sets. When an update
+  changes a bundled theme's colours, a theme over it takes the new ones wherever it
+  sets none itself; a copy made with **Customize…** sets them all. `type` (`"dark"` or
   `"light"`) is inherited too, so a theme over Light is light unless it sets
   `"type": "dark"`; it tells web views and window captions which kind of
   theme it is.
