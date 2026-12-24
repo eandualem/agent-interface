@@ -300,11 +300,16 @@ impl Code {
         let failed = failed.filter(|(of, _)| of == row);
         // Where it is, or what could not be done with it.
         let place = match failed {
-            Some((_, why)) => cut().text_color(c.attention_text).child(words(why)),
+            // As wide as its words: only what is left over would often be nothing.
+            Some((_, why)) => cut()
+                .flex_grow(1.)
+                .flex_shrink(SOONER)
+                .text_color(c.attention_text)
+                .child(words(why)),
             None => {
                 let folder = Path::new(path).parent().unwrap_or(Path::new(""));
                 let folder = folder.to_string_lossy();
-                cut().text_color(c.muted).child(words(&folder))
+                cut().flex_1().text_color(c.muted).child(words(&folder))
             }
         };
         let since = match row {
@@ -341,7 +346,7 @@ impl Code {
                     .text_color(c.text)
                     .child(words(&row.file_name())),
             )
-            .child(place.flex_1())
+            .child(place)
             .children(since.map(|since| {
                 let since = words(&since);
                 cut().flex_shrink(SOONER).text_color(c.muted).child(since)
