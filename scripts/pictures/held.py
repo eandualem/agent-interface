@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Shoot the agents panel's rows for the signed-in browsers agents hold, on
+this machine and on others, under Xvfb: at the panel's usual width and at its
+narrowest, each with the list at its top and at its end, where the pointer
+rests on a swarm member's row.
+
+Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
+         python3 held.py ROOT OUT - [THEME] [WIDTH HEIGHT]
+HOLDS is all there is to change for another case. HOME, XDG and tmux are
+private to this run; the service is a stand-in.
+"""
+import http.server, json, sys, tempfile, time
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
+ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
+THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
+W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
+OUT.mkdir(parents=True, exist_ok=True)
+for old in OUT.glob("*.png"):
+    old.unlink()
+from linux_smoke import DEFAULT_MACHINE, prepare_profile_env, send_json, start_unix_server, write_library
+from window import open_window, window_manager
+
+USUAL, NARROWEST = 270, 140  # the panel's widths
+HERE = dict(id=DEFAULT_MACHINE, name="laptop")
+BUILD = dict(id="b" * 64, name="build-box")
+LONG = dict(id="c" * 64, name="workstation-in-the-back-office")
+# Each agent's machine, the browser it holds there and its open pages, which
+# the app reads only of one on this machine. `lead` makes it a member of the
+# swarm its name starts with. Seven rows are in sight: the member's come last.
+HOLDS = [
+    dict(agent="atlas", on=HERE, browser="Signed-in browser", pages=["Changelog", "Release notes"]),
+    dict(agent="moss", on=LONG, browser="Studio"),
+    dict(agent="scout", on=BUILD, browser="Signed-in browser"),
+    dict(agent="docs-coder", on=LONG, browser="Signed-in browser", lead="scout"),
+]
+SINCE = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600))
+
+
+def agent(hold):
+    name = hold["agent"]
+    return dict(name=name, registration_id="r-" + name, runtime="claude", model=None, role="main", state="idle", online=True,
+                state_since=time.time() - 300, dir="/work/" + name, machine=hold["on"])
+
+
+def browser(n, hold):
+    return dict(id=f"browser-{n}", name=hold["browser"], machine=hold["on"]["id"], machine_name=hold["on"]["name"],
+                opens_at="https://example.com/", state="in_use", agents=1,
+                holder=dict(agent=hold["agent"], since=SINCE, tabs=len(hold.get("pages", []))))
+
+
+def detail(n, hold):
+    held = browser(n, hold)
+    pages = [dict(id=f"PAGE{k}", url=f"https://example.com/{k}", title=title) for k, title in enumerate(hold.get("pages", []))]
+    return dict(browser=held, holder=held["holder"], pages=pages)
+
+
+def swarm(hold):
+    name = hold["agent"].partition("-")[0]
+    return dict(name=name, status="developing", initiator=hold["lead"], coordinator=hold["agent"], members=[dict(name=hold["agent"])])
+
+
+ANSWERS = {
+    "/health": dict(status="ok", version="0.5.5"),
+    "/api/agents": dict(items=[agent(hold) for hold in HOLDS]),
+    "/api/swarms": dict(items=[swarm(hold) for hold in HOLDS if "lead" in hold]),
+    "/api/status/services": dict(machines=[dict(machine, home=machine is HERE, state="online") for machine in (HERE, BUILD, LONG)]),
+    "/api/browsers": dict(items=[browser(n, hold) for n, hold in enumerate(HOLDS)]),
+    **{f"/api/browsers/browser-{n}": detail(n, hold) for n, hold in enumerate(HOLDS)},
+}
+NOTHING = dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
+
+with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
+    root = Path(d)
+    env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.partition("?")[0]
+            if path.startswith("/api/conversations") or path == "/api/stream":
+                return send_json(self, 404, {})
+            send_json(self, 200, served if path == "/api/profile" else ANSWERS.get(path, NOTHING))
+
+        def do_POST(self):
+            send_json(self, 404, {})
+
+        do_PUT = do_DELETE = do_PATCH = do_POST
+
+        def log_message(self, *_):
+            pass
+
+    server = start_unix_server(socket_path, Provider)
+    leaf = dict(id="000000000003", agent=None)
+    library = write_library(root, dict(version=2, focus=False, selected="000000000001", workspaces=[
+        dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002",
+             tabs=[dict(id="000000000002", name="Release", focus=leaf["id"], tree=leaf)])]))
+    try:
+        with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
+            # Its pages are read last, once their browser's row is listed.
+            ui.wait("Changelog", tries=60, max_x=USUAL)
+            heading = ui.wait("AGENTS", max_x=USUAL)
+            inside = heading["top"] + 60 if heading else H * 3 // 4
+            member = None
+            for width in (USUAL, NARROWEST):
+                if width != USUAL:
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(USUAL), str(H // 2), "mousedown", "1")
+                    for x in ((USUAL + width) // 2, width):
+                        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(H // 2))
+                        time.sleep(0.5)
+                    ui.command("xdotool", "mouseup", "1")
+                    ui.scroll(width // 2, inside, up=True)
+                ui.shot(f"held-{width}")
+                ui.scroll(width // 2, inside)
+                # Found while its words are whole: a width moves no row up or down.
+                member = member or ui.wait("watch", last=True, max_x=width)
+                if member:
+                    ui.hover_at(width // 2, ui.middle(member)[1])
+                    ui.still()
+                    ui.shot(f"held-{width}-member", rest=False)
+            print("done")
+    finally:
+        server.shutdown()
+        server.server_close()
