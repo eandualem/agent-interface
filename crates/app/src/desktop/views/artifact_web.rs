@@ -269,9 +269,10 @@ impl Page {
 thread_local! {
     static SANDBOX_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The page pressed last, with its [`Surface::focused`].
-    static PRESSED: std::cell::RefCell<Option<(gtk::glib::WeakRef<webkit2gtk::WebView>, Parked)>> =
-        const { std::cell::RefCell::new(None) };
+    /// The page pressed last, with its [`Surface::focused`] and its window.
+    static PRESSED: std::cell::RefCell<
+        Option<(gtk::glib::WeakRef<webkit2gtk::WebView>, Parked, gpui::AnyWindowHandle)>,
+    > = const { std::cell::RefCell::new(None) };
 }
 
 /// A page's view, and whether it is parked: a parked view is not live.
@@ -1176,7 +1177,7 @@ impl Surface {
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
                 #[cfg(target_os = "linux")]
-                give_keys_once_pressed(&view, self.focused.clone());
+                give_keys_once_pressed(&view, self.focused.clone(), window.window_handle());
                 #[cfg(target_os = "linux")]
                 on_unused_escape(&view, {
                     let handle = window.window_handle();
@@ -1527,14 +1528,14 @@ fn give_keys(view: &webkit2gtk::WebView, given: bool) {
 /// page pressed before loses both here, since GPUI does not hear this press. X's
 /// focus is not touched: the press has just brought it to this page.
 #[cfg(target_os = "linux")]
-fn give_keys_once_pressed(view: &wry::WebView, focused: Parked) {
+fn give_keys_once_pressed(view: &wry::WebView, focused: Parked, window: gpui::AnyWindowHandle) {
     use gtk::prelude::{ObjectExt, WidgetExt};
     use wry::WebViewExtUnix;
     let native = view.webview();
     give_keys(&native, false);
     native.connect_button_press_event(move |native, _| {
-        let before = PRESSED.replace(Some((native.downgrade(), focused.clone())));
-        if let Some((before, its_focused)) = before
+        let before = PRESSED.replace(Some((native.downgrade(), focused.clone(), window)));
+        if let Some((before, its_focused, _)) = before
             && !std::rc::Rc::ptr_eq(&its_focused, &focused)
         {
             its_focused.set(false);
@@ -1546,6 +1547,19 @@ fn give_keys_once_pressed(view: &wry::WebView, focused: Parked) {
         give_keys(native, true);
         gtk::glib::Propagation::Proceed
     });
+}
+
+/// The window whose page has X's focus. The page holds it in a window of its own
+/// that GPUI does not know, so to GPUI no window is the active one. None while
+/// another program has the focus, whichever page was pressed last.
+#[cfg(target_os = "linux")]
+pub(in crate::desktop) fn window_of_focused_page() -> Option<gpui::AnyWindowHandle> {
+    use gtk::prelude::{Cast, GtkWindowExt, WidgetExt};
+    PRESSED.with_borrow(|pressed| {
+        let (view, _, window) = pressed.as_ref()?;
+        let toplevel = view.upgrade()?.toplevel()?.downcast::<gtk::Window>().ok()?;
+        toplevel.has_toplevel_focus().then_some(*window)
+    })
 }
 
 /// Runs at a page's start, before any listener of its own. WebKit closes an

@@ -322,6 +322,11 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 wait_for(lambda: focused() == page, 'keyboard back in the pressed page with its window')
                 command('xdotool', 'mousemove', '--window', window, '130', '500', 'key', 'Escape')
                 wait_for(lambda: find('ESCAPEKEPT'), 'Escape heard by the page once its window was back')
+                # The app's chords act on the pressed page's window: its pane closes, the
+                # searched list beside it stays.
+                command('xdotool', 'key', 'ctrl+shift+w')
+                wait_for(lambda: {'Nothing', 'ESCAPEKEPT'} & {(word.get('text') or '').strip() for word in words()} == {'Nothing'},
+                         'Close pane by its keys from a pressed page')
             command('xdotool', 'windowactivate', '--sync', window)
             command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
             assert app.wait(timeout=15) == 0, 'application quit failed'
@@ -348,7 +353,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 'Document API load', 'HTML render', 'authored fill opacity', 'sheet under the text',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
                 *(['Escape from the page, and kept by a page that uses it', 'scrolling and letters for the app over the page',
-                  'keys taken from a page by a press in another', 'keys back in a page with its window'] if SCALE == 100 and DPI == 96 else []),
+                  'keys taken from a page by a press in another', 'keys back in a page with its window',
+                  'Close pane by its keys from a pressed page'] if SCALE == 100 and DPI == 96 else []),
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
