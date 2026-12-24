@@ -779,6 +779,8 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     click("All", tries=3)
                 if click("Browsers", tries=3):
                     shot(v, "browsers-tab")
+                    scroll(20)
+                    shot(v, "browsers-tab-end")
                     click("Agents", tries=3)
 
             def tabs(*names):
