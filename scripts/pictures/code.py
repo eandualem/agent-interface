@@ -19,6 +19,8 @@ sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
+# "typing" draws a file that is typed in and its unsaved text, instead of the reading.
+TYPING = len(sys.argv) > 3 and sys.argv[3] == "typing"
 OUT.mkdir(parents=True, exist_ok=True)
 for old in OUT.glob("*.png"):
     old.unlink()
@@ -704,6 +706,12 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
         focus="000000000003",
         tree=dict(id="000000000003", agent=None, view="reports", view_feed="code"),
     )
+    second_tab = dict(
+        id="000000000004",
+        name="Second",
+        focus="000000000005",
+        tree=dict(id="000000000005", agent=None, view="reports", view_feed="code"),
+    )
     model = dict(
         version=2,
         focus=False,
@@ -714,7 +722,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 name="Sample space",
                 profile_id=served["profile_id"],
                 selected="000000000002",
-                tabs=[code_tab],
+                tabs=[code_tab] + ([second_tab] if TYPING else []),
             )
         ],
     )
@@ -749,6 +757,90 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     "6" if left else "7",
                 )
                 time.sleep(1.5)
+
+            def typing_shots():
+                """A file with a caret, each thing the line below it can say, and
+                the list of what is not saved; wide and in a narrow window."""
+                file = root / "repos/harbor-router-stream/crates/router/src/queue/window.rs"
+                original = file.read_text()
+                text = (PANEL + 800, 300)
+
+                def open_file(shot_name):
+                    if not require_click(
+                        "harbor-router", shot_name, tries=10, min_x=PANEL + 260, min_y=80
+                    ):
+                        return False
+                    time.sleep(2.5)
+                    ui.still()
+                    column = dict(min_x=PANEL, max_x=PANEL + 280, min_y=80, max_y=H - 180)
+                    found = require_click("window.rs", shot_name, tries=10, **column)
+                    ui.still()
+                    return found
+
+                def write(words):
+                    ui.click_at(*text)
+                    ui.command("xdotool", "type", "--delay", "40", words)
+                    ui.still()
+
+                def shots(name, word=None):
+                    if word and not ui.wait(word, tries=40, min_x=PANEL, min_y=H // 2):
+                        missed.append(f"{name}: could not find {word!r}")
+                    ui.still()
+                    ui.shot(name)
+                    ui.resize(980, 820)
+                    ui.still()
+                    ui.shot(f"{name}-slim")
+                    ui.resize(W, H)
+                    ui.still()
+
+                if not open_file("20-code-typed"):
+                    return
+                write("let answer = 42; ")
+                shots("20-code-typed")
+
+                # The same file in another tab, which can take the text over.
+                if ui.click("Second", max_x=PANEL) and open_file("21-code-in-another-pane"):
+                    shots("21-code-in-another-pane", "Bring")
+                ui.click("Code", max_x=PANEL)
+                ui.still()
+
+                file.write_text(original + "\n// Written by an agent meanwhile.\n")
+                shots("22-code-changed-on-disk", "Keep")
+                if require_click("Use", "23-code-kept", tries=8, min_x=PANEL, min_y=H // 2):
+                    shots("23-code-kept", "until")
+
+                write("let second = 7; ")
+                file.unlink()
+                shots("24-code-gone", "Discard")
+                file.write_text(original)
+                time.sleep(4)
+
+                # A folder that takes no new file: saving fails.
+                write("let third = 9; ")
+                file.chmod(0o444)
+                file.parent.chmod(0o555)
+                ui.key("ctrl+s")
+                shots("25-code-not-saved", "again")
+                file.parent.chmod(0o755)
+                file.chmod(0o644)
+
+                # The first Escape puts the caret away, the second leaves the file.
+                ui.key("Escape")
+                ui.key("Escape")
+                ui.still()
+                column = dict(min_x=PANEL, max_x=PANEL + 260, min_y=60)
+                if require_click("saved", "26-code-not-saved-list", tries=8, **column):
+                    shots("26-code-not-saved-list")
+
+            if TYPING:
+                wait_for(lambda: polls["n"] >= 1, "initial agents poll", 60)
+                time.sleep(5)
+                ui.still()
+                typing_shots()
+                if missed:
+                    raise RuntimeError("missed shots: " + "; ".join(missed))
+                print("done")
+                sys.exit()
 
             # 01: Full list at wide size (several days, two long tags with large
             # counts, one tag, clean repos, unreadable repo, two agents, one working).
