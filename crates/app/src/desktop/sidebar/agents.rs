@@ -8,10 +8,13 @@ use gpui::{
 };
 
 use super::super::{
-    Browser, agent_groups, components as ui,
+    Browser, agent_groups,
+    browser_view::BrowserRoute,
+    components as ui,
     creation_origin::Target as CreationTarget,
     design::{colors, tokens},
     notes::NoteDrag,
+    own_browsers::OwnKind,
 };
 use super::section_toggle;
 use agent_interface_roster::swarm_integration::Stage;
@@ -202,7 +205,7 @@ impl Browser {
                                 .is_some_and(|target| target.remote_profile.is_none())
                         }),
                 );
-                // Read once for every agent's Browser row.
+                // Read once for every agent's browser rows.
                 let records = self.browser_records();
                 let held = self.held_browsers(cx).to_vec();
                 let tree = agent_groups::tree(
@@ -214,21 +217,28 @@ impl Browser {
                             .and_then(|agents| agents.activity(name))
                             .map(|activity| activity.reviews.clone())
                             .unwrap_or_default(),
-                        browsers: match records.route(name) {
-                            // A browser on record is shown as the service
-                            // records it, and only from its own machine.
-                            Some(super::super::browser_view::BrowserRoute::Clean) => records
-                                .link(name)
-                                .filter(|link| link.open && self.clean_browser_here(name))
-                                .map(|link| self.clean_browser_rows(name, link, cx))
-                                .unwrap_or_default(),
-                            Some(super::super::browser_view::BrowserRoute::Session) => browsers
-                                .get(name)
-                                .map(|session| (self.agent_browser_host(session, cx), None))
-                                .into_iter()
-                                .collect(),
-                            None => Vec::new(),
-                        },
+                        browsers: OwnKind::ALL
+                            .into_iter()
+                            .flat_map(|kind| match records.route(kind, name) {
+                                // A browser on record is shown as the service
+                                // records it, and only from its own machine.
+                                Some(BrowserRoute::Recorded) => records
+                                    .link(kind, name)
+                                    .filter(|link| link.open && self.own_browser_here(name))
+                                    .map(|link| self.own_browser_rows(kind, name, link, cx))
+                                    .unwrap_or_default(),
+                                Some(BrowserRoute::Session) => browsers
+                                    .get(name)
+                                    .map(|session| agent_groups::OwnRow {
+                                        kind,
+                                        label: self.agent_browser_host(session, cx),
+                                        page: None,
+                                    })
+                                    .into_iter()
+                                    .collect(),
+                                None => Vec::new(),
+                            })
+                            .collect(),
                         held: held
                             .iter()
                             .filter(|held| held.agent == name)
@@ -704,7 +714,7 @@ impl Browser {
             agent_groups::Row::Browser {
                 swarm,
                 label: name,
-                named: Some((id, _)),
+                browser: agent_groups::BrowserOf::Held(id, _),
                 elsewhere: Some(machine),
                 ..
             } => super::browser_rows::elsewhere_row((id, swarm.as_deref()), symbol, name, machine),
@@ -712,12 +722,12 @@ impl Browser {
                 agent,
                 swarm,
                 page,
-                named,
+                browser,
                 ..
             } => self.browser_row(
                 (agent, swarm.as_deref()),
                 page.as_deref(),
-                named.as_ref(),
+                browser,
                 (symbol, label),
                 cx,
             ),
