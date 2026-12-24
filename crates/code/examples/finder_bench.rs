@@ -68,7 +68,7 @@ fn fuzzy(typed: &str, texts: &[&str], typos: bool) -> Vec<usize> {
             (Reverse(hit.score), !whole, folders, at)
         })
         .collect();
-    found.sort();
+    found.sort_by_key(|&(score, longer, folders, _)| (score, longer, folders));
     found.into_iter().map(|(.., at)| at).collect()
 }
 
