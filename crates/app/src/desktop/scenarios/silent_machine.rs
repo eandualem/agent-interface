@@ -85,7 +85,7 @@ fn an_agent_that_its_machine_has_not_reported_is_not_called_stopped(cx: &mut Tes
     list_machine(&core, "online", 0);
     let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
-    let away = (away, "The machine is away. (machine_unreachable)");
+    let away = (away, "The machine is away.");
     lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
     list_worker(&core, "offline", "default");
     assert_not_called_stopped(window, &mut vcx, &pane);
@@ -110,7 +110,7 @@ fn a_pane_says_that_its_agents_machine_is_out_of_reach_until_it_is_back(cx: &mut
     list_machine(&core, "online", 0);
     let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
-    let away = (away, "The machine is away. (machine_unreachable)");
+    let away = (away, "The machine is away.");
     lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
     list_machine(&core, "offline", 1);
     list_worker(&core, "offline", "push");

@@ -369,7 +369,7 @@ fn a_pane_whose_opens_fail_five_times_in_a_row_says_why(cx: &mut TestAppContext)
     );
     assert_eq!(
         pane_error(window, &vcx, &pane).as_deref(),
-        Some("The terminal could not be opened. (internal)")
+        Some("The terminal could not be opened.")
     );
 
     core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
@@ -410,7 +410,7 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
             model.pane().unwrap().id.clone()
         })
         .unwrap();
-    let unavailable = Some("Cannot open this view. (unavailable)");
+    let unavailable = Some("Cannot open this view.");
     pass_a_minute(&mut vcx);
     assert_eq!(terminal_opens(&core), 1, "never open yet");
     assert_eq!(pane_error(window, &vcx, &pane).as_deref(), unavailable);
@@ -520,7 +520,7 @@ fn a_pane_that_reconnects_shows_its_last_screen_and_after_a_moment_a_mark(cx: &m
     let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     let before = terminal_opens(&core);
     let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
-    let away = (away, "The machine is away. (machine_unreachable)");
+    let away = (away, "The machine is away.");
     lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
     assert_eq!(terminal_opens(&core), before + 1, "tried at once");
     let last =
@@ -582,7 +582,7 @@ fn a_pane_that_never_had_a_screen_says_why_while_it_reconnects(cx: &mut TestAppC
         terminal.is_some_and(|terminal| terminal.read(cx).terminal_view().is_some())
     });
     let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
-    let away = (away, "The machine is away. (machine_unreachable)");
+    let away = (away, "The machine is away.");
     lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
     assert_eq!(
         drawn("reopen-remote", window, &mut vcx, &pane),
@@ -619,7 +619,7 @@ fn a_pane_that_core_refuses_says_so_at_once_and_only_once(cx: &mut TestAppContex
         terminal.error().is_none() && !terminal.is_connecting()
     });
     let refused = FakeReply::refused(403, "forbidden", "This terminal is not shared with you.");
-    let refused = (refused, "This terminal is not shared with you. (forbidden)");
+    let refused = (refused, "This terminal is not shared with you.");
     lose_the_session(&core, window, &mut vcx, &pane, "access_ended", refused);
     assert_eq!(
         drawn("reopen-remote", window, &mut vcx, &pane),

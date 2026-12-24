@@ -281,6 +281,7 @@ fn service_wire_examples_over_private_sockets() {
         let transient = steps
             .iter()
             .any(|step| step.direction == "service" && step.wire.starts_with("HTTP/1.1 503"));
+        let answer = steps[1].wire.clone();
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             socket.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -309,7 +310,9 @@ fn service_wire_examples_over_private_sockets() {
         if let Some(code) = name.strip_prefix("refused_") {
             let error = opened.err().expect("refusal");
             let reason = error.to_string();
-            assert!(reason.ends_with(&format!("({code})")), "{reason}");
+            // The words are the service's own; its code is not for people.
+            let message = format!(r#""message":"{reason}""#);
+            assert!(answer.contains(&message), "{reason}");
             assert_eq!(refusal_code(&error), Some(code));
             assert_eq!(error.kind() == io::ErrorKind::HostUnreachable, transient);
         } else {

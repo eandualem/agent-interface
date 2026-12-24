@@ -70,7 +70,7 @@ fn refuse_remote_terminal(core: &FakeCore, agent: &str) -> &'static str {
         "/api/terminals/open",
         FakeReply::refused(403, "forbidden", "This terminal is not shared with you."),
     );
-    "This terminal is not shared with you. (forbidden)"
+    "This terminal is not shared with you."
 }
 
 /// Let a minute pass: longer than a shown pane waits between two tries.
