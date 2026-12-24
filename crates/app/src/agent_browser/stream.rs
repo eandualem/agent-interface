@@ -51,7 +51,7 @@
 //! client shows a screenshot of it every `SHOT` instead, and the person's
 //! input is dropped until the view draws a screencast frame again
 //! ([`Stream::still`]). The same holds once a start of the screencast has
-//! brought no frame in time ([`owed`], [`Stream::silent`]).
+//! brought no picture in time ([`owed`], [`Stream::silent`]).
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -429,8 +429,10 @@ struct Latest {
     /// Set while Chrome says the page is hidden: a frame that still comes
     /// is acknowledged and dropped.
     hidden: bool,
-    /// Set once a frame the screencast owes is overdue, until the view takes
-    /// one or the page is hidden.
+    /// The wait for the picture a start of the screencast brings.
+    owed: Owed,
+    /// Set once that is overdue, until the view takes a screencast frame or
+    /// the page is hidden.
     silent: bool,
     /// Consecutive unusable captures since the view last took a picture.
     shot_failures: u8,
@@ -864,7 +866,10 @@ fn run(source: &Source, shared: &Arc<Shared>, bell: Option<&UnixStream>, wake: &
         if shared.stop.load(Ordering::Relaxed) {
             return;
         }
-        reset(&mut lock(shared), State::Unreachable);
+        let mut latest = lock(shared);
+        latest.owed.stop();
+        reset(&mut latest, State::Unreachable);
+        drop(latest);
         wake();
         let mut waited = Duration::ZERO;
         while waited < RETRY && !shared.stop.load(Ordering::Relaxed) {
@@ -892,7 +897,7 @@ fn restart(shared: &Shared) {
 fn hide(latest: &mut Latest) {
     latest.still = true;
     latest.hidden = true;
-    // Screenshots stand in for the frame it may have owed.
+    // Screenshots, with a warning of their own, stand in for its frames.
     latest.silent = false;
     // Nor one still being decoded.
     latest.shown = latest.arrived;
@@ -904,14 +909,23 @@ fn hide(latest: &mut Latest) {
     }
 }
 
-/// The frame the screencast owes is overdue: from now on the picture may be
-/// old, so the person's input, but a release, is dropped. Whether the view
-/// has not heard of it yet.
-fn fall_silent(latest: &mut Latest) -> bool {
+/// Whether the picture the screencast owes has just become overdue: from now
+/// on the one shown may be old, so the person's input, but a release, is
+/// dropped. The time counts only while the page shows and the view has taken
+/// the frame before.
+fn falls_silent(latest: &mut Latest, now: Instant) -> bool {
+    if latest.hidden || latest.frame.is_some() {
+        latest.owed.rest(now);
+        return false;
+    }
+    if latest.silent || !latest.owed.overdue(now) {
+        return false;
+    }
+    latest.silent = true;
     latest
         .input
         .retain(|input| matches!(input, Input::Released(_)));
-    !std::mem::replace(&mut latest.silent, true)
+    true
 }
 
 /// The page shows, as Chrome also says after each start. If it was hidden,
@@ -920,6 +934,7 @@ fn fall_silent(latest: &mut Latest) -> bool {
 fn unhide(latest: &mut Latest) {
     if std::mem::take(&mut latest.hidden) {
         latest.shown = latest.arrived;
+        latest.owed.shows(Instant::now());
     }
 }
 
@@ -1001,8 +1016,6 @@ struct Cast {
     moved: Instant,
     /// When the last key or text was sent.
     typed: Option<Instant>,
-    /// The frame that a start still has to bring.
-    owed: Owed,
     /// Chrome's time of the first frame since the last start, once it came. It
     /// is sent for the start, not because the page changed.
     first: Option<f64>,
@@ -1026,7 +1039,6 @@ impl Cast {
             rests: false,
             moved: now,
             typed: None,
-            owed: Owed::default().start(now),
             first: None,
             drawn: None,
             restarted: false,
@@ -1072,7 +1084,6 @@ impl Cast {
     /// A frame came in the format asked for, sent `at` by Chrome's clock.
     fn came(&mut self, at: f64, now: Instant) {
         self.moved = now;
-        self.owed = Owed::default();
         self.refused = None;
         let Some(first) = self.first else {
             self.first = Some(at);
@@ -1127,12 +1138,12 @@ impl Cast {
         let Some(id) = started else {
             return false;
         };
+        lock(shared).owed.started(Instant::now());
         *self = Self {
             png: self.rests,
             rests: self.rests,
             restarted: true,
             typed: self.typed,
-            owed: self.owed.start(Instant::now()),
             refused: self.refused,
             ..Self::new(id, limit, self.moved)
         };
@@ -1170,6 +1181,7 @@ fn watch(
     let Some(id) = send(socket, Outgoing::Start(limit, false)) else {
         return Ended::Lost;
     };
+    lock(shared).owed.started(Instant::now());
     let mut cast = Cast::new(id, limit, Instant::now());
     // While Chrome says the page is hidden, when its next screenshot is due.
     let mut hidden: Option<Instant> = None;
@@ -1193,8 +1205,9 @@ fn watch(
             )
         };
         let now = Instant::now();
-        // A hidden page owes nothing.
-        if hidden.is_none() && cast.owed.overdue(now) && fall_silent(&mut lock(shared)) {
+        if falls_silent(&mut lock(shared), now) {
+            // Nor does the page get the turn that ends a scroll.
+            (inputs.open, inputs.quiet) = (false, None);
             wake();
         }
         // Neither a hidden page nor a view that is not painting needs a PNG,
@@ -1339,10 +1352,7 @@ fn watch(
                     }
                     Received::Shot | Received::Stale => wake(),
                     Received::Shown(true) => {
-                        // Showing again, it owes a frame as after a start.
-                        if hidden.take().is_some() {
-                            cast.owed = Owed::default().start(Instant::now());
-                        }
+                        hidden = None;
                         unhide(&mut lock(shared));
                     }
                     Received::Shown(false) => {
@@ -1616,6 +1626,7 @@ fn receive(text: &str, shared: &Shared, inputs: &mut Inputs, shots: &mut Shots) 
             },
             metadata: params["metadata"].take(),
             turn: latest.arrived,
+            start: latest.owed.start(),
             connection: latest.connection,
         };
         (frame, latest.png)
@@ -1637,6 +1648,8 @@ struct Arrived {
     metadata: Value,
     /// Its place among the frames that came.
     turn: u64,
+    /// The start it came after.
+    start: u64,
     connection: u64,
 }
 
@@ -1669,6 +1682,7 @@ impl Arrived {
             // hid it: it may be the last one to show.
             Some(frame) if !latest.hidden && self.turn > latest.shown => {
                 latest.shown = self.turn;
+                latest.owed.shown(self.start, Instant::now());
                 // A newer frame replaces one that was never drawn. Its
                 // acknowledgement waits for the view to take a frame, so
                 // Chrome pauses while the view is not painting.
