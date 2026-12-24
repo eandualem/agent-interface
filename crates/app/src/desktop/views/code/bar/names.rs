@@ -2,19 +2,19 @@
 //! file. A click on the first lists the worktrees, where there are others, and one
 //! on the second the changed files.
 
-use gpui::{Context, Div, SharedString, div, prelude::*, px};
+use gpui::{Context, Div, div, prelude::*, px};
 
 use super::menu::Which;
 use crate::desktop::{
     components as ui,
-    design::{TextStyle, colors, tokens},
+    design::{colors, tokens},
     views::{
         code::{
             Code,
             files::{FILE_ROW_HEIGHT, Words, visible_window},
             open::Opened,
         },
-        reader_bar::{self, Names},
+        reader_bar::{self, Names, name},
     },
 };
 
@@ -25,28 +25,6 @@ const LEAST: f32 = 48.0;
 
 const WORKTREE_MENU: &str = "code-worktree-menu";
 const FILE_MENU: &str = "code-file-menu";
-
-/// A name that is cut where there is no room for it, all of it in its tip.
-fn name(
-    id: &'static str,
-    words: impl Into<SharedString>,
-    tip: impl Into<SharedString>,
-    style: &TextStyle,
-) -> gpui::Stateful<Div> {
-    let tip = tip.into();
-    ui::text(
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap(),
-        style,
-    )
-    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-    .child(words.into())
-}
 
 impl Code {
     /// The names, unless the column stands beside the code. In a narrow pane the

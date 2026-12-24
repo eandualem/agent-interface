@@ -11,7 +11,7 @@ use gpui::{AnyElement, Context, Entity, SharedString, canvas, div, prelude::*, p
 use super::{Shown, ViewPane, listing, reports};
 use crate::desktop::{
     components as ui,
-    design::{colors, tokens},
+    design::{TextStyle, colors, tokens},
 };
 
 /// What an opened document or sheet puts in its bar.
@@ -201,6 +201,29 @@ impl Room {
     }
 }
 
+/// A name in the bar that is cut where there is no room for it, all of it in its
+/// tip.
+pub(super) fn name(
+    id: &'static str,
+    words: impl Into<SharedString>,
+    tip: impl Into<SharedString>,
+    style: &TextStyle,
+) -> gpui::Stateful<gpui::Div> {
+    let tip = tip.into();
+    ui::text(
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap(),
+        style,
+    )
+    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+    .child(words.into())
+}
+
 /// Whether the pane is too narrow for the bar's full form.
 pub(super) fn narrow(pane: &ViewPane) -> bool {
     pane.reports.width.slim()
@@ -218,30 +241,13 @@ pub(super) fn frame(
     }
     let (t, c) = (tokens(), colors());
     let narrow = narrow(pane);
-    let tip = SharedString::from(reader.title.clone());
-    let title = ui::text(
-        div()
-            .id("reader-title")
-            .debug_selector(|| "reader-title".into())
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .text_color(c.text),
-        &t.text.reader_title,
-    )
-    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-    .child(reader.title);
+    let title = SharedString::from(reader.title);
+    let title = name("reader-title", title.clone(), title, &t.text.reader_title).text_color(c.text);
     let writer = (!narrow).then(|| {
-        ui::text(
-            div()
-                .flex_shrink_0()
-                .ml(px(t.space.s4))
-                .whitespace_nowrap()
-                .text_color(c.muted),
-            &t.text.status,
-        )
-        .child(reader.writer)
+        let writer = SharedString::from(reader.writer);
+        name("reader-writer", writer.clone(), writer, &t.text.status)
+            .ml(px(t.space.s4))
+            .text_color(c.muted)
     });
     let bar = div()
         .debug_selector(|| "reader-bar".into())
@@ -270,7 +276,11 @@ pub(super) fn frame(
                     .children(names.worktree.map(|name| name.flex_shrink(GIVES_WAY)))
                     .children(names.file),
             ),
-            None => bar.child(title).children(writer).child(div().flex_1()),
+            // The title gives way before the writer, as it does before the names.
+            None => bar
+                .child(title.flex_shrink(GIVES_WAY))
+                .children(writer)
+                .child(div().flex_1()),
         })
         .child(ui::keep_double_click(reader.controls.flex_shrink_0()));
     div()
