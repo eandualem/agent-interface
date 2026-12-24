@@ -27,7 +27,7 @@ use agent_interface_roster::profiles::terminal::RUN_VIEW_ENDED;
 use agent_interface_tmux::connection::SessionWindow;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{Context, Entity, Render, Task, Window, div, prelude::*};
-use std::{cell::Cell, path::PathBuf, sync::Arc, time::Instant};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
 
 static CONNECTION_ATTEMPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -441,6 +441,9 @@ pub(super) struct LiveTerminal {
     retry: Retry,
     /// Whether panes are moving: a view connected meanwhile is held too.
     hold_size: bool,
+    /// How large the place of its session was when the pane last painted it and
+    /// said no error.
+    body: Rc<Cell<Option<gpui::Size<gpui::Pixels>>>>,
     /// Whether the session's windows may differ from `windows`.
     windows_stale: bool,
     /// Recurring 2s window-list check, armed only while shown on a local pane.
@@ -964,12 +967,17 @@ impl LiveTerminal {
             applied_quiet_end: None,
             retry: Retry::default(),
             hold_size: false,
+            body: Default::default(),
             windows_stale: false,
             windows_task: None,
             reconnect_task: None,
         };
         terminal.sync_windows_task(cx);
-        terminal.start_window(selected, None, false, cx);
+        if terminal.target.remote().is_some() {
+            terminal.start_remote_once_drawn(cx);
+        } else {
+            terminal.start_window(selected, None, false, cx);
+        }
         terminal
     }
 
@@ -1286,6 +1294,36 @@ impl LiveTerminal {
         });
     }
 
+    /// Open a new pane's first session at the end of this turn. The browser
+    /// makes the pane as it draws, so the frame is painted by then, and the open
+    /// can ask for the pane's size.
+    fn start_remote_once_drawn(&mut self, cx: &mut Context<Self>) {
+        if self.waits_for_a_person(cx) {
+            return;
+        }
+        self.connecting = true;
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |terminal, cx| {
+                // Unless its agent was found elsewhere meanwhile, which has
+                // begun an open of its own or called this one off.
+                if terminal.connecting && terminal.task.is_none() {
+                    // From here `start_remote` says whether one is under way.
+                    terminal.connecting = false;
+                    terminal.start_remote(false, cx);
+                }
+            });
+        });
+    }
+
+    /// The size its pane has for a session, in cells, once it has been painted.
+    /// A pane in motion only passes through the sizes it is painted at.
+    fn own_size(&self, cx: &gpui::App) -> Option<(u16, u16)> {
+        let body = self.body.get().filter(|_| !self.hold_size)?;
+        let cells = crate::view::embedded_cells(body, cx.text_system(), &appearance());
+        Some(cells)
+    }
+
     fn start_remote(&mut self, reconnect: bool, cx: &mut Context<Self>) {
         use crate::view::remote::{PANE, Remote, layout};
         if self.waits_for_a_person(cx) {
@@ -1299,9 +1337,11 @@ impl LiveTerminal {
             self.access = None;
             self.error = None;
         }
-        // Whichever session opens next is shown in the same pane. A first one
-        // has no size to go by.
-        let last_size = self.view.as_ref().map(|view| view.read(cx).session_size());
+        // Whichever session opens next is shown in the same pane.
+        let size = match &self.view {
+            Some(view) => Some(view.read(cx).session_size()),
+            None => self.own_size(cx),
+        };
         self.connecting = true;
         self.restarts.attempting(false);
         let target = self.target.clone();
@@ -1316,7 +1356,7 @@ impl LiveTerminal {
                 .filter(|c| c.identity().profile_id == profile)
                 .ok_or_else(|| std::io::Error::other(format!("This terminal belongs to profile {profile}. Open it in a workspace bound to that profile.")))?;
             let agent = &target.leaf.attachment.as_ref().unwrap().session;
-            let (stream, writer, close) = connection.open_terminal(agent, last_size)?;
+            let (stream, writer, close) = connection.open_terminal(agent, size)?;
             let (wake, updates) = mpsc::unbounded();
             let (size, access, at_home) = (stream.size, stream.access, stream.at_home);
             let (carry, older) = std::sync::mpsc::channel();
@@ -1708,6 +1748,7 @@ impl LiveTerminal {
             applied_quiet_end: None,
             retry: Retry::default(),
             hold_size: false,
+            body: Default::default(),
             windows_stale: false,
             windows_task: None,
             reconnect_task: None,
@@ -1838,6 +1879,19 @@ impl Render for LiveTerminal {
                     // terminal's own size, cut where it is drawn up.
                     .when(card.is_some(), |el| {
                         el.overflow_hidden().opacity(stopped::BEHIND)
+                    })
+                    // Under an error stand its message and buttons too, which
+                    // give their place to the session that opens next.
+                    .when(self.error.is_none(), |el| {
+                        let body = Rc::clone(&self.body);
+                        el.child(
+                            gpui::canvas(
+                                |_, _, _| (),
+                                move |bounds, (), _, _| body.set(Some(bounds.size)),
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
                     })
                     // A note dragged from the pad is pasted into the pane it is let go on.
                     .on_drag_move(cx.listener(

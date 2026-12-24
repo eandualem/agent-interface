@@ -409,6 +409,12 @@ impl FakeCore {
         self.send_to_remote_terminal(&output_frame(output));
     }
 
+    /// Give the open terminal another size, as Core does once it is asked.
+    pub fn resize_remote_terminal(&self, cols: u64, rows: u64) {
+        let resized = serde_json::json!({"type": "resized", "cols": cols, "rows": rows});
+        self.send_to_remote_terminal(&format!("{resized}\n"));
+    }
+
     fn send_to_remote_terminal(&self, frames: &str) {
         use std::io::Write;
         let mut streams = self.upgraded_sockets.lock().unwrap();
