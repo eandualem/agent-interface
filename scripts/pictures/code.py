@@ -824,8 +824,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.command("xdotool", "type", "--delay", "40", words)
                     ui.still()
 
-                def shots(name, word=None):
-                    if word and not ui.wait(word, tries=40, min_x=PANEL, min_y=H // 2):
+                def shots(name, word=None, min_y=H // 2):
+                    if word and not ui.wait(word, tries=40, min_x=PANEL, min_y=min_y):
                         missed.append(f"{name}: could not find {word!r}")
                     ui.still()
                     ui.shot(name)
@@ -836,6 +836,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
 
                 # The window gets no narrower than this, so the panel is drawn wider.
+                EDGE = 270
+
                 def drag_panel(start, end):
                     ui.command("xdotool", "mousemove", "--window", ui.id, str(start), "400", "mousedown", "1")
                     for x in ((start + end) // 2, end):
@@ -848,9 +850,9 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.resize(640, 820)
                     ui.still()
                     ui.shot(f"{name}-slimmer")
-                    drag_panel(PANEL, PANEL + 70)
+                    drag_panel(EDGE, EDGE + 70)
                     ui.shot(f"{name}-slimmest")
-                    drag_panel(PANEL + 70, PANEL)
+                    drag_panel(EDGE + 70, EDGE)
                     ui.resize(W, H)
                     ui.still()
 
@@ -924,7 +926,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 for kept in root.rglob("code-drafts/*.kept"):
                     kept.chmod(0)
                 if require_click("Copy", "28-code-not-copied", tries=8, min_x=PANEL):
-                    shots("28-code-not-copied", "could")
+                    shots("28-code-not-copied", "could", min_y=0)
                     slim("28-code-not-copied")
 
             if TYPING or UNDO:
