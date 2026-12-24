@@ -1,5 +1,6 @@
 //! What the bar over an open repository has at its end: the arrows that lead
-//! from one change to the next, and the button that puts the files column away.
+//! from one change to the next, the button that puts the files column away, and
+//! the menu.
 
 use gpui::{Context, Focusable, Window, div, prelude::*, px};
 
@@ -9,6 +10,10 @@ use crate::desktop::{
     design::{colors, tokens},
     views::reader_bar,
 };
+
+mod more;
+
+pub(super) use more::Menu;
 
 impl Opened {
     /// Whether a step can lead to a change. It cannot where the same words stand
@@ -26,10 +31,16 @@ impl Opened {
 
 impl Code {
     /// The controls of the bar: an arrow to the change before and one to the
-    /// change after, as long as there are any, and the button for the files
-    /// column, unless that has to be there.
-    pub(in crate::desktop::views) fn bar_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// change after, as long as there are any, the button for the files column,
+    /// unless that has to be there, and the menu, while there is a text. `room`
+    /// is what is under the bar.
+    pub(in crate::desktop::views) fn bar_controls(
+        &self,
+        room: &reader_bar::Room,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let controls = reader_bar::controls();
+        let menu = self.menu_control(room, cx);
         let Some(open) = self.open.as_ref() else {
             return controls;
         };
@@ -41,6 +52,7 @@ impl Code {
             .when(!open.needs_a_file(), |el| {
                 el.child(files_button(self.files_away, cx))
             })
+            .children(menu)
     }
 
     /// Whether the files column is drawn. One that was put away is there again

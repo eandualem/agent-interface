@@ -3166,7 +3166,8 @@ impl ViewPane {
                         title,
                         writer,
                         file: code.read(cx).unlisted_file(),
-                        controls: code.update(cx, |code, cx| code.bar_controls(cx)),
+                        controls: code
+                            .update(cx, |code, cx| code.bar_controls(&self.documents.room, cx)),
                     };
                     reader_bar::frame(self, reader, code, cx)
                 }

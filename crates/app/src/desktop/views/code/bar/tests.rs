@@ -15,12 +15,14 @@ const ARROWS: [&str; 2] = ["code-previous-change", "code-next-change"];
 /// The bar's controls with the code under them.
 struct Pane {
     code: Entity<Code>,
+    room: reader_bar::Room,
     _drawn: Subscription,
 }
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let controls = self.code.update(cx, |code, cx| code.bar_controls(cx));
+        let room = &self.room;
+        let controls = self.code.update(cx, |code, cx| code.bar_controls(room, cx));
         div()
             .size_full()
             .flex()
@@ -60,6 +62,7 @@ fn pane(
         let drawn = cx.observe(&code, |_, _, cx| cx.notify());
         Pane {
             code,
+            room: reader_bar::Room::default(),
             _drawn: drawn,
         }
     });
@@ -248,6 +251,110 @@ fn a_column_that_is_away_is_there_while_a_file_has_to_be_chosen(cx: &mut TestApp
     test_core::close_window(&mut visual, window);
 }
 
+#[gpui::test]
+fn the_menu_breaks_the_lines_of_all_files_of_the_open_ones_kind(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("lines-repo");
+    init_repo(&top, "initial");
+    for file in ["a.rs", "b.rs", "c.txt"] {
+        fs::write(top.join(file), "new\n").unwrap();
+    }
+    let (code, window, mut visual) = pane(&top, cx);
+    let is_wrapped = |file: &str, visual: &mut VisualTestContext| {
+        code.update(visual, |code, cx| code.select_file(file.into(), cx));
+        settle(&code, visual);
+        code.read_with(visual, |code, cx| {
+            let surface = code.file.read(cx).surface().unwrap();
+            surface.read(cx).is_wrapped()
+        })
+    };
+    let all = |visual: &mut VisualTestContext| {
+        ["a.rs", "b.rs", "c.txt"].map(|file| is_wrapped(file, visual))
+    };
+    let choose = |visual: &mut VisualTestContext| {
+        click("code-more", &code, visual);
+        click("code-wrap-lines", &code, visual);
+        assert_eq!(visual.debug_bounds("code-more-menu"), None);
+        let has_keys = visual.update(|window, cx| code.read(cx).is_in_file(window, cx));
+        assert!(has_keys);
+    };
+    assert_eq!(all(&mut visual), [false, false, true]);
+    // With the text file open.
+    choose(&mut visual);
+    assert_eq!(all(&mut visual), [false, false, false]);
+    assert!(!is_wrapped("a.rs", &mut visual));
+    choose(&mut visual);
+    assert_eq!(all(&mut visual), [true, true, false]);
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn escape_closes_the_menu_and_leaves_the_file_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("menu-repo");
+    init_repo(&top, "initial");
+    fs::write(top.join("a"), "new\n").unwrap();
+    let (code, window, mut visual) = pane(&top, cx);
+    let is_drawn = |visual: &mut VisualTestContext| visual.debug_bounds("code-more-menu").is_some();
+
+    click("code-more", &code, &mut visual);
+    assert!(is_drawn(&mut visual));
+    visual.simulate_keystrokes("escape");
+    settle(&code, &mut visual);
+    assert!(!is_drawn(&mut visual));
+    // One that the text left to the pane would give the list the keys.
+    let has_keys = visual.update(|window, cx| code.read(cx).is_in_file(window, cx));
+    assert!(has_keys);
+
+    // The window has the keys, and the pane hands Escape on.
+    click("code-more", &code, &mut visual);
+    assert!(code.update(&mut visual, |code, cx| code.escape(cx)));
+    settle(&code, &mut visual);
+    assert!(!is_drawn(&mut visual));
+
+    // The press on the button closes the menu, and its click does not open it.
+    for is_open in [true, false] {
+        click("code-more", &code, &mut visual);
+        assert_eq!(is_drawn(&mut visual), is_open);
+    }
+
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn the_menu_goes_with_what_it_was_opened_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("menu-repo");
+    init_repo(&top, "initial");
+    for file in ["a", "b"] {
+        fs::write(top.join(file), "new\n").unwrap();
+    }
+    let (code, window, mut visual) = pane(&top, cx);
+    let is_drawn = |visual: &mut VisualTestContext| visual.debug_bounds("code-more-menu").is_some();
+
+    // Another section and back.
+    click("code-more", &code, &mut visual);
+    assert!(is_drawn(&mut visual));
+    code.update(&mut visual, |code, cx| {
+        code.set_shown(false, cx);
+        code.set_shown(true, cx);
+    });
+    settle(&code, &mut visual);
+    assert!(!is_drawn(&mut visual));
+
+    // The next file. Escape then does not go to a menu that nobody sees.
+    click("code-more", &code, &mut visual);
+    assert!(is_drawn(&mut visual));
+    visual.simulate_keystrokes("f7");
+    settle(&code, &mut visual);
+    let open = code.read_with(&visual, |code, _| code.open.as_ref().unwrap().file.clone());
+    assert_eq!(open.as_deref(), Some("b"));
+    assert!(!is_drawn(&mut visual));
+    visual.simulate_keystrokes("escape");
+    assert!(!code.read_with(&visual, |code, _| code.is_open()));
+    test_core::close_window(&mut visual, window);
+}
+
 /// The bar, the name of the open file in it, the first arrow and the last
 /// button, with the column away, in a pane of each of these widths. In the
 /// first one there has to be room for all of them with the column there, or
@@ -292,7 +399,7 @@ fn parts_with_the_column_away(
             "reader-bar",
             "reader-file",
             "code-previous-change",
-            "code-files-button",
+            "code-more",
         ]
         .map(|part| visual.debug_bounds(part).expect(part));
         let [bar, name, arrow, button] = parts;

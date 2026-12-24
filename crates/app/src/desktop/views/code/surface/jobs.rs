@@ -43,7 +43,7 @@ pub(super) struct Jobs {
 }
 
 impl Jobs {
-    /// The font is another one.
+    /// The font is another one, or something else is to be measured.
     pub(super) fn measure_again(&mut self) {
         self.measured = None;
     }
@@ -254,7 +254,9 @@ impl Surface {
     ) {
         self.jobs.comparing = None;
         self.jobs.base = Some(base);
-        if version == self.open.text().version() {
+        // Where the lines are broken by now, the widths of the characters are
+        // still to be measured.
+        if version == self.open.text().version() && !self.is_wrapped() {
             self.jobs.measured = Some(version);
             self.widest = base.max(text);
             // The line that was the longest can be gone. What the last frame

@@ -25,6 +25,9 @@ use super::{tests::compared, *};
 
 const SAMPLES: usize = 1000;
 
+/// Fewer where the background has to come to its end after each one.
+const SWITCHES: usize = 50;
+
 /// Lines as code has them: short and long ones, no two of them the same. Every
 /// `every`th is another one.
 fn code(lines: usize, every: usize) -> String {
@@ -169,6 +172,28 @@ impl Bench {
         });
     }
 
+    /// "Wrap lines" in the menu of the bar, on and off again: the click, and the
+    /// frame that shows it.
+    fn switches(&mut self) {
+        let mut times = [Vec::new(), Vec::new()];
+        for n in 0..2 * SWITCHES {
+            let wraps = n % 2 == 0;
+            times[usize::from(wraps)].push(self.sample(|bench| {
+                bench
+                    .window
+                    .update(&mut bench.cx, |surface, _, cx| {
+                        surface.set_wrapped(wraps, cx);
+                    })
+                    .unwrap();
+            }));
+        }
+        for (what, mut times) in ["lines let go", "lines broken"].into_iter().zip(times) {
+            times.sort_by(f64::total_cmp);
+            let (middle, slowest) = (times[SWITCHES / 2], times[SWITCHES - 1]);
+            println!("  {what}: {middle:.2}, slowest {slowest:.2} of {SWITCHES}");
+        }
+    }
+
     /// A letter at the end of one line in sight after another. The lines typed
     /// in.
     fn letters(&mut self) -> Vec<usize> {
@@ -225,6 +250,7 @@ fn frames() {
                 bench.letters();
                 bench.down("small steps", 12.5);
                 bench.down("jumps, cold", 1.1 * f64::from(size.1));
+                bench.switches();
             }
         }
     }

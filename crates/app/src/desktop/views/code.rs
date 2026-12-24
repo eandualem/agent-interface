@@ -64,6 +64,7 @@ pub(super) struct Code {
     open: Option<Opened>,
     /// The person put the files column away, in whatever is open here.
     files_away: bool,
+    menu: bar::Menu,
     file: Entity<File>,
     /// Last opened worktree per repository (common -> top) while the pane lives.
     last_worktree: HashMap<PathBuf, PathBuf>,
@@ -154,6 +155,7 @@ impl Code {
             reveal: listing::Reveal::default(),
             open: None,
             files_away: false,
+            menu: bar::Menu::default(),
             file,
             last_worktree: HashMap::new(),
             worktree_memory: HashMap::new(),
@@ -213,9 +215,12 @@ impl Code {
         }
     }
 
-    /// Up one level: close an open list menu, or close the open repository back
+    /// Up one level: close an open menu, or close the open repository back
     /// to the list. Returns `false` on the plain list.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.close_menu(cx) {
+            return true;
+        }
         if self.list.menu.take().is_some() {
             cx.notify();
             return true;
@@ -253,6 +258,7 @@ impl Code {
                 self.list.reset();
                 self.search.update(cx, |field, cx| field.clear(cx));
                 self.clock = super::Clock::default();
+                self.close_menu(cx);
                 cx.notify();
             }
         } else if !was_shown {
@@ -320,6 +326,14 @@ impl Code {
                     code.text_selection.borrow().copy(cx);
                 } else {
                     cx.propagate();
+                }
+            }))
+            // An open menu closes first, whatever the text does with Escape.
+            .capture_key_down(cx.listener(|code, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "escape" && !key.modifiers.modified() && code.close_menu(cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
                 }
             }))
             .on_key_down(cx.listener(|code, event: &KeyDownEvent, window, cx| {
