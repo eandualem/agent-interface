@@ -86,7 +86,7 @@ impl Record {
         self.agent_name.as_deref().unwrap_or(&self.author_name)
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         self.id > 0
             && self.id <= i64::MAX as u64
             && crate::is_uuid(&self.video_id)

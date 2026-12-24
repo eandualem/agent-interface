@@ -2,6 +2,8 @@
 //! - `perf_r2_load1_uds_transport`: 1,000 sequential small verified UDS GETs +
 //!   20 quiet SSE streams held idle then cancelled cleanly.
 //! - `perf_r2_load2_doc_decode`: `views::documents::decode` on 4/16/32 MiB docs.
+//! - `perf_r2_load3_video_ranges`, beside `media::Blocks`: a player's small
+//!   ranges, each read for itself and out of blocks.
 
 use std::{
     fmt::Write as _,
@@ -44,7 +46,12 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     }
 }
 
-fn emit_report(case: &str, warmups: usize, samples_ms: &[f64], mut extra: serde_json::Value) {
+pub(crate) fn emit_report(
+    case: &str,
+    warmups: usize,
+    samples_ms: &[f64],
+    mut extra: serde_json::Value,
+) {
     let mut sorted = samples_ms.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let median = percentile(&sorted, 0.50);

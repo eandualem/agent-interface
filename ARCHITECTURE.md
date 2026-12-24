@@ -1399,7 +1399,8 @@ route with its wire limit and digest validation; with it, non-share Documents
 stream over `transport::local` with a 95-second no-byte stall guard (no total
 deadline). `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
-transport; nothing in the app calls it yet. Transport
+transport, for a Document's linked media and, through `Media::open_video`, for
+the file of one version of a video; nothing in the app calls it yet. Transport
 failures remain typed and invalidate the whole read even during optional
 metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
@@ -3292,6 +3293,13 @@ record, or a next place that would repeat the request. A still is read with
 `If-Match` on its digest and is at most 10 MiB. Every read takes a cancel
 handle. `videos::Source` is the trait the list reads through, so the benchmark
 can put invented videos in the client's place.
+
+A video's file is read by ranges through `roster::media`, with `If-Match` on its
+digest. Each read there is a connection of its own, and a web view asks for a
+video in hundreds of ranges of some kilobytes. `media::Blocks` therefore reads
+the file 1 MiB at a time, keeps the four blocks used last, and answers those
+ranges out of them. A range over more than four blocks gets the bytes in its
+first four. A block that could not be read whole is an error and is not kept.
 
 `desktop::views::videos` lists them. It is not opened from a pane yet. It is
 built for a very large number:
