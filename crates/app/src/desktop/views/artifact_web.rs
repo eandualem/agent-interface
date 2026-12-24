@@ -1255,16 +1255,17 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
 }
 
 /// What [`page_hole`] cuts out of `page` for what lies `over` it and for the
-/// `tip` shown in the window: the one rectangle spanning both. A tip beside
-/// the page widens no cut.
+/// `tip` shown in the window: the one rectangle spanning both. One of them
+/// beside the page widens no cut.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn hole_with_tip(
     page: Bounds<Pixels>,
     over: Option<Bounds<Pixels>>,
     tip: Option<Bounds<Pixels>>,
 ) -> Option<(gpui::Size<Pixels>, Bounds<Pixels>)> {
-    let tip = tip.filter(|tip| page_hole(page, *tip).is_some());
-    let over = over.into_iter().chain(tip).reduce(|a, b| a.union(&b))?;
+    let over = (over.into_iter().chain(tip))
+        .filter(|over| page_hole(page, *over).is_some())
+        .reduce(|a, b| a.union(&b))?;
     page_hole(page, over)
 }
 
@@ -1920,6 +1921,11 @@ mod tests {
         assert_eq!(
             hole_with_tip(page, Some(menu), Some(reaching)),
             hole(0., 0., 580., 100.)
+        );
+        // Every page is told of a quick view, also of one over another pane.
+        assert_eq!(
+            hole_with_tip(page, Some(beside), Some(reaching)),
+            hole(0., 0., 200., 50.)
         );
     }
 
