@@ -4,7 +4,7 @@ use super::{
     *,
 };
 
-const ROW: &str = "access-fold-Development tools";
+const ROW: &str = "access-fold-Development Access";
 const SWITCH: &str = "access-development";
 const PUT: &str = "/api/agents/worker/development-access";
 
@@ -113,13 +113,13 @@ fn enabling_development_access_waits_for_restart_and_keeps_command_grants(
     let pending = with_commands(fixture!("agent-access-extras-controls.json"));
     change(&mut h, &pending, true);
     assert_eq!(h.lines("Saved on. Off in the running session."), 1);
-    assert_eq!(h.lines("• Development access will turn on"), 1);
+    assert_eq!(h.lines("• Development Access will turn on"), 1);
     assert_eq!(grants(&h), before);
     let on = with_commands(fixture!("agent-access-development-on.json"));
     h.core.route("GET", RECORD, FakeReply::ok(&on));
     h.read_worker();
     assert_eq!(h.lines("Saved on. On in the running session."), 1);
-    assert_eq!(h.lines("• Development access will turn on"), 0);
+    assert_eq!(h.lines("• Development Access will turn on"), 0);
     assert_eq!(grants(&h), before);
     h.finish();
 }

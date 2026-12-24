@@ -1019,7 +1019,7 @@ lacks the category. Only an `enforced` control with `live: false` in
 a launch known to run is shown as missing from the session. Without the token
 the pane shows no **CLI extras** row and sends nothing for it.
 
-Independently, `development_access_v1` enables the **Development tools** row.
+Independently, `development_access_v1` enables the **Development Access** row.
 The agent's own schema-2 record and mutation replies carry
 `development_access`. The switch reflects `enabled` (off by default).
 `live` describes the running sandbox and null never means off.
@@ -1036,12 +1036,12 @@ An unavailable setting can only be switched off. The owner connection sends
 only `enabled` to `PUT /api/agents/{name}/development-access`. Core refuses
 to enable it for an unsandboxed agent (`development_access_unsandboxed`).
 Switching to unsandboxed mode clears it. Only the owner can enable Development
-access or a CLI extra. A manager with revocation authority over the agent can
+Access or a CLI extra. A manager with revocation authority over the agent can
 also disable either. Both changes take effect at the next start. The restart
 guard echoes Core's pending changes, including the category for each extra.
 
 `swarm_access_v1` adds `swarm_access` to the agent's own record and mutation
-replies: the Development access, folders to read and repositories that the
+replies: the Development Access, folders to read and repositories that the
 members of the swarms it starts from now on begin with. `access/swarms.rs`
 reads and sends it. The setting says nothing of the agent itself and takes no
 part in the restart guard. `PUT /api/agents/{name}/swarm-access` replaces all of
@@ -1055,7 +1055,7 @@ setting, and an old setting sent at the newer revision would overwrite a
 change made elsewhere with no `409 stale_revision`. Without the token the
 client refuses the write locally.
 
-`views/access/swarms.rs` draws it as **New swarms** in the detail of any agent
+`views/access/swarms.rs` draws it as **Swarm access** in the detail of any agent
 that is not itself a swarm's. Each control sends the whole setting it was drawn
 from with one part changed. It adds with the forms that Folders and GitHub have:
 `views/access/adding.rs` names each form (`Slot`), what it offers and the grant
@@ -1157,7 +1157,7 @@ With `runtime_extras_v1` or `development_access_v1`, machine-dependent settings
 can change without a revision increase too. The pane then also reads the selected agent's record on an
 `agent.access` event at the revision shown, when the overview changes its live
 mode, pending mode or machine, when its machine goes offline or comes back in
-the roster's machine list, when **CLI extras** or **Development tools** is
+the roster's machine list, when **CLI extras** or **Development Access** is
 opened, and once after a change that omitted an advertised setting. An event
 during a read leads to one more read after it. The overview never carries
 these settings, so it never clears them. A failed read and choosing another
@@ -1176,7 +1176,7 @@ For a single-agent record read (`GET /api/agents/{name}/access`), an unreadable
 success reply (`Error::Invalid`) or wrong-agent reply calls `apply_for` to mark
 that agent incomplete (read-only at its highest seen revision), while other
 read errors leave the shown record as it is, apart from CLI extras and
-development access. For access-record mutations and
+Development Access. For access-record mutations and
 bulk edits (`record_for` targets, not role/place, GitHub identity or browser
 lifecycle writes), an unreadable success reply, wrong-agent reply, structured
 `outcome_unknown` or `internal` refusal, or an omitted bulk-edit result

@@ -419,10 +419,10 @@ pub(super) fn pending_change_label(change: &PendingChange, access: &AgentAccess)
         },
         PendingChange::Docker { .. } => "Docker access".into(),
         PendingChange::DevelopmentAccess => match &access.development_access {
-            Some(state) if !state.enabled => "Development access will turn off".into(),
-            Some(state) if state.available => "Development access will turn on".into(),
-            Some(_) => "Development access (saved on, unavailable)".into(),
-            None => "Development access".into(),
+            Some(state) if !state.enabled => "Development Access will turn off".into(),
+            Some(state) if state.available => "Development Access will turn on".into(),
+            Some(_) => "Development Access (saved on, unavailable)".into(),
+            None => "Development Access".into(),
         },
         // Only an enforced choice is sure to hold once it restarts.
         PendingChange::RuntimeExtra(extra) => {

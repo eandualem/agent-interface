@@ -665,15 +665,16 @@ Access groups registered reviewers under **REVIEWERS**. For the selected
 agent, **Manages** separates authority over other agents from the agent's
 own access. Too narrow for the list beside the agent, the two take turns,
 a `back_button` to **Agents** leading the agent's name; a bulk edit keeps
-its list above the changes. **CLI extras** and **Development tools** appear independently
-when Core advertises them. Switches show saved choices. The text below each
-extra describes the running session, with a badge for limited or unverified
-support. Development tools lists read-only tool folders separately from
-any added writable folders. The restart summary names pending changes. What
-the agent's swarms begin with is a card of its own, **ITS SWARMS**, as the agent
-itself reaches nothing by it; its row opens on a sentence that says whom it is
-for, and adds with the forms that Folders and GitHub have. A card with no row
-to show is not drawn. The
+its list above the changes. **CLI extras** and **Development Access** appear
+independently when Core advertises them. Switches show saved choices. The text
+below each extra describes the running session, with a badge for limited or
+unverified support. Development Access lists read-only tool folders separately
+from any added writable folders. The restart summary names pending changes.
+What the agent's swarms begin with is a card of its own, **ITS NEW SWARMS**, as
+the agent itself reaches nothing by it; its row, **Swarm access**, opens on a
+sentence that says whom it is for, and adds with the forms that Folders and
+GitHub have. Both settings have the names that Core's commands and
+documentation use. A card with no row to show is not drawn. The
 Browsers tab draws as the detail does: `group_card`s under uppercase
 headings (**NEEDS YOU**, then **BROWSERS** with this machine's name), each
 open card's parts labelled in the `access_label` column, and a quiet **New
