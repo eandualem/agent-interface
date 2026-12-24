@@ -25,6 +25,8 @@ use crate::desktop::{
     design::{TextStyle, colors, tokens},
 };
 
+#[cfg(test)]
+mod bench;
 mod code;
 
 use code::{COLOURED, Code};
