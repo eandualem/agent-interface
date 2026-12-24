@@ -161,7 +161,7 @@
   const mapped = (color, fill) => {
     const { l, c, h } = oklch(color);
     // Map the colour only. The browser composites it over the actual backdrop.
-    const at = Math.min(1, (l - page.from) / page.span);
+    let at = Math.min(1, (l - page.from) / page.span);
     if (c >= 0.045 && hues.length) {
       const turn = (d) => Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
       const hue = hues.reduce((best, next) => (turn(next.h - h) < turn(best.h - h) ? next : best));
@@ -174,12 +174,14 @@
       const amount = Math.min(1, Math.max(0.16, at / reach));
       return css(mix(theme.page, hue.color, amount), color.a);
     }
-    // Lighter than a light page, or darker than a dark one: a raised card. A
-    // sheet that holds the text would then be one that fills the view, so it
-    // takes the theme's page and what is behind it the tint.
-    if (page.sheet < -0.005 && at < 0.07) {
-      return css(mix(theme.tint, theme.page, Math.min(1, Math.max(0, at / page.sheet))), color.a);
+    // A sheet that holds the text takes the theme's page. The fills from there to
+    // the first fifth of the way to the text move up in step, the body at most to
+    // the tint; no text or border does.
+    if (page.sheet < -0.005 && fill !== false && at < 0.2) {
+      const body = Math.min(0.07, (0.2 * page.sheet) / (page.sheet - 0.2));
+      at = at < 0 ? Math.max(0, body * (1 - at / page.sheet)) : body + at * (1 - body / 0.2);
     }
+    // Lighter than a light page, or darker than a dark one: a raised card.
     if (at < -0.005) return css(theme.raised, color.a);
     let below = ramp[0];
     for (const stop of ramp) {
