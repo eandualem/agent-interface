@@ -6,7 +6,7 @@
 
 use agent_interface_roster::{MachineState, ProfileMachine, Snapshot, views::epoch_seconds};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
@@ -46,8 +46,8 @@ pub(super) struct Silences {
     /// The machines as last listed. A read may come without them.
     machines: Vec<ProfileMachine>,
     /// The agents whose machine said that they stopped, or was heard from and
-    /// said nothing else.
-    stopped: HashSet<String>,
+    /// said nothing else, and that machine's ID: it says nothing of another.
+    stopped: HashMap<String, String>,
     waits: HashMap<String, Wait>,
     of: HashMap<String, Silence>,
 }
@@ -69,7 +69,7 @@ impl Silences {
         if snapshot.machines_read {
             self.machines.clone_from(&snapshot.machines);
         }
-        let mut stopped = HashSet::new();
+        let mut stopped = HashMap::new();
         let mut waits = HashMap::new();
         let mut of = HashMap::new();
         for (name, details) in &snapshot.details {
@@ -111,10 +111,10 @@ impl Silences {
             }
             let heard = wait.as_ref().and_then(|wait| wait.heard);
             if source != Some("default")
-                || self.stopped.contains(name)
+                || self.stopped.get(name) == Some(&machine.id)
                 || heard.is_some_and(|heard| at.duration_since(heard) >= REPORT)
             {
-                stopped.insert(name.clone());
+                stopped.insert(name.clone(), machine.id.clone());
                 continue;
             }
             of.insert(name.clone(), Silence::Unreported);
