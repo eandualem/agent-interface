@@ -4255,8 +4255,8 @@ mod tests {
             assert_eq!(dark.alert(), (dark.palette[1], dark.background));
         }
 
-        /// Files on their way are work, no error. Typed input that was not sent
-        /// is one, also while it is said beside them.
+        /// Files on their way are work, no error. What went wrong meanwhile is one
+        /// and is said first.
         #[gpui::test]
         fn only_what_went_wrong_is_said_on_the_terminals_red(cx: &mut TestAppContext) {
             let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
@@ -4267,6 +4267,7 @@ mod tests {
             for (transferring, error, alarms) in [
                 (true, None, false),
                 (true, Some(remote::NOT_SENT), true),
+                (true, Some("The note was not dropped."), true),
                 (false, Some(remote::NOT_SENT), true),
             ] {
                 view.update(vcx, |view, cx| {
@@ -4283,6 +4284,11 @@ mod tests {
                     })
                 });
                 assert_eq!(on_red, alarms, "{transferring} {error:?}");
+                let message = view.read_with(vcx, |view, _| view.message()).unwrap();
+                assert!(
+                    message.starts_with(error.unwrap_or(SENDING_FILES)),
+                    "{message}"
+                );
             }
         }
 

@@ -1806,6 +1806,33 @@ mod tests {
         assert!(agents.stopped("worker"));
     }
 
+    /// Core goes on listing the last state it heard. That it is old can also come
+    /// of the agent's own report, on a machine that is there.
+    #[test]
+    fn an_old_state_has_a_reason_while_the_agents_machine_is_out_of_reach() {
+        let known = |source: &str, machine: &str| {
+            let mut snapshot = Snapshot::default();
+            let agents = format!(
+                r#"{{"items":[{{"name":"worker","state":"busy","state_source":"{source}",
+                     "evidence":["reported 9m ago"],"machine":{{"id":"b","name":"laptop"}}}}]}}"#
+            );
+            snapshot.update(agents.as_bytes());
+            let machines = format!(
+                r#"{{"machines":[{{"id":"b","name":"laptop","home":false,"state":"{machine}"}}]}}"#
+            );
+            snapshot.update_machines(Some(machines.as_bytes()));
+            let agents = LiveAgents::default();
+            agents.update(snapshot);
+            agents.known("worker")
+        };
+        let away = known("stale", "offline");
+        assert_eq!(away.silence.as_deref(), Some("laptop is out of reach"));
+        assert_eq!((away.state, away.stale), (AgentState::Working, true));
+        assert_eq!(away.stale_reason.as_deref(), Some("reported 9m ago"));
+        assert_eq!(known("stale", "online").silence, None);
+        assert_eq!(known("push", "offline").silence, None);
+    }
+
     #[test]
     fn a_swarms_agents_work_under_the_name_of_the_one_that_started_it() {
         let mut snapshot = Snapshot::default();

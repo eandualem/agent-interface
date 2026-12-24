@@ -907,6 +907,46 @@ mod tests {
         harness.finish();
     }
 
+    /// Its last state stays in the tip, marked as old, with the reason under it.
+    #[gpui::test]
+    fn the_tip_of_an_old_state_says_that_the_machine_is_out_of_reach(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let list = json!([{
+            "name": "worker", "runtime": "claude", "dir": "", "tags": [],
+            "state": "busy", "state_source": "stale", "evidence": ["reported 9m ago"],
+            "machine": { "id": "other-machine", "name": "build-box" }
+        }]);
+        let mut harness = open_team(
+            "team-away",
+            move |core| {
+                let payload = json!({ "items": list, "agents": list });
+                core.route("GET", "/api/agents", FakeReply::ok(payload));
+                let machines = json!({ "machines": [{
+                    "id": "other-machine", "name": "build-box", "home": false, "state": "offline",
+                }] });
+                core.route("GET", "/api/status/services", FakeReply::ok(machines));
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| pane.agents.silence("worker").is_some());
+        let tip = harness.read(|pane, _| {
+            let Some(Data::Team(team)) = &pane.data else {
+                unreachable!()
+            };
+            about(pane, &team.members[0])
+        });
+        assert_eq!(
+            tip.lines().take(3).collect::<Vec<_>>(),
+            [
+                "working · stale",
+                "build-box is out of reach",
+                "reported 9m ago"
+            ]
+        );
+        harness.finish();
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn a_double_click_on_stop_only_asks(cx: &mut gpui::TestAppContext) {
