@@ -3234,6 +3234,109 @@ fn with_a_caret_every_key_is_for_the_text_until_escape(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn what_was_typed_is_saved_and_taken_back_also_after_escape(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    let name = name_in_column("b.rs", &window, &visual);
+    visual.simulate_click(name, gpui::Modifiers::default());
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
+    let look = |visual: &mut gpui::VisualTestContext| {
+        let looked = window.read_with(visual, |code, cx| {
+            let file = code.file.read(cx);
+            let [text, _] = file.surface().unwrap().read(cx).texts();
+            (file.has_caret(cx), text.slice(0..text.end()).into_owned())
+        });
+        looked.unwrap()
+    };
+    visual.simulate_keystrokes("enter x escape secondary-s");
+    let file = dir.path().join("keys-repo/b.rs");
+    wait_code_cx(cx, &window, |code, cx| {
+        let is_saved = fs::read_to_string(&file).unwrap() == "xfn b() {}\n";
+        is_saved && code.file.read(cx).is_idle() && code.open.as_ref().unwrap().is_idle()
+    });
+    super::super::test_core::draw_window(&mut visual);
+    // Space is for a reader still.
+    visual.simulate_keystrokes("secondary-z space");
+    assert_eq!(look(&mut visual), (false, "fn b() {}\n".to_owned()));
+    visual.simulate_keystrokes("secondary-shift-z");
+    assert_eq!(look(&mut visual), (false, "xfn b() {}\n".to_owned()));
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// The line below the text and the mark in the files column, in the window.
+#[gpui::test]
+fn what_is_unsaved_is_marked_and_its_buttons_leave_the_keyboard_to_the_text(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    let name = name_in_column("b.rs", &window, &visual);
+    visual.simulate_click(name, gpui::Modifiers::default());
+    wait_for_text("fn b() {}\n", &window, &mut visual, cx);
+    assert!(visual.debug_bounds("code-unsaved").is_none());
+    visual.simulate_keystrokes("enter x");
+    super::super::test_core::draw_window(&mut visual);
+    assert!(visual.debug_bounds("code-unsaved").is_some());
+    assert!(visual.debug_bounds("code-strip").is_none());
+
+    let file = dir.path().join("keys-repo/b.rs");
+    fs::write(&file, "fn c() {}\n").unwrap();
+    window
+        .update(&mut visual, |code, _, cx| {
+            code.sync_file(Some(Instant::now()), cx);
+        })
+        .unwrap();
+    wait_code_cx(cx, &window, |code, cx| code.file.read(cx).is_idle());
+    super::super::test_core::draw_window(&mut visual);
+    let keep = visual.debug_bounds("code-strip-keep").unwrap().center();
+    visual.simulate_click(keep, gpui::Modifiers::default());
+    visual.simulate_keystrokes("y secondary-s");
+    wait_code_cx(cx, &window, |code, cx| {
+        let is_saved = fs::read_to_string(&file).unwrap() == "xyfn b() {}\n";
+        is_saved && code.file.read(cx).is_idle() && code.open.as_ref().unwrap().is_idle()
+    });
+    super::super::test_core::draw_window(&mut visual);
+    assert!(visual.debug_bounds("code-unsaved").is_none());
+    assert!(visual.debug_bounds("code-strip").is_none());
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+/// What Git says of a file does not take away what somebody typed in it.
+#[gpui::test]
+fn a_deleted_file_stays_open_while_something_is_unsaved(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, mut visual) = pane_with_two_files(dir.path(), cx);
+    window
+        .update(&mut visual, |code, window, cx| {
+            code.select_file("README.md".into(), cx);
+            let focus = code.file.focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    wait_for_text("# Fixture\n", &window, &mut visual, cx);
+    visual.simulate_keystrokes("enter x");
+    fs::remove_file(dir.path().join("keys-repo/README.md")).unwrap();
+    window
+        .update(&mut visual, |code, _, cx| code.saved(Instant::now(), cx))
+        .unwrap();
+    wait_code_cx(cx, &window, |code, cx| {
+        let open = code.open.as_ref().unwrap();
+        open.is_deleted() && open.is_idle() && code.file.read(cx).is_idle()
+    });
+    super::super::test_core::draw_window(&mut visual);
+    assert!(visual.debug_bounds("code-strip-discard").is_some());
+    window
+        .read_with(&visual, |code, cx| {
+            assert_eq!(code.file.read(cx).message(), None);
+        })
+        .unwrap();
+
+    super::super::test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
 fn a_name_selected_by_a_double_click_on_its_row_can_be_copied(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (window, mut visual) = pane_with_two_files(dir.path(), cx);

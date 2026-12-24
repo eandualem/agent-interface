@@ -9,13 +9,17 @@ use agent_interface_code_text::{
     indent,
     motion::Motion,
     open::Open,
+    text::Text,
     typing::{self, Reach},
     undo::Typed,
 };
-use gpui::{Context, KeyDownEvent, Keystroke, Modifiers, Window};
+use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, Window};
 
 use super::{Heights, Surface, lines::Side};
-use crate::desktop::shortcuts::command_modifier;
+use crate::desktop::{
+    shortcuts::command_modifier,
+    views::code::saving::{Choice, strip::Act},
+};
 
 const IS_MAC: bool = cfg!(target_os = "macos");
 
@@ -55,27 +59,96 @@ fn motion(key: &str, reach: Reach, page: usize) -> Option<Motion> {
     })
 }
 
+fn copy_all(text: &Text, cx: &mut Context<Surface>) {
+    let text = text.slice(0..text.end()).into_owned();
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+}
+
 impl Surface {
-    /// Make a change of the person where the caret is. Without one there is none.
-    pub(super) fn type_with(&mut self, cx: &mut Context<Self>, typed: impl FnOnce(&Open) -> Typed) {
+    /// Make a change of the person where the caret is. Returns `false` if there is
+    /// none, or if another view has something unsaved in this file.
+    pub(super) fn type_with(
+        &mut self,
+        cx: &mut Context<Self>,
+        typed: impl FnOnce(&Open) -> Typed,
+    ) -> bool {
         if !self.has_caret() {
-            return;
+            return false;
         }
         let typed = typed(&self.open);
+        if !typed.edits.is_empty() && !self.saving.claim(cx) {
+            return false;
+        }
         (self.removed, self.saving.unmade) = (None, None);
         self.change(cx, |open, heights| open.change(heights, &typed));
+        self.settle(cx);
         self.caret_moved(cx);
+        true
     }
 
-    /// Take the last step back, or do it again.
+    /// Take the last step back, or do it again. After a save that is a change as
+    /// any other.
     fn step(&mut self, again: bool, cx: &mut Context<Self>) {
+        if !self.saving.claim(cx) {
+            return;
+        }
         self.removed = None;
         let made = self.change(cx, |open, heights| match again {
             true => open.redo(heights),
             false => open.undo(heights),
         });
-        self.saving.unmade = made.err();
+        self.saving.unmade = made.err().map(|why| (why, again));
+        self.settle(cx);
         self.caret_moved(cx);
+        if !self.has_caret() {
+            // The next frame only follows a caret.
+            self.open.show_cursor(self.heights());
+        }
+    }
+
+    /// Take a step back or do it again if that is what the key is for.
+    fn step_by_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let mods = key.modifiers;
+        let others = mods.alt || if IS_MAC { mods.control } else { mods.platform };
+        if !command_modifier(mods) || others {
+            return false;
+        }
+        let again = match key.key.as_str() {
+            "z" => mods.shift,
+            "y" if !IS_MAC && !mods.shift => true,
+            _ => return false,
+        };
+        self.step(again, cx);
+        true
+    }
+
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        self.saving.save(self.open.text(), cx);
+    }
+
+    /// Do what was clicked in the line below the text.
+    pub(in super::super) fn act(&mut self, act: Act, cx: &mut Context<Self>) {
+        match act {
+            Act::KeepMine(number) => {
+                // Not if another text has come since that was drawn: they are asked
+                // about that one then.
+                self.saving.disk.keep_mine(&mut self.open, number);
+                self.settle(cx);
+            }
+            Act::UseNew => self.saving.choose(Choice::UseNew, self.open.text(), cx),
+            Act::Discard => self.saving.choose(Choice::Discard, self.open.text(), cx),
+            Act::TryAgain => self.save(cx),
+            Act::CopyMine => copy_all(self.open.text(), cx),
+            Act::CopyPutAway => {
+                if let Some(text) = self.saving.put_away() {
+                    copy_all(text, cx);
+                }
+            }
+            Act::ForgetPutAway => self.saving.forget_put_away(cx),
+            Act::CloseAside => self.saving.forget_aside(cx),
+            // It belongs to the file and not to this view.
+            Act::CloseFailure(_) => {}
+        }
     }
 
     fn cut(&mut self, cx: &mut Context<Self>) {
@@ -112,6 +185,7 @@ impl Surface {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
+        self.saving.forget_unmade(cx);
         let is_used = if self.has_caret() {
             // The input method uses the keys itself as long as it composes.
             self.marked().is_none() && self.key_at_caret(key, cx)
@@ -119,7 +193,8 @@ impl Surface {
             // One that is still held from opening the file asks for nothing.
             !event.is_held && self.bring_caret_by_key(window, cx)
         } else {
-            self.key(key, cx)
+            // What was typed can be taken back also after Escape.
+            self.key(key, cx) || self.saving.is_typed() && self.step_by_key(key, cx)
         };
         if is_used {
             cx.stop_propagation();
@@ -128,14 +203,16 @@ impl Surface {
 
     /// Whether the key does something at the caret.
     fn key_at_caret(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.step_by_key(key, cx) {
+            return true;
+        }
         let (name, mods) = (key.key.as_str(), key.modifiers);
         let others = mods.alt || if IS_MAC { mods.control } else { mods.platform };
         if command_modifier(mods) && !others {
             match name {
                 "x" if !mods.shift => self.cut(cx),
                 "v" if !mods.shift => self.paste(cx),
-                "z" => self.step(mods.shift, cx),
-                "y" if !IS_MAC && !mods.shift => self.step(true, cx),
+                "s" if !mods.shift => self.save(cx),
                 "a" | "c" => return self.key(key, cx),
                 _ => return self.key_with_reach(name, mods, cx),
             }
@@ -183,7 +260,7 @@ impl Surface {
                 false => indent::tab(open.text(), open.syntax(), open.selection()),
             }),
             _ => return false,
-        }
+        };
         true
     }
 }

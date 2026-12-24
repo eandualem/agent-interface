@@ -38,7 +38,7 @@ mod test_support;
 mod watch;
 mod workers;
 
-use file::{File, Step};
+use file::{File, Saved, Step};
 use list::format_count;
 use open::*;
 use repositories::*;
@@ -123,6 +123,9 @@ impl Code {
             window,
             |code: &mut Self, _, step: &Step, window, cx| code.step(*step, window, cx),
         );
+        let saved = cx.subscribe(&file, |code: &mut Self, _, Saved(at): &Saved, cx| {
+            code.saved(*at, cx);
+        });
         let (open_tx, mut open_rx) = mpsc::unbounded::<OpenEvent>();
         let open_pump = cx.spawn(async move |this, cx| {
             while let Some(event) = open_rx.next().await {
@@ -163,7 +166,7 @@ impl Code {
             #[cfg(test)]
             watches: false,
             _open_pump: open_pump,
-            _subscriptions: vec![searched, observed, observed_file, stepped],
+            _subscriptions: vec![searched, observed, observed_file, stepped, saved],
         }
     }
 

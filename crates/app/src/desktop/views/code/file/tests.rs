@@ -40,6 +40,8 @@ type Reader = mpsc::UnboundedSender<Answer>;
 
 /// A file view in a window. The test gives the answers of the reader itself.
 fn pane(cx: &mut TestAppContext) -> (Entity<Pane>, Entity<File>, &mut VisualTestContext) {
+    // A thread of its own stores what is typed.
+    cx.executor().allow_parking();
     let (pane, cx) = cx.add_window_view(|_, cx| {
         let file = cx.new(File::new);
         file.update(cx, |file, _| file.by_hand = Some(Vec::new()));

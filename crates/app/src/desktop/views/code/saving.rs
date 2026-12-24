@@ -1,15 +1,98 @@
 //! What somebody typed in the code view and has not saved yet.
+//!
+//! `holders` knows which view may be typed in, `store` keeps what must not be lost,
+//! and `strip` says below the text what the person has to know. Here is what one
+//! view knows beside its text, and what follows for the path from each change of
+//! that text, each news of the disk and each end of a save.
 
-use agent_interface_code_text::{text::Text, undo::Unmade, unsaved::Disk};
+use std::{
+    io, mem,
+    path::{Path, PathBuf},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
+use agent_interface_code_text::{
+    open::Open,
+    text::Text,
+    undo::Unmade,
+    unsaved::{Disk, OnDisk, Question, Reading, Stand},
+};
+use gpui::{App, Context, Task};
+
+use super::{
+    Code,
+    file::Target,
+    surface::{Surface, SurfaceEvent},
+};
+use holders::Claim;
+use store::{Kept, Outcome, Whose};
+
+pub(super) mod holders;
 mod store;
+pub(super) mod strip;
+#[cfg(test)]
+mod tests;
 
-/// What the view of a file knows of the disk. What is typed cannot be saved yet,
-/// so this only says whether a text from there may be shown.
+/// What the view of a file knows of the disk, and of its path there.
 pub(super) struct Saving {
     pub(super) disk: Disk,
-    /// Why the last press of Undo or Redo did nothing.
-    pub(super) unmade: Option<Unmade>,
+    /// Without it there is nothing to save, and nobody else has the file.
+    target: Option<Target>,
+    /// Somebody has begun to type in this view. It then stays for as long as the
+    /// file is open.
+    is_typed: bool,
+    is_unsaved: bool,
+    /// What the person is asked, or has to know, before they can save.
+    question: Option<Question>,
+    /// The disk has no text, and nothing is unsaved.
+    lacks_text: bool,
+    choosing: Option<Choosing>,
+    /// Why nothing came of the last choice.
+    not_kept: Option<String>,
+    /// What the person gave up for the text of the disk.
+    put_away: Option<PutAway>,
+    /// A draft was handed to the store since the path was claimed.
+    is_stored: bool,
+    not_stored: Option<String>,
+    /// A draft that could not be read, where the store has put it.
+    aside: Option<PathBuf>,
+    /// Why the last press of Undo did nothing, or that of Redo if this is `true`.
+    pub(super) unmade: Option<(Unmade, bool)>,
+}
+
+/// What the person is asked, without the texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    Changed(Reading),
+    Gone,
+    Unreadable,
+}
+
+/// What takes the person's text away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Choice {
+    /// The text of the disk goes in its place.
+    UseNew,
+    /// There is none, and theirs goes.
+    Discard,
+}
+
+/// A choice that waits until the text is kept.
+struct Choosing {
+    choice: Choice,
+    /// `None` while it is being written.
+    kept: Option<PutAway>,
+    _keeping: Task<()>,
+}
+
+struct PutAway {
+    text: Text,
+    kept: Kept,
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 impl Saving {
@@ -17,7 +100,338 @@ impl Saving {
     pub(super) fn new(text: Text) -> Self {
         Self {
             disk: Disk::new(text.into()),
+            target: None,
+            is_typed: false,
+            is_unsaved: false,
+            question: None,
+            lacks_text: false,
+            choosing: None,
+            not_kept: None,
+            put_away: None,
+            is_stored: false,
+            not_stored: None,
+            aside: None,
             unmade: None,
+        }
+    }
+
+    pub(super) fn set_target(&mut self, target: Target) {
+        self.target = Some(target);
+    }
+
+    pub(super) fn is_typed(&self) -> bool {
+        self.is_typed
+    }
+
+    pub(super) fn is_unsaved(&self) -> bool {
+        self.is_unsaved
+    }
+
+    pub(super) fn lacks_text(&self) -> bool {
+        self.lacks_text
+    }
+
+    fn asked(&self) -> Option<Asked> {
+        self.question.as_ref().map(|question| match question {
+            Question::Changed(_, number) => Asked::Changed(*number),
+            Question::Gone => Asked::Gone,
+            Question::Unreadable => Asked::Unreadable,
+        })
+    }
+
+    /// Whether the person may change the text. Whoever does is asked for it right
+    /// before, in the same call. Not while another view has something unsaved in
+    /// this file.
+    pub(super) fn claim(&mut self, cx: &mut Context<Surface>) -> bool {
+        if let Some(target) = &self.target {
+            match holders::claim(target, cx.weak_entity(), cx) {
+                Claim::Refused => return false,
+                Claim::Held => {}
+                Claim::New => self.is_stored = false,
+            }
+            if !self.is_typed {
+                let (target, view) = (target.clone(), cx.entity_id());
+                cx.on_release(move |surface, cx| {
+                    let failures = surface.saving.disk.take_failures();
+                    holders::failed(&target, failures, cx);
+                    holders::leave(&target, view, cx);
+                })
+                .detach();
+            }
+        }
+        self.is_typed = true;
+        true
+    }
+
+    /// Find out how the text stands to the disk now, and what follows from that for
+    /// the path. Returns the text of the disk that is to go in, if there is one.
+    pub(super) fn settle(
+        &mut self,
+        open: &Open,
+        cx: &mut Context<Surface>,
+    ) -> Option<(OnDisk, Reading)> {
+        let asked = self.asked();
+        let arriving = self.weigh(open.text());
+        if asked != self.asked() {
+            cx.notify();
+        }
+        if let Some(target) = self.target.clone() {
+            // First, as they are lost with the view.
+            holders::failed(&target, self.disk.take_failures(), cx);
+            if !self.is_unsaved {
+                self.not_stored = None;
+                holders::let_go(&target, cx.entity_id(), cx);
+            } else if !self.is_stored && self.is_holder(cx) {
+                self.store(target, open, cx);
+            }
+        }
+        self.go_on_choosing(open.text(), cx);
+        arriving
+    }
+
+    fn is_holder(&self, cx: &Context<Surface>) -> bool {
+        let holder = self.target.as_ref().map(|one| holders::holder(one, cx));
+        holder == Some(Some(cx.entity_id()))
+    }
+
+    fn weigh(&mut self, text: &Text) -> Option<(OnDisk, Reading)> {
+        let stand = self.disk.weigh(text);
+        self.is_unsaved = matches!(stand, Stand::Unsaved | Stand::Ask(_));
+        (self.question, self.lacks_text) = (None, false);
+        match stand {
+            Stand::Even | Stand::Unsaved => None,
+            Stand::Show(on_disk, reading) if !on_disk.is_damaged() => Some((on_disk, reading)),
+            // The signs that stand for broken bytes are never to be typed in.
+            Stand::Show(..) | Stand::NoText(_) => {
+                self.lacks_text = true;
+                None
+            }
+            Stand::Ask(question) => {
+                let is_chosen = self
+                    .chosen()
+                    .is_some_and(|kept| kept.version() == text.version());
+                let arriving = match &question {
+                    Question::Changed(on_disk, reading) if is_chosen => {
+                        Some((on_disk.clone(), *reading))
+                    }
+                    _ => None,
+                };
+                self.question = Some(question);
+                arriving
+            }
+        }
+    }
+
+    /// Store a draft of what is unsaved now.
+    fn store(&mut self, target: Target, open: &Open, cx: &mut Context<Surface>) {
+        let Some(draft) = self.disk.draft(open.text(), open.selection()) else {
+            return;
+        };
+        self.is_stored = true;
+        let told = match holders::store(cx) {
+            Ok(store) => store.put(target, Some(draft)),
+            Err(error) => {
+                self.not_stored = Some(error.to_string());
+                return cx.notify();
+            }
+        };
+        cx.spawn(async move |surface, cx| {
+            // Nothing comes of one that gave way to a newer one.
+            let Ok(Outcome { result, aside }) = told.await else {
+                return;
+            };
+            let _ = surface.update(cx, |surface, cx| {
+                let saving = &mut surface.saving;
+                saving.not_stored = result.err().map(|error| error.to_string());
+                if aside.is_some() {
+                    saving.aside = aside;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Save this text, if it is unsaved and nothing has to be answered before. The
+    /// save goes on to its end also if this view goes.
+    pub(super) fn save(&mut self, text: &Text, cx: &mut Context<Surface>) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        // A save that runs takes this text along.
+        let Some(save) = self.disk.save(text) else {
+            return;
+        };
+        holders::save_begins(&target, cx);
+        let Target { worktree, path } = target.clone();
+        let ran = cx
+            .background_executor()
+            .spawn(async move { save.run(&worktree, Path::new(&path)) });
+        cx.spawn(async move |_, cx| {
+            let ran = ran.await;
+            cx.update(|cx| holders::save_ended(&target, &ran, cx));
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------- To give up what is unsaved
+
+    /// The text that was kept for [`Choice::UseNew`], as long as that waits.
+    pub(super) fn chosen(&self) -> Option<&Text> {
+        let choosing = self.choosing.as_ref()?;
+        let kept = choosing.kept.as_ref()?;
+        (choosing.choice == Choice::UseNew).then_some(&kept.text)
+    }
+
+    /// The new text has gone in, in the place of the one that was kept.
+    pub(super) fn chosen_is_in(&mut self) {
+        if let Some(choosing) = self.choosing.take_if(|one| one.choice == Choice::UseNew) {
+            self.put_away = choosing.kept;
+        }
+    }
+
+    /// Begin to do what the person chose, unless a choice is being done.
+    pub(super) fn choose(&mut self, choice: Choice, text: &Text, cx: &mut Context<Surface>) {
+        if self.choosing.is_none() {
+            self.keep(choice, text.clone(), cx);
+        }
+    }
+
+    /// Keep the text that is to go. Only then may it.
+    fn keep(&mut self, choice: Choice, text: Text, cx: &mut Context<Surface>) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        self.not_kept = None;
+        cx.notify();
+        let store = match holders::store(cx) {
+            Ok(store) => store,
+            Err(error) => {
+                (self.choosing, self.not_kept) = (None, Some(error.to_string()));
+                return;
+            }
+        };
+        let kept = text.clone();
+        let keeping = cx.background_executor().spawn(async move {
+            let (whose, at) = (Whose::Mine, now());
+            let text = text.slice(0..text.end());
+            let file = store.keep(&target, whose, at, text.as_bytes())?;
+            io::Result::Ok(Kept {
+                file,
+                target,
+                whose,
+                at,
+            })
+        });
+        let keeping = cx.spawn(async move |surface, cx| {
+            let result = keeping.await;
+            let _ = surface.update(cx, |surface, cx| {
+                surface.saving.was_kept(kept, result);
+                cx.notify();
+                surface.settle(cx);
+            });
+        });
+        self.choosing = Some(Choosing {
+            choice,
+            kept: None,
+            _keeping: keeping,
+        });
+    }
+
+    fn was_kept(&mut self, text: Text, result: io::Result<Kept>) {
+        match result {
+            Ok(kept) => {
+                if let Some(choosing) = &mut self.choosing {
+                    choosing.kept = Some(PutAway { text, kept });
+                }
+            }
+            Err(error) => {
+                (self.choosing, self.not_kept) = (None, Some(error.to_string()));
+            }
+        }
+    }
+
+    /// See what is to be done about a choice whose text is kept.
+    fn go_on_choosing(&mut self, text: &Text, cx: &mut Context<Surface>) {
+        let Some(Choosing {
+            choice,
+            kept: Some(kept),
+            ..
+        }) = &self.choosing
+        else {
+            return;
+        };
+        let (choice, is_theirs) = (*choice, kept.text.version() == text.version());
+        match (choice, self.asked()) {
+            // It goes in once it is prepared.
+            (Choice::UseNew, Some(Asked::Changed(_))) if is_theirs => return,
+            (Choice::Discard, Some(Asked::Gone | Asked::Unreadable))
+                if is_theirs && self.is_holder(cx) =>
+            {
+                self.choosing = None;
+                if let Some(target) = &self.target {
+                    holders::let_go(target, cx.entity_id(), cx);
+                }
+                return cx.emit(SurfaceEvent::GivenUp);
+            }
+            _ => {}
+        }
+        // Either they have typed on, or there is nothing to choose any more.
+        if let Some(kept) = self.choosing.take().and_then(|choosing| choosing.kept) {
+            forget(kept.kept, cx);
+        }
+        cx.notify();
+        if choice == Choice::UseNew && matches!(self.asked(), Some(Asked::Changed(_))) {
+            self.keep(choice, text.clone(), cx);
+        }
+    }
+
+    /// Delete what was given up, as the person has closed the line that says where
+    /// it is.
+    pub(super) fn forget_put_away(&mut self, cx: &mut Context<Surface>) {
+        if let Some(put_away) = self.put_away.take() {
+            forget(put_away.kept, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn put_away(&self) -> Option<&Text> {
+        self.put_away.as_ref().map(|put_away| &put_away.text)
+    }
+
+    pub(super) fn forget_aside(&mut self, cx: &mut Context<Surface>) {
+        self.aside = None;
+        cx.notify();
+    }
+
+    /// What was said about the last press of Undo is over with the next key.
+    pub(super) fn forget_unmade(&mut self, cx: &mut Context<Surface>) {
+        if mem::take(&mut self.unmade).is_some() {
+            cx.notify();
+        }
+    }
+}
+
+/// Delete a text that was kept, in the background. It goes after 30 days in any
+/// case.
+fn forget(kept: Kept, cx: &mut App) {
+    if let Ok(store) = holders::store(cx) {
+        let forgotten = async move {
+            if let Err(error) = store.forget(&kept) {
+                tracing::warn!(event = "code_kept_not_deleted", error_kind = ?error.kind(), "A kept text was not deleted");
+            }
+        };
+        cx.background_executor().spawn(forgotten).detach();
+    }
+}
+
+impl Code {
+    /// A file of the open worktree was saved here. Not every system tells of what
+    /// is written in it.
+    pub(super) fn saved(&mut self, at: Instant, cx: &mut Context<Self>) {
+        if let Some(open) = self.open.as_mut() {
+            open.watched.turn.changed(at);
+            self.start_read_if_stale(cx);
         }
     }
 }

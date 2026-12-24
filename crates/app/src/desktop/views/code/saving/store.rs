@@ -88,6 +88,13 @@ pub(super) struct Kept {
     pub(super) at: u64,
 }
 
+impl Kept {
+    /// Until when, in milliseconds since 1970.
+    pub(super) fn until(&self) -> u64 {
+        self.at.saturating_add(KEPT_FOR)
+    }
+}
+
 /// A file here that cannot be used. It stays as it is.
 #[derive(Debug)]
 pub(super) struct Unreadable {
@@ -128,7 +135,7 @@ impl Store {
         Self::new(settings.with_file_name(FOLDER))
     }
 
-    fn new(folder: PathBuf) -> io::Result<Self> {
+    pub(super) fn new(folder: PathBuf) -> io::Result<Self> {
         let queue = Arc::new(Queue::default());
         let writer = (folder.clone(), queue.clone());
         thread::Builder::new()

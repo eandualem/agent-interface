@@ -417,6 +417,12 @@ impl Surface {
         }
     }
 
+    /// Lines taken out are selected no more, as the base is to be another one.
+    pub(super) fn forget_removed(&mut self) {
+        self.removed = None;
+        self.drag.take_if(|drag| drag.from.0 == Side::Base);
+    }
+
     /// Whether the key does something for a reader.
     pub(in super::super) fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let mods = key.modifiers;
@@ -429,6 +435,8 @@ impl Surface {
             match key.key.as_str() {
                 "a" => self.select_all(cx),
                 "c" => self.copy(cx),
+                // What was typed before the caret was put away.
+                "s" if self.saving.is_unsaved() => self.save(cx),
                 _ => return false,
             }
             return true;

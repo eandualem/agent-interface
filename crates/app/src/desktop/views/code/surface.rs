@@ -20,7 +20,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
-use super::saving::Saving;
+use super::{file::Target, saving::Saving};
 use crate::desktop::{Copy, SelectAll, design::tokens, zoom};
 
 #[cfg(test)]
@@ -62,6 +62,8 @@ pub(super) enum SurfaceEvent {
     /// The last change was in the view for a moment. Said only where the
     /// changes are shown, once for each text from the disk.
     Seen,
+    /// What was typed is kept elsewhere, and this view is over.
+    GivenUp,
 }
 
 /// Where to begin in a file that was just opened.
@@ -182,6 +184,12 @@ impl Surface {
         self
     }
 
+    /// Say which file this is, so that what is typed can be saved.
+    pub(super) fn of(mut self, target: Target) -> Self {
+        self.saving.set_target(target);
+        self
+    }
+
     /// Edit the file, take what the background made for it or go somewhere in
     /// it. All but the wheel goes through here, so that no line is drawn as it
     /// was before.
@@ -253,6 +261,13 @@ impl Surface {
         [self.open.text().clone(), self.saving.disk.shown()]
     }
 
+    /// The text the changes are counted from.
+    #[cfg(test)]
+    pub(super) fn base(&self) -> String {
+        let base = self.open.base();
+        base.slice(0..base.end()).into_owned()
+    }
+
     /// How far sideways the last frame was drawn.
     #[cfg(test)]
     pub(super) fn drawn_across(&self) -> Option<f64> {
@@ -281,9 +296,15 @@ impl Surface {
     }
 
     /// Whether there is nothing to draw: the text is empty, no line taken out of
-    /// it is shown, and nobody is typing in it.
+    /// it is shown, and nobody types in it or did.
     pub(super) fn is_blank(&self) -> bool {
-        self.open.rows().count_rows() == 0 && !self.has_caret()
+        self.open.rows().count_rows() == 0 && !self.stays()
+    }
+
+    /// Whether no other view may take the place of this one as long as the file is
+    /// open. Somebody types in it: their steps, or the caret, would go with it.
+    pub(super) fn stays(&self) -> bool {
+        self.has_caret() || self.saving.is_typed()
     }
 
     /// The screen lines of the file as this view has them.

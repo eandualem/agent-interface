@@ -30,6 +30,7 @@ use gpui::{
 use super::{
     open::CancelOnDrop,
     reading::{self, Answer, Base, Held},
+    saving::holders,
     surface::{GoTo, Next, Surface, SurfaceEvent},
 };
 
@@ -67,7 +68,7 @@ fn is_prose(path: &Path, language: Option<Language>) -> bool {
 }
 
 /// Which file of which worktree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Target {
     pub(super) worktree: PathBuf,
     /// From the top of the worktree.
@@ -89,6 +90,10 @@ pub(super) enum Step {
     Next,
     Previous,
 }
+
+/// A file of this worktree was saved here, at that time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Saved(pub(super) Instant);
 
 /// A text on screen, or about to be.
 struct View {
@@ -113,6 +118,8 @@ pub(super) struct File {
     /// `None` where words from outside stand in place of a file, or nothing.
     target: Option<Target>,
     base: Base,
+    /// When Git was asked what `base` comes from, if that is known.
+    git_asked: Option<Instant>,
     /// How a file that has changed is shown.
     mode: Mode,
     /// The changed file after this one.
@@ -148,9 +155,11 @@ pub(super) struct File {
 
 impl File {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        holders::join(cx.weak_entity(), cx);
         Self {
             target: None,
             base: Base::Pending,
+            git_asked: None,
             mode: Mode::Whole,
             next: None,
             begin: Begin::Line(0),
@@ -209,6 +218,27 @@ impl File {
         }
     }
 
+    /// Say when Git was asked what the base of the open file comes from. Before that
+    /// base is given.
+    pub(super) fn set_git_asked(&mut self, at: Option<Instant>) {
+        self.git_asked = at;
+    }
+
+    /// A file was saved at that time. All that is known of its worktree is read
+    /// again after that, and the file too if it is this one.
+    pub(super) fn saved(&mut self, target: &Target, at: Instant, cx: &mut Context<Self>) {
+        let Some(open) = &self.target else {
+            return;
+        };
+        if open.worktree == target.worktree {
+            cx.emit(Saved(at));
+        }
+        if open == target {
+            self.turn.changed(at);
+            self.read_if_due(cx);
+        }
+    }
+
     /// Say something in place of a file, and leave the one that is open.
     pub(super) fn show_message(&mut self, words: impl Into<String>, cx: &mut Context<Self>) {
         self.leave(Some(words.into()), cx);
@@ -239,12 +269,17 @@ impl File {
         (self.job, self.patience, self.coming) = (None, None, None);
     }
 
-    /// Show what changed alone or the whole file, wherever something changed.
+    /// Show what changed alone or the whole file, wherever something changed. Where
+    /// somebody types only their own switch does that, and no save.
     pub(super) fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.mode = mode;
+        let is_switched = std::mem::replace(&mut self.mode, mode) != mode;
         for view in [&self.shown, &self.coming].into_iter().flatten() {
-            if self.is_open(view) {
-                let mode = self.mode_of(&view.text, view.base.as_ref().map(|(_, base)| base));
+            let surface = view.surface.read(cx);
+            let stays = surface.stays();
+            if self.is_open(view) && (is_switched || !stays) {
+                let [typed, _] = surface.texts();
+                let text = if stays { &typed } else { &view.text };
+                let mode = self.mode_of(text, view.base.as_ref().map(|(_, base)| base));
                 view.surface
                     .update(cx, |surface, cx| surface.set_mode(mode, cx));
             }
@@ -308,6 +343,12 @@ impl File {
     pub(super) fn surface(&self) -> Option<&Entity<Surface>> {
         let view = self.shown.as_ref().filter(|view| !view.is_blank);
         view.map(|view| &view.surface)
+    }
+
+    /// The file that is on screen, or in whose place there are words.
+    pub(super) fn on_screen(&self) -> Option<&Target> {
+        let shown = self.shown.as_ref().map(|view| &view.target);
+        shown.or(self.target.as_ref())
     }
 
     /// Whether what is typed goes into the text on screen.
@@ -409,12 +450,14 @@ impl File {
         let base = self.base.clone();
         let view = self.current();
         let last = self.text.as_ref().map(|read| read.text().clone());
-        let texts = view.map(|view| view.surface.read(cx).texts());
+        // The one of the disk first: a text that reads the same is known by its
+        // version, see `is_base`.
+        let texts = view.map(|view| {
+            let [typed, shown] = view.surface.read(cx).texts();
+            [shown, typed]
+        });
         let held = Held {
-            texts: last
-                .into_iter()
-                .chain(texts.into_iter().flatten())
-                .collect(),
+            texts: texts.into_iter().flatten().chain(last).collect(),
             base: view.and_then(|view| view.base.clone()),
         };
         let unread = tell.clone();
@@ -443,12 +486,13 @@ impl File {
         match answer {
             Answer::Text(text) => {
                 self.text = Some(text);
-                // Marks on screen stay until this text has its own.
-                let without_marks = match self.current() {
-                    Some(view) => view.base.is_none(),
+                // Marks on screen stay until this text has its own, but for those
+                // of a view that stays itself.
+                let is_shown = match self.current() {
+                    Some(view) => view.base.is_none() || view.surface.read(cx).stays(),
                     None => self.is_slow,
                 };
-                if without_marks {
+                if is_shown {
                     self.show(None, cx);
                 }
             }
@@ -460,12 +504,22 @@ impl File {
             // that fails too it is told, or steady writes would hide it.
             Answer::Words(..)
                 if self.turn.is_behind() && !failed_before && self.line(cx).is_some() => {}
+            // A file without a letter is a text like any other to who types in it.
+            Answer::Words(_, Ok(empty)) if !empty.is_damaged() && self.stays(cx) => {
+                let is_known = matches!(self.base, Base::Same | Base::Empty);
+                let base = is_known.then(|| empty.text().clone());
+                self.text = Some(empty);
+                self.show(base, cx);
+            }
             Answer::Words(words, news) => {
                 self.hand_on(news, cx);
-                if let Some(line) = self.line(cx) {
-                    self.begin = Begin::Line(line);
+                // What somebody typed stays, and is said to be all there is.
+                if !self.keeps_text(cx) {
+                    if let Some(line) = self.line(cx) {
+                        self.begin = Begin::Line(line);
+                    }
+                    self.replace(Some(words), cx);
                 }
-                self.replace(Some(words), cx);
             }
         }
         if !goes_on {
@@ -486,6 +540,18 @@ impl File {
         }
     }
 
+    /// Whether the view of the open file stays as long as that has a text.
+    fn stays(&self, cx: &App) -> bool {
+        self.current()
+            .is_some_and(|view| view.surface.read(cx).stays())
+    }
+
+    /// Whether it stays also where the disk has no text.
+    fn keeps_text(&self, cx: &App) -> bool {
+        let surface = self.current().map(|view| view.surface.read(cx));
+        surface.is_some_and(|surface| surface.stays() && !surface.saving.lacks_text())
+    }
+
     fn lose_patience(&mut self, cx: &mut Context<Self>) {
         (self.is_slow, self.patience) = (true, None);
         if self.current().is_some() {
@@ -504,6 +570,9 @@ impl File {
         let (Some(target), Some(read)) = (self.target.clone(), self.text.clone()) else {
             return;
         };
+        if self.stays(cx) {
+            return self.go_on(read, base, cx);
+        }
         let text = read.text().clone();
         let mode = self.mode_of(&text, base.as_ref());
         let version = base.as_ref().map(Text::version);
@@ -524,6 +593,35 @@ impl File {
         self.bring(target, text, base, mode, cx);
     }
 
+    /// Tell a view that stays what was read. Where nothing is unsaved the text goes
+    /// into it, and another base takes the place of the one there is.
+    fn go_on(&mut self, read: OnDisk, base: Option<Text>, cx: &mut Context<Self>) {
+        let base = base.filter(|base| self.is_base(base, cx));
+        if let Some(view) = self.coming.as_mut().or(self.shown.as_mut()) {
+            view.text = read.text().clone();
+            if let Some(base) = base {
+                view.surface
+                    .update(cx, |surface, cx| surface.rebase(base.clone(), cx));
+                view.base = Some((self.base.clone(), base));
+            }
+        }
+        self.hand_on(Ok(read), cx);
+    }
+
+    /// Whether the changes in the view that stays are to be counted from this one
+    /// now. Where Git says that nothing has changed, that is the text of the disk.
+    /// But if it is the one that was saved here, Git can have been asked before.
+    fn is_base(&self, base: &Text, cx: &App) -> bool {
+        let Some(view) = self.current() else {
+            return false;
+        };
+        let [_, shown] = view.surface.read(cx).texts();
+        self.base != Base::Same
+            || view.base.is_none()
+            || base.version() != shown.version()
+            || holders::knows_last_save(&view.target, self.git_asked, cx)
+    }
+
     fn bring(
         &mut self,
         target: Target,
@@ -541,7 +639,9 @@ impl File {
         let before = base.as_ref().map_or(&text, |(_, base)| base).clone();
         let open = Open::new(language, before, text.clone(), mode);
         let surface = cx.new(|cx| {
-            let mut surface = Surface::new(open, cx).focused_as(&self.focus);
+            let mut surface = Surface::new(open, cx)
+                .focused_as(&self.focus)
+                .of(target.clone());
             if is_prose {
                 surface = surface.wrapped(cx);
             }
@@ -560,6 +660,7 @@ impl File {
                 }
                 file.swap(cx);
                 file.look_for_rows(&surface, cx);
+                file.look_for_text(&surface, cx);
             }),
         ];
         self.coming = Some(View {
@@ -578,6 +679,13 @@ impl File {
     fn swap(&mut self, cx: &mut Context<Self>) {
         if self.coming.is_none() {
             return;
+        }
+        let shown = self.shown.as_ref().filter(|view| self.is_open(view));
+        if shown.is_some_and(|view| view.surface.read(cx).stays()) {
+            // Somebody has begun to type meanwhile. What was read for the other
+            // one, this one is to be told.
+            self.coming = None;
+            return self.read_again(cx);
         }
         // Asked every time, as the reader may scroll while it waits.
         let has_marks = self.shown.as_ref().is_some_and(|view| view.base.is_some());
@@ -625,12 +733,45 @@ impl File {
         }
     }
 
+    /// Read the file again if nothing is unsaved any more in a view that stayed
+    /// without a text on the disk. What the disk has instead is said then.
+    fn look_for_text(&mut self, surface: &Entity<Surface>, cx: &mut Context<Self>) {
+        let is_current = self.current().is_some_and(|view| view.surface == *surface);
+        if is_current && self.job.is_none() && surface.read(cx).saving.lacks_text() {
+            self.read_again(cx);
+        }
+    }
+
+    fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.turn.changed(Instant::now());
+        self.read_if_due(cx);
+    }
+
+    /// What was typed in a view is given up. The file opens as if for the first
+    /// time, and shows what the disk has.
+    fn open_anew(&mut self, from: &Entity<Surface>, cx: &mut Context<Self>) {
+        let is_from = |view: &mut View| view.surface == *from;
+        if let Some(line) = self.line(cx) {
+            self.begin = Begin::Line(line);
+        }
+        let Some(view) = self.shown.take_if(is_from) else {
+            return;
+        };
+        cx.notify();
+        if let Some(target) = self.target.clone().filter(|open| *open == view.target) {
+            let (base, next) = (self.base.clone(), self.next.clone());
+            self.open(target, base, self.mode, self.begin, cx);
+            self.next = next;
+        }
+    }
+
     /// Hear of a step past the changes, unless it was made in the file before,
     /// which stays on screen for a while, or while nobody knows the changes.
     fn hear(&mut self, from: &Entity<Surface>, event: SurfaceEvent, cx: &mut Context<Self>) {
         let step = match event {
             SurfaceEvent::NextFile => Step::Next,
             SurfaceEvent::PreviousFile => Step::Previous,
+            SurfaceEvent::GivenUp => return self.open_anew(from, cx),
             SurfaceEvent::Moved { .. } | SurfaceEvent::Seen => return,
         };
         let shown = self.shown.as_ref().filter(|view| view.surface == *from);
@@ -662,6 +803,7 @@ impl File {
 }
 
 impl EventEmitter<Step> for File {}
+impl EventEmitter<Saved> for File {}
 
 impl Focusable for File {
     fn focus_handle(&self, _: &App) -> FocusHandle {

@@ -104,7 +104,7 @@ fn what_is_composed_is_one_step(cx: &mut TestAppContext) {
     assert_eq!(now(&surface, cx), "|\nuse one;\n");
     cx.simulate_keystrokes("secondary-z");
     surface.read_with(cx, |surface, _| {
-        assert_eq!(surface.saving.unmade, Some(Unmade::NoStep));
+        assert_eq!(surface.saving.unmade, Some((Unmade::NoStep, false)));
     });
 }
 

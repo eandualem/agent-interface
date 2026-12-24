@@ -39,7 +39,8 @@ impl Surface {
 
     /// Put exactly this in the place of some bytes, and nothing closes itself. The
     /// parts of a word that is composed are one step, as each begins with what is
-    /// selected after the one before. Returns the bytes that it has now.
+    /// selected after the one before. Returns the bytes that it has now, which are
+    /// none if nobody may type here.
     fn put_letters(
         &mut self,
         bytes: Range<usize>,
@@ -57,8 +58,11 @@ impl Surface {
             },
             kind: Kind::Typing,
         };
-        self.type_with(cx, |_| typed);
-        put
+        if self.type_with(cx, |_| typed) {
+            put
+        } else {
+            0..0
+        }
     }
 }
 

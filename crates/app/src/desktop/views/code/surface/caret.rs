@@ -22,7 +22,8 @@ use super::{
     lines::{Lines, Side, Stretch, width},
 };
 
-/// What is typed cannot be saved yet, so only tests get a caret.
+/// What is typed goes with the view when another file is opened, so only tests get a
+/// caret yet.
 const IS_OPEN: bool = cfg!(test);
 
 /// The columns that stay in sight on both sides of the caret.

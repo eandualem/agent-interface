@@ -3569,9 +3569,9 @@ on macOS.
 What a read has found goes to `code-text`'s `unsaved`, which the view keeps in
 `views/code/saving.rs`, and only a text that may be shown is prepared for that.
 If something is typed until it is ready, it does not go in. The background
-prepares the newest one, compares the text with its base and then looks for its
-longest line, and beside that reads the colours, of the text before those of the
-base.
+compares the text with another base, if one has come, prepares the newest text,
+compares the text with its base and then looks for its longest line, and beside
+that reads the colours, of the text before those of the base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
 the next one waits for it, while colours stop at once. The first frame waits up
@@ -3600,8 +3600,8 @@ nothing, also right after some lines were selected to be copied. A caret
 released, or with Enter, and goes with Escape. Every press in a pane takes the
 focus from the text, also one on a button that gives it back with the click, so
 without the focus the caret stays where it is: it is not drawn, no key goes to
-it, and what was composed is no longer marked. Until what is typed can be saved
-only tests get one (`IS_OPEN`). With a caret the text takes its keys first
+it, and what was composed is no longer marked. Until what is typed outlives its
+view only tests get one (`IS_OPEN`). With a caret the text takes its keys first
 (`surface/typing.rs`), and `Code` uses none of those it leaves, which are for the
 input method. The letters of that come through `surface/input.rs`, which finds a
 place counted in UTF-16 units without reading what is before it. What is composed
@@ -3642,10 +3642,10 @@ file was opened: the last of them waits for the changes and the first frame.
 change last gone to, or else the line four tenths down the view, stays at its
 height, and changing back at once leads to where the reader was.
 
-`code-text`'s `write` saves the person's text. No view calls it yet. An agent can
-write the same file at any moment and its tools would honour no lock, so the
-file is replaced only if it still holds the text that was shown, from which the
-person's was made, and whether it did is found out from the file that gave way:
+`code-text`'s `write` saves the person's text. An agent can write the same file
+at any moment and its tools would honour no lock, so the file is replaced only
+if it still holds the text that was shown, from which the person's was made, and
+whether it did is found out from the file that gave way:
 
 1. The folder is opened below the worktree and the file in it, as for reading.
    Other bytes than those shown: nothing is written, and the new text comes back.
@@ -3699,12 +3699,12 @@ list then, the two change back, but until they have, our file stands at the path
 with the old ones, and whom these let in can read the new text.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
-program writes the file. The code view shows by it what the disk has, but what is
-typed there cannot be saved yet. But for a save nothing in it reads the disk: the view hands
-over what came of each read, and a read that began before the one taken last does
-not count. `Disk` keeps the text that was shown, from which the
-person's was made, and the newest news that nobody has dealt with. From these two
-and the person's text `Disk::weigh` gives the one answer there is:
+program writes the file, and the code view does nothing but by it. But for a
+save nothing in it reads the disk: the view hands over what came of each read,
+and a read that began before the one taken last does not count. `Disk` keeps the
+text that was shown, from which the person's was made, and the newest news that
+nobody has dealt with. From these two and the person's text `Disk::weigh` gives
+the one answer there is:
 
 - The file reads like the person's text: nothing is unsaved.
 - It reads like the text that was shown: whatever was asked before has an end.
@@ -3718,10 +3718,10 @@ and the person's text `Disk::weigh` gives the one answer there is:
   what the person typed.
 
 Another base, as after a commit, can take the place of the one there is under a
-text that is open (`Open::rebase`, which no view calls yet). The text, its colours
-and steps, the selection and the line at the top stay. What was kept in lines of
-the old base goes: the folds that were opened, but for the one the cursor is in,
-and the count of its screen lines.
+text that is open (`Open::rebase`). The text, its colours and steps, the
+selection and the line at the top stay. What was kept in lines of the old base
+goes: the folds that were opened, but for the one the cursor is in, and the
+count of its screen lines.
 
 A text is prepared in the background, and `Disk::put_in` shows it if nothing is
 unsaved by then and neither this news nor a newer one was dealt with. It counts
@@ -3808,20 +3808,50 @@ save, with either text in the file. The stored form starts with a name and a
 number. One with a higher number, and one that is cut short or broken, are two
 errors, and the app keeps the file in both cases.
 
-The app's place for them is `views/code/saving/store.rs`, which the view does not
-use yet: a folder `code-drafts` beside the settings, `0700` with files of `0600`,
-as these texts can hold secrets. There is one draft for each path, and a path is
-the worktree and the path in it. The name of the file is a hash of both, and the
-file says them itself, as bytes, so that all of them are found after a restart.
-`Store::put` never waits. One thread writes, for each path only the newest draft,
-beside the old one and renamed, with file and folder synced. What could not be
-written stays in memory, and `Store::read` answers from that and not with the older
-draft on the disk. A file that cannot be read is never written over or deleted, so
-the thread looks at the one there before each `put`. A new draft moves it aside
-first, and what comes of the `put` says where to. `Store::keep` gives a text a file
-of its own for 30 days: what the person gave up for the text of the disk, and what
-another program wrote into a file that had given way. Two copies of the app share
-the folder without a lock, and for one path the last one that writes wins.
+The app's place for them is `views/code/saving/store.rs`: a folder `code-drafts`
+beside the settings, `0700` with files of `0600`, as these texts can hold
+secrets. There is one draft for each path, and a path is the worktree and the
+path in it. The name of the file is a hash of both, and the file says them
+itself, as bytes, so that all of them are found after a restart. `Store::put`
+never waits. One thread writes, for each path only the newest draft, beside the
+old one and renamed, with file and folder synced. What could not be written
+stays in memory, and `Store::read` answers from that and not with the older
+draft on the disk. A file that cannot be read is never written over or deleted,
+so the thread looks at the one there before each `put`. A new draft moves it
+aside first, and what comes of the `put` says where to. `Store::keep` gives a
+text a file of its own for 30 days: what the person gave up for the text of the
+disk, and what another program wrote into a file that had given way. Two copies
+of the app share the folder without a lock, and for one path the last one that
+writes wins.
+
+In the app the first change in a view claims the file, in the same call
+(`views/code/saving/holders.rs`). While the claim stands no other view of it takes
+a letter, so there is never more than one unsaved text of a file, and that view
+alone stores or deletes its draft. After each change, each news of the disk and
+each end of a save `Surface::settle` asks `Disk::weigh`, and with nothing unsaved
+the claim ends. A draft is stored with the first change; until later ones are too,
+and a text that was left stays, nobody but a test can type.
+
+`Save::run` runs in the background and belongs to no view. When it has ended, the
+view that holds the file then settles, and each pane with this worktree reads its
+changes and the file again, as not every system tells of a write. Why a save failed
+is kept for each file and not in the view, which can go before anybody has read
+it. A name under which a text was left stays there until the person closes the
+line, and all else until the next save begins or nothing is unsaved.
+`saving/strip.rs` says one thing at a time below the text. To use the new text or
+to discard theirs, `Store::keep` writes theirs first. If they have typed on by then,
+it is written anew before the new text goes in, and nothing is discarded.
+
+`File` puts no other view in the place of one that has a caret or was typed in, as
+its steps would go with it: a new text goes in by `Disk`, a new base by
+`Surface::rebase`, and the changes alone or the whole file are shown as the person
+chose last. Words take its place only where the disk has no text and nothing is
+unsaved. Where Git says that the file has not changed, the text that was read is the
+base. Right after a save that answer can be older than the save, and the marks of
+what was just saved would go. So the text that was saved here is the base only once
+Git was asked after the end of that save (`holders::knows_last_save`). What Git says
+of a worktree or a file, as that it is deleted, does not stand in the place of
+something unsaved.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save

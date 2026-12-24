@@ -1,0 +1,268 @@
+//! What the person has to know about what is unsaved, in one line below the text,
+//! where it moves nothing they type.
+
+use agent_interface_code_text::{undo::Unmade, unsaved::Reading, write::Unwritten};
+use chrono::{DateTime, Local};
+use gpui::{App, Context, Div, Entity, Focusable, Stateful, Window, div, prelude::*, px};
+
+use super::{Asked, Saving, holders};
+use crate::desktop::{
+    components as ui,
+    design::{colors, tokens},
+    views::{
+        code::{Code, file::Target, surface::Surface},
+        selection,
+    },
+};
+
+/// What a click in the line does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Act {
+    /// Of the question with this number, the one that was drawn.
+    KeepMine(Reading),
+    UseNew,
+    CopyMine,
+    Discard,
+    TryAgain,
+    /// Of the failure with this number.
+    CloseFailure(u64),
+    CopyPutAway,
+    ForgetPutAway,
+    CloseAside,
+}
+
+impl Act {
+    /// Its name in the window, and what the button says. Nothing for a cross.
+    pub(super) fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::KeepMine(_) => ("code-strip-keep", "Keep mine"),
+            Self::UseNew => ("code-strip-use", "Use the new text"),
+            Self::CopyMine | Self::CopyPutAway => ("code-strip-copy", "Copy it"),
+            Self::Discard => ("code-strip-discard", "Discard"),
+            Self::TryAgain => ("code-strip-again", "Try again"),
+            Self::CloseFailure(_) | Self::ForgetPutAway | Self::CloseAside => {
+                ("code-strip-close", "")
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Strip {
+    icon: &'static str,
+    pub(super) words: String,
+    /// Small, below them.
+    pub(super) more: Option<String>,
+    pub(super) acts: Vec<Act>,
+    /// What the cross does.
+    pub(super) closes: Option<Act>,
+    /// `false` while a choice is being done.
+    is_ready: bool,
+}
+
+impl Strip {
+    fn new(words: impl Into<String>, acts: &[Act], closes: Option<Act>) -> Self {
+        Self {
+            icon: "triangle-alert",
+            words: words.into(),
+            more: None,
+            acts: acts.to_vec(),
+            closes,
+            is_ready: true,
+        }
+    }
+
+    /// For what is no trouble.
+    fn news(words: impl Into<String>, acts: &[Act], closes: Option<Act>) -> Self {
+        Self {
+            icon: "info",
+            ..Self::new(words, acts, closes)
+        }
+    }
+
+    /// The first thing there is to say of the file, in the order in which it
+    /// matters.
+    pub(super) fn of(target: &Target, view: Option<&Entity<Surface>>, cx: &App) -> Option<Self> {
+        let saving = view.map(|view| &view.read(cx).saving);
+        if let Some(saving) = saving
+            && let Some(asked) = saving.asked()
+        {
+            return Some(Self::ask(asked, saving));
+        }
+        let holder = holders::holder(target, cx);
+        if holder.is_some() && holder != view.map(|view| view.entity_id()) {
+            let words = "This file has unsaved changes in another pane.";
+            return Some(Self::news(words, &[], None));
+        }
+        let is_unsaved = saving.is_some_and(Saving::is_unsaved);
+        if let Some((number, why)) = holders::failure(target, cx) {
+            let words = match why {
+                // The text itself may be saved by now.
+                Unwritten::Kept(_) if !is_unsaved => format!("{}.", capital(&why.to_string())),
+                _ => format!("Not saved: {why}."),
+            };
+            let again: &[Act] = if is_unsaved { &[Act::TryAgain] } else { &[] };
+            let closes = Some(Act::CloseFailure(number));
+            return Some(Self::new(words, again, closes));
+        }
+        Self::of_view(saving?)
+    }
+
+    fn ask(asked: Asked, saving: &Saving) -> Self {
+        let mut strip = match asked {
+            Asked::Changed(number) => Self {
+                more: Some("Yours is then kept for 30 days.".to_owned()),
+                ..Self::new(
+                    "This file has changed on disk.",
+                    &[Act::KeepMine(number), Act::UseNew],
+                    None,
+                )
+            },
+            Asked::Gone => Self::new(
+                "This file is no longer on disk. Your text is still here.",
+                &[Act::CopyMine, Act::Discard],
+                None,
+            ),
+            Asked::Unreadable => Self::new(
+                "This file cannot be read any more. Your text is still here.",
+                &[Act::CopyMine, Act::Discard],
+                None,
+            ),
+        };
+        if let Some(why) = &saving.not_kept {
+            strip.more = Some(format!(
+                "Your text could not be kept, so nothing was changed: {why}."
+            ));
+        }
+        strip.is_ready = saving.choosing.is_none();
+        strip
+    }
+
+    /// What only this view knows.
+    fn of_view(saving: &Saving) -> Option<Self> {
+        if let Some(put_away) = &saving.put_away {
+            let until = i64::try_from(put_away.kept.until()).ok();
+            let until = until.and_then(DateTime::from_timestamp_millis)?;
+            let day = until.with_timezone(&Local).format("%-d %B");
+            return Some(Self::news(
+                format!("Your text is kept until {day}. Undo does not bring it back."),
+                &[Act::CopyPutAway],
+                Some(Act::ForgetPutAway),
+            ));
+        }
+        if let Some((Unmade::Touched, is_redo)) = saving.unmade {
+            let others = if is_redo {
+                "redo what came after them"
+            } else {
+                "undo what came before them"
+            };
+            let words = format!("Those lines have changed on disk. Press again to {others}.");
+            return Some(Self::news(words, &[], None));
+        }
+        if saving.is_unsaved
+            && let Some(why) = &saving.not_stored
+        {
+            let words = format!("Your unsaved text could not be stored for a restart: {why}.");
+            return Some(Self::new(words, &[], None));
+        }
+        let file = saving.aside.as_ref()?.display();
+        Some(Self::new(
+            format!("An earlier unsaved text of this file could not be read. It is in {file}."),
+            &[],
+            Some(Act::CloseAside),
+        ))
+    }
+}
+
+fn capital(words: &str) -> String {
+    let mut letters = words.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
+impl Code {
+    /// The line below the file on screen, if there is something to say.
+    pub(in super::super) fn strip(&self, cx: &Context<Self>) -> Option<Div> {
+        let (t, c) = (tokens(), colors());
+        let file = self.file.read(cx);
+        let strip = Strip::of(file.on_screen()?, file.surface(), cx)?;
+        let more = strip.more.as_ref().map(|more| {
+            ui::text(div().text_color(c.muted), &t.text.meta).child(selection::text(self, more, cx))
+        });
+        let words = div()
+            .min_w_0()
+            .max_w_full()
+            .child(selection::text(self, &strip.words, cx))
+            .children(more);
+        let acts = strip.acts.iter().map(|act| {
+            let (name, label) = act.words();
+            let button = ui::link(div().id(name))
+                .debug_selector(move || name.into())
+                .child(label);
+            self.clickable(button, *act, strip.is_ready, cx)
+        });
+        let closes = strip.closes.map(|act| {
+            let (name, _) = act.words();
+            let button = ui::icon_button(name, "x").debug_selector(move || name.into());
+            let button = button.when(act == Act::ForgetPutAway, |button| {
+                button.tooltip(|_, cx| cx.new(|_| ui::Tip::new("Delete it now")).into())
+            });
+            self.clickable(button, act, strip.is_ready, cx)
+        });
+        let buttons = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s12))
+            .children(acts)
+            .children(closes);
+        // In a slim pane the buttons stand below the words.
+        let line = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x(px(t.space.s12))
+            .gap_y(px(t.space.s4))
+            .child(words)
+            .child(buttons);
+        let notice = ui::notice_with(strip.icon, line, None);
+        Some(
+            div()
+                .debug_selector(|| "code-strip".into())
+                .flex_shrink_0()
+                .w_full()
+                .p(px(t.space.s8))
+                .child(notice),
+        )
+    }
+
+    fn clickable(
+        &self,
+        button: Stateful<Div>,
+        act: Act,
+        is_ready: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        if !is_ready {
+            return button.cursor_default().opacity(0.45);
+        }
+        button.on_click(cx.listener(move |code, _, window, cx| code.act(act, window, cx)))
+    }
+
+    /// Do what was clicked. The text has the keyboard again after it.
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.file.read(cx);
+        let (focus, view) = (file.focus_handle(cx), file.surface().cloned());
+        let target = file.on_screen().cloned();
+        window.focus(&focus, cx);
+        if let Act::CloseFailure(number) = act {
+            // Also where no text is on screen.
+            if let Some(target) = target {
+                holders::close_failure(&target, number, cx);
+            }
+        } else if let Some(view) = view {
+            view.update(cx, |view, cx| view.act(act, cx));
+        }
+    }
+}

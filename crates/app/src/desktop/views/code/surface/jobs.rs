@@ -1,9 +1,9 @@
 //! What the background does for an open file.
 //!
-//! Two things go on side by side. One takes a new text from the disk, compares
-//! the text with its base and then looks for the longest line, the other reads
-//! the colours. Each does one job at a time, and an answer for a text that has
-//! changed meanwhile is dropped.
+//! Two things go on side by side. One takes a new base or a new text from the
+//! disk, compares the text with its base and then looks for the longest line, the
+//! other reads the colours. Each does one job at a time, and an answer for a text
+//! that has changed meanwhile is dropped.
 //!
 //! Where lines are broken to fit the view, nobody asks for the longest one. The
 //! first of the two measures characters of other fonts instead, and counts the
@@ -21,7 +21,8 @@ use agent_interface_code_text::{
     columns::widest,
     diff,
     rows::Hunk,
-    unsaved::{self, News, OnDisk, Prepared, Stand},
+    text::Text,
+    unsaved::{self, News, OnDisk, Prepared},
 };
 use gpui::{Context, Task};
 
@@ -37,11 +38,13 @@ pub(super) struct Jobs {
     first_frame: Option<Task<()>>,
     /// The newest text of the disk that may be shown, until it is.
     arriving: Option<(OnDisk, unsaved::Reading)>,
+    /// Another base, until the text is compared with it.
+    rebasing: Option<Text>,
     /// Takes, compares, measures or counts a text. A comparison cannot be
     /// stopped, so there is never another one beside it.
     comparing: Option<Task<()>>,
     reading: Option<Reading>,
-    /// The columns of the longest line of the base text, which never changes.
+    /// The columns of the longest line of the base text.
     base: Option<usize>,
     /// The version of the text that was measured last.
     measured: Option<u64>,
@@ -123,19 +126,55 @@ impl Surface {
         cx: &mut Context<Self>,
     ) {
         if self.saving.disk.news(reading, news) {
-            self.weigh();
-            self.work(cx);
+            self.settle(cx);
         }
     }
 
-    /// Ask what is to be done about the news. A text may only be shown where
-    /// nothing is unsaved.
-    fn weigh(&mut self) {
-        self.jobs.arriving = match self.saving.disk.weigh(self.open.text()) {
-            Stand::Show(on_disk, reading) if !on_disk.is_damaged() => Some((on_disk, reading)),
-            // Where there is no text to show, whoever holds this view says why.
-            _ => None,
-        };
+    /// See what is to be done about the disk, after each news of it, each change of
+    /// the text and each end of a save. A text of the disk may only go in where
+    /// nothing is unsaved, or where the person chose it.
+    pub(in super::super) fn settle(&mut self, cx: &mut Context<Self>) {
+        self.jobs.arriving = self.saving.settle(&self.open, cx);
+        self.work(cx);
+    }
+
+    /// Count the changes from another base from now on, once that is compared. All
+    /// else stays as it is.
+    pub(in super::super) fn rebase(&mut self, base: Text, cx: &mut Context<Self>) {
+        let is_other = base.version() != self.open.base().version();
+        self.jobs.rebasing = is_other.then_some(base);
+        self.work(cx);
+    }
+
+    fn compare_with(&mut self, base: Text, cx: &mut Context<Self>) {
+        let (text, compared) = (self.open.text().clone(), base.clone());
+        let version = text.version();
+        let changes = cx
+            .background_executor()
+            .spawn(async move { diff::compare(&compared, &text) });
+        self.jobs.comparing = Some(cx.spawn(async move |surface, cx| {
+            let changes = changes.await;
+            let _ = surface.update(cx, |surface, cx| {
+                surface.jobs.comparing = None;
+                surface.take_base(version, base, changes, cx);
+            });
+        }));
+    }
+
+    /// Take a base that was compared with the text of this version. If the text or
+    /// the wanted base is another one by now, it begins anew.
+    fn take_base(&mut self, version: u64, base: Text, changes: Vec<Hunk>, cx: &mut Context<Self>) {
+        let wanted = self.jobs.rebasing.as_ref().map(Text::version);
+        if wanted != Some(base.version()) || version != self.open.text().version() {
+            return self.work(cx);
+        }
+        // Of the base there was, as is what was selected in it.
+        (self.jobs.rebasing, self.jobs.base, self.jobs.measured) = (None, None, None);
+        self.forget_removed();
+        self.seen = Seen::No;
+        self.change(cx, |open, heights| {
+            open.rebase(heights, version, base, changes)
+        });
     }
 
     fn prepare(&mut self, (on_disk, reading): (OnDisk, unsaved::Reading), cx: &mut Context<Self>) {
@@ -156,20 +195,26 @@ impl Surface {
     /// Show a text that was prepared, unless the person has typed or moved
     /// meanwhile. What follows from that is asked anew.
     fn put_in(&mut self, prepared: Prepared, cx: &mut Context<Self>) {
-        let is_in = self.change_by_disk(cx, |open, disk, heights| {
-            disk.put_in(open, heights, prepared)
+        let given_up = self.saving.chosen().cloned();
+        let is_in = self.change_by_disk(cx, |open, disk, heights| match &given_up {
+            Some(text) => disk.use_new(open, heights, prepared, text),
+            None => disk.put_in(open, heights, prepared),
         });
         if is_in {
+            self.saving.chosen_is_in();
             // Also where it changed no more than a word of a line that was
             // changed before: nobody has looked at that yet.
             self.seen = Seen::No;
         }
-        self.weigh();
+        self.settle(cx);
     }
 
     fn compare(&mut self, cx: &mut Context<Self>) {
         if self.jobs.comparing.is_some() {
             return;
+        }
+        if let Some(base) = self.jobs.rebasing.clone() {
+            return self.compare_with(base, cx);
         }
         if let Some(arriving) = self.jobs.arriving.clone() {
             return self.prepare(arriving, cx);

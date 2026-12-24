@@ -84,8 +84,8 @@ impl Answer {
 /// and never has to compare them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Held {
-    /// The one read last, the one the person has and the one of the disk that it
-    /// was made from. The first of them that is the same is kept.
+    /// The one of the disk that the person's was made from, theirs and the one read
+    /// last. The first of them that is the same is kept.
     pub(super) texts: Vec<Text>,
     /// And where it came from.
     pub(super) base: Option<(Base, Text)>,

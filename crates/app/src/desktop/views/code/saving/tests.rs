@@ -1,0 +1,452 @@
+//! Somebody types in a file on the disk, in one of two panes beside each other.
+
+use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Duration};
+
+use agent_interface_code_text::{rows::Mode, write::Unwritten};
+use gpui::{
+    Entity, EntityInputHandler as _, Focusable as _, Modifiers, Render, TestAppContext,
+    VisualTestContext, Window, div, point, prelude::*, px, size,
+};
+
+use super::{
+    store::Store,
+    strip::{Act, Strip},
+    *,
+};
+use crate::desktop::views::code::{
+    file::{Begin, File},
+    reading::Base,
+};
+
+const ELSEWHERE: &str = "This file has unsaved changes in another pane.";
+const CHANGED: &str = "This file has changed on disk.";
+const GONE: &str = "This file is no longer on disk. Your text is still here.";
+
+struct Panes([Entity<File>; 2]);
+
+impl Render for Panes {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let views = self.0.iter().map(|file| {
+            let view = file.read(cx).surface().cloned();
+            div().w(px(400.0)).h_full().children(view)
+        });
+        div().size_full().flex().children(views.collect::<Vec<_>>())
+    }
+}
+
+/// A folder with the file `a`, which the first pane has open.
+struct Desk<'a> {
+    folder: tempfile::TempDir,
+    files: [Entity<File>; 2],
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Desk<'a> {
+    fn new(cx: &'a mut TestAppContext) -> Self {
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("a"), "one\n").unwrap();
+        let (panes, cx) = cx.add_window_view(|_, cx| {
+            let files = [cx.new(File::new), cx.new(File::new)];
+            for file in &files {
+                cx.observe(file, |_, _, cx| cx.notify()).detach();
+            }
+            Panes(files)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(800.0), px(400.0)));
+        let files = panes.read_with(cx, |panes, _| panes.0.clone());
+        let mut desk = Self { folder, files, cx };
+        desk.open(0);
+        desk
+    }
+
+    fn target(&self) -> Target {
+        Target {
+            worktree: self.folder.path().canonicalize().unwrap(),
+            path: "a".to_owned(),
+        }
+    }
+
+    fn open(&mut self, pane: usize) {
+        let target = self.target();
+        self.files[pane].update(self.cx, |file, cx| {
+            file.open(target, Base::Same, Mode::Whole, Begin::Line(0), cx);
+        });
+        self.settle();
+    }
+
+    fn close(&mut self, pane: usize) {
+        self.files[pane].update(self.cx, File::clear);
+        self.settle();
+    }
+
+    /// Wait until all is read, saved and drawn.
+    fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            self.cx.run_until_parked();
+            let mut files = self.files.iter();
+            if files.all(|file| file.read_with(self.cx, |file, _| file.is_idle())) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "nothing came to its end");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn keys(&mut self, pane: usize, keys: &str) {
+        let file = self.files[pane].clone();
+        self.cx
+            .update(|window, cx| window.focus(&file.focus_handle(cx), cx));
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    /// Git says so of the file, and it is read again.
+    fn refresh(&mut self, base: &Base) {
+        for file in self.files.clone() {
+            file.update(self.cx, |file, cx| {
+                file.refresh(base.clone(), Instant::now(), cx);
+            });
+        }
+        self.settle();
+    }
+
+    /// Another program writes the file.
+    fn write(&mut self, text: impl AsRef<[u8]>) {
+        fs::write(self.folder.path().join("a"), text).unwrap();
+        self.refresh(&Base::Same);
+    }
+
+    fn disk(&self) -> String {
+        fs::read_to_string(self.folder.path().join("a")).unwrap()
+    }
+
+    fn view(&mut self, pane: usize) -> Entity<Surface> {
+        self.files[pane].read_with(self.cx, |file, _| file.surface().unwrap().clone())
+    }
+
+    fn text(&mut self, pane: usize) -> String {
+        self.view(pane).read_with(self.cx, |view, _| {
+            let [text, _] = view.texts();
+            text.slice(0..text.end()).into_owned()
+        })
+    }
+
+    fn base(&mut self) -> String {
+        self.view(0).read_with(self.cx, |view, _| view.base())
+    }
+
+    fn message(&mut self) -> Option<String> {
+        self.files[0].read_with(self.cx, |file, _| file.message().map(str::to_owned))
+    }
+
+    fn is_unsaved(&mut self) -> bool {
+        let target = self.target();
+        self.cx
+            .update(|_, cx| holders::is_unsaved(&target.worktree, &target.path, cx))
+    }
+
+    fn has_draft(&mut self) -> bool {
+        let target = self.target();
+        let store = self.cx.update(|_, cx| holders::store(cx).unwrap());
+        store.read(&target).unwrap().is_some()
+    }
+
+    /// The texts of the person that were kept.
+    fn kept(&mut self) -> Vec<String> {
+        let target = self.target();
+        let store = self.cx.update(|_, cx| holders::store(cx).unwrap());
+        let (kept, _) = store.kept(Some(&target)).unwrap();
+        let texts = kept.iter().map(|kept| store.text(kept).unwrap());
+        texts.map(|text| String::from_utf8(text).unwrap()).collect()
+    }
+
+    /// Store everything in this folder from now on.
+    fn store_in(&mut self, folder: PathBuf) {
+        let store = Store::new(folder).unwrap();
+        self.cx.update(|_, cx| holders::use_store(store, cx));
+    }
+
+    fn strip(&mut self, pane: usize) -> Option<Strip> {
+        let file = self.files[pane].clone();
+        self.cx.update(|_, cx| {
+            let file = file.read(cx);
+            Strip::of(file.on_screen()?, file.surface(), cx)
+        })
+    }
+
+    /// What the line below the text says, and its buttons.
+    fn says(&mut self, pane: usize) -> Option<(String, Vec<&'static str>)> {
+        let strip = self.strip(pane)?;
+        let buttons = strip.acts.iter().map(|act| act.words().1);
+        Some((strip.words.clone(), buttons.collect()))
+    }
+
+    fn act(&mut self, pane: usize, act: Act) {
+        self.view(pane)
+            .update(self.cx, |view, cx| view.act(act, cx));
+        self.settle();
+    }
+
+    fn click(&mut self, pane: usize, button: &str) {
+        let acts = self.strip(pane).unwrap().acts;
+        let act = acts.into_iter().find(|act| act.words().1 == button);
+        self.act(pane, act.unwrap());
+    }
+}
+
+fn says(words: &str, buttons: &[&'static str]) -> Option<(String, Vec<&'static str>)> {
+    Some((words.to_owned(), buttons.to_vec()))
+}
+
+#[gpui::test]
+fn what_is_typed_is_stored_until_it_is_saved(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    assert!(!desk.is_unsaved());
+    desk.keys(0, "enter x");
+    assert!(desk.is_unsaved() && desk.has_draft());
+    // The second letter comes before the save has run.
+    desk.keys(0, "secondary-s y");
+    assert_eq!(
+        (desk.disk(), desk.text(0)),
+        ("xone\n".into(), "xyone\n".into())
+    );
+    assert!(desk.is_unsaved());
+    desk.keys(0, "secondary-s");
+    assert_eq!(desk.disk(), "xyone\n");
+    assert!(!desk.is_unsaved() && !desk.has_draft());
+    assert_eq!(desk.says(0), None);
+    // Undo is a change like any other then.
+    desk.keys(0, "secondary-z");
+    assert!(desk.is_unsaved() && desk.has_draft());
+    // Also without a caret.
+    desk.keys(0, "escape secondary-s");
+    assert_eq!(desk.disk(), "one\n");
+}
+
+#[gpui::test]
+fn only_one_pane_has_something_unsaved_in_a_file(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.open(1);
+    desk.keys(0, "enter x");
+    desk.keys(1, "enter y");
+    assert_eq!(desk.text(1), "one\n");
+    assert_eq!((desk.says(0), desk.says(1)), (None, says(ELSEWHERE, &[])));
+
+    desk.keys(0, "secondary-s");
+    assert_eq!((desk.text(1), desk.says(1)), ("xone\n".into(), None));
+    desk.keys(1, "y");
+    assert_eq!(desk.says(0), says(ELSEWHERE, &[]));
+    // It has let the file go, so nothing of the other one goes with it.
+    desk.close(0);
+    assert!(desk.is_unsaved() && desk.has_draft());
+    desk.keys(1, "secondary-s");
+    assert!(desk.disk().contains('y'));
+}
+
+#[gpui::test]
+fn a_save_that_failed_is_said_until_one_succeeds(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.open(1);
+    let file = desk.folder.path().join("a");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+    desk.keys(0, "enter x secondary-s");
+    let failed = says("Not saved: this file is read-only.", &["Try again"]);
+    assert_eq!(desk.says(0), failed);
+    assert_eq!(desk.says(1), says(ELSEWHERE, &[]), "nothing to try there");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    desk.click(0, "Try again");
+    assert_eq!((desk.says(0), desk.disk()), (None, "xone\n".into()));
+}
+
+/// It can be the only place that says where another program's text is.
+#[gpui::test]
+fn a_name_under_which_a_text_was_left_is_said_until_it_is_closed(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.keys(0, "enter x");
+    let (target, left) = (desk.target(), Unwritten::Kept(".saving-1-2".into()));
+    desk.cx
+        .update(|_, cx| holders::failed(&target, vec![left], cx));
+    let words = "aving was interrupted, and one version of this file is now in .saving-1-2.";
+    let unsaved = format!("Not saved: s{words}");
+    assert_eq!(desk.says(0), says(&unsaved, &["Try again"]));
+
+    desk.keys(0, "secondary-s");
+    let saved = says(&format!("S{words}"), &[]);
+    assert_eq!(desk.says(0), saved);
+    desk.close(0);
+    desk.open(0);
+    desk.open(1);
+    assert_eq!((desk.says(0), desk.says(1)), (saved.clone(), saved));
+    let Some(Act::CloseFailure(number)) = desk.strip(1).unwrap().closes else {
+        panic!("it can be closed");
+    };
+    desk.cx
+        .update(|_, cx| holders::close_failure(&target, number, cx));
+    assert_eq!((desk.says(0), desk.says(1)), (None, None));
+}
+
+#[gpui::test]
+fn nothing_is_written_over_another_text_without_an_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.keys(0, "enter x");
+    desk.write("two\n");
+    let asked = says(CHANGED, &["Keep mine", "Use the new text"]);
+    assert_eq!(desk.says(0), asked);
+    let before = desk.strip(0).unwrap().acts[0];
+    desk.write("three\n");
+    // This was drawn before the text that they are asked about now.
+    desk.act(0, before);
+    desk.keys(0, "secondary-s");
+    assert_eq!((desk.says(0), desk.disk()), (asked, "three\n".into()));
+    desk.click(0, "Keep mine");
+    assert_eq!(desk.says(0), None);
+    desk.keys(0, "secondary-s");
+    assert_eq!(desk.disk(), "xone\n");
+}
+
+#[gpui::test]
+fn the_new_text_goes_in_once_theirs_is_kept(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.keys(0, "enter x");
+    desk.write("two\n");
+    // Below a file nothing can be stored.
+    desk.store_in(desk.folder.path().join("a/drafts"));
+    desk.click(0, "Use the new text");
+    assert_eq!(desk.text(0), "xone\n");
+    let more = desk.strip(0).unwrap().more.unwrap();
+    assert!(more.starts_with("Your text could not be kept"), "{more}");
+
+    desk.store_in(desk.folder.path().join("drafts"));
+    let view = desk.view(0);
+    desk.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.act(Act::UseNew, cx);
+            // Before anything was kept.
+            view.replace_text_in_range(None, "y", window, cx);
+        });
+    });
+    desk.settle();
+    assert_eq!((desk.text(0), desk.is_unsaved()), ("two\n".into(), false));
+    assert_eq!(
+        desk.kept(),
+        ["xyone\n"],
+        "what they had last, and only that"
+    );
+    let (words, buttons) = desk.says(0).unwrap();
+    assert!(words.starts_with("Your text is kept until "), "{words}");
+    assert_eq!(buttons, ["Copy it"]);
+    desk.click(0, "Copy it");
+    let copied = desk.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("xyone\n"));
+    desk.keys(0, "secondary-z");
+    assert_eq!(desk.text(0), "two\n");
+    desk.act(0, Act::ForgetPutAway);
+    assert_eq!((desk.says(0), desk.kept()), (None, vec![]));
+}
+
+#[gpui::test]
+fn a_file_that_is_gone_leaves_what_was_typed_until_it_is_given_up(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.keys(0, "enter x");
+    fs::remove_file(desk.folder.path().join("a")).unwrap();
+    desk.refresh(&Base::Same);
+    let gone = says(GONE, &["Copy it", "Discard"]);
+    assert_eq!(
+        (desk.says(0), desk.text(0)),
+        (gone.clone(), "xone\n".into())
+    );
+
+    // Below a file nothing can be stored.
+    let blocked = desk.folder.path().join("blocked");
+    fs::write(&blocked, "").unwrap();
+    desk.store_in(blocked.join("drafts"));
+    desk.click(0, "Discard");
+    assert_eq!((desk.says(0), desk.text(0)), (gone, "xone\n".into()));
+
+    desk.store_in(desk.folder.path().join("drafts"));
+    desk.click(0, "Discard");
+    let message = Some("This file is no longer there".to_owned());
+    assert_eq!((desk.message(), desk.says(0)), (message, None));
+    assert!(!desk.is_unsaved() && !desk.has_draft());
+    assert_eq!(desk.kept(), ["xone\n"]);
+}
+
+#[gpui::test]
+fn a_file_without_a_text_is_said_to_be_so_once_nothing_is_unsaved(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.keys(0, "enter x");
+    fs::remove_file(desk.folder.path().join("a")).unwrap();
+    desk.refresh(&Base::Same);
+    assert_eq!(desk.message(), None);
+    desk.keys(0, "secondary-z");
+    let message = desk.message();
+    assert_eq!(message.as_deref(), Some("This file is no longer there"));
+
+    // The signs for its broken bytes must not come where somebody types.
+    desk.write("one\n");
+    desk.keys(0, "enter x secondary-s");
+    assert_eq!(desk.disk(), "xone\n");
+    desk.write(b"caf\xe9\n");
+    let message = desk.message();
+    assert_eq!(message.as_deref(), Some("This file is not UTF-8 text"));
+}
+
+#[gpui::test]
+fn who_types_keeps_view_and_steps_when_another_base_comes(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let first = desk.view(0);
+    desk.keys(0, "enter");
+    desk.refresh(&Base::Empty);
+    assert_eq!((desk.view(0), desk.base()), (first.clone(), String::new()));
+    desk.keys(0, "x");
+    desk.refresh(&Base::Same);
+    assert_eq!((desk.view(0), desk.base()), (first, "one\n".into()));
+    desk.keys(0, "secondary-z y");
+    assert_eq!(desk.text(0), "yone\n");
+}
+
+/// Git says that the file has not changed, but it can have been asked before that
+/// was so.
+#[gpui::test]
+fn what_was_saved_is_the_base_only_once_git_knows_it(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let git_asked = |at: Instant, desk: &mut Desk| {
+        desk.files[0].update(desk.cx, |file, _| file.set_git_asked(Some(at)));
+        desk.refresh(&Base::Same);
+    };
+    git_asked(Instant::now(), &mut desk);
+    let before = Instant::now();
+    desk.keys(0, "enter x secondary-s y");
+    assert_eq!(
+        (desk.disk(), desk.base()),
+        ("xone\n".into(), "one\n".into())
+    );
+    git_asked(before, &mut desk);
+    assert_eq!(desk.base(), "one\n");
+    // It was committed meanwhile.
+    git_asked(Instant::now(), &mut desk);
+    assert_eq!(
+        (desk.base(), desk.text(0)),
+        ("xone\n".into(), "xyone\n".into())
+    );
+}
+
+#[gpui::test]
+fn a_text_without_a_letter_is_one_to_who_typed_in_it(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let view = desk.view(0);
+    desk.keys(0, "enter secondary-a backspace escape");
+    assert_eq!((desk.message(), desk.view(0)), (None, view.clone()));
+    let below = point(px(200.0), px(100.0));
+    desk.cx.simulate_click(below, Modifiers::none());
+    desk.keys(0, "secondary-z");
+    assert_eq!(desk.text(0), "one\n");
+
+    desk.write("");
+    assert_eq!((desk.message(), desk.view(0)), (None, view));
+    desk.keys(0, "x secondary-s");
+    assert_eq!(desk.disk(), "x");
+}
