@@ -1114,6 +1114,30 @@ impl Surface {
                 #[cfg(target_os = "linux")]
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
+                #[cfg(target_os = "linux")]
+                on_unused_escape(&view, {
+                    let handle = window.window_handle();
+                    let context = cx.to_async();
+                    let parked = self.parked.clone();
+                    move || {
+                        let parked = parked.clone();
+                        // The app may close this view, so only after WebKit's
+                        // own call; a late key must not act on another tab.
+                        context
+                            .spawn(async move |cx| {
+                                if !parked.get() {
+                                    let escape = gpui::Keystroke {
+                                        key: "escape".into(),
+                                        ..Default::default()
+                                    };
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        window.dispatch_keystroke(escape, cx)
+                                    });
+                                }
+                            })
+                            .detach();
+                    }
+                });
                 #[cfg(target_os = "macos")]
                 {
                     use wry::WebViewExtMacOS;
@@ -1410,6 +1434,29 @@ fn configure_linux(
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
     Ok(())
+}
+
+/// Call `on_escape` for each plain Escape the page in `view` leaves unused. X
+/// gives a key to the window under the pointer, so a page also gets those meant
+/// for the app. WebKit passes one its page did not use to the view's parent,
+/// inside a call of its own: `on_escape` must not drop the view.
+#[cfg(target_os = "linux")]
+fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
+    use gtk::gdk::{ModifierType as M, keys::constants::Escape};
+    use gtk::prelude::WidgetExt;
+    use wry::WebViewExtUnix;
+    let Some(parent) = view.webview().parent() else {
+        return;
+    };
+    parent.connect_key_press_event(move |_, event| {
+        let modifiers =
+            M::SHIFT_MASK | M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK;
+        if event.keyval() != Escape || event.state().intersects(modifiers) {
+            return gtk::glib::Propagation::Proceed;
+        }
+        on_escape();
+        gtk::glib::Propagation::Stop
+    });
 }
 
 /// The top of `page`, a snapshot of a view `shown` units wide, as a PNG at
