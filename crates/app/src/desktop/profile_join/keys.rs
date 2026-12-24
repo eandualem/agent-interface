@@ -2,7 +2,8 @@
 //! is.
 
 use super::{Pane, Stage};
-use crate::desktop::{name::NameField, pro::Feature};
+use crate::desktop::name::NameField;
+use agent_interface_roster::pro::Feature;
 use gpui::{Context, Entity, KeyDownEvent, Window};
 
 impl Pane {
