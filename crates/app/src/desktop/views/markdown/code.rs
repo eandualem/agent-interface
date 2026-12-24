@@ -15,7 +15,10 @@ pub(super) const COLOURED: usize = 16 * 1024;
 #[derive(Debug, PartialEq)]
 pub(in crate::desktop::views) struct Code {
     pub text: String,
-    /// What has a colour: whole characters, in order, none twice.
+    /// What has a colour: whole characters, in order, none twice. Each reaches
+    /// over the blanks and line ends after it to the next one, if there is
+    /// nothing else between them: no colour shows there, and every gap would be
+    /// one more piece to draw.
     pub spans: Vec<(Range<usize>, Class)>,
 }
 
@@ -70,10 +73,18 @@ impl Sink for Spans<'_> {
         if start == end {
             return;
         }
-        match self.spans.last_mut() {
-            Some((last, same)) if *same == class && last.end == start => last.end = end,
-            _ => self.spans.push((start..end, class)),
+        if let Some((last, same)) = self.spans.last_mut()
+            && self.text[last.end..start]
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t' | b'\n'))
+        {
+            last.end = start;
+            if *same == class {
+                last.end = end;
+                return;
+            }
         }
+        self.spans.push((start..end, class));
     }
 
     fn name(&mut self, _: Range<usize>, _: Kind, _: usize) {}

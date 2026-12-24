@@ -25,11 +25,7 @@ fn colours(text: &str) -> Vec<Colours> {
 #[test]
 fn a_block_has_the_colours_of_the_language_its_fence_names() {
     let code = "/* é\nb */ fn";
-    let coloured = vec![
-        (0..5, Class::Comment),
-        (6..10, Class::Comment),
-        (11..13, Class::Keyword),
-    ];
+    let coloured = vec![(0..11, Class::Comment), (11..13, Class::Keyword)];
     let text = format!("```rust,ignore\n{code}\n```");
     assert_eq!(colours(&text), [coloured]);
     for plain in [
@@ -39,6 +35,16 @@ fn a_block_has_the_colours_of_the_language_its_fence_names() {
     ] {
         assert_eq!(colours(&plain), [Colours::new()], "{plain}");
     }
+}
+
+#[test]
+fn a_colour_reaches_over_blanks_to_the_next_one_but_over_nothing_else() {
+    let coloured = vec![
+        (0..3, Class::Keyword),
+        (3..9, Class::Number),
+        (12..13, Class::Number),
+    ];
+    assert_eq!(colours("```rust\nif 1 2\n\t3 a 4 \n```"), [coloured]);
 }
 
 #[test]

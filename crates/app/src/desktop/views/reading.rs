@@ -6,7 +6,10 @@
 use agent_interface_code_text::colour::Class;
 use gpui::Rgba;
 
-use crate::desktop::{components as ui, design::colors};
+use crate::desktop::{
+    components as ui,
+    design::{Colors, colors},
+};
 
 /// The colours of each reading element in the theme in use.
 pub(super) struct Reading {
@@ -67,7 +70,11 @@ pub(super) fn look() -> Reading {
 
 /// The colour of a piece of code, wherever code is shown.
 pub(super) fn colour(class: Option<Class>) -> Rgba {
-    let c = colors();
+    colour_in(colors(), class)
+}
+
+/// [`colour`] for many pieces: `colors` looks the theme up each time.
+pub(super) fn colour_in(c: &Colors, class: Option<Class>) -> Rgba {
     match class {
         None | Some(Class::Strong | Class::Emphasis | Class::StrongEmphasis) => c.text_2,
         Some(Class::Keyword | Class::Heading) => c.violet,

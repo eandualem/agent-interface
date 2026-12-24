@@ -14,6 +14,7 @@ use super::{
     markdown::{Link, Mark},
     reading,
 };
+use crate::desktop::design::colors;
 
 /// A view whose rendered text can be selected and copied.
 pub(super) trait Selectable: 'static {
@@ -549,18 +550,24 @@ fn block<V: Selectable>(
     let index = view.selection().borrow_mut().register(text, links);
     let selected = view.selection().borrow().range(index);
     let styled = if !code.is_empty() {
-        let selection = reading::look().selection;
-        let highlights = over_code(code, &selected)
-            .into_iter()
-            .map(|(range, class, selected)| {
-                let style = HighlightStyle {
-                    color: class.map(|class| reading::colour(Some(class)).into()),
-                    background_color: selected.then(|| selection.into()),
-                    ..Default::default()
-                };
-                (range, style)
-            });
-        StyledText::new(text.to_owned()).with_highlights(highlights)
+        let (c, selection) = (colors(), reading::look().selection);
+        let style = |class: Option<Class>, selected: bool| HighlightStyle {
+            color: class.map(|class| reading::colour_in(c, Some(class)).into()),
+            background_color: selected.then(|| selection.into()),
+            ..Default::default()
+        };
+        let styled = StyledText::new(text.to_owned());
+        if selected.is_empty() {
+            let spans = code.iter();
+            styled.with_highlights(
+                spans.map(|(range, class)| (range.clone(), style(Some(*class), false))),
+            )
+        } else {
+            let spans = over_code(code, &selected).into_iter();
+            styled.with_highlights(
+                spans.map(|(range, class, selected)| (range, style(class, selected))),
+            )
+        }
     } else if marks.is_empty() && links.is_empty() && selected.is_empty() {
         StyledText::new(text.to_owned())
     } else {
