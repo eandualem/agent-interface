@@ -307,7 +307,8 @@ impl Pane {
             "live-submit",
             label,
             ui::Button::Primary,
-        ));
+        ))
+        .when(id.is_none(), |el| el.border_color(c.menu_line));
         let sign_in = start(ui::text_action_if(
             id.is_some(),
             "connect-sign-in",
