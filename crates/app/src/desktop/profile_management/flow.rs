@@ -136,7 +136,7 @@ pub(in crate::desktop) struct Flow {
     directory: Option<PathBuf>,
     /// The name the person gave the workspace, empty for the profile's own.
     pub workspace: String,
-    /// The workspace it was opened from, where it shows until its profile exists.
+    /// The workspace it was opened from, where it shows until its profile has one.
     pub home: Option<String>,
     name: Entity<NameField>,
     /// The folder the profile's work lives in on this computer, which every

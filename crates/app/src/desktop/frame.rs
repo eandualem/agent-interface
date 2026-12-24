@@ -222,21 +222,25 @@ impl Browser {
     }
 
     /// Whether New profile's screens cover the selected workspace's content.
-    /// They belong to one workspace: the one bound to its profile, or before
-    /// that exists, the one it was opened from. Others show as they are.
+    /// They belong to one workspace: the one bound to its profile, or while
+    /// none is, the one it was opened from. A profile is there before it is
+    /// connected to, and that can fail. Others show as they are.
     pub(super) fn profile_flow_here(&self, cx: &App) -> bool {
         let Some((flow, _)) = &self.profile_flow else {
             return false;
         };
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
+        let Some(model) = self.layout.as_ref().map(|layout| layout.model()) else {
+            return false;
+        };
+        let Some(space) = model.workspace() else {
             return false;
         };
         let flow = flow.read(cx);
-        match flow.profile_id() {
+        let bound = flow.profile_id().filter(|profile| {
+            let mut spaces = model.workspaces.iter();
+            spaces.any(|space| space.profile_id.as_deref() == Some(profile))
+        });
+        match bound {
             Some(profile) => space.profile_id.as_deref() == Some(profile),
             None => flow.home.as_deref() == Some(space.id.as_str()),
         }
