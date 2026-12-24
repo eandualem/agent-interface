@@ -2532,11 +2532,7 @@ impl Dialog {
                 .rounded(px(t.radius.row))
                 .border(px(t.size.hairline))
                 .border_color(if picked { c.focus } else { c.line_strong })
-                .child(ui::icon(
-                    if picked { "circle-check" } else { "circle" },
-                    t.size.icon,
-                    if picked { c.accent_text } else { c.muted },
-                ))
+                .child(circle(picked))
                 .child(
                     div()
                         .flex_1()
@@ -2768,6 +2764,8 @@ impl Dialog {
                 action,
                 self.renewal_account.is_some() || action.account_id.is_some(),
             )]
+        } else if asked && self.renewal_account.is_some() {
+            vec![words::which_plan(&self.name)]
         } else {
             vec![words::sign_in_body(action, runtime)]
         };
@@ -2822,7 +2820,8 @@ impl Dialog {
                         )
                     })
             }))
-            .child(
+            // The account's box gives its room to the plans too.
+            .children((!asked).then(|| {
                 div()
                     .flex()
                     .flex_col()
@@ -2850,8 +2849,8 @@ impl Dialog {
                                 cx,
                             ),
                         ),
-                    ),
-            );
+                    )
+            }));
         if self.wants_code() {
             if let Some(code) = &self.picked {
                 let send = code.clone();
@@ -3066,6 +3065,21 @@ fn warning(view: &Dialog, cx: &mut Context<Dialog>, text: String) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     ui::text(div().text_color(c.attention_text), &t.text.meta)
         .child(selection::text(view, &text, cx))
+}
+
+/// The circle of a row to choose, checked on the one `picked`. It stands level
+/// with the first line of the row's text.
+fn circle(picked: bool) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let (icon, color) = if picked {
+        ("circle-check", c.accent_text)
+    } else {
+        ("circle", c.muted)
+    };
+    ui::text(div().flex_shrink_0().flex().items_center(), &t.text.row)
+        .child(ui::icon(icon, t.size.icon, color))
+        // Text without a word is as tall as a line.
+        .child("")
 }
 
 fn buttons() -> gpui::Div {

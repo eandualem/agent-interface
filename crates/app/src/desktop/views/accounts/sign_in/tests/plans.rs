@@ -1,7 +1,7 @@
 //! A sign-in that asks, after the code, which of the account's plans to use.
 
 use super::*;
-use agent_interface_roster::profiles::runtime_accounts::NextAction;
+use agent_interface_roster::profiles::runtime_accounts::{Account, NextAction};
 
 const ANTIGRAVITY: &str = "antigravity";
 const BUSINESS: &str = "Business Plan (Project: proj-one, Location: global)";
@@ -172,8 +172,9 @@ fn the_plans_are_listed_after_the_code_and_the_one_chosen_is_sent_once(
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    // Nothing of the step before is left.
+    // Nothing of the step before is left, and the account's box is gone.
     assert!(!text.contains("clipboard"), "{text}");
+    assert!(!text.contains("waiting for you"), "{text}");
     assert!(harness.visual.debug_bounds("sign-in-type-code").is_none());
 
     // Choosing sends nothing yet, and Continue nothing without a choice.
@@ -220,6 +221,35 @@ fn a_read_from_before_the_choice_does_not_bring_the_question_back(cx: &mut gpui:
     harness.core.route("GET", &one(), FakeReply::ok(done));
     beat(&mut harness);
     harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::super::Stage::Users(_)));
+    harness.finish();
+}
+
+/// The account Usage keeps, as it is signed in to again.
+fn kept(harness: &BoundViewHarness, accounts: &Entity<super::super::super::Pane>) -> Account {
+    harness.read(|_, cx| {
+        let snapshot = accounts.read(cx).snapshot().unwrap();
+        snapshot.account("a").unwrap().clone()
+    })
+}
+
+#[gpui::test]
+fn a_question_for_an_account_kept_says_which_it_is(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = usage(Some(true), cx);
+    let mut question = asking();
+    question["account_id"] = "a".into();
+    let core = &harness.core;
+    core.route("POST", &path("/a/renew"), FakeReply::ok(&question));
+    core.route("GET", &path("/a/renew/s1"), FakeReply::ok(&question));
+    core.route("DELETE", &one(), FakeReply::raw(204, ""));
+    let account = kept(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        accounts.update(cx, |pane, cx| pane.sign_in_again(&account, window, cx));
+    });
+    let login = dialog(&harness, &accounts);
+    harness.wait_until(|_, cx| login.read(cx).action().is_some());
+    let text = shown(&mut harness, &login);
+    let asks = "Personal has more than one plan. Choose the one to sign in with.";
+    assert!(text.contains(asks) && text.contains(BUSINESS), "{text}");
     harness.finish();
 }
 
@@ -404,10 +434,7 @@ fn starts(pool: Option<bool>, agent: Option<bool>, cx: &mut gpui::TestAppContext
         let refused = FakeReply::refused(422, "invalid_request", "Not now.");
         core.route("POST", path, refused);
     }
-    let kept = harness.read(|_, cx| {
-        let snapshot = accounts.read(cx).snapshot().unwrap();
-        snapshot.account("a").unwrap().clone()
-    });
+    let kept = kept(&harness, &accounts);
     let mut bodies = Vec::new();
     for (at, path) in paths.iter().enumerate() {
         let since = harness.core.request_cursor();
@@ -572,16 +599,17 @@ fn fifty_long_plans_leave_continue_and_cancel_in_reach_over_usage(cx: &mut gpui:
         assert!(texts.contains(&label(n)), "{texts:?}");
     }
 
-    // The last one, by its key, is scrolled into sight from its start, since
-    // it is taller than the list. Continue and Cancel take a press where they
-    // stand.
+    // The last one, by its key, is scrolled into sight, and Continue and
+    // Cancel take a press where they stand.
     app.vcx.simulate_keystrokes("up");
     app.vcx.refresh().unwrap();
     app.vcx.run_until_parked();
     let list = app.vcx.debug_bounds("sign-in-plans").expect("the list");
     let last = app.vcx.debug_bounds("sign-in-plan-50").expect("the last");
-    let off = (last.top() - list.top()).abs();
-    assert!(off < gpui::px(1.0), "{last:?} in {list:?}");
+    assert!(
+        last.top() >= list.top() && last.bottom() <= list.bottom(),
+        "{last:?} in {list:?}"
+    );
     let foot = app.vcx.debug_bounds("status-row").expect("the row").top();
     let since = app.core_a.request_cursor();
     for (control, method, path) in [

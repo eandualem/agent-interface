@@ -795,12 +795,15 @@ the sign-in dialog asks after the code, on the same card, headed **Choose a
 plan**, with one sentence and the plans as rows to choose from: a circle,
 checked in `accent_text` with a `focus` border on the chosen one, `muted` with
 `line_strong` on the rest, `hover` under the pointer. A label is plain text
-that wraps, its circle at the first line, and is never cut. The list scrolls
-within the card, at most `sign_in_plans` high, so **Continue**, **Cancel** and
-the line that says a plan can't be used stay in sight. While the question
-stands, the code field, the clipboard offer, **Enter code** and **Open the page
-again** are gone, and nothing opens the browser; the three steps are gone too,
-since with them Cancel would be out of sight in New profile in a new window.
+that wraps, its circle level with the first line, and is never cut. The list
+scrolls within the card, at most `sign_in_plans` high: three plans of two lines
+each stand whole, and **Continue**, **Cancel** and the line that says a plan
+can't be used stay in sight. While the question stands, the code field, the
+clipboard offer, **Enter code** and **Open the page again** are gone, and
+nothing opens the browser. The three steps are gone too, since with them Cancel
+would be out of sight in New profile in a new window, and so is the box with the
+account's name, which gives its room to the plans: when an account is signed in
+to again, the sentence names it instead.
 Nothing is chosen beforehand: **Continue** is dimmed until a plan is. Up and
 Down move the choice, Enter continues, Escape cancels.
 

@@ -137,6 +137,8 @@ impl Dialog {
     pub(super) fn plan_question(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let plans = self.plans()?;
         let (t, c) = (tokens(), colors());
+        #[cfg(test)]
+        crate::desktop::tests::note_plans(&self.plan.scroll);
         let mut list = div()
             .id("sign-in-plans")
             .debug_selector(|| "sign-in-plans".into())
@@ -162,11 +164,7 @@ impl Dialog {
                 .rounded(px(t.radius.row))
                 .border(px(t.size.hairline))
                 .border_color(if chosen { c.focus } else { c.line_strong })
-                .child(ui::icon(
-                    if chosen { "circle-check" } else { "circle" },
-                    t.size.icon,
-                    if chosen { c.accent_text } else { c.muted },
-                ))
+                .child(circle(chosen))
                 .child(
                     ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.row)
                         .child(selection::row_text(self, &plan.label, cx)),

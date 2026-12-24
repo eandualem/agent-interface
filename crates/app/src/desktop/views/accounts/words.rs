@@ -1614,9 +1614,7 @@ pub(super) fn sign_in_title(action: &SignIn) -> &'static str {
 /// alone.
 pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
     match (action.state, action.next_action) {
-        (SignInState::Waiting, NextAction::ChoosePlan) => {
-            "This account has more than one plan. Choose the one to sign in with.".into()
-        }
+        (SignInState::Waiting, NextAction::ChoosePlan) => which_plan("This account"),
         (SignInState::Waiting, _) if action.url.is_none() => {
             format!("Starting {runtime}'s sign-in…")
         }
@@ -1652,6 +1650,11 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
         (SignInState::Cancelled, _) => "Nothing was kept.".into(),
         (SignInState::SigningIn | SignInState::Unknown, _) => "Signing in…".into(),
     }
+}
+
+/// Asks which of `account`'s plans to sign in with.
+pub(super) fn which_plan(account: &str) -> String {
+    format!("{account} has more than one plan. Choose the one to sign in with.")
 }
 
 /// Said while whether Core has the plan chosen isn't known.
