@@ -998,8 +998,9 @@ agent to another machine, its open panes follow it there, and back, and show its
 last screen until then. What you type while a pane has no session is not sent, and
 the pane says so. After a dropped connection to an agent on another machine, the last
 screen stays until the new one has arrived, and what you type once the pane is
-connected again is sent then. What has waited 15 seconds for the new screen is not
-sent, and the pane says so.
+connected again is sent then. If you typed before that, it takes nothing until the
+new screen is there, so that no half of a line is sent. What has waited 15 seconds
+for the new screen is not sent either, and the pane says so.
 The lines above the screen stay as well, without what
 went by meanwhile, and if you had scrolled up, you go on reading where you were.
 If another agent has been registered under the name

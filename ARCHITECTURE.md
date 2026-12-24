@@ -454,7 +454,9 @@ view's queue and follows it: it is applied once the repaint ends, or dropped if
 that input is refused. A watched terminal refuses typed input at once. Input
 whose write fails part way is said to have perhaps arrived in part. No input is
 carried over to a later connection, but the pane goes on saying either of these
-after it reconnects, until it is clicked.
+after it reconnects, until it is clicked. If what was typed last did not arrive
+whole, the pane's next view of the session sends nothing typed before its own
+screen is there, or the program would get the rest of a line alone.
 Each view admits at most 64 outstanding input operations (plus a reserved slot
 and 64 bytes for a mouse release) and 8 MiB of normal payload; one separately
 tracked oversized paste or dropped note (>4 MiB) consumes 1 of those 64 slots

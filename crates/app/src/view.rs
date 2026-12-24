@@ -208,6 +208,9 @@ pub struct TerminalView {
     transferring: bool,
     input_error: Option<String>,
     input_rejection: Option<String>,
+    /// Whether it refused typing after its session ended, or goes on for a
+    /// view that did and has no screen of its own yet.
+    refused_typing: bool,
     /// Whether an ended session's message is left unpainted, while its
     /// agent restarts into a new one.
     quiet_end: bool,
@@ -534,6 +537,7 @@ impl TerminalView {
                             view.take_update();
                             if view.has_own_screen() {
                                 view.first_screen_reported = true;
+                                view.refused_typing &= view.ended();
                                 cx.emit(FirstScreen);
                             }
                         }
@@ -610,6 +614,7 @@ impl TerminalView {
             input_queue,
             input_error: None,
             input_rejection: None,
+            refused_typing: false,
             file_route: None,
             transferring: false,
             quiet_end: false,
@@ -660,6 +665,7 @@ impl TerminalView {
     /// still on their way, until the terminal is clicked.
     pub(crate) fn replace(&mut self, lost: &Self) {
         self.focus = lost.focus.clone();
+        self.refused_typing = lost.leaves_a_gap();
         let said = lost.input_rejection.as_ref();
         let files = lost.transferring || said.is_some_and(|said| said.contains(NOT_PASTED));
         let said = lost.unsent().into_iter().chain(files.then_some(NOT_PASTED));
@@ -700,6 +706,13 @@ impl TerminalView {
     /// of the same session. Given out once.
     pub(crate) fn take_history(&self) -> Option<agent_interface_term::history::History> {
         self.panes().take_history()
+    }
+
+    /// Whether what was typed last did not arrive, so that the program would
+    /// get what is typed next without it.
+    fn leaves_a_gap(&self) -> bool {
+        let unsent = |error: &String| UNSENT.iter().any(|said| error.starts_with(said));
+        self.refused_typing || self.input_error.as_ref().is_some_and(unsent)
     }
 
     /// Whether it still shows the lost view's screen.
@@ -1123,6 +1136,7 @@ impl TerminalView {
             if typed && !self.panes().read_only() {
                 let said = self.unsent().unwrap_or(remote::NOT_SENT);
                 self.input_rejection = Some(until_clicked(said));
+                self.refused_typing |= self.ended();
                 cx.notify();
             }
             return;
@@ -1206,6 +1220,16 @@ impl TerminalView {
     }
 
     fn send_input(&mut self, input: PaneId, operation: Input, cx: &mut Context<Self>) -> bool {
+        // It may be the rest of a line whose beginning was refused. How far the
+        // session has come cannot be known here: none goes to it before its
+        // screen is seen.
+        let typed = matches!(operation, Input::Key(_) | Input::Paste(_) | Input::Place(_));
+        if typed && self.refused_typing && !self.has_own_screen() {
+            let said = self.unsent().unwrap_or(remote::NOT_SENT);
+            self.input_rejection = Some(until_clicked(said));
+            cx.notify();
+            return false;
+        }
         // Scrolling keeps the selection: it follows its rows.
         let scroll = matches!(operation, Input::Scroll(_));
         // Both keyboard pastes and drops use the same ordered, bounded queue.
