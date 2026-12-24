@@ -594,6 +594,8 @@ impl Surface {
         if let Some(view) = &self.view {
             #[cfg(target_os = "linux")]
             let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            #[cfg(target_os = "linux")]
+            give_keys(&wry::WebViewExtUnix::webview(&**view), false);
             let _ = view.focus_parent();
         }
     }
@@ -1117,6 +1119,8 @@ impl Surface {
                 configure_linux(&view, on_key, self.failure_handler(cx))
                     .map_err(|error| (generation, error))?;
                 #[cfg(target_os = "linux")]
+                give_keys_once_pressed(&view, self.focused.clone());
+                #[cfg(target_os = "linux")]
                 on_unused_escape(&view, {
                     let handle = window.window_handle();
                     let context = cx.to_async();
@@ -1436,6 +1440,44 @@ fn configure_linux(
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
     Ok(())
+}
+
+/// Whether the page in `view` gets the keys typed with the pointer over it. X
+/// gives a key to the innermost window under the pointer that selects keys, up
+/// to the one with the focus: a page whose windows do not leaves them to the app.
+#[cfg(target_os = "linux")]
+fn give_keys(view: &webkit2gtk::WebView, given: bool) {
+    use gtk::gdk::EventMask;
+    use gtk::prelude::WidgetExt;
+    // X knows the toplevel's window alone, until GTK's X input method asks for
+    // the view's own: GDK then makes that one too, with the keys noted for it.
+    let toplevel = view.toplevel().and_then(|top| top.window());
+    for window in toplevel.into_iter().chain(view.window()) {
+        let mut events = window.events();
+        events.set(
+            EventMask::KEY_PRESS_MASK | EventMask::KEY_RELEASE_MASK,
+            given,
+        );
+        if events != window.events() {
+            window.set_events(events);
+        }
+    }
+}
+
+/// Leave the keys to the app until the page in `view` is pressed. The press
+/// itself counts, not the page's notice of it: a busy page sends that late.
+/// `focused` is set with it, so a page hidden in between gives them back.
+#[cfg(target_os = "linux")]
+fn give_keys_once_pressed(view: &wry::WebView, focused: Parked) {
+    use gtk::prelude::WidgetExt;
+    use wry::WebViewExtUnix;
+    let native = view.webview();
+    give_keys(&native, false);
+    native.connect_button_press_event(move |native, _| {
+        focused.set(true);
+        give_keys(native, true);
+        gtk::glib::Propagation::Proceed
+    });
 }
 
 /// Runs at a page's start, before any listener of its own. WebKit closes an
