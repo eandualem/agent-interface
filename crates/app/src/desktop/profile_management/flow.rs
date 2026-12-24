@@ -486,11 +486,16 @@ impl Flow {
         self.connection.as_ref().and_then(|_| self.profile_id())
     }
 
-    /// The one workspace it shows in, by its ID.
-    pub fn shows_in(&self) -> Option<&str> {
+    /// Whether it shows in `space`: where it was opened from until it has
+    /// connected, then in its profile's own workspace, for as long as that is
+    /// on this profile.
+    pub fn shows_in(&self, space: &agent_interface_model::Workspace) -> bool {
         match self.connected_profile() {
-            Some(_) => self.own.as_deref(),
-            None => self.home.as_deref(),
+            Some(profile) => {
+                space.profile_id.as_deref() == Some(profile)
+                    && self.own.as_ref().is_none_or(|own| *own == space.id)
+            }
+            None => self.home.as_ref() == Some(&space.id),
         }
     }
 

@@ -4,84 +4,158 @@
 use super::*;
 use crate::desktop::tests::{BrowserHarness, FakeCore};
 
+/// New profile once it made its profile: the guide, in the second workspace.
+struct Guide {
+    server: FakeCore,
+    harness: BrowserHarness,
+    vcx: gpui::VisualTestContext,
+    flow: Entity<Flow>,
+    _dir: tempfile::TempDir,
+}
+
+impl Guide {
+    fn open(label: &str, cx: &mut gpui::TestAppContext) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let server = FakeCore::start(label);
+        let tmux = server.connection().tmux_socket().to_path_buf();
+        let mut entry = server.identity_json();
+        entry["state"] = "serving".into();
+        entry["socket"] = serde_json::json!(tmux.parent().unwrap().join("api.sock"));
+        entry["tmux_socket"] = serde_json::json!(tmux);
+        entry["credential_reference"] = serde_json::json!({"type": "socket"});
+        entry["accounts"] = "own".into();
+        let client = flow_cli(&root, &entry, Some(&entry));
+        let beside = format!("{label}-beside");
+        let (harness, mut vcx) = BrowserHarness::start(Some(&beside), true, Default::default(), cx);
+        let flow = harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                window.activate_window();
+                browser.profile_client = Some(Ok(client));
+                browser.open_profile_flow(String::new(), window, cx);
+                browser.profile_flow.as_ref().unwrap().0.clone()
+            })
+            .unwrap();
+        settle(&mut vcx);
+        // Whatever Git says on the computer that runs this.
+        flow.update(&mut vcx, |flow, _| {
+            flow.git.computer = Some(Default::default());
+            flow.git.open = false;
+        });
+        vcx.simulate_input("Staging");
+        vcx.simulate_keystrokes("enter");
+        let mut guide = Self {
+            server,
+            harness,
+            vcx,
+            flow,
+            _dir: dir,
+        };
+        guide.saved();
+        assert_eq!(guide.here(), (true, true));
+        guide
+    }
+
+    fn saved(&mut self) {
+        settle(&mut self.vcx);
+        self.harness.wait_for_save(&mut self.vcx);
+        settle(&mut self.vcx);
+    }
+
+    /// Whether the guide is shown, and whether it has the keys.
+    fn here(&mut self) -> (bool, bool) {
+        let flow = &self.flow;
+        self.vcx.update(|window, cx| {
+            let flow = flow.read(cx);
+            assert!(flow.screen == Screen::Guide);
+            (flow.shown.get(), flow.has_keys(window, cx))
+        })
+    }
+
+    /// The workspace shown is `name` on `profile`, with its own content: it
+    /// has no tab yet, and offers its first one.
+    fn assert_beside(&mut self, name: &str, profile: &str) {
+        assert_eq!(self.here(), (false, false));
+        self.harness
+            .window
+            .read_with(&self.vcx, |browser, _| {
+                let model = browser.layout.as_ref().unwrap().model();
+                let space = model.workspace().unwrap();
+                assert_eq!(space.name, name);
+                assert_eq!(space.profile_id.as_deref(), Some(profile));
+                assert!(browser.draft.is_some());
+            })
+            .unwrap();
+    }
+
+    fn close(mut self) {
+        self.harness.close(&mut self.vcx);
+    }
+}
+
 /// Another workspace on the same profile shows its own content.
 #[gpui::test]
 fn the_guide_covers_the_workspace_it_made_and_no_other_of_its_profile(
     cx: &mut gpui::TestAppContext,
 ) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let server = FakeCore::start("flow-own");
-    let tmux = server.connection().tmux_socket().to_path_buf();
-    let mut entry = server.identity_json();
-    entry["state"] = "serving".into();
-    entry["socket"] = serde_json::json!(tmux.parent().unwrap().join("api.sock"));
-    entry["tmux_socket"] = serde_json::json!(tmux);
-    entry["credential_reference"] = serde_json::json!({"type": "socket"});
-    entry["accounts"] = "own".into();
-    let client = flow_cli(&root, &entry, Some(&entry));
-    let (harness, mut vcx) =
-        BrowserHarness::start(Some("flow-own-beside"), true, Default::default(), cx);
-    let flow = harness
-        .window
-        .update(&mut vcx, |browser, window, cx| {
-            window.activate_window();
-            browser.profile_client = Some(Ok(client));
-            browser.open_profile_flow(String::new(), window, cx);
-            browser.profile_flow.as_ref().unwrap().0.clone()
-        })
-        .unwrap();
-    settle(&mut vcx);
-    // Whatever Git says on the computer that runs this.
-    flow.update(&mut vcx, |flow, _| {
-        flow.git.computer = Some(Default::default());
-        flow.git.open = false;
-    });
-    vcx.simulate_input("Staging");
-    vcx.simulate_keystrokes("enter");
-    settle(&mut vcx);
-    harness.wait_for_save(&mut vcx);
-    settle(&mut vcx);
-    let here = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|window, cx| {
-            let flow = flow.read(cx);
-            assert!(flow.screen == Screen::Guide);
-            (flow.shown.get(), flow.has_keys(window, cx))
-        })
-    };
-    assert_eq!(here(&mut vcx), (true, true));
-
+    let mut guide = Guide::open("flow-own", cx);
+    let profile = guide.server.profile_id().to_owned();
     // Chosen in the profile picker, the profile gets a second workspace.
-    harness
+    let (item, connection) = (
+        guide.server.profile().item().clone(),
+        guide.server.connection(),
+    );
+    guide
+        .harness
         .window
-        .update(&mut vcx, |browser, _, cx| {
-            let item = server.profile().item().clone();
-            browser.bind_workspace(item, server.connection(), "Second", cx);
+        .update(&mut guide.vcx, |browser, _, cx| {
+            browser.bind_workspace(item, connection, "Second", cx);
         })
         .unwrap();
-    settle(&mut vcx);
-    harness.wait_for_save(&mut vcx);
-    settle(&mut vcx);
-    let second = |cx: &mut gpui::VisualTestContext| {
-        assert_eq!(here(cx), (false, false));
-        harness
-            .window
-            .read_with(cx, |browser, _| {
-                let model = browser.layout.as_ref().unwrap().model();
-                let space = model.workspace().unwrap();
-                assert_eq!(space.name, "Second");
-                assert_eq!(space.profile_id.as_deref(), Some(server.profile_id()));
-                // It has no tab yet, and offers its first one.
-                assert!(browser.draft.is_some());
-            })
-            .unwrap();
-    };
-    second(&mut vcx);
-    press_workspace(2, &mut vcx);
-    assert_eq!(here(&mut vcx), (true, true));
-    press_workspace(3, &mut vcx);
-    second(&mut vcx);
-    harness.close(&mut vcx);
+    guide.saved();
+    guide.assert_beside("Second", &profile);
+    press_workspace(2, &mut guide.vcx);
+    assert_eq!(guide.here(), (true, true));
+    press_workspace(3, &mut guide.vcx);
+    guide.assert_beside("Second", &profile);
+    guide.close();
+}
+
+/// Change profile puts another profile into the workspace, which keeps its ID.
+#[gpui::test]
+fn the_guide_goes_once_its_workspace_is_on_another_profile(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("flow-rebound", cx);
+    let other = guide.harness.server.as_ref().unwrap().connection();
+    let profile = other.identity().profile_id.clone();
+    let name = guide
+        .harness
+        .window
+        .update(&mut guide.vcx, |browser, window, cx| {
+            let (base, mut proposed) = browser.layout.as_ref().unwrap().save_snapshot();
+            let selected = proposed.selected.clone();
+            let mut spaces = proposed.workspaces.iter_mut();
+            let space = spaces.find(|space| space.id == selected).unwrap();
+            space.profile_id = Some(profile.clone());
+            let name = space.name.clone();
+            browser.save_edit((base, proposed), window, cx);
+            name
+        })
+        .unwrap();
+    guide.saved();
+    guide
+        .harness
+        .window
+        .update(&mut guide.vcx, |browser, _, cx| {
+            let space = browser.layout.as_ref().unwrap().model().workspace();
+            let space = space.unwrap().clone();
+            browser.workspace_profiles.bind(&space, other);
+            cx.notify();
+        })
+        .unwrap();
+    settle(&mut guide.vcx);
+    guide.assert_beside(&name, &profile);
+    guide.close();
 }
 
 /// New profile opened in an empty second workspace, with a name typed, once

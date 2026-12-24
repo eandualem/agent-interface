@@ -235,7 +235,7 @@ impl Browser {
         else {
             return false;
         };
-        flow.read(cx).shows_in() == Some(space.id.as_str())
+        flow.read(cx).shows_in(space)
     }
 
     /// New profile's two screens, across the content area of the workspace
