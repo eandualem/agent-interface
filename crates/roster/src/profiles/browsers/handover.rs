@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use super::{Detail, browser_path};
 use crate::profiles::{Connection, Error, access::Failure};
@@ -47,23 +48,35 @@ impl Connection {
         self.local_machine.browser_handovers_listed
     }
 
-    /// Give the person the held browser `id`: its Chrome starts again with a
-    /// window on its own machine, also when its agent has not asked. Runs on
+    /// Give the person the browser `id`, in the hold begun at `holder_since`:
+    /// its Chrome starts again with a window on its own machine, also when
+    /// its agent has not asked. Core refuses it for any other hold. Runs on
     /// an I/O worker.
-    pub fn take_browser_window(&self, id: &str) -> Result<Detail, Failure> {
-        self.hand_over(id, "/handover", TAKE)
+    pub fn take_browser_window(&self, id: &str, holder_since: &str) -> Result<Detail, Failure> {
+        let expected = json!({ "expected_holder_since": holder_since });
+        self.hand_over(id, "/handover", expected, TAKE)
     }
 
-    /// Give the browser `id` back to the agent that holds it: the window
-    /// closes. Runs on an I/O worker.
-    pub fn give_browser_back(&self, id: &str) -> Result<Detail, Failure> {
-        self.hand_over(id, "/handover/done", GIVE_BACK)
+    /// Give the browser `id` back to the agent that holds it, ending the
+    /// handover that stands since `handover_since`: the window closes. Core
+    /// refuses it for any other handover. Runs on an I/O worker.
+    pub fn give_browser_back(&self, id: &str, handover_since: &str) -> Result<Detail, Failure> {
+        let expected = json!({ "expected_handover_since": handover_since });
+        self.hand_over(id, "/handover/done", expected, GIVE_BACK)
     }
 
-    fn hand_over(&self, id: &str, step: &str, wait: Duration) -> Result<Detail, Failure> {
+    // What is `expected` is Core's own text as it was read, never a time
+    // written anew: Core compares it whole.
+    fn hand_over(
+        &self,
+        id: &str,
+        step: &str,
+        expected: Value,
+        wait: Duration,
+    ) -> Result<Detail, Failure> {
         if !self.browser_handovers_listed() {
             return Err(Error::Unsupported.into());
         }
-        self.browser_change_within("POST", browser_path(id, step)?, None, wait)
+        self.browser_change_within("POST", browser_path(id, step)?, Some(expected), wait)
     }
 }
