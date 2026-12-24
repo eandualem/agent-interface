@@ -236,19 +236,18 @@ impl Conversation {
             .role(gpui::accesskit::Role::RadioGroup)
             .aria_label("Who to ask")
             .max_h(px(t.size.chooser_height))
-            .when(self.code.is_some(), |row| {
-                row.on_key_down(cx.listener(
-                    |conversation, event: &gpui::KeyDownEvent, window, cx| {
-                        let key = &event.keystroke;
-                        if key.key == "escape" && !key.modifiers.modified() {
-                            // The choice that has them goes with the row.
-                            conversation.take_keys(window, cx);
-                            conversation.escape(window, cx);
-                            cx.stop_propagation();
-                        }
-                    },
-                ))
-            })
+            .track_focus(&self.chooser_focus)
+            .on_key_down(
+                cx.listener(|conversation, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.key == "escape" && !key.modifiers.modified() {
+                        // The choice that has them goes with the row.
+                        conversation.take_keys(window, cx);
+                        conversation.escape(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .scrolls_y()
             .flex()
             .flex_wrap()

@@ -15,6 +15,7 @@ use crate::desktop::{
 
 const ID: &str = "019b4a10c2f07d138e5a6b7c8d9e0f11";
 const WORKTREES: &str = "/api/code/worktrees";
+const DOCUMENT: &str = "/api/conversations/document/7";
 const COMMIT: &str = "4f2c8e1b7a9d3c5e6f708192a3b4c5d6e7f80912";
 
 fn page_path() -> String {
@@ -102,6 +103,25 @@ impl Chat {
     fn open(core: &FakeCore, cx: &mut TestAppContext) -> Self {
         let mut chat = Self::closed(core, cx);
         chat.act(|chat, window, cx| chat.open_panel(window, cx));
+        chat
+    }
+
+    /// A chat about a document that Core has answered for with `page`.
+    fn about_document(core: &FakeCore, page: Value, cx: &mut TestAppContext) -> Self {
+        core.route("GET", &format!("{DOCUMENT}?limit=50"), FakeReply::ok(page));
+        let target = ReferenceTarget {
+            connection: core.connection(),
+            kind: Kind::Document,
+            id: "7".into(),
+        };
+        let (window, visual) = open_window(cx, move |window, cx| {
+            let visible = Rc::new(Cell::new(true));
+            let mut chat = Conversation::about_reference(target, visible, window, cx);
+            chat.set_active(true, cx);
+            chat
+        });
+        let mut chat = Self { window, visual };
+        chat.wait(|chat, _| chat.stored_live());
         chat
     }
 
@@ -489,18 +509,23 @@ fn escape_puts_the_agents_away_and_then_the_chat_but_held_only_them(cx: &mut Tes
     let both = page(Some("builder"), &["builder", "writer"], json!([]));
     let core = core_with("code-escape", &both);
     let mut chat = Chat::live(&core, cx);
-    for keys in ["the name", "the message box", "a choice"] {
+    for keys in ["the name", "the message box", "a choice", "between them"] {
         chat.press(NAME);
         match keys {
             "the message box" => chat.act(|chat, window, cx| chat.take_keys(window, cx)),
             // Pressed and let go beside it, which chooses nobody.
-            "a choice" => {
-                let at = chat.drawn(WRITER).unwrap().center();
+            "a choice" | "between them" => {
+                let writer = chat.drawn(WRITER).unwrap();
+                let mut at = writer.center();
+                if keys == "between them" {
+                    at.x = writer.left() - gpui::px(2.);
+                }
                 let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
                 chat.visual.simulate_mouse_down(at, left, none);
                 let beside = gpui::Point::default();
                 chat.visual.simulate_mouse_up(beside, left, none);
-                assert!(!chat.act(|chat, window, cx| chat.has_focus(window, cx)));
+                assert!(!chat.has_keys());
+                assert!(chat.act(|chat, window, cx| chat.has_focus(window, cx)));
             }
             _ => {}
         }
@@ -513,6 +538,21 @@ fn escape_puts_the_agents_away_and_then_the_chat_but_held_only_them(cx: &mut Tes
         assert_eq!(chat.shown(), (false, false), "{keys}");
         chat.act(|chat, window, cx| chat.open_panel(window, cx));
     }
+    chat.close();
+}
+
+/// A name that was pressed keeps the keys where the conversation is not about code.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn escape_on_an_agent_chosen_closes_a_chat_about_a_document(cx: &mut TestAppContext) {
+    let core = FakeCore::start("document-escape");
+    let nobody = page(None, &["builder", "writer"], json!([]));
+    let mut chat = Chat::about_document(&core, nobody, cx);
+    chat.press(WRITER);
+    assert_eq!(chat.marked(), ["writer"]);
+    assert!(!chat.has_keys());
+    chat.escape(false);
+    assert_eq!(chat.shown(), (false, false));
     chat.close();
 }
 
@@ -541,6 +581,7 @@ fn the_agents_to_choose_from_do_not_stay(cx: &mut TestAppContext) {
     });
     chat.wait(|chat, _| chat.askable().len() == 1);
     assert_eq!(chat.shown(), (false, true));
+    assert!(chat.drawn("conversation-ask-builder").is_none());
     assert!(chat.drawn(NAME).is_none());
     chat.escape(false);
     assert_eq!(chat.shown(), (false, false));
@@ -820,25 +861,11 @@ fn lines_in_a_file_that_is_not_saved_are_offered_with_save(cx: &mut TestAppConte
 #[gpui::test]
 fn a_message_about_a_document_goes_out_as_before(cx: &mut TestAppContext) {
     let core = FakeCore::start("document-as-before");
-    let path = "/api/conversations/document/7";
-    let page = page(Some("builder"), &["builder", "writer"], json!([]));
-    core.route("GET", &format!("{path}?limit=50"), FakeReply::ok(page));
-    let messages = format!("{path}/messages");
+    let both = page(Some("builder"), &["builder", "writer"], json!([]));
+    let mut chat = Chat::about_document(&core, both, cx);
+    let messages = format!("{DOCUMENT}/messages");
     let taken = json!({"result": "accepted", "entry": entry(11, "delivered")});
     core.route("POST", &messages, FakeReply::ok(taken));
-    let target = ReferenceTarget {
-        connection: core.connection(),
-        kind: Kind::Document,
-        id: "7".into(),
-    };
-    let (window, visual) = open_window(cx, move |window, cx| {
-        let visible = Rc::new(Cell::new(true));
-        let mut chat = Conversation::about_reference(target, visible, window, cx);
-        chat.set_active(true, cx);
-        chat
-    });
-    let mut chat = Chat { window, visual };
-    chat.wait(|chat, _| chat.stored_live());
     let since = core.request_cursor();
     chat.act(|chat, _, cx| {
         assert!(!chat.can_choose_another());
