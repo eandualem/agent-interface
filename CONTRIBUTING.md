@@ -141,7 +141,13 @@ The CI workflow (`.github/workflows/ci.yml`) runs `cargo clippy --workspace --al
 Linux (`ubuntu-24.04`, x86-64 and `ubuntu-24.04-arm`, arm64), plus formatting
 and `cargo deny` across the four release targets in a separate `checks` job on
 `ubuntu-24.04`. CI targets five minutes per job. Tests and builds run in
-parallel in `.github/workflows/ci-test.yml`. On Linux one job compiles the
+parallel in `.github/workflows/ci-test.yml`. A pull request for `develop` runs
+no tests on macOS: GitHub has few Macs, and one takes nine minutes to compile
+and run them. Clippy and the build compile the code for macOS there, so a green
+`Build and test (macos-15)` does not say that the tests pass on a Mac: run
+`cargo nextest run --workspace --locked` on one before the change lands. CI runs
+them on macOS for `main`, for pull requests to it, and in a run started by hand;
+a push to `develop` compiles them for the cache. On Linux one job compiles the
 tests (`cargo nextest archive`) and two more run half of them each
 (`--partition slice:1/2` and `slice:2/2`). Once both Linux targets finish,
 the graphical checks run in parallel using the debug apps from those builds.
@@ -155,7 +161,8 @@ package lists and downloaded archives in the Actions cache, so a job usually
 installs offline. Once a week it renews them from the network; when a slow
 mirror makes that fail, it installs offline from the older entry. Its time
 limits end a slow update or download within about three minutes instead of
-holding the job for its whole limit, and a new entry that a slow mirror cannot
+holding the job for its whole limit, a package the mirror has replaced is
+fetched in the same run from renewed lists, and a new entry that a slow mirror cannot
 fill in one job is filled over the next runs. On Linux it also runs the release-mode GLib regression test
 (`cargo test -p agent-interface-webview-host --release variant_string_iterator --locked`)
 and graphical checks under software Mesa and Xvfb: terminal ASCII font metrics
