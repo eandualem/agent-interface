@@ -14,9 +14,10 @@ mod tests;
 /// gives them.
 ///
 /// Gives the places in `texts` of those found, counted from 0, the best first.
-/// Of equally good ones those in fewer folders come first, and then it is the
-/// order given. Nothing typed finds them all, just as they were given. It looks
-/// at every text before it gives an answer.
+/// Of equally good ones those come first whose whole name was typed, with or
+/// without its ending, then those in fewer folders, and then it is the order
+/// given. Nothing typed finds them all, just as they were given. It looks at
+/// every text before it gives an answer.
 pub fn rank<'a>(typed: &str, texts: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
     let (mut wanted, mut text) = (String::new(), String::new());
     lower(typed, &mut wanted);
@@ -32,8 +33,7 @@ pub fn rank<'a>(typed: &str, texts: impl IntoIterator<Item = &'a str>) -> Vec<us
         .enumerate()
         .filter_map(|(at, given)| {
             lower(given, &mut text);
-            let distance = distance(&text, &parts)?;
-            Some(((distance, text.matches('/').count()), at))
+            Some((order(&text, &parts)?, at))
         })
         .collect();
     found.sort_by_key(|&(order, _)| order);
@@ -52,20 +52,21 @@ fn lower(text: &str, into: &mut String) {
     }
 }
 
-/// How far `path` is from what is meant by all `parts` together, 0 the
-/// nearest. None if it does not hold one of them.
-fn distance(path: &str, parts: &[&str]) -> Option<usize> {
-    let name = path.rfind('/').map_or(0, |slash| slash + 1);
-    parts
-        .iter()
-        .map(|&part| {
-            // The quickest question, and for most of a long list the last.
-            if !path.contains(part) {
-                return None;
-            }
-            rung(&path[name..], part).or_else(|| Some(3 + rung(path, part)?))
-        })
-        .sum()
+/// What puts `path` before others, the least first: the steps of all `parts`
+/// together, whether none of them is its whole name, and how many folders it is
+/// in. None if it does not hold one of the parts.
+fn order(path: &str, parts: &[&str]) -> Option<(usize, bool, usize)> {
+    let name = &path[path.rfind('/').map_or(0, |slash| slash + 1)..];
+    let (mut steps, mut longer) = (0, true);
+    for &part in parts {
+        // The quickest question, and for most of a long list the last.
+        if !path.contains(part) {
+            return None;
+        }
+        steps += rung(name, part).or_else(|| Some(3 + rung(path, part)?))?;
+        longer &= name != part && name.split('.').next() != Some(part);
+    }
+    Some((steps, longer, path.matches('/').count()))
 }
 
 /// How well `text` answers one part: 0 if it starts with it, 1 if one of its

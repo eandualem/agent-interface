@@ -3397,13 +3397,15 @@ each MB and after each find. `cargo run --release -p agent-interface-code
 `finder::rank` says which of many names or paths a person means by a few
 letters, the best first. What is typed is parted at every space and `/`, and
 each part has to be in the text, capital or small, so a folder between two
-others can be left out. A part counts most at the start of the file's name, then at the start of a word in it, then elsewhere in it, and
-after that in the same three steps for the whole path. The steps of all parts
-are added up. Of equally good ones those in fewer folders come first, since the
-tree lists a folder's files after its folders, and then it is the order given.
-No view uses it yet: it is on trial for Jump and for going to a file. `cargo run
---release -p agent-interface-code --example finder_bench` compares it with what
-Jump does today, by twenty searches and among up to 200,000 paths.
+others can be left out. A part counts most at the start of the file's name,
+then at the start of a word in it, then elsewhere in it, and after that in the
+same three steps for the whole path. The steps of all parts are added up. Of
+equally good ones those come first whose whole name was typed, with or without
+its ending, then those in fewer folders, since the tree lists a folder's files
+after its folders, and then it is the order given. No view uses it yet: it is on
+trial for Jump and for going to a file. `cargo run --release -p
+agent-interface-code --example finder_bench` compares it with what Jump does
+today, by twenty searches and among up to 200,000 paths.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One
