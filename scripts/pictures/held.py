@@ -2,7 +2,8 @@
 """Shoot the agents panel's rows for agents' browsers, their preview browsers
 and the signed-in ones they hold, on this machine and on others, under Xvfb: at
 the panel's usual width and at its narrowest, each with the list at its top and
-at its end, where the pointer rests on a swarm member's row. Or a handover:
+at its end, where the pointer rests on a swarm member's row; then with the
+agents that ask folded, and as the rail, the pointer on one of them. Or a handover:
 the open view of a browser and Waiting on You, from the agent that asks to the
 window given back.
 
@@ -38,15 +39,16 @@ LONG = dict(id="c" * 64, name="workstation-in-the-back-office")
 # the app reads only of one on this machine. `preview` are the pages of its
 # preview browser, by port. `handover` is where the browser's stands, `reason`
 # why its agent asks, and `refuses` what its machine says to a step. `lead`
-# makes it a member of the swarm its name starts with. Seven rows are in sight:
-# harbor's end the first seven, and the member's come last.
+# makes it a member of the swarm its name starts with, and `busy` sets it to work.
+# Those that ask come first, then the busy one. Seven rows are in sight: the
+# member's and harbor's are among the last seven.
 HOLDS = [
     dict(agent="atlas", on=HERE, browser="Signed-in browser", pages=["Changelog", "Release notes"], preview={42010: "Example app", 42011: ""},
          handover="asked", reason="The site wants to see that a person is there before it shows the release page."),
     # In the handover's pictures the person wants its window without being asked.
     dict(agent="harbor", on=HERE, browser="Travel bookings", pages=["Timetable"], refuses="This machine has no screen to open a window on.",
          handover=None if HANDOVER else "with_person"),
-    dict(agent="moss", on=LONG, browser="Studio"),
+    dict(agent="moss", on=LONG, browser="Studio", busy=True),
     dict(agent="scout", on=BUILD, browser="Signed-in browser", handover="asked", reason="The sign-in needs the code from your phone."),
     # Only the rows show it: in Waiting on You two cards are enough.
     dict(agent="docs-coder", on=LONG, browser="Signed-in browser", lead="scout",
@@ -65,7 +67,7 @@ SENT = []  # the steps of a handover the service was sent, by path
 def agent(hold):
     name = hold["agent"]
     own = dict(preview_browser=preview(hold)) if "preview" in hold else {}
-    return dict(name=name, registration_id="r-" + name, runtime="claude", model=None, role="main", state="idle", online=True,
+    return dict(name=name, registration_id="r-" + name, runtime="claude", model=None, role="main", state="busy" if hold.get("busy") else "idle", online=True,
                 state_since=time.time() - 300, dir="/work/" + name, machine=hold["on"], **own)
 
 
@@ -135,22 +137,31 @@ def answers():
 NOTHING = dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
 
 
-def rows(ui):
-    """The panel's rows, at both widths."""
-    # Pages are read last, once their browser's row is listed.
+def in_list(ui):
+    """A height inside the agents' list, once its rows are all there: pages are
+    read last, once their browser's row is listed."""
     for word in ("Changelog", "Example"):
         ui.wait(word, tries=60, max_x=USUAL)
     heading = ui.wait("AGENTS", max_x=USUAL)
-    inside = heading["top"] + 60 if heading else H * 3 // 4
-    # Both found while their names are whole: a width moves no row up or down.
-    harbor, member = ui.wait("harbor", max_x=USUAL), None
+    return heading["top"] + 60 if heading else H * 3 // 4
+
+
+def resize_panel(ui, start, end):
+    """Drag the panel's right edge from `start` to `end`."""
+    ui.command("xdotool", "mousemove", "--window", ui.id, str(start), str(H // 2), "mousedown", "1")
+    for x in ((start + end) // 2, end):
+        ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(H // 2))
+        time.sleep(0.5)
+    ui.command("xdotool", "mouseup", "1")
+
+
+def rows(ui):
+    """The panel's rows, at both widths, then folded and as the rail."""
+    inside = in_list(ui)
+    harbor = member = None
     for width in (USUAL, NARROWEST):
         if width != USUAL:
-            ui.command("xdotool", "mousemove", "--window", ui.id, str(USUAL), str(H // 2), "mousedown", "1")
-            for x in ((USUAL + width) // 2, width):
-                ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(H // 2))
-                time.sleep(0.5)
-            ui.command("xdotool", "mouseup", "1")
+            resize_panel(ui, USUAL, width)
             ui.scroll(width // 2, inside, up=True)
         ui.shot(f"held-{width}")
 
@@ -161,10 +172,39 @@ def rows(ui):
                 ui.hover_at(width - 30, ui.middle(found)[1] + ROW)
                 ui.still()
                 ui.shot(f"held-{width}-{name}", rest=False)
-        hover_under(harbor, "with-you")
         ui.scroll(width // 2, inside)
+        # Both found while their names are whole: a width moves no row up or down.
+        harbor = harbor or ui.wait("harbor", max_x=width)
         member = member or ui.wait("coder", max_x=width)
+        hover_under(harbor, "with-you")
         hover_under(member, "member")
+
+    # One that asks here and one on another machine, folded: the mark that ends
+    # their rows says it.
+    resize_panel(ui, NARROWEST, USUAL)
+    ui.scroll(USUAL // 2, inside, up=True)
+    for name in ("atlas", "scout"):
+        found = ui.wait(name, max_x=USUAL)
+        if found:
+            ui.click_at(USUAL - 25, ui.middle(found)[1])  # its fold, at the row's end
+    ui.still()
+    ui.shot("held-folded")
+
+    # The rail: those that ask, the busy one and how many others.
+    workspace = ui.wait("Fixture", max_x=USUAL)
+    if workspace:
+        ui.click_at(USUAL - 24, ui.middle(workspace)[1] + 8)
+    ui.still()
+    ui.shot("held-rail")
+    # The marks have no words to look for, but their tips do. The agents stand
+    # low in the rail, a row apart, so a row at a time from its foot meets one.
+    for y in range(H - 60, H // 2, -ROW):
+        ui.hover_at(42, y)
+        if ui.find("asks", max_x=480, min_y=y - 40, max_y=min(y + 60, H)):
+            ui.shot("held-rail-asks", rest=False)
+            break
+    else:
+        print("missing the tip of an agent that asks")
 
 
 def handover(ui):
@@ -207,8 +247,11 @@ def handover(ui):
                 if not ui.find("Decisions", **cards):
                     break
 
-    # A browser whose agent has not asked: what it costs is read first. Its
-    # machine refuses, and the page goes on under the reason.
+    # A browser whose agent has not asked, so its row comes after those of the
+    # agents that ask: what it costs is read first. Its machine refuses, and the
+    # page goes on under the reason.
+    inside = in_list(ui)
+    ui.scroll(USUAL // 2, inside)
     ui.click("Timetable", tries=60, max_x=USUAL)
     need(ui.click("Take", tries=60, **header), "1-not-asked")
     shot("1-not-asked")
@@ -216,6 +259,7 @@ def handover(ui):
     ui.wait("screen", tries=30, **notice)
     shot("2-refused")
     # One whose agent asks, in a tab of its own.
+    ui.scroll(USUAL // 2, inside, up=True)
     need(ui.click("Changelog", tries=60, max_x=USUAL), "3-asked")
     ui.wait("asks", tries=60, **notice)
     shot("3-asked")

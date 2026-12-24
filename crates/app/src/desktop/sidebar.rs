@@ -18,6 +18,7 @@ use ui::AgentState;
 mod agents;
 mod browser_rows;
 mod rail;
+mod roster;
 mod sections;
 #[cfg(test)]
 mod tests;

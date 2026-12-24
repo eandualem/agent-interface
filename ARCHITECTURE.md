@@ -1270,7 +1270,13 @@ drawn from as `expected_revision`. Agent Interface Core refuses a change to limi
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
 which the card shows (unless a newer read is already shown) with a notice,
 naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. Each machine's default
+leaves those limits waiting for a fresh read. **Take it back** ends the hold it
+was pressed on (`DELETE /api/browsers/{id}/hold`), which has to be listed still.
+With `browser_release_expected_holder_v1` in the profile's capabilities it
+carries that hold's start as Core gave it (`expected_holder_since`), so Core
+answers `409 conflict` and ends nothing once another hold stands: the view says
+why, and the read that follows shows that hold with a button of its own. A
+service without the capability ends whatever hold it finds. Each machine's default
 signed-in browser (`is_default`), and a named browser once it has a
 `sites_revision`, is given site by site, never whole: its card lists its
 sites with the agents of each, sent per host with the `sites_revision` the
@@ -4722,9 +4728,12 @@ moves with the button held, and the wheel at the pointer go as
 `Input.dispatchMouseEvent`. A right or middle press, a Ctrl-click, which is
 a right click on macOS, or a Cmd-click could open Chrome's own menu or a
 link in a new tab in a browser window the view never shows, so those
-presses are not sent to the page. A right or middle press changes nothing
-else; a Ctrl- or Cmd-click, like any left click on a pane, selects it and
-gives the keyboard back to the app. Presses and releases carry no
+presses are not sent to the page. Nor is the second or a later of quick
+presses when the page did not get the one before (`browser_view::pointing`):
+the first press on **Not now** takes the notice away and the page moves up
+under the pointer, so the next one would click there. A right or middle press
+changes nothing else; a Ctrl- or Cmd-click, like any left click on a pane,
+selects it and gives the keyboard back to the app. Presses and releases carry no
 modifiers at all, since a Shift-click opens a link in a new window and an
 Option-click downloads it; moves carry Shift and Option, and the wheel
 Shift, which scrolls across;
@@ -4738,7 +4747,7 @@ the window, with no button held moves once just outside the page, so its
 hover ends.
 
 Hover and the wheel reach the page whenever the pointer is over the frame in
-the active window. A press in the frame gives the view the keyboard and a
+the active window. A press the page gets gives the view the keyboard and a
 1-point focus ring; a press anywhere else, or a shortcut that moves to
 another pane, takes it back; without a page shown, a press in the view does
 not take it. In an expanded pane, Escape first restores the layout, as for a
