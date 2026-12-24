@@ -2485,6 +2485,58 @@ fn a_double_click_on_remove_browser_only_asks(cx: &mut gpui::TestAppContext) {
     h.finish();
 }
 
+/// The question open under the grant above closes with the first press, so
+/// the row pressed moves up and its own question comes to stand there.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_double_click_on_a_grants_mark_only_asks(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::scenarios::press;
+    let mut h = AccessHarness::open_with(cx, "revoke-twice", r#"{"items":[]}"#, |agents| {
+        let grants = agents["items"][0]["execution_access"]["grants"]
+            .as_array_mut()
+            .unwrap();
+        let mut lower = grants[0].clone();
+        lower["id"] = json!("019c0000000070008000000000000009");
+        lower["grant"]["path"] = json!("/home/user/notes");
+        grants.insert(1, lower);
+    });
+    h.open_fold(agents::Fold::Folders);
+    let upper = h
+        .visual
+        .debug_bounds("access-folder-5f2c9e0d1b7a4e38-/home/user/data-remove")
+        .unwrap();
+    h.visual
+        .simulate_click(upper.center(), gpui::Modifiers::none());
+    draw_window(&mut h.visual);
+    let cursor = h.core.request_cursor();
+
+    let at = h
+        .visual
+        .debug_bounds("access-folder-5f2c9e0d1b7a4e38-/home/user/notes-remove")
+        .unwrap()
+        .center();
+    press(&mut h.visual, at, 1);
+    let answer = h.visual.debug_bounds("access-revoke-confirm").unwrap();
+    assert!(answer.contains(&at), "the answer stands under the press");
+    press(&mut h.visual, at, 2);
+
+    let sent = h.core.requests().split_off(cursor);
+    assert!(
+        sent.iter().all(|request| request.method != "DELETE"),
+        "the grant was revoked: {sent:?}"
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending, None);
+            assert_eq!(
+                pane.revoking.as_deref(),
+                Some("019c0000000070008000000000000009")
+            );
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-take-back-pending");

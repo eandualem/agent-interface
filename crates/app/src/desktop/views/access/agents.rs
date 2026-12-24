@@ -1512,10 +1512,11 @@ impl Pane {
                     "Revoke",
                     Button::Danger,
                 )
+                .debug_selector(|| "access-revoke-confirm".into())
                 .h(px(t.size.chip + t.space.s4))
-                .on_click(cx.listener(move |pane, _, _, cx| {
+                .on_click(ui::fresh_click(cx.listener(move |pane, _, _, cx| {
                     pane.send(key.clone(), Change::Revoke(name.clone(), id.clone()), cx);
-                })),
+                }))),
             ),
         )
     }
