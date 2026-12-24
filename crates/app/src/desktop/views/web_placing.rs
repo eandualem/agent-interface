@@ -298,6 +298,22 @@ impl Placing {
         }
     }
 
+    /// Whether the window it stands in is minimised, which GPUI does not tell
+    /// apart from one that another covers.
+    pub fn minimised(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            use wry::WebViewExtMacOS;
+            self.view()
+                .and_then(|view| view.webview().window())
+                .is_some_and(|window| window.isMiniaturized())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     /// The page is about to fill the screen: take off the view what its place
     /// put on it, the part cut out and the round corners, which it would
     /// keep there. The next paint after [`Self::land`] puts them on again.

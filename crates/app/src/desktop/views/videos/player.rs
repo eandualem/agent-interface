@@ -24,7 +24,7 @@ use futures::{
 };
 use gpui::{Context, Task, WeakEntity, Window, div, prelude::*};
 
-use super::{Videos, listing};
+use super::{Placing, Videos, listing};
 
 mod page;
 
@@ -42,6 +42,7 @@ impl gpui::EventEmitter<Pressed> for Videos {}
 
 /// The video opened in the list's place.
 pub(super) struct Open {
+    record: Arc<Record>,
     state: State,
 }
 
@@ -55,7 +56,8 @@ struct Player {
     page: Rc<page::Page>,
     /// Whether the file is there, so that its page can be made.
     found: bool,
-    /// Whether it starts by itself once loaded.
+    /// Whether it starts by itself once loaded: not when it was put away
+    /// before.
     starts: Cell<bool>,
     _reads: Reads,
     /// Hears what is [`Told`].
@@ -131,6 +133,14 @@ fn read(
     Ok(())
 }
 
+fn run(placing: &Placing, script: &str) {
+    if let Some(view) = placing.view()
+        && let Err(error) = view.evaluate_script(script)
+    {
+        tracing::warn!(event = "video_script_failed", %error);
+    }
+}
+
 /// Why the file could not be read, for the person who opened it.
 fn unread(error: media::Error) -> &'static str {
     match error {
@@ -160,7 +170,7 @@ impl Videos {
         } else {
             State::Plays(self.play(&record, window, cx))
         };
-        self.open = Some(Open { state });
+        self.open = Some(Open { record, state });
         cx.notify();
     }
 
@@ -223,7 +233,7 @@ impl Videos {
             Told::Unread(error) => self.end(Some(unread(error)), cx),
             Told::Loaded => {
                 if player.starts.get() {
-                    self.run(page::PLAY);
+                    run(&self.placing.borrow(), page::PLAY);
                 }
             }
             Told::Gone => self.end(Some("The player stopped. Open the video again"), cx),
@@ -280,11 +290,32 @@ impl Videos {
         }
     }
 
-    fn run(&self, script: &str) {
-        if let Some(view) = self.placing.borrow().view()
-            && let Err(error) = view.evaluate_script(script)
-        {
-            tracing::warn!(event = "video_script_failed", %error);
+    /// The title and the author of the video open here, for the pane's bar.
+    pub(in crate::desktop::views) fn opened(&self) -> Option<(String, String)> {
+        let record = &self.open.as_ref()?.record;
+        Some((record.title.clone(), record.author().to_owned()))
+    }
+
+    /// The pane cannot be seen any more: it is `gone` from the layout, as in
+    /// another tab, or its window cannot. What the person put away pauses,
+    /// and does not start by itself: a pane that is gone, or one in a
+    /// minimised window. One in a window that another covers plays on, to be
+    /// listened to, and so does one that fills the screen.
+    pub(in crate::desktop::views) fn hidden(&self, gone: bool) {
+        let Some(player) = self.player() else {
+            return;
+        };
+        let mut placing = self.placing.borrow_mut();
+        if placing.away() || !(gone || placing.minimised()) {
+            return;
+        }
+        player.starts.set(false);
+        // Told at every draw while it is gone, it is parked at the first.
+        if !placing.parked().get() {
+            run(&placing, page::PAUSE);
+        }
+        if gone {
+            placing.park();
         }
     }
 
@@ -304,7 +335,7 @@ impl Videos {
     }
 
     /// Back to the list, which has the keyboard again.
-    pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::desktop::views) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end(None, cx);
         window.focus(&self.focus, cx);
     }

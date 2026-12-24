@@ -3307,8 +3307,10 @@ the file 1 MiB at a time, keeps the four blocks used last, and answers those
 ranges out of them. A range over more than four blocks gets the bytes in its
 first four. A block that could not be read whole is an error and is not kept.
 
-`desktop::views::videos` lists them. It is not opened from a pane yet. It is
-built for a very large number:
+`desktop::views::videos` lists them, as a section of the workspace pane beside
+Documents, Sheets and Code (`Feed::Videos`). The list is read again when it is
+shown again, not at once when a video is published: the app does not read Core's
+`videos.changed` yet. It is built for a very large number:
 
 - Core orders by newest, oldest or title and filters by author and search, over
   all videos. The list holds the pages read so far and reads the next one, one
@@ -3363,6 +3365,10 @@ A card opens its video in the list's place. `videos::player` holds it:
   hides or focuses it. That also holds for a video a Document plays. The
   player's page says so too, so that the part cut out and the round corners come
   off the view before.
+- What the person puts away pauses: a pane that leaves the layout, whose page is
+  parked too, and a minimised window. GPUI tells one `Hidden` for a minimised
+  window and a covered one, so the player asks the window itself. A video in a
+  covered window plays on, to be listened to. Another section ends it.
 
 Each read runs on a thread of its own and a still is decoded there, so a Core
 that hangs holds neither the interface nor the workers other views share.

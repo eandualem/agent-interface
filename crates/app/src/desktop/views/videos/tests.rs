@@ -186,7 +186,9 @@ fn open(
     source: Arc<Shelf>,
 ) -> (Entity<Videos>, &mut gpui::VisualTestContext) {
     cx.executor().allow_parking();
-    let (view, cx) = cx.add_window_view(|window, cx| Videos::new(source, window, cx));
+    let (stage, cx) =
+        cx.add_window_view(|window, cx| trial::Stage(cx.new(|cx| Videos::new(source, window, cx))));
+    let view = stage.read_with(cx, |stage, _| stage.0.clone());
     until(cx, &view, "the first page", |view| {
         !view.held.records.is_empty()
     });
@@ -443,6 +445,78 @@ fn the_order_menu_takes_a_click_on_each_order_and_on_the_one_in_use(cx: &mut gpu
             records.first().is_some_and(|record| record.id == first)
         });
     }
+}
+
+#[gpui::test]
+fn a_pane_opens_a_video_over_its_list_and_goes_back_to_it(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::views::{
+        Section,
+        test_core::{BoundViewHarness, FakeReply},
+    };
+    use agent_interface_roster::views::ReportQuery;
+
+    let boats = Record {
+        video_id: "019b4a10c2f07d138e5a6b7c8d9e2b01".into(),
+        sha256: "a".repeat(64),
+        ..record(1, "", "2026-01-03T08:00:00Z")
+    };
+    let page = Page {
+        items: vec![boats],
+        ..Page::default()
+    };
+    let mut pane = BoundViewHarness::open_section(
+        "videos",
+        Section::Videos,
+        |core| {
+            let page = serde_json::to_value(&page).unwrap();
+            core.route_prefix("GET", "/api/videos?", FakeReply::ok(page));
+        },
+        cx,
+    );
+    // The same words on every system, and no web view in a test.
+    let videos = pane.read(|pane, _| pane.videos.clone().unwrap());
+    videos.update(&mut pane.visual, |videos, _| videos.plays = false);
+    pane.wait_until(|pane, cx| {
+        let videos = pane.videos.as_ref().unwrap().read(cx);
+        videos.held.records.len() == 1
+    });
+    pane.draw();
+    let press = |pane: &mut BoundViewHarness, key: &str| {
+        let key = gpui::Keystroke::parse(key).unwrap();
+        let used = pane.update(|pane, window, cx| pane.key(&key, window, cx));
+        pane.draw();
+        used
+    };
+    let opened = |pane: &BoundViewHarness| {
+        pane.read(|_, cx| videos.read(cx).opened())
+            .map(|(title, _)| title)
+    };
+
+    assert!(press(&mut pane, "down"));
+    assert_eq!(opened(&pane), None);
+    assert!(press(&mut pane, "enter"));
+    assert_eq!(opened(&pane).as_deref(), Some("Title 1"));
+    assert!(pane.visual.debug_bounds("reader-bar").is_some());
+    pane.click("reader-back");
+    assert_eq!(opened(&pane), None);
+
+    // Escape goes back one level, not out of the section.
+    assert!(press(&mut pane, "enter"));
+    assert!(press(&mut pane, "escape"));
+    assert_eq!(opened(&pane), None);
+    assert!(pane.visual.debug_bounds("reports-Videos").is_some());
+
+    // Another section ends it: its page would lie over that one.
+    assert!(press(&mut pane, "enter"));
+    pane.update(|pane, window, cx| {
+        assert_eq!(pane.view.feed, Some(Section::Videos));
+        pane.show_records(ReportQuery::Documents(None, None), cx);
+        assert!(videos.read(cx).opened().is_none());
+        pane.open_section(Section::Videos, window, cx);
+    });
+    assert_eq!(opened(&pane), None);
+    drop(videos);
+    pane.finish();
 }
 
 /// The list to look at, alone in a window, with invented videos.

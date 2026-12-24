@@ -38,6 +38,7 @@ use crate::desktop::{
 mod card;
 mod player;
 mod stills;
+pub(super) use player::Pressed;
 pub(in crate::desktop) mod trial;
 
 /// How far beyond sight cards are built and read their stills, in screens.
@@ -183,7 +184,7 @@ pub(in crate::desktop) struct Videos {
     open: Option<player::Open>,
     /// Its page and where that stands, also for the pane, which hides and
     /// cuts it.
-    placing: Rc<RefCell<Placing>>,
+    pub(super) placing: Rc<RefCell<Placing>>,
     /// Whether videos can be played on this system.
     plays: bool,
     _searched: Subscription,
@@ -500,39 +501,52 @@ impl Videos {
             );
         }
         page = page.child(self.settled(cx));
-        let find = listing::find(
-            &self.search,
-            "Find a video",
-            self.search.read(cx).focus.is_focused(window),
-            cx,
-        );
-        let choices = self.choices(today, cx);
-        // A slim list's search and choices are in the bar.
+        let side = (!slim).then(|| {
+            let choices = self.choices(today, cx);
+            listing::side(self.find(window, cx), choices)
+        });
+        div().size_full().flex().flex_col().child(listing::body(
+            &self.width,
+            &cx.entity(),
+            list,
+            side,
+            page,
+        ))
+    }
+
+    fn find(&self, window: &Window, cx: &gpui::App) -> gpui::Div {
+        let focused = self.search.read(cx).focus.is_focused(window);
+        listing::find(&self.search, "Find a video", focused, cx)
+    }
+
+    /// The list's controls for the bar over it: how it is ordered, and in a
+    /// slim pane also its search and choices.
+    pub(super) fn header_controls(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let mut controls = ui::toolbar_end();
-        let side = if slim {
+        if self.width.slim() {
+            let choices = self.choices(listing::today(), cx);
+            let chosen = self.list.agent.as_ref();
             controls = controls
-                .child(listing::slim_find(find))
+                .child(listing::slim_find(self.find(window, cx)))
                 .child(listing::choices_button(
                     "videos-choices",
-                    self.list
-                        .agent
-                        .as_ref()
-                        .map_or("All videos".into(), |agent| agent.name.clone()),
+                    chosen.map_or("All videos".into(), |agent| agent.name.clone()),
                     &self.list,
                     choices,
                     list,
                     cx,
                 ));
-            None
-        } else {
-            Some(listing::side(find, choices))
-        };
+        }
         let orders = vec![
             (Sort::Newest, false),
             (Sort::Newest, true),
             (Sort::Title, false),
         ];
-        controls = controls.child(listing::order_button(
+        controls.child(listing::order_button(
             "videos-sort",
             &self.list,
             orders,
@@ -543,17 +557,33 @@ impl Videos {
                 view.list.menu = None;
                 view.ask(cx);
             },
-        ));
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(super::reports::bar_frame(
-                div().child(controls),
-                super::reports::Reach::Column,
-                None,
-            ))
-            .child(listing::body(&self.width, &cx.entity(), list, side, page))
+        ))
+    }
+
+    /// Another section takes the pane: the open video ends, whose page would
+    /// lie over it, and the list starts without its search and author.
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.end(None, cx);
+        self.list.reset();
+        self.search.update(cx, |field, cx| field.clear(cx));
+        self.ask(cx);
+    }
+
+    /// Copy what was selected here while the pane around it has the keys.
+    pub(super) fn notice_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let mut selection = self.selection.borrow_mut();
+        key.key == "c" && selection.has_selection() && selection.key(key, cx)
+    }
+
+    /// The list's keys while the pane around it has them, unless they go to
+    /// its search.
+    pub(super) fn list_key(
+        &mut self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        !self.search.read(cx).focus.is_focused(window) && self.key(key, window, cx)
     }
 
     /// Laid after the cards, so it runs once they are built: reads the stills

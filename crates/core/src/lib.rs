@@ -195,7 +195,7 @@ impl View {
     }
 
     /// Whether a pane may show it: an agent's card, Connections, or the
-    /// documents, sheets or code. Every other view is a quick view of the
+    /// documents, sheets, code or videos. Every other view is a quick view of the
     /// status row alone.
     pub fn opens_in_pane(&self) -> bool {
         match self.kind {
@@ -241,7 +241,7 @@ pub enum ViewKind {
     /// The layers a brief is built from, team-wide.
     Policies,
     /// Waiting on You, Responses, Plans, Interactions and Reviews as quick views;
-    /// Documents, Sheets and Code as a pane too.
+    /// Documents, Sheets, Code and Videos as a pane too.
     Reports,
     /// Conversations with other Core profiles.
     Connections,
@@ -284,8 +284,8 @@ impl ViewKind {
     }
 }
 
-/// The feeds of the Reports view family: Documents, Sheets and Code open in
-/// panes; Waiting, Responses, Plans, Interactions and Reviews open only as
+/// The feeds of the Reports view family: Documents, Sheets, Code and Videos open
+/// in panes; Waiting, Responses, Plans, Interactions and Reviews open only as
 /// status-row quick views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feed {
@@ -301,6 +301,8 @@ pub enum Feed {
     Sheets,
     /// Local Git repositories and worktrees.
     Code,
+    /// Videos agents made.
+    Videos,
     /// Conversations with each agent.
     Interactions,
     /// Independent reviews, with what each found.
@@ -309,13 +311,14 @@ pub enum Feed {
 
 impl Feed {
     /// Every feed, in order.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Waiting,
         Self::Responses,
         Self::Plans,
         Self::Documents,
         Self::Sheets,
         Self::Code,
+        Self::Videos,
         Self::Interactions,
         Self::Reviews,
     ];
@@ -329,6 +332,7 @@ impl Feed {
             Self::Documents => "documents",
             Self::Sheets => "sheets",
             Self::Code => "code",
+            Self::Videos => "videos",
             Self::Interactions => "interactions",
             Self::Reviews => "reviews",
         }
@@ -339,9 +343,12 @@ impl Feed {
         Self::ALL.into_iter().find(|feed| feed.as_str() == name)
     }
 
-    /// Whether a pane may show it: documents, sheets and code alone.
+    /// Whether a pane may show it: documents, sheets, code and videos alone.
     pub fn opens_in_pane(self) -> bool {
-        matches!(self, Self::Documents | Self::Sheets | Self::Code)
+        matches!(
+            self,
+            Self::Documents | Self::Sheets | Self::Code | Self::Videos
+        )
     }
 }
 

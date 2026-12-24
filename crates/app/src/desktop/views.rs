@@ -16,6 +16,7 @@ use std::{
     collections::HashSet,
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -259,6 +260,7 @@ pub(super) enum Shown {
     Reviews,
     Sheets,
     Code,
+    Videos,
 }
 
 /// A section of the workspace pane a new pane opens on, which the pane saves
@@ -409,6 +411,9 @@ pub(super) struct ViewPane {
     code_pane_id: u64,
     code_repos: Option<Entity<code::Repositories>>,
     code: Option<Entity<code::Code>>,
+    videos: Option<Entity<videos::Videos>>,
+    /// Where the page of the video open there stands.
+    video: Rc<RefCell<web_placing::Placing>>,
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
     reviews: Option<Entity<reviews::Reviews>>,
@@ -857,7 +862,7 @@ impl ViewPane {
 
     /// Native child views must repaint when an overlay stops occluding them.
     pub fn paints_webview(&self) -> bool {
-        documents::selected(self).is_some()
+        documents::selected(self).is_some() || self.video.borrow().view().is_some()
     }
 
     /// Whether the pane can be seen; whether it just became visible, for
@@ -865,7 +870,7 @@ impl ViewPane {
     /// [`Self::release_images`]. Hidden with `dispose`, as when the layout no
     /// longer shows it, its document page is hidden too, keeping its scroll;
     /// hidden with the window, it only pauses and keeps the page showing,
-    /// with its scroll and controls.
+    /// with its scroll and controls. An open video is told which it is.
     pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> (bool, bool) {
         let left = dispose && !visible && self.visible.get();
         // Hidden, its agent card no longer wants the read in flight.
@@ -886,6 +891,9 @@ impl ViewPane {
         );
         if !visible && dispose {
             self.documents.surface.borrow_mut().placing.park();
+        }
+        if !visible && let Some(videos) = &self.videos {
+            videos.read(cx).hidden(dispose);
         }
         (appeared, left)
     }
@@ -973,6 +981,11 @@ impl ViewPane {
                 }
                 self.code_shown(true, cx);
             }
+            Shown::Videos => {
+                if let Some(videos) = &self.videos {
+                    videos.update(cx, |videos, cx| videos.changed(cx));
+                }
+            }
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
@@ -1023,11 +1036,9 @@ impl ViewPane {
     /// Hide its page while something is over it; returns whether the page
     /// is shown again and so must be drawn.
     pub fn occlude_web(&self, occluded: bool) -> bool {
-        self.documents
-            .surface
-            .borrow_mut()
-            .placing
-            .occlude(occluded)
+        let mut surface = self.documents.surface.borrow_mut();
+        let document = surface.placing.occlude(occluded);
+        self.video.borrow_mut().occlude(occluded) || document
     }
 
     /// Close any open document bar menu (Versions, Headings, More, or Share).
@@ -1073,21 +1084,24 @@ impl ViewPane {
 
     /// Whether its page is shown now: not hidden under something nor parked.
     pub(super) fn page_shown(&self) -> bool {
-        self.documents.surface.borrow().placing.shown()
+        self.documents.surface.borrow().placing.shown() && self.video.borrow().shown()
     }
 
     /// Cut what lies `over` part of its page, in the window, out of the page.
     pub(super) fn cut_web(&self, over: Option<gpui::Bounds<gpui::Pixels>>) {
         self.documents.surface.borrow_mut().placing.cut(over);
+        self.video.borrow_mut().cut(over);
     }
 
     pub fn focus_native(&self) {
         self.documents.surface.borrow().placing.focus_parent();
+        self.video.borrow().focus_parent();
     }
 
     /// Take the keyboard back from its page if the page was pressed.
     pub(super) fn release_native(&self) {
         self.documents.surface.borrow().placing.release_focus();
+        self.video.borrow().release_focus();
     }
 
     /// Whether this pane is visible, shared with its conversations.
@@ -1237,6 +1251,8 @@ impl ViewPane {
             code_pane_id,
             code_repos: None,
             code: None,
+            videos: None,
+            video: Default::default(),
             plans: None,
             interactions: None,
             reviews: None,
@@ -1649,6 +1665,7 @@ impl ViewPane {
             Section::Reviews => return self.show_reviews(cx),
             Section::Sheets => return self.show_sheets(window, cx),
             Section::Code => return self.show_code(window, cx),
+            Section::Videos => return self.show_videos(window, cx),
             Section::Waiting => views::ReportQuery::Waiting,
             Section::Responses => views::ReportQuery::Responses(None),
             Section::Documents => views::ReportQuery::Documents(None, None),
@@ -1705,6 +1722,7 @@ impl ViewPane {
         self.reviews_shown(false, cx);
         self.sheets_shown(false, cx);
         self.code_shown(false, cx);
+        self.leave_videos(cx);
         let section = std::mem::discriminant(&query);
         let entered =
             self.shown != Shown::Records || std::mem::discriminant(&self.reports.query) != section;
@@ -1744,6 +1762,7 @@ impl ViewPane {
             }
             Shown::Sheets => Some(Section::Sheets),
             Shown::Code => Some(Section::Code),
+            Shown::Videos => Some(Section::Videos),
             _ => return,
         };
         if self.view.feed != feed {
@@ -1757,6 +1776,9 @@ impl ViewPane {
     fn switch_section(&mut self, shown: Shown, cx: &mut Context<Self>) {
         // A link chosen in Waiting on You and not yet open stays closed.
         self.reports.waiting.drop_links();
+        if shown != Shown::Videos {
+            self.leave_videos(cx);
+        }
         self.shown = shown;
         if let Some(source) = &self.source {
             source.set_active(false);
@@ -2004,6 +2026,47 @@ impl ViewPane {
         }
         self.code_shown(true, cx);
         cx.notify();
+    }
+
+    fn show_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self
+            .connection
+            .clone()
+            .filter(|connection| self.agents.belongs_to(connection.identity()))
+        else {
+            return;
+        };
+        self.interactions_shown(false, cx);
+        self.reviews_shown(false, cx);
+        self.plans_shown(false, cx);
+        self.sheets_shown(false, cx);
+        self.code_shown(false, cx);
+        self.switch_section(Shown::Videos, cx);
+        if let Some(videos) = &self.videos {
+            // Nothing told it meanwhile what was published.
+            videos.update(cx, |videos, cx| videos.changed(cx));
+        } else {
+            let source = Arc::new(agent_interface_roster::videos::Client::bound(connection));
+            let videos = cx.new(|cx| videos::Videos::new(source, window, cx));
+            self.video = videos.read(cx).placing.clone();
+            self._search
+                .push(cx.observe(&videos, |_, _, cx| cx.notify()));
+            self._search
+                .push(cx.subscribe(&videos, |_, _, _: &videos::Pressed, cx| {
+                    cx.emit(ViewEvent::Focus)
+                }));
+            self.videos = Some(videos);
+        }
+        cx.notify();
+    }
+
+    /// Another section takes the pane from Videos.
+    fn leave_videos(&self, cx: &mut Context<Self>) {
+        if self.shown == Shown::Videos
+            && let Some(videos) = &self.videos
+        {
+            videos.update(cx, |videos, cx| videos.leave(cx));
+        }
     }
 
     fn interactions_shown(&self, shown: bool, cx: &mut Context<Self>) {
@@ -2815,6 +2878,11 @@ impl ViewPane {
         {
             return true;
         }
+        if let Some(videos) = self.videos.as_ref().filter(|_| self.shown == Shown::Videos)
+            && videos.update(cx, |videos, cx| videos.notice_key(key, cx))
+        {
+            return true;
+        }
         if self.selection.borrow_mut().key(key, cx) {
             return true;
         }
@@ -2868,6 +2936,12 @@ impl ViewPane {
         // as when Code has just been chosen from the bar.
         if let Some(code) = self.code.clone().filter(|_| self.shown == Shown::Code)
             && code.update(cx, |code, cx| code.list_key(key, window, cx))
+        {
+            return true;
+        }
+        // So do those of the Videos list.
+        if let Some(videos) = self.videos.clone().filter(|_| self.shown == Shown::Videos)
+            && videos.update(cx, |videos, cx| videos.list_key(key, window, cx))
         {
             return true;
         }
@@ -2956,6 +3030,18 @@ impl ViewPane {
                     return false;
                 }
                 return code.update(cx, |code, cx| code.escape(cx));
+            }
+            // An open video goes back to the Videos list first.
+            if let Some(videos) = self
+                .videos
+                .clone()
+                .filter(|videos| self.shown == Shown::Videos && videos.read(cx).opened().is_some())
+            {
+                if key.key != "escape" {
+                    return false;
+                }
+                videos.update(cx, |videos, cx| videos.back(window, cx));
+                return true;
             }
             return self.leave_on(key, cx);
         }
@@ -3157,7 +3243,7 @@ impl ViewPane {
         }
         let sheets = self.sheets.clone().filter(|_| self.shown == Shown::Sheets);
         let plans = self.plans.clone().filter(|_| self.shown == Shown::Plans);
-        if (sheets.is_some() || self.shown == Shown::Code)
+        if (sheets.is_some() || matches!(self.shown, Shown::Code | Shown::Videos))
             && let Some(conversation) = self.conversation.take()
         {
             conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
@@ -3177,6 +3263,25 @@ impl ViewPane {
                 None => {
                     let controls = code.update(cx, |c, cx| c.header_controls(window, cx));
                     reports::column_bar_frame(self, controls, code, cx)
+                }
+            };
+            return div().size_full().bg(colors().surface).child(frame);
+        }
+        if let Some(videos) = self.videos.clone().filter(|_| self.shown == Shown::Videos) {
+            self.selection.take();
+            let opened = videos.read(cx).opened();
+            let frame = match opened {
+                Some((title, writer)) => {
+                    let reader = reader_bar::Reader {
+                        title,
+                        writer,
+                        controls: reader_bar::controls(),
+                    };
+                    reader_bar::frame(self, reader, videos, cx)
+                }
+                None => {
+                    let controls = videos.update(cx, |v, cx| v.header_controls(window, cx));
+                    reports::column_bar_frame(self, controls, videos, cx)
                 }
             };
             return div().size_full().bg(colors().surface).child(frame);

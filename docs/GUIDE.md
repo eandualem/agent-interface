@@ -72,7 +72,7 @@ in native panes too; see [Agents on other machines](#agents-on-other-machines).
 
 A **workspace** is a collection of tabs. A **tab** contains one or more
 **panes**. Each pane holds a terminal session or a native view such as an
-agent's card, Connections, or Documents, Sheets and Code.
+agent's card, Connections, or Documents, Sheets, Code and Videos.
 A session is the running work shown inside a terminal pane; closing its pane
 does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
@@ -786,7 +786,7 @@ revision, rereading only if there is one or its last read failed; the Sheets lis
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
-Documents, Sheets or Code, when you open the library again.
+Documents, Sheets, Code or Videos, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -2980,3 +2980,28 @@ not UTF-8 text, show a clear notice instead of a blank page (Code never follows 
 and never writes to your repositories). Returning to the list keeps your
 search, filter, sort order, and scroll position, and switching to another
 section and back keeps the repository open.
+
+## Videos
+
+Choose **videos** under **VIEWS** in an empty pane, or switch to **Videos** in the
+workspace bar, to see the videos this profile's agents have published, the latest
+version of each, grouped by day. A card shows the video's still with its length, its
+title, who made it and when. In the left column (or the bar's search and choices
+menu in a narrow pane) search by title, or choose one agent under **Made by**. The
+button in the bar orders the list by newest, oldest or title. Press `/` to focus the
+search and the arrow keys to move over the cards. The list is read again each time
+you return to it.
+
+Click a card, or press Enter on the chosen one, to play its video in the pane. The
+controls are the system's own: play and pause, the place in the video, sound and full
+screen. Escape leaves full screen first; another Escape, or **Videos** in the bar,
+goes back to the list.
+
+One video plays at a time: opening another one, also in another window, closes the
+one before. A video pauses when you go to another tab or minimise the window, and
+stays paused until you play it again. While another window only covers it, it plays
+on. Choosing another section of the pane closes it.
+
+Playing needs macOS and an MP4. On Linux you can look through the list, but videos
+can't be played there yet. When a video can't be played, for instance because the
+machine that has it is offline, the pane says why.

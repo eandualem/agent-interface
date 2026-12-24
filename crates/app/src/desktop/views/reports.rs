@@ -214,6 +214,15 @@ fn bar(pane: &ViewPane, about: Option<String>, cx: &mut Context<ViewPane>) -> gp
                         pane.show_code(window, cx);
                     }
                 })),
+        )
+        .child(
+            tab("reports-Videos", "Videos", pane.shown == Shown::Videos)
+                .debug_selector(|| "reports-Videos".into())
+                .on_click(cx.listener(|pane, _, window, cx| {
+                    if pane.shown != Shown::Videos {
+                        pane.show_videos(window, cx);
+                    }
+                })),
         );
     div()
         .flex()

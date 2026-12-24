@@ -37,6 +37,8 @@ const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; media-src c
 /// controls.
 pub(super) const PLAY: &str = "document.querySelector('video').play().catch(() => {}); 0";
 
+pub(super) const PAUSE: &str = "document.querySelector('video')?.pause()";
+
 /// The number a page's question for a range of the file has, and the range.
 pub(super) type Ask = (u64, Range<u64>);
 

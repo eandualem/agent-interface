@@ -1533,7 +1533,7 @@ fn two_quick_presses_on_a_control_in_a_views_bar_do_not_expand_the_pane(cx: &mut
     let view = window
         .read_with(&vcx, |browser, _| browser.views[&pane].0.clone())
         .expect("read browser");
-    let last = vcx.debug_bounds("reports-Code").expect("the last tab");
+    let last = vcx.debug_bounds("reports-Videos").expect("the last tab");
     let free = gpui::point(last.right() + gpui::px(4.0), last.center().y);
     assert_free_part_expands(window, &mut vcx, free);
 
