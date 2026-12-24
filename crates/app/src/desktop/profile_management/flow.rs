@@ -136,7 +136,8 @@ pub(in crate::desktop) struct Flow {
     directory: Option<PathBuf>,
     /// The name the person gave the workspace, empty for the profile's own.
     pub workspace: String,
-    /// The workspace it was opened from, where it shows until its profile has one.
+    /// The workspace it was opened from, where it shows until it has connected
+    /// to its profile.
     pub home: Option<String>,
     name: Entity<NameField>,
     /// The folder the profile's work lives in on this computer, which every
@@ -474,6 +475,12 @@ impl Flow {
         self.profile
             .as_ref()
             .map(|profile| profile.item().profile_id.as_str())
+    }
+
+    /// Its profile once connected to, which is when that gets its workspace.
+    /// It is made before that, and connecting to it can fail.
+    pub fn connected_profile(&self) -> Option<&str> {
+        self.connection.as_ref().and_then(|_| self.profile_id())
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -2653,13 +2660,11 @@ exit 2
         }
     }
 
-    /// Where it was opened, New profile stays until its profile has a
-    /// workspace, also when it can't connect: the reason and Try again are
-    /// there. Then it goes on in the new one.
+    /// Where it was opened, New profile stays until it has connected to its
+    /// profile, also when that fails: the reason and Try again are there.
+    /// Then it goes on in the profile's workspace, and only there.
     #[gpui::test]
-    fn new_profile_stays_where_it_was_opened_until_its_profile_has_a_workspace(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn new_profile_stays_where_it_was_opened_until_it_has_connected(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let server = crate::desktop::tests::FakeCore::start("flow-made");
@@ -2698,6 +2703,7 @@ exit 2
         // Whatever Git says on the computer that runs this.
         flow.update(&mut vcx, |flow, _| {
             flow.git.computer = Some(Default::default());
+            flow.git.open = false;
         });
         vcx.simulate_input("Staging");
         vcx.simulate_keystrokes("enter");
@@ -2725,6 +2731,21 @@ exit 2
         };
         assert_eq!(shown_in(&vcx), (true, true));
         press_workspace(1, &mut vcx);
+        assert_eq!(shown_in(&vcx), (false, false));
+        // Its guide acts in the profile's workspace: without that, it is not
+        // shown over another one.
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                let model = browser.layout.as_mut().unwrap().model_mut();
+                let made = Some(server.profile_id());
+                model
+                    .workspaces
+                    .retain(|space| space.profile_id.as_deref() != made);
+                cx.notify();
+            })
+            .unwrap();
+        settle(&mut vcx);
         assert_eq!(shown_in(&vcx), (false, false));
         harness.close(&mut vcx);
     }
