@@ -692,11 +692,6 @@ impl Browser {
                     if space.profile_id.as_deref() == Some(&connection.identity().profile_id) =>
                 {
                     self.workspace_profiles.remember_name(&item);
-                    if let Some((flow, _)) = &self.profile_flow {
-                        flow.update(cx, |flow, _| {
-                            flow.saved_workspace(&item.profile_id, &space.id)
-                        });
-                    }
                     self.workspace_profiles.bind(space, connection);
                 }
                 // A conflicting save dropped the new workspace, or kept it
@@ -1172,6 +1167,11 @@ impl Browser {
             .find(|space| space.id == selected_id)
             .expect("created workspace");
         space.profile_id = Some(item.profile_id.clone());
+        if let Some((flow, _)) = &self.profile_flow {
+            flow.update(cx, |flow, _| {
+                flow.workspace_proposed(&item.profile_id, &space.id, layout.model())
+            });
+        }
         self.pending_profile = Some((space.id.clone(), connection, item.clone(), name.to_owned()));
         self.creation_from = Some(super::layout_edit::Selection::capture(layout.model()));
         self.pending_save = Some((base, proposed));

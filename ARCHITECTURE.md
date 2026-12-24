@@ -5800,12 +5800,12 @@ recovery.
 New profile runs as two screens across its workspace's content area: name, then
 its orchestrator. It shows in one workspace only: the one it was opened from,
 and once it has connected to its profile the one made for that, which it knows
-by its ID from the save that made it (`Flow::shows_in`), for as long as that is
-on this profile: Change profile keeps the ID. Another workspace on the same
-profile shows its own content. If the workspace it was opened from is
-deleted before that, in this window or another, it goes on in the one shown
-then, with what was typed. Once the profile's own workspace is gone, it is not
-shown over another one.
+by its ID from before the save that makes it (`Flow::workspace_proposed`), for
+as long as that is on this profile: Change profile keeps the ID. Another
+workspace on the same profile shows its own content. If the workspace it was
+opened from is deleted before that, in this window or another, it goes on in
+the one shown then, with what was typed. Once the profile's own workspace is
+gone, it is not shown over another one.
 While its workspace is shown, the screen has the keyboard as a pane would:
 `Flow::focus_handle` names what takes it, the screen's field or, where a sign-in
 or a wait shows none, the screen itself. It is given when the workspace is shown
