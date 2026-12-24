@@ -40,15 +40,16 @@ pub fn rank<'a>(typed: &str, texts: impl IntoIterator<Item = &'a str>) -> Vec<us
     found.into_iter().map(|(_, at)| at).collect()
 }
 
-/// Write `text` in small letters over what `into` held. A long list needs no
-/// memory of its own for each text this way.
+/// Write `text` in small letters over what `into` held. Most texts are ASCII
+/// and need no memory of their own this way.
 fn lower(text: &str, into: &mut String) {
-    into.clear();
     if text.is_ascii() {
+        into.clear();
         into.push_str(text);
         into.make_ascii_lowercase();
     } else {
-        into.extend(text.chars().flat_map(char::to_lowercase));
+        // As a whole: how a letter is written can depend on those beside it.
+        *into = text.to_lowercase();
     }
 }
 
