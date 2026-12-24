@@ -378,9 +378,14 @@ pub(super) struct LiveTerminal {
     /// When a session opened over the last one's screen, until a roster read since
     /// then has said on which machine it runs.
     opened: Option<Instant>,
-    /// The registration that Core refused an open for, as its name is another
-    /// agent's or nobody's now. A roster read before may still list it.
-    refused: Option<String>,
+    /// The agent that Core last refused, until a roster newer than that says who
+    /// has the name.
+    refused: Option<moved::Refused>,
+    /// Whether its last open came to nothing because the name was not its agent's:
+    /// it opens again once a roster lists the agent under it.
+    awaits_name: bool,
+    /// Whether its session is one that a person opened by the name alone.
+    unnamed: moved::Unnamed,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
@@ -938,6 +943,8 @@ impl LiveTerminal {
             machine: None,
             opened: None,
             refused: None,
+            awaits_name: false,
+            unnamed: moved::Unnamed::None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,
@@ -996,7 +1003,7 @@ impl LiveTerminal {
             self.remote_restarting,
             &self.restarts,
         );
-        tasks.reconnect &= !self.lost_its_name();
+        tasks.reconnect &= !self.blocks_an_open();
         tasks
     }
 
@@ -1353,6 +1360,7 @@ impl LiveTerminal {
         let registration = self.registration.clone();
         let expected = registration.clone();
         self.refresh_on_reopen = false;
+        self.awaits_name = false;
         // The last error's kind stays until this open ends, so a pane that
         // restarts keeps saying so meanwhile.
         let work = cx.background_executor().spawn(async move {
@@ -1452,12 +1460,19 @@ impl LiveTerminal {
                                 terminal.error_is_end = true;
                                 terminal.awaited = false;
                                 terminal.lose_session();
+                                terminal.lose_the_unnamed();
                                 terminal.restarts.disconnected();
                                 terminal.sync_reconnect_task(cx);
                                 cx.notify();
                             },
                         ));
                         terminal.attach_view(view, cx);
+                    }
+                    Err(error)
+                        if agent_interface_roster::profiles::terminal::refusal_code(&error)
+                            == Some("registration_changed") =>
+                    {
+                        terminal.lose_the_name(registration, cx);
                     }
                     Err(error) => {
                         // One that is only down is asked again as it is.
@@ -1466,11 +1481,10 @@ impl LiveTerminal {
                         let seen = terminal.target.is_run_view() && terminal.view.is_some();
                         terminal.remote_retry = terminal.failures.retries(&error, seen)
                             || retries_after_open(&error, terminal.awaited);
-                        let code = agent_interface_roster::profiles::terminal::refusal_code(&error);
-                        let missing = code == Some("not_found");
-                        let changed = code == Some("registration_changed");
+                        let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
+                            == Some("not_found");
                         terminal.remote_restarting = missing && !terminal.target.is_run_view();
-                        terminal.session_over |= missing || changed;
+                        terminal.session_over |= missing;
                         terminal.awaited &= terminal.remote_retry;
                         if !terminal.awaited {
                             terminal.lose_session();
@@ -1480,8 +1494,6 @@ impl LiveTerminal {
                         }
                         terminal.error = Some(if missing && terminal.target.is_run_view() {
                             "This run's view is unavailable. Check that both machines support remote run views.".into()
-                        } else if changed {
-                            terminal.lose_the_name(registration)
                         } else {
                             error.to_string()
                         });
@@ -1725,6 +1737,8 @@ impl LiveTerminal {
             machine: None,
             opened: None,
             refused: None,
+            awaits_name: false,
+            unnamed: moved::Unnamed::None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,
@@ -1797,10 +1811,10 @@ impl Render for LiveTerminal {
             .child(text)
         };
         let attached = self.attached(cx);
-        let another = self.error.as_ref().and_then(|_| self.another_agent());
-        let another = another.map(str::to_owned);
+        let said = self.error.as_ref().and_then(|_| self.said_of_its_name());
+        let renamed = said.is_some();
         // Another agent's restart is not followed.
-        let followed = another.is_none()
+        let followed = !renamed
             && follows_restart(
                 self.target.remote().is_some(),
                 self.error.is_some(),
@@ -1810,7 +1824,12 @@ impl Render for LiveTerminal {
         let none = Restarts::default();
         let restarts = if followed { &self.restarts } else { &none };
         let restart = restarts.shown(attached);
-        let agent = startable(self.agent.as_deref(), followed, &self.restarts).map(str::to_owned);
+        // The roster that calls its agent stopped is older than Core's refusal, and
+        // a start goes by the name.
+        let refused = self.own_is_refused();
+        let agent = startable(self.agent.as_deref(), followed, &self.restarts)
+            .filter(|_| !refused)
+            .map(str::to_owned);
         let agent = agent.as_deref();
         let mut drawn = drawn(
             restarts,
@@ -1821,16 +1840,17 @@ impl Render for LiveTerminal {
             self.target.leaf.attachment.is_some(),
             self.error.as_deref() == Some(SIGN_IN_ENDED),
         );
-        let renamed = another.is_some();
-        if let (Some(name), Some(ended)) = (another, &mut drawn.ended) {
-            let said = format!("Another agent is registered as {name} now.");
+        // Its error may be the same sentence.
+        let adds = said.is_some() && said != self.error;
+        if let (Some(said), Some(ended)) = (said, &mut drawn.ended) {
             if agent.is_some() {
                 ended.reason = Some(said);
             } else {
                 ended.message = said;
             }
         }
-        let card = self.stopped_card(drawn.ended.as_ref(), agent, window, cx);
+        let stopped = drawn.ended.as_ref().filter(|_| !refused);
+        let card = self.stopped_card(stopped, agent, window, cx);
         let remote_pane = self.target.remote().is_some();
         let restarting = matches!(
             restart,
@@ -1966,9 +1986,9 @@ impl Render for LiveTerminal {
                                 line(error, if quiet { c.muted } else { c.attention_text })
                             }),
                         )
-                        .when(!remote || quiet || view_ended || renamed, |el| {
+                        .when(!remote || quiet || view_ended || adds, |el| {
                             let message = line(ended.message, c.muted);
-                            el.child(message.when(renamed, |el| {
+                            el.child(message.when(self.another_is_listed(), |el| {
                                 el.debug_selector(|| "name-is-anothers".into())
                             }))
                         })

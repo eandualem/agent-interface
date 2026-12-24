@@ -1019,7 +1019,8 @@ went by meanwhile, and if you had scrolled up, you go on reading where you were.
 If another agent has been registered under the name
 since, the pane says that instead of trying, and **Open again** opens that agent.
 It may first say only that its own agent is no longer registered under the name,
-until the list of agents shows who has it now.
+until the list of agents shows who has it now. If its own agent gets the name back,
+the pane goes on by itself.
 When the pane shows a stopped Agent Interface Core agent, a card over its last
 output says how long ago it stopped.
 **Resume** asks Agent Interface Core to continue its saved conversation with the
