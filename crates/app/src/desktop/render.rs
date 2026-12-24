@@ -1978,7 +1978,11 @@ mod tests {
             .update(&mut vcx, |browser, _, cx| {
                 let flow = browser.profile_flow.as_ref().unwrap().0.clone();
                 assert!(flow.read(cx).shown.get());
-                flow.update(cx, |flow, _| flow.home = Some("another workspace".into()));
+                let model = browser.layout.as_mut().unwrap().model_mut();
+                let here = model.selected.clone();
+                model.add_workspace("Elsewhere".into());
+                let elsewhere = std::mem::replace(&mut model.selected, here);
+                flow.update(cx, |flow, _| flow.home = Some(elsewhere));
                 cx.notify();
                 flow.read(cx).shown.clone()
             })

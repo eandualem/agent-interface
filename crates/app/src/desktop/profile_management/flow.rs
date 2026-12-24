@@ -1844,6 +1844,8 @@ fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool 
 mod tests {
     use super::*;
 
+    mod workspaces;
+
     #[test]
     fn first_run_offers_terminals_from_every_stalled_state() {
         for (index, stalled) in [
