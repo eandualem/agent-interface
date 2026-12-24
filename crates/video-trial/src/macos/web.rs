@@ -7,12 +7,7 @@ use std::{
 };
 
 use dispatch2::DispatchQueue;
-use objc2::{
-    msg_send,
-    rc::Retained,
-    runtime::{AnyObject, MessageReceiver as _, Sel},
-    sel,
-};
+use objc2::{msg_send, rc::Retained, runtime::AnyObject, sel};
 use wry::{
     Rect, RequestAsyncResponder, WebView, WebViewBuilder, WebViewBuilderExtDarwin as _,
     WebViewExtMacOS as _,
@@ -20,8 +15,8 @@ use wry::{
     http::{Request, Response},
 };
 
-use super::{Counts, Event, Frames, Player, Process, Told, window};
-use crate::source::{self, Source};
+use super::{Counts, Event, Frames, Player, Process, Told, unlisted, window};
+use crate::source::{self, Give, Source};
 
 const PAGE: &str = include_str!("web.html");
 const POLICY: &str =
@@ -33,8 +28,8 @@ pub struct Web {
 }
 
 impl Web {
-    /// Open the clip and play it. [`Event::Picture`] comes only with
-    /// `picture`, since hearing of it costs the player work.
+    /// Open the clip and play it. The moments up to [`Event::Second`] come
+    /// only with `picture`, since hearing of them costs the player work.
     pub fn open(
         window: &window::Window,
         source: Source,
@@ -118,36 +113,24 @@ impl Player for Web {
             let configuration: Retained<AnyObject> = msg_send![view, configuration];
             msg_send![&*configuration, websiteDataStore]
         };
-        vec![
-            Process {
-                name: "web content",
-                id: process(view, sel!(_webProcessIdentifier)),
-            },
-            Process {
-                name: "web GPU",
-                id: process(view, sel!(_gpuProcessIdentifier)),
-            },
-            Process {
-                name: "web network",
-                id: process(&store, sel!(_networkProcessIdentifier)),
-            },
+        // For the array below, which takes no other type.
+        let store: &AnyObject = &store;
+        [
+            ("web content", view, sel!(_webProcessIdentifier)),
+            ("web GPU", view, sel!(_gpuProcessIdentifier)),
+            ("web network", store, sel!(_networkProcessIdentifier)),
         ]
+        .into_iter()
+        .map(|(name, object, getter)| {
+            // SAFETY: WebKit declares all of them as `pid_t`.
+            let id: Option<i32> = unsafe { unlisted(object, getter) };
+            Process {
+                name,
+                id: id.filter(|id| *id > 0),
+            }
+        })
+        .collect()
     }
-}
-
-/// The process ID that `getter` of `object` returns. WebKit keeps these
-/// getters to itself, so one may be missing.
-fn process(object: &AnyObject, getter: Sel) -> Option<i32> {
-    // SAFETY: every object takes `respondsToSelector:`. The getter exists
-    // then, and WebKit declares all of them as `pid_t` without arguments.
-    let id: i32 = unsafe {
-        let known: bool = msg_send![object, respondsToSelector: getter];
-        if !known {
-            return None;
-        }
-        object.send_message(getter, ())
-    };
-    (id > 0).then_some(id)
 }
 
 /// Answer a request for the clip with the first piece of the range it names.
@@ -165,8 +148,12 @@ fn answer(source: &Source, request: &Request<Vec<u8>>, responder: RequestAsyncRe
     let Some(asked) = asked else {
         return responder.respond(refused(416));
     };
-    let whole = header.is_none();
-    source.read(asked, whole, move |read| {
+    let give = if header.is_some() {
+        Give::Piece
+    } else {
+        Give::Whole
+    };
+    source.read(asked, give, move |read| {
         // The responder holds the view, which only the main thread may let
         // go of, so it goes there also when there is nothing to answer.
         DispatchQueue::main().exec_async(move || {
@@ -176,7 +163,7 @@ fn answer(source: &Source, request: &Request<Vec<u8>>, responder: RequestAsyncRe
             let response = Response::builder()
                 .header("Content-Type", "video/mp4")
                 .header("Accept-Ranges", "bytes");
-            let response = if whole {
+            let response = if give == Give::Whole {
                 response
             } else {
                 let range = format!("bytes {}-{}/{size}", given.start, given.end - 1);
@@ -198,7 +185,9 @@ fn refused(status: u16) -> Response<Vec<u8>> {
 fn event(message: &str) -> Event {
     let words: Vec<&str> = message.split(' ').collect();
     match words[..] {
+        ["loadeddata"] => Event::Loaded,
         ["picture"] => Event::Picture,
+        ["second"] => Event::Second,
         ["playing"] => Event::Playing,
         ["seeked"] => Event::Seeked,
         ["counts", at, total, dropped] => Event::Counts(Counts {

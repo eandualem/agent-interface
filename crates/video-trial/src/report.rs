@@ -23,43 +23,96 @@ impl Report {
         self.cases.iter().filter(move |(case, _)| case.kind == kind)
     }
 
-    /// What the machine does by itself, the mean of before and after, in
-    /// hundredths of one core.
-    fn idle(&self) -> Option<f64> {
-        let machine: Vec<f64> = self
-            .of(Kind::Idle)
-            .filter_map(|(_, facts)| facts.as_ref().ok())
-            .flat_map(|facts| numbers(facts, "machine"))
-            .collect();
-        (!machine.is_empty()).then(|| machine.iter().sum::<f64>() / machine.len() as f64)
+    /// What the machine does by itself around the case at `place`: the mean of
+    /// the readings before and after it, in hundredths of one core.
+    fn idle(&self, place: usize) -> Option<f64> {
+        let reading = |(case, facts): &(Case, Result<Facts, String>)| {
+            (case.kind == Kind::Idle).then(|| {
+                let facts = facts.as_ref().ok()?;
+                numbers(facts, "machine").first().copied()
+            })
+        };
+        let before = self.cases[..place].iter().rev().find_map(reading)??;
+        let after = self.cases[place..].iter().find_map(reading)??;
+        Some((before + after) / 2.0)
     }
 
-    /// The first pictures of `kind`: a row for each clip, player and piece.
-    fn pictures(&self, out: &mut fmt::Formatter<'_>, kind: Kind) -> fmt::Result {
-        let mut rows: Vec<(Case, Vec<f64>, Option<&str>)> = Vec::new();
-        for (case, facts) in self.of(kind) {
-            let at = rows
-                .iter()
-                .position(|(row, ..)| row == case)
-                .unwrap_or_else(|| {
-                    rows.push((*case, Vec::new(), None));
-                    rows.len() - 1
-                });
-            match facts {
-                Ok(facts) => rows[at].1.extend(numbers(facts, "picture")),
-                Err(why) => rows[at].2 = Some(why),
+    /// The openings of `kind`: for each clip, player and piece a row for each
+    /// moment that was told.
+    fn openings(&self, out: &mut fmt::Formatter<'_>, kind: Kind) -> fmt::Result {
+        let mut told: Vec<&Case> = Vec::new();
+        for (case, _) in self.of(kind) {
+            if told.contains(&case) {
+                continue;
+            }
+            told.push(case);
+            writeln!(out, "{}", name(case))?;
+            let (mut opened, mut failed) = (Vec::new(), Vec::new());
+            for (_, facts) in self.of(kind).filter(|(other, _)| other == case) {
+                match facts {
+                    Ok(facts) => opened.push(facts),
+                    Err(why) => failed.push(why),
+                }
+            }
+            for (moment, title) in MOMENTS {
+                let values: Vec<f64> = opened
+                    .iter()
+                    .flat_map(|facts| numbers(facts, moment))
+                    .collect();
+                if !values.is_empty() {
+                    writeln!(out, "    {title:<16} {}", spread(&values))?;
+                }
+            }
+            for why in failed {
+                writeln!(out, "    FAILED: {why}")?;
             }
         }
-        for (case, pictures, why) in rows {
-            write!(out, "{}  {}", name(&case), spread(&pictures))?;
-            match why {
-                Some(why) => writeln!(out, "  FAILED: {why}")?,
-                None => writeln!(out)?,
+        Ok(())
+    }
+
+    /// What played, with the readings of the idle machine where they were
+    /// taken.
+    fn playing(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (place, (case, facts)) in self.cases.iter().enumerate() {
+            match (case.kind, facts) {
+                (Kind::Idle, Ok(facts)) => writeln!(
+                    out,
+                    "  nothing plays: {} % of one core {}",
+                    shown(facts, "machine"),
+                    value(facts, "quiet").unwrap_or_default()
+                )?,
+                (Kind::Idle, Err(why)) => writeln!(out, "  nothing plays: FAILED: {why}")?,
+                (Kind::Play, Ok(facts)) => {
+                    let machine = numbers(facts, "machine").first().copied();
+                    let machine = match (machine, self.idle(place)) {
+                        (Some(machine), Some(idle)) => format!(
+                            "{:.0} % of one core above the {idle:.0} % beside it",
+                            machine - idle
+                        ),
+                        _ => "not available".to_owned(),
+                    };
+                    writeln!(out, "{}", name(case))?;
+                    writeln!(out, "    frames dropped   {}", shown(facts, "frames"))?;
+                    writeln!(out, "    time             {}", shown(facts, "time"))?;
+                    writeln!(out, "    CPU, machine     {machine}")?;
+                    writeln!(out, "    CPU, processes   {}", shown(facts, "cpu"))?;
+                    writeln!(out, "    memory           {}", shown(facts, "memory"))?;
+                    writeln!(out, "    file             {}", shown(facts, "reads"))?;
+                }
+                (Kind::Play, Err(why)) => writeln!(out, "{}  FAILED: {why}", name(case))?,
+                (Kind::Cold | Kind::Warm | Kind::Seek, _) => {}
             }
         }
         Ok(())
     }
 }
+
+/// The moments of an opening: their names in the facts and in the table.
+const MOMENTS: [(&str, &str); 3] = [
+    ("picture", "picture"),
+    ("loadeddata", "loadeddata"),
+    ("second", "1 s played"),
+];
 
 impl fmt::Display for Report {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,65 +127,47 @@ impl fmt::Display for Report {
             "The clips are read from their files. Agent Interface Core's socket is not in these numbers."
         )?;
 
-        writeln!(out, "\nFirst picture after opening, in a new process, ms")?;
-        self.pictures(out, Kind::Cold)?;
+        writeln!(out, "\nOpened in a new process, ms")?;
         writeln!(
             out,
-            "\nFirst picture after opening, again in one process, ms"
+            "picture: web requestVideoFrameCallback, native readyForDisplay; loadeddata: web only"
         )?;
-        self.pictures(out, Kind::Warm)?;
-
-        writeln!(out, "\nThe machine by itself, % of one core")?;
-        for (_, facts) in self.of(Kind::Idle) {
-            match facts {
-                Ok(facts) => writeln!(
-                    out,
-                    "  {}  {}",
-                    value(facts, "machine").unwrap_or("not available"),
-                    value(facts, "quiet").unwrap_or_default()
-                )?,
-                Err(why) => writeln!(out, "  FAILED: {why}")?,
-            }
-        }
+        self.openings(out, Kind::Cold)?;
+        writeln!(out, "\nOpened again in one process, ms")?;
+        self.openings(out, Kind::Warm)?;
 
         writeln!(out, "\nPlaying for {PLAYED} s")?;
-        for (case, facts) in self.of(Kind::Play) {
-            writeln!(out, "{}", name(case))?;
-            match facts {
-                Ok(facts) => {
-                    let machine = numbers(facts, "machine").first().copied();
-                    let machine = match (machine, self.idle()) {
-                        (Some(machine), Some(idle)) => format!("{:.0}", machine - idle),
-                        _ => "not available".to_owned(),
-                    };
-                    writeln!(out, "    frames dropped   {}", shown(facts, "frames"))?;
-                    writeln!(out, "    time             {}", shown(facts, "time"))?;
-                    writeln!(
-                        out,
-                        "    CPU, machine     {machine} % of one core above idle"
-                    )?;
-                    writeln!(out, "    CPU, processes   {}", shown(facts, "cpu"))?;
-                    writeln!(out, "    memory           {}", shown(facts, "memory"))?;
-                    writeln!(out, "    file             {}", shown(facts, "reads"))?;
-                }
-                Err(why) => writeln!(out, "    FAILED: {why}")?,
-            }
-        }
+        writeln!(
+            out,
+            "frames: web getVideoPlaybackQuality, native the layer's videoPerformanceMetrics (private)"
+        )?;
+        writeln!(
+            out,
+            "memory: while playing. macOS's own media services work for both players; they are in\nthe machine's CPU, but not in the processes and not in the memory."
+        )?;
+        self.playing(out)?;
 
-        writeln!(out, "\nSeeking to exact places, ms")?;
+        writeln!(out, "\nSeeking to exact places, ms, in their order")?;
         for (case, facts) in self.of(Kind::Seek) {
             match facts {
                 Ok(facts) => {
                     let seeks = numbers(facts, "seek");
                     writeln!(out, "{}  {}", name(case), spread(&seeks))?;
+                    writeln!(out, "    file before      {}", shown(facts, "before"))?;
+                    for (_, place) in facts.iter().filter(|(name, _)| name == "place") {
+                        writeln!(out, "    {place}")?;
+                    }
+                    writeln!(out, "    file, all of it  {}", shown(facts, "reads"))?;
                     writeln!(out, "    memory           {}", shown(facts, "memory"))?;
-                    writeln!(out, "    file             {}", shown(facts, "reads"))?;
                 }
                 Err(why) => writeln!(out, "{}  FAILED: {why}", name(case))?,
             }
         }
 
-        writeln!(out, "\nHow the file was asked for, the first time each")?;
+        writeln!(
+            out,
+            "\nHow the file was asked for, the first time each: until the picture, then read by read"
+        )?;
         let mut told: Vec<&Case> = Vec::new();
         for (case, facts) in self.of(Kind::Cold) {
             let Ok(facts) = facts else { continue };
@@ -140,7 +175,13 @@ impl fmt::Display for Report {
                 continue;
             }
             told.push(case);
-            writeln!(out, "{}  {}", name(case), shown(facts, "reads"))?;
+            writeln!(
+                out,
+                "{}  picture at {} ms: {}",
+                name(case),
+                shown(facts, "picture"),
+                shown(facts, "reads")
+            )?;
             for (_, read) in facts.iter().filter(|(name, _)| name == "read") {
                 writeln!(out, "    {read}")?;
             }
@@ -175,27 +216,40 @@ fn numbers(facts: &Facts, name: &str) -> Vec<f64> {
         .collect()
 }
 
-/// The median and the worst of `values`.
+/// The least, the median and the most of `values`.
 fn spread(values: &[f64]) -> String {
     let mut values = values.to_vec();
     values.sort_by(f64::total_cmp);
     let count = values.len();
-    let Some(worst) = values.last() else {
+    let (Some(least), Some(most)) = (values.first(), values.last()) else {
         return "none".to_owned();
     };
     let median = (values[(count - 1) / 2] + values[count / 2]) / 2.0;
-    format!("median {median:>6.0}  worst {worst:>6.0}  of {count}")
+    format!("least {least:>5.0}  median {median:>5.0}  most {most:>5.0}  of {count}")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::spread;
+    use super::{Report, spread};
+    use crate::plan::Case;
+
+    #[test]
+    fn a_clip_is_measured_against_the_readings_beside_it() {
+        let mut report = Report::default();
+        for (kind, machine) in [("idle", 10), ("play", 90), ("idle", 20), ("idle", 80)] {
+            let case = Case::read([kind, "web", "hd30", "1"]).unwrap();
+            report.add(case, Ok(vec![("machine".into(), machine.to_string())]));
+        }
+        assert_eq!(report.idle(1), Some(15.0));
+        report.cases.truncate(2);
+        assert_eq!(report.idle(1), None);
+    }
 
     #[test]
     fn the_median_stands_between_the_middle_two() {
         assert_eq!(
             spread(&[40.0, 10.0, 20.0, 90.0]),
-            "median     30  worst     90  of 4"
+            "least    10  median    30  most    90  of 4"
         );
         assert_eq!(spread(&[]), "none");
     }

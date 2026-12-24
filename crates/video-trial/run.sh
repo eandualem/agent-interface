@@ -22,7 +22,9 @@ folder=
 child=
 finish() {
   status=$?
-  trap - EXIT INT TERM HUP
+  trap - EXIT
+  # A second Ctrl-C must not leave the clips behind.
+  trap '' INT TERM HUP
   if [ -n "$child" ]; then
     # Only while it is this script's child: its ID may be another's by now.
     parent=$(ps -o ppid= -p "$child" 2>/dev/null | tr -d ' ') || :

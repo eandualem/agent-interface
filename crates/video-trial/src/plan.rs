@@ -46,15 +46,19 @@ const CLIPS: [&Clip; 4] = [&HD30, &HD30_END, &UHD60, &LONG];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Player {
+    /// The web view that the app uses.
     Web,
+    /// AVFoundation, without a web view.
+    Native,
 }
 
 impl Player {
-    const ALL: [Self; 1] = [Self::Web];
+    const ALL: [Self; 2] = [Self::Web, Self::Native];
 
     pub fn word(self) -> &'static str {
         match self {
             Self::Web => "web",
+            Self::Native => "native",
         }
     }
 }
@@ -90,7 +94,9 @@ impl Kind {
     fn limit(self) -> Duration {
         Duration::from_secs(match self {
             Self::Cold => 20,
-            Self::Idle | Self::Warm | Self::Play | Self::Seek => 60,
+            Self::Idle | Self::Warm => 60,
+            Self::Seek => 100,
+            Self::Play => 115,
         })
     }
 }
@@ -155,7 +161,6 @@ pub fn run(folder: &Path) -> Result<(), String> {
         went
     };
 
-    run(Case::new(Kind::Idle, Player::Web, &HD30, 1));
     for (clip, piece) in [(&HD30, 1), (&HD30_END, 1), (&UHD60, 1), (&UHD60, 4)] {
         // One that fails is not tried again: each failure costs its limit.
         let mut players = Player::ALL.to_vec();
@@ -166,17 +171,20 @@ pub fn run(folder: &Path) -> Result<(), String> {
             run(Case::new(Kind::Warm, player, clip, piece));
         }
     }
+    // Beside each clip that plays, before it and after it.
+    let idle = Case::new(Kind::Idle, Player::Web, &HD30, 1);
     for clip in [&HD30, &UHD60] {
+        run(idle);
         // There and back, so that a machine that warms up or slows down
         // meanwhile does so for both.
         for player in Player::ALL.into_iter().chain(Player::ALL.into_iter().rev()) {
             run(Case::new(Kind::Play, player, clip, 1));
         }
     }
+    run(idle);
     for player in Player::ALL {
         run(Case::new(Kind::Seek, player, &LONG, 1));
     }
-    run(Case::new(Kind::Idle, Player::Web, &HD30, 1));
 
     print!("{report}");
     if report.failed() {

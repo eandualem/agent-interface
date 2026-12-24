@@ -23,9 +23,9 @@ libc.workspace = true
 objc2.workspace = true
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSGraphics", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "objc2-quartz-core"] }
 # Plays the clip without a web view (Zlib OR Apache-2.0 OR MIT).
-objc2-av-foundation = { version = "=0.3.2", default-features = false, features = ["std", "AVAnimation", "AVAsset", "AVAssetResourceLoader", "AVPlayer", "AVPlayerItem", "AVPlayerLayer", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-media", "objc2-quartz-core"] }
+objc2-av-foundation = { version = "=0.3.2", default-features = false, features = ["std", "AVAnimation", "AVAsset", "AVAssetResourceLoader", "AVPlayer", "AVPlayerItem", "AVPlayerLayer", "AVTime", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-media", "objc2-quartz-core"] }
 objc2-core-media.workspace = true
-objc2-foundation = { workspace = true, features = ["NSData", "NSGeometry", "NSURL", "NSURLRequest", "objc2-core-foundation"] }
+objc2-foundation = { workspace = true, features = ["block2", "NSData", "NSGeometry", "NSKeyValueObserving", "NSURL", "NSURLRequest", "objc2-core-foundation"] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
 wry = { version = "=0.57.1", default-features = false, features = ["os-webview"] }
 

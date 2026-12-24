@@ -45,6 +45,11 @@ impl Window {
         Self { window, content }
     }
 
+    /// The view a player's own view goes into.
+    pub fn content(&self) -> &NSView {
+        &self.content
+    }
+
     /// Whether some of it can be seen: not behind others, nor on a display
     /// that is asleep or locked.
     pub fn visible(&self) -> bool {

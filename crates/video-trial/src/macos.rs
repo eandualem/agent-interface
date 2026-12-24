@@ -11,12 +11,18 @@ use std::{
 };
 
 use dispatch2::DispatchQueue;
-use objc2::MainThreadMarker;
+use objc2::{
+    MainThreadMarker,
+    encode::EncodeReturn,
+    msg_send,
+    runtime::{AnyObject, MessageReceiver as _, Sel},
+};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 
 use crate::plan::Case;
 
 mod machine;
+mod native;
 mod steps;
 mod web;
 mod window;
@@ -26,10 +32,14 @@ type Told = (Instant, Event);
 
 #[derive(Clone, Debug)]
 enum Event {
+    /// The web view has the data of the first picture.
+    Loaded,
     /// The first picture is there.
     Picture,
     /// The clip began to play.
     Playing,
+    /// Its first second was played.
+    Second,
     /// The place asked for is reached.
     Seeked,
     Counts(Counts),
@@ -67,6 +77,21 @@ trait Player {
     fn count(&self) -> Result<(), String>;
     /// The processes it works in besides this one.
     fn processes(&self) -> Vec<Process>;
+}
+
+/// What `getter` of `object` returns. For the getters that Apple keeps to
+/// itself: nothing when this macOS doesn't have it.
+///
+/// # Safety
+///
+/// The getter takes no arguments and returns a `T`.
+unsafe fn unlisted<T: EncodeReturn>(object: &AnyObject, getter: Sel) -> Option<T> {
+    // SAFETY: every object takes `respondsToSelector:`; the rest is the
+    // caller's promise.
+    unsafe {
+        let known: bool = msg_send![object, respondsToSelector: getter];
+        known.then(|| object.send_message(getter, ()))
+    }
 }
 
 /// What the main thread holds.

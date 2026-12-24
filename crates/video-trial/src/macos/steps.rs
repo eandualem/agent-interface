@@ -2,6 +2,7 @@
 //! the lines to print: a name and a value each.
 
 use std::{
+    ops::Range,
     path::Path,
     sync::{
         PoisonError,
@@ -14,11 +15,11 @@ use std::{
 use super::{
     Counts, Event, Process, Told,
     machine::{Ticks, Usage},
-    on_stage, web,
+    native, on_stage, web,
 };
 use crate::{
     plan::{Case, Kind, PLAYED, Player, TIMES},
-    source::{self, Log, Source},
+    source::{self, Log, Read, Source},
 };
 
 /// The longest wait for anything a player tells.
@@ -103,6 +104,8 @@ struct Open {
 }
 
 impl Open {
+    /// Open `clip` and play it. With `picture` the player tells the moments
+    /// up to [`Event::Second`] too.
     fn new(case: &Case, clip: &Path, picture: bool) -> Result<Self, String> {
         let (tell, told) = mpsc::channel();
         let log = Log::default();
@@ -113,33 +116,35 @@ impl Open {
                 .map_err(|error| error.to_string())?;
             stage.player = Some(match case.player {
                 Player::Web => Box::new(web::Web::open(&stage.window, source, picture, tell)?),
+                Player::Native => Box::new(native::Native::open(&stage.window, source, tell)?),
             });
             Ok::<_, String>(at)
         })??;
         Ok(Self { at, told, log })
     }
 
-    /// Wait for what `take` takes; it comes with the moment it was told.
+    /// Hand `take` what the player tells, and when, until it returns
+    /// something.
     fn wait<T>(
         &self,
         what: &str,
-        take: impl Fn(Event) -> Option<T>,
-    ) -> Result<(Instant, T), String> {
+        mut take: impl FnMut(Instant, Event) -> Option<T>,
+    ) -> Result<T, String> {
         let until = Instant::now() + PATIENCE;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match self.told.recv_timeout(left) {
                 Ok((_, Event::Failed(why))) => return Err(why),
                 Ok((at, event)) => {
-                    if let Some(taken) = take(event) {
-                        return Ok((at, taken));
+                    if let Some(taken) = take(at, event) {
+                        return Ok(taken);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(format!(
                         "no {what} within {} s; {}",
                         PATIENCE.as_secs(),
-                        self.reads()
+                        self.reads(self.at..Instant::now())
                     ));
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err("the player is gone".to_owned()),
@@ -147,16 +152,29 @@ impl Open {
         }
     }
 
+    fn playing(&self) -> Result<(), String> {
+        self.wait("start of the clip", |_, event| {
+            matches!(event, Event::Playing).then_some(())
+        })
+    }
+
     fn counts(&self) -> Result<(Instant, Counts), String> {
         with_player(|player| player.count())?;
-        self.wait("count of frames", |event| match event {
-            Event::Counts(counts) => Some(counts),
+        self.wait("count of frames", |at, event| match event {
+            Event::Counts(counts) => Some((at, counts)),
             _ => None,
         })
     }
 
-    fn reads(&self) -> String {
-        source::summary(&self.log.lock().unwrap_or_else(PoisonError::into_inner))
+    /// What was asked for during `time`, in short.
+    fn reads(&self, time: Range<Instant>) -> String {
+        let log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        let during: Vec<Read> = log
+            .iter()
+            .filter(|read| time.contains(&read.at))
+            .cloned()
+            .collect();
+        source::summary(&during)
     }
 }
 
@@ -175,20 +193,38 @@ fn with_player(
     })?
 }
 
-/// From opening a clip to its first picture.
+/// From opening a clip to its first picture, and on until its first second
+/// was played.
 fn first(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String> {
     let open = Open::new(case, clip, true)?;
-    let (at, ()) = open.wait("picture", |event| {
-        matches!(event, Event::Picture).then_some(())
+    // They come in any order.
+    let (mut loaded, mut picture, mut second) = (None, None, None);
+    let (picture, second) = open.wait("picture and first second", |at, event| {
+        match event {
+            Event::Loaded => loaded = loaded.or(Some(at)),
+            Event::Picture => picture = picture.or(Some(at)),
+            Event::Second => second = second.or(Some(at)),
+            _ => {}
+        }
+        picture.zip(second)
     })?;
-    lines.push(format!("picture {:.1}", milliseconds(open.at, at)));
+    let moments = [
+        ("picture", Some(picture)),
+        ("loadeddata", loaded),
+        ("second", Some(second)),
+    ];
+    for (name, at) in moments {
+        if let Some(at) = at {
+            lines.push(format!("{name} {:.1}", milliseconds(open.at, at)));
+        }
+    }
     if case.kind == Kind::Cold {
-        lines.push(format!("reads {}", open.reads()));
+        lines.push(format!("reads {}", open.reads(open.at..picture)));
         let log = open.log.lock().unwrap_or_else(PoisonError::into_inner);
         lines.extend(log.iter().take(READS).map(|read| {
             format!(
-                "read {:>5} ms  asked {}-{}  got {}-{}",
-                read.at.as_millis(),
+                "read {:>5.0} ms  asked {}-{}  got {}-{}",
+                milliseconds(open.at, read.at),
                 read.asked.start,
                 read.asked.end - 1,
                 read.given.start,
@@ -202,9 +238,7 @@ fn first(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String
 /// Ten seconds of a clip: its frames, its pace, and what that costs.
 fn play(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String> {
     let open = Open::new(case, clip, false)?;
-    open.wait("playing", |event| {
-        matches!(event, Event::Playing).then_some(())
-    })?;
+    open.playing()?;
     let mut works = Works::new()?;
     let ticks = Ticks::now();
     let began = Instant::now();
@@ -223,13 +257,16 @@ fn play(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String>
     let machine = ticks.and_then(Ticks::busy_since);
     let cpu = works.cpu(began.elapsed());
 
-    let due = case.clip.rate * kept.at;
+    // By the clock, not by the place reached: that is low too when a clip
+    // stands still.
+    let due = case.clip.rate * PLAYED as f64;
     lines.push(match kept.frames {
-        Some(frames) if frames.total as f64 >= COUNTED * due => {
-            format!("frames {} of {}", frames.dropped, frames.total)
-        }
+        Some(frames) if frames.total as f64 >= COUNTED * due => format!(
+            "frames {} of {} counted, {due:.0} due",
+            frames.dropped, frames.total
+        ),
         Some(frames) => format!(
-            "frames not available: {} counted of {due:.0} due",
+            "frames not available: {} counted, {due:.0} due",
             frames.total
         ),
         None => "frames not available".to_owned(),
@@ -244,30 +281,37 @@ fn play(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String>
     }
     lines.push(format!("cpu {cpu}"));
     lines.push(format!("memory {}", works.memory()));
-    lines.push(format!("reads {}", open.reads()));
+    lines.push(format!("reads {}", open.reads(open.at..Instant::now())));
     Ok(())
 }
 
-/// Ten exact places, one after another, in a clip that stands still.
+/// Ten exact places, one after another, in a clip that stands still. The
+/// first follows as soon as the clip plays, before much of it is read ahead.
 fn seek(case: &Case, clip: &Path, lines: &mut Vec<String>) -> Result<(), String> {
-    let open = Open::new(case, clip, true)?;
-    open.wait("picture", |event| {
-        matches!(event, Event::Picture).then_some(())
-    })?;
+    let open = Open::new(case, clip, false)?;
+    // Not at the picture: a pause before the clip plays ends a web view's
+    // `play()` with an error.
+    open.playing()?;
     with_player(|player| player.pause())?;
     let mut works = Works::new()?;
+    lines.push(format!("before {}", open.reads(open.at..Instant::now())));
     for place in PLACES {
         let asked = Instant::now();
         with_player(move |player| player.seek(place))?;
-        let (at, ()) = open.wait("place", |event| {
-            matches!(event, Event::Seeked).then_some(())
+        let at = open.wait("place", |at, event| {
+            matches!(event, Event::Seeked).then_some(at)
         })?;
-        lines.push(format!("seek {:.1}", milliseconds(asked, at)));
+        let took = milliseconds(asked, at);
+        lines.push(format!("seek {took:.1}"));
+        lines.push(format!(
+            "place {place:>5.1} s  {took:>5.0} ms  {}",
+            open.reads(asked..at)
+        ));
         works.sample();
     }
     works.sample_until(Instant::now() + Duration::from_secs(1));
     lines.push(format!("memory {}", works.memory()));
-    lines.push(format!("reads {}", open.reads()));
+    lines.push(format!("reads {}", open.reads(open.at..Instant::now())));
     Ok(())
 }
 
@@ -282,6 +326,8 @@ struct Works {
     /// The memory of all of them, the most and the last, in bytes.
     most: u64,
     last: u64,
+    /// Those whose memory could not be read, once or more often.
+    missing: Vec<&'static str>,
 }
 
 impl Works {
@@ -308,18 +354,21 @@ impl Works {
             processes,
             most: 0,
             last: 0,
+            missing: Vec::new(),
         };
         works.sample();
         Ok(works)
     }
 
     fn sample(&mut self) {
-        self.last = self
-            .processes
-            .iter()
-            .filter_map(|(process, _)| Usage::of(process.id?))
-            .map(|usage| usage.memory)
-            .sum();
+        self.last = 0;
+        for (process, _) in &self.processes {
+            match process.id.and_then(Usage::of) {
+                Some(usage) => self.last += usage.memory,
+                None if self.missing.contains(&process.name) => {}
+                None => self.missing.push(process.name),
+            }
+        }
         self.most = self.most.max(self.last);
     }
 
@@ -357,19 +406,13 @@ impl Works {
 
     fn memory(&self) -> String {
         let mebibytes = |bytes| bytes as f64 / 1_048_576.0;
-        let missing: Vec<&str> = self
-            .processes
-            .iter()
-            .filter(|(_, usage)| usage.is_none())
-            .map(|(process, _)| process.name)
-            .collect();
-        let without = if missing.is_empty() {
+        let missing = if self.missing.is_empty() {
             String::new()
         } else {
-            format!(", without {}", missing.join(" and "))
+            format!(", missing: {}", self.missing.join(" and "))
         };
         format!(
-            "{:.0} MiB at most, {:.0} MiB at the end{without}",
+            "{:.0} MiB at most, {:.0} MiB at the end{missing}",
             mebibytes(self.most),
             mebibytes(self.last)
         )
