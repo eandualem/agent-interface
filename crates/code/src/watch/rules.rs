@@ -106,8 +106,9 @@ impl Rules {
             .collect();
         let named: Vec<PathBuf> = folders.iter().cloned().collect();
         // Git also lists a folder in which each file is ignored by itself. A new
-        // one in there may count.
-        let ignored = self.ignored(&named, until)?;
+        // one in there may count. But it lists none that holds something tracked,
+        // so the names of all tracked files are not needed here.
+        let ignored = self.ruled_out(&named, until)?;
         Ok(outermost(
             folders
                 .into_iter()
@@ -143,6 +144,16 @@ impl Rules {
         names: &[PathBuf],
         until: &Until,
     ) -> Result<HashSet<PathBuf>, ReadError> {
+        let mut ignored = self.ruled_out(names, until)?;
+        if !ignored.is_empty() {
+            let tracked = self.tracked(until)?;
+            ignored.retain(|name| !tracked.has(name));
+        }
+        Ok(ignored)
+    }
+
+    /// Those of `names` that the rules ignore, whatever is tracked.
+    fn ruled_out(&self, names: &[PathBuf], until: &Until) -> Result<HashSet<PathBuf>, ReadError> {
         if names.is_empty() {
             return Ok(HashSet::new());
         }
@@ -163,16 +174,11 @@ impl Rules {
             "--stdin",
         ];
         let answer = self.ask(&args, Some(input), until)?;
-        let mut ignored: HashSet<PathBuf> = answer
+        Ok(answer
             .split(|&byte| byte == 0)
             .filter_map(|name| name.strip_prefix(b"./"))
             .map(|name| path(name).to_path_buf())
-            .collect();
-        if !ignored.is_empty() {
-            let tracked = self.tracked(until)?;
-            ignored.retain(|name| !tracked.has(name));
-        }
-        Ok(ignored)
+            .collect())
     }
 
     fn tracked(&self, until: &Until) -> Result<&Tracked, ReadError> {
