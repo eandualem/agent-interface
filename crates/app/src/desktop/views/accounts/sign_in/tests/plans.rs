@@ -193,12 +193,6 @@ fn the_plans_are_listed_after_the_code_and_the_one_chosen_is_sent_once(
     assert_eq!(choices(&harness), [number(2)]);
     assert!(text.contains("Signing in…"), "{text}");
     assert!(!text.contains(BUSINESS), "{text}");
-
-    let mut done = reply("signed_in", "none");
-    done["account_id"] = "b".into();
-    harness.core.route("GET", &one(), FakeReply::ok(done));
-    beat(&mut harness);
-    harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::super::Stage::Users(_)));
     harness.finish();
 }
 
@@ -219,6 +213,13 @@ fn a_read_from_before_the_choice_does_not_bring_the_question_back(cx: &mut gpui:
     assert_eq!(choices(&harness), [number(1)]);
     assert!(text.contains("Signing in…"), "{text}");
     assert!(!text.contains(BUSINESS), "{text}");
+
+    // The sign-in is read on, up to its end.
+    let mut done = reply("signed_in", "none");
+    done["account_id"] = "b".into();
+    harness.core.route("GET", &one(), FakeReply::ok(done));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::super::Stage::Users(_)));
     harness.finish();
 }
 
