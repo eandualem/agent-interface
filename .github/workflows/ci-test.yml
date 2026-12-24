@@ -135,10 +135,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: GLib optimized regression (Linux)
-        if: runner.os == 'Linux'
-        run: cargo test -p agent-interface-webview-host --release variant_string_iterator --locked
-
       - name: Terminal font regression (Linux)
         if: runner.os == 'Linux'
         run: >-

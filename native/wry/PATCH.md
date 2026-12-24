@@ -1,6 +1,6 @@
-# Wry 0.57.1 embedding patches
+# Wry 0.58.2 embedding patches
 
-This is the crates.io Wry 0.57.1 source under MIT OR Apache-2.0, with both
+This is the crates.io Wry 0.58.2 source under MIT OR Apache-2.0, with both
 licences retained; trailing whitespace in SECURITY.md is normalized. The patches:
 
 - Enable WebKitGTK process sandboxing in `WebContextImpl::create_context`, before a WebView is constructed.
@@ -10,9 +10,8 @@ licences retained; trailing whitespace in SECURITY.md is normalized. The patches
 - Preserve GTK ownership of its realized GdkWindow and reparent it beneath the
   X11 container instead of replacing it with an unregistered foreign window.
   Destroy GTK synchronously before its owned container, including construction
-  failures; never destroy a borrowed non-child container. Disable its frame
-  synchronisation, which a compositing window manager stops answering once the
-  window is a child.
+  failures. Disable its frame synchronisation, which a compositing window
+  manager stops answering once the window is a child.
 - Add `WebView::set_hole` (macOS and X11 child views): cut a rectangle out of
   the view so a native panel drawn beneath shows and takes the pointer there.
   macOS masks the view's layer and returns no view from `hitTest:` inside it;
@@ -21,8 +20,10 @@ licences retained; trailing whitespace in SECURITY.md is normalized. The patches
   are missing or the server refuses the shape.
 - On macOS, let document views decline file and image drags in WebKit’s
   separate drag hit test. Other drag types still use the WebKit implementation.
-- Hold a weak WebView reference in its content manager's IPC handler, avoiding a
-  reference cycle after a document is closed or its revision changes.
+
+Two earlier patches are upstream and no longer ours: the IPC handler holds the
+WebView weakly (0.57.3, wry#1939), and a borrowed non-child container is never
+destroyed (0.58.2, wry#1963).
 
 WebKitGTK API 4.1 defaults to disabled sandboxing and requires this call before
 any web process exists. The app also verifies the setting before loading HTML.

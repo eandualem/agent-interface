@@ -156,16 +156,16 @@ installs offline. Once a week it renews them from the network; when a slow
 mirror makes that fail, it installs offline from the older entry. Its time
 limits end a slow update or download within about three minutes instead of
 holding the job for its whole limit, and a new entry that a slow mirror cannot
-fill in one job is filled over the next runs. On Linux it also runs the release-mode GLib regression test
-(`cargo test -p agent-interface-webview-host --release variant_string_iterator --locked`)
-and graphical checks under software Mesa and Xvfb: terminal ASCII font metrics
+fill in one job is filled over the next runs. On Linux it also runs
+graphical checks under software Mesa and Xvfb: terminal ASCII font metrics
 (`linux_terminal_font_has_uniform_ascii_cells`), a real window smoke check with
 a private terminal fixture (`scripts/test-linux-desktop.py`), and Documents
 (`scripts/test-linux-documents.py`) across four interface zoom and display DPI
 settings (`100%/96`, `150%/96`, `100%/144`, `100%/192`), checking WebRTC and
 network isolation, the WebKit process sandbox, and (at `100%/96`) file-chooser,
-navigation and popup denial and fail-closed sandbox override refusal. Record
-local verification in the pull request alongside hosted CI.
+navigation and popup denial, typing in the page and then in a native field,
+scrolling, closing and opening again, and fail-closed sandbox override refusal.
+Record local verification in the pull request alongside hosted CI.
 
 ## The terminal engine's native build
 

@@ -2678,8 +2678,8 @@ versions, `Cargo.lock` records the resolved graph, and `deny.toml` checks licenc
 advisories and permitted sources.
 The audit runs separately for both architectures on macOS and Linux. Wry uses
 system WebKit on macOS and GTK/WebKitGTK on Linux; unused Android dependencies
-are not part of a supported build. The GTK compatibility patch and narrow
-build-time advisory exception are described below.
+are not part of a supported build. The ignored advisories and the licence
+exceptions are described below.
 
 - **`async-executor` 1.14.1:** MIT OR Apache-2.0, locked for the Linux
   accessibility and asynchronous service stack. This replaces yanked 1.14.0
@@ -2756,24 +2756,17 @@ build-time advisory exception are described below.
   the existing process integration, and resident-memory readings in
   the terminal tests and the benchmark; `native-fs` uses its system types.
   MIT OR Apache-2.0.
-- **`wry` 0.57.1:** system WebKit child views for HTML Documents on macOS
+- **`wry` 0.58.2:** system WebKit child views for HTML Documents on macOS
   and Linux, pinned exactly. MIT OR Apache-2.0.
   The [local patches](native/wry/PATCH.md) enable the Linux process sandbox
   before view construction and adapt native embedding, focus and input.
   Wry does not render terminals or supply a bundled browser engine.
-- **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
+- **`gtk` 0.19.0, `gdkx11` 0.19.0 and `webkit2gtk` 3.1.0:** MIT-licensed Rust bindings, pinned
   exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
-  and GTK event dispatch. Their MIT `glib` 0.18.5 dependency uses the local
-  `native/glib` backport of upstream gtk-rs-core#1343, fixing the mutable
-  output-pointer bug in `VariantStrIter` (RUSTSEC-2024-0429); an optimized Linux
-  regression test in `webview-host`, its one direct user, exercises both
-  iteration directions. GTK and WebKitGTK remain dynamically linked system
+  and GTK event dispatch. GTK and WebKitGTK remain dynamically linked system
   libraries, installed and updated through the distribution's package manager.
-- **`target-lexicon` 0.12.16:** Apache-2.0 WITH LLVM-exception; build-time
-  target detection through GTK's `system-deps`. GTK's build-time
-  `proc-macro-error` 1.0.4 is unmaintained (RUSTSEC-2024-0370), with no vulnerability
-  in that advisory; the narrowly documented audit exception remains until the
-  GTK3 binding graph can be replaced.
+- **`target-lexicon` 0.13.5:** Apache-2.0 WITH LLVM-exception; build-time
+  target detection through GTK's `system-deps`.
 - **`gpui-pre-linux` 0.3.9:** existing Apache-2.0 platform implementation,
   now selected explicitly for the X11 host needed by embedded WebKitGTK.
 - **`hyper` 1.12.0, `hyper-util` 0.1.21, `http-body-util` 0.1.5 and `tokio` 1.53.3:**
@@ -2804,13 +2797,14 @@ build-time advisory exception are described below.
   SHA-256 of each app build it launches. The `install` crate's tests use `sha2`
   0.11.1 to write the digests of fixture releases.
 - **`html5ever` 0.39.0:** MIT OR Apache-2.0, pinned exactly. Its tokenizer
-  finds Git pointers and tagged JSON in Documents. `Cargo.lock` already listed it through
-  Wry's Android target, so no version is added; macOS and Linux builds now
-  also compile `markup5ever` 0.39.0, `tendril` 0.5.1, `web_atoms` 0.2.6,
-  `string_cache` 0.9.0 and `string_cache_codegen` 0.6.1 (MIT OR Apache-2.0),
-  and `phf_codegen` 0.13.1, `precomputed-hash` 0.1.1 and
-  `new_debug_unreachable` 1.0.6 (MIT). On macOS `phf`, `phf_shared` and
-  `phf_generator` 0.13.1 (MIT) are new to the build as well.
+  finds Git pointers and tagged JSON in Documents. `Cargo.lock` also lists a
+  newer version for Wry's Android target, which no supported build compiles.
+  With 0.39.0, macOS and Linux builds also compile `markup5ever` 0.39.0,
+  `tendril` 0.5.1, `web_atoms` 0.2.6, `string_cache` 0.9.0 and
+  `string_cache_codegen` 0.6.1 (MIT OR Apache-2.0), and `phf_codegen` 0.13.1,
+  `precomputed-hash` 0.1.1 and `new_debug_unreachable` 1.0.6 (MIT). On
+  macOS `phf`, `phf_shared` and `phf_generator` 0.13.1 (MIT) are new to the
+  build as well.
 - **`agent-interface-core-release` 0.1.0 (vendored):** Agent Interface Core's release
   verifier, from agent-interface-core `crates/release` at commit `116f1551`,
   MIT. Its sources are unchanged; its manifest writes out the workspace
@@ -2952,11 +2946,10 @@ build-time advisory exception are described below.
   Core Graphics. They are the versions GPUI's macOS backend uses, so they add
   no second copies.
 
-`deny.toml` ignores eight advisories, each for an unmaintained crate with no
-known vulnerability: `proc-macro-error` (RUSTSEC-2024-0370, through GTK, above),
-`paste` (RUSTSEC-2024-0436, through GPUI's `metal` and `image`), `rustybuzz`
-(RUSTSEC-2026-0206, through GPUI's `usvg`), `ttf-parser` (RUSTSEC-2026-0192,
-in `gpui-pre` and `usvg`), `zvariant`, `zbus_names` and `zvariant_derive`
+`deny.toml` ignores seven advisories, each for an unmaintained crate with no
+known vulnerability: `paste` (RUSTSEC-2024-0436, through GPUI's `metal` and
+`image`), `rustybuzz` (RUSTSEC-2026-0206, through GPUI's `usvg`), `ttf-parser`
+(RUSTSEC-2026-0192, in `gpui-pre` and `usvg`), `zvariant`, `zbus_names` and `zvariant_derive`
 (RUSTSEC-2026-0370, RUSTSEC-2026-0371 and RUSTSEC-2026-0372, through GPUI's
 Linux backend, `accesskit_unix` and `zbus` 5) and `chrono` (RUSTSEC-2026-0543,
 with no safe upgrade). Beside the allowed licences, it makes three narrow
@@ -3103,8 +3096,10 @@ the real window with a terminal fixture on a private X11 desktop
 while retaining a screenshot, and runs `scripts/test-linux-documents.py` across
 four zoom and DPI pairs (`100/96`, `150/96`, `100/144`, `100/192`) to verify
 Document rendering, WebRTC and network isolation, WebKit process sandboxing,
-and (at `100/96`) file-chooser, navigation and popup denial and fail-closed
-sandbox-override refusal; this does not establish WSLg hardware compatibility.
+and (at `100/96`) file-chooser, navigation and popup denial, that the page and
+then a native field get the keys typed, scrolling, that closing a Document ends
+its web process and it opens again, and fail-closed sandbox-override refusal;
+this does not establish WSLg hardware compatibility.
 
 Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
 notices. Packaging checks downloaded notices for uucode, Unicode, Hoehrmann,
@@ -4206,7 +4201,7 @@ Native interface clicks restore X input focus to the original GPUI parent, not G
 intermediary window. GTK retains its registered GdkWindow, reparented beneath the
 X11 container; replacing that window with a foreign one breaks GTK teardown.
 The Wry patch destroys the GTK owner before the owned container synchronously,
-including without a window manager, and uses a weak view reference in the IPC handler so
+including without a window manager. Wry's IPC handler holds the view weakly, so
 closing a document or switching revisions does not retain its ephemeral context.
 
 Authored HTML loads only after native settings disable WebRTC (not governed
