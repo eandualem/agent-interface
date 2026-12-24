@@ -4421,6 +4421,50 @@ fn done_ends_the_persons_own_use_of_a_browser(cx: &mut gpui::TestAppContext) {
     h.finish();
 }
 
+/// Core can take "Add a site" and answer with a browser that has no sign-in
+/// under way, so no card to open: the field closes all the same.
+#[gpui::test]
+fn a_site_added_without_a_sign_in_closes_its_field(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_default_browser(cx, "browser-add-site", DEFAULT_HELD_FIXTURE);
+    h.core.enqueue(
+        "POST",
+        "/api/browser-sign-ins",
+        FakeReply::raw(201, DEFAULT_HELD_FIXTURE),
+    );
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_add_site(DEFAULT_ID, window, cx);
+            pane.site_field
+                .update(cx, |field, cx| field.set_value("https://example.com/", cx));
+        })
+        .unwrap();
+    // The edit is heard before the press on Sign in.
+    h.visual.run_until_parked();
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.add_site(cx))
+        .unwrap();
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/browser-sign-ins",
+        TEST_TIMEOUT,
+    );
+    assert_eq!(sent.json()["url"], "https://example.com/");
+    h.settled();
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert_eq!(pane.browsing.adding_site, None);
+            assert_eq!(pane.site_field.read(cx).value(), "");
+            assert!(pane.browsing.is_open(DEFAULT_ID));
+            assert!(pane.notice.is_none());
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     cx: &mut gpui::TestAppContext,
