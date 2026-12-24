@@ -185,8 +185,9 @@ the agent's own. An agent's card reads one registration itself; `LiveAgents::jud
 gives its state the same reading, but only while the roster has that registration under
 the name, and a change of the roster alone draws the card anew. Core starts and
 restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
-while the roster has another registration under it. The agents panel lists each agent
-as the home does.
+while the roster has another registration under it. The agents panel and a new pane's
+list place, fold, order and count each agent by the home's state, and take only its mark
+and its word from `known`. Jump lists no agent that the home calls offline.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each

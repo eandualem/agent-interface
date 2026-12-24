@@ -553,10 +553,11 @@ impl NewPane {
                 .map(|machine| ui::machine_tag(&machine.name, machine.presence.attention()))
         };
         let fill = || div().flex_1().min_w_0();
-        // The state an agent's row shows, and its mark. A stale state is not
-        // shown as current, as the panel does.
-        let mark = |name: &str, state| {
-            let shown = ui::shown_state(state, self.agents.get(name).stale);
+        // The state an agent's row shows, as far as it is known, and its mark. A
+        // stale state is not shown as current, as the panel does.
+        let mark = |name: &str| {
+            let status = self.agents.known(name);
+            let shown = ui::shown_state(status.state, status.stale);
             let symbol = ui::agent_symbol(shown)
                 .debug_selector(|| format!("new-pane-state-{name}-{}", shown.word()));
             (shown, symbol)
@@ -575,11 +576,11 @@ impl NewPane {
         match line {
             agent_groups::Row::Agent {
                 name,
-                state,
                 machine,
                 counts,
                 children,
                 expanded,
+                ..
             } => {
                 let member = member(name);
                 let toggled = name.clone();
@@ -608,7 +609,7 @@ impl NewPane {
                         ),
                     )
                 });
-                let (shown, symbol) = mark(name, *state);
+                let (shown, symbol) = mark(name);
                 let color = if shown.needs_you() {
                     c.attention_text
                 } else if shown.working() {
@@ -642,11 +643,10 @@ impl NewPane {
             agent_groups::Row::Member {
                 name,
                 short,
-                state,
                 machine,
                 ..
             } => child()
-                .child(mark(name, *state).1)
+                .child(mark(name).1)
                 .child(
                     ui::mono_with(marked(short.clone(), &self.query_lower))
                         .flex_shrink_0()

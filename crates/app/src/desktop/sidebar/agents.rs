@@ -350,6 +350,7 @@ impl Browser {
         // nearer the row's end than its text.
         let fold_target = t.size.icon_button - t.space.s2;
         // An agent row; `swarm` marks a member under its swarm, shown by `label`.
+        // The home's `state` places and dims it; its mark is what is known of it.
         #[allow(clippy::too_many_arguments)]
         let agent = |browser: &Self,
                      window: &mut Window,
@@ -362,7 +363,7 @@ impl Browser {
                      counts: agent_groups::Counts,
                      chevron: Option<AnyElement>| {
             let target = browser.agent_target(name);
-            let status = browser.active_agents().map(|agents| agents.get(name));
+            let status = browser.active_agents().map(|agents| agents.known(name));
             let stale = status.as_ref().is_some_and(|status| status.stale);
             let runs = status.as_ref().and_then(|status| status.sidebar_runs);
             let waiting = status.as_ref().and_then(|status| status.waiting_on_runs());
@@ -475,7 +476,8 @@ impl Browser {
                         cx.notify();
                     });
                 });
-            let shown = ui::shown_state(state, stale);
+            let known = status.as_ref().map_or(state, |status| status.state);
+            let shown = ui::shown_state(known, stale);
             let symbol = if waiting.is_some() {
                 ui::waiting_symbol()
             } else {

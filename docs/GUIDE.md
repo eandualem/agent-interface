@@ -1145,8 +1145,9 @@ or use its **⋯** button, for **Open remote terminal**, **Restart (new session)
 **Restart (resume)** and **Stop**, which **Stop agent** then confirms, or
 **Resume** and **Start new** when it is offline. When its machine is out of reach,
 or has not reported it since Agent Interface Core restarted, nobody knows whether it
-runs: the menu says so and does not offer to start it. The Team view can group
-agents by **Machine**, and Jump shows each agent's state and machine.
+runs: its mark in the list is a question mark, and the menu says so and does not offer
+to start it. The Team view can group agents by **Machine**, and Jump shows each agent's
+state and machine.
 
 An offline machine can still have a running agent. If the agent's menu
 offers **Stop**, once you confirm it the app shows **Stopping** with the
