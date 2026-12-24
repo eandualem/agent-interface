@@ -495,7 +495,7 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
     for _ in 0..3 {
         pass_a_minute(&mut vcx);
     }
-    assert!(terminal_opens(&core) - before > 1, "open before");
+    assert!(terminal_opens(&core) - before > 5, "open before");
     assert_eq!(pane_error(window, &vcx, &pane).as_deref(), unavailable);
 
     // The same when Core fails at saying whose view it is.
@@ -512,7 +512,7 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
     }
     let asked = core.requests().split_off(before);
     let lookups = asked.iter().filter(|request| request.path == lookup);
-    assert!(lookups.count() > 1, "of its run");
+    assert!(lookups.count() > 5, "of its run");
     assert_eq!(
         pane_error(window, &vcx, &pane).as_deref(),
         Some("Run service returned 500")

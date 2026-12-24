@@ -1596,6 +1596,7 @@ impl LiveTerminal {
                     }
                     Ok(mut ready) => {
                         terminal.retry = Retry::default();
+                        terminal.failures = Failures::default();
                         terminal.error = None;
                         terminal.error_is_end = false;
                         terminal.restarts.connected(switching);
@@ -2737,6 +2738,54 @@ mod tests {
         });
         vcx.refresh().unwrap();
         assert!(vcx.debug_bounds("resume-agent").is_some());
+    }
+
+    /// Core accepted the start, but fails at every open, as while its database is
+    /// away. The pane goes on trying, and the card does not say Starting for ever.
+    /// It tries on where Core is back before the agent's session is there.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn a_started_agent_whose_opens_keep_failing_says_why(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::tests::FakeReply;
+        const OPEN: &str = "/api/terminals/open";
+        let (core, terminal, vcx) = stopped_worker("started-then-failing", cx);
+        let started = serde_json::json!({
+            "ok": true, "session": "worker", "already_existed": false, "ready": "not_waited"
+        });
+        core.route("POST", "/api/agents/worker/start", FakeReply::ok(&started));
+        let failed = FakeReply::refused(500, "internal", "The database is away.");
+        core.route("POST", OPEN, failed);
+        terminal.update(vcx, |terminal, cx| {
+            terminal.set_stopped_detail(Some(100.0), None, cx);
+            terminal.launch(Launch::Resume, cx);
+        });
+        launch_settles(&terminal, vcx);
+        let try_until = |vcx: &mut gpui::VisualTestContext, opens: usize| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while core.requests().iter().filter(|r| r.path == OPEN).count() < opens {
+                assert!(Instant::now() < deadline, "it stopped trying");
+                vcx.executor().advance_clock(Duration::from_secs(2));
+                vcx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        try_until(vcx, 7);
+        // During a try, and between two.
+        for connecting in [true, false] {
+            terminal.update(vcx, |terminal, cx| {
+                terminal.connecting = connecting;
+                cx.notify();
+            });
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("terminal-launch-result").is_some());
+            assert!(vcx.debug_bounds("reopen-remote").is_some());
+        }
+        let missing = FakeReply::refused(404, "not_found", "No session of worker.");
+        core.route("POST", OPEN, missing);
+        try_until(vcx, 10);
     }
 
     #[gpui::test]
