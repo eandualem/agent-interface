@@ -1880,8 +1880,10 @@ active window, so a report from a page in a window not in use never takes
 another window's keyboard. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
 and it takes the keys from a quick view. Settings takes the native keyboard
-back from the page as it opens (`focus_native`), and so does a press
-in the quick view after a press on a page (`release_native`).
+back from the page as it opens (`focus_native`) and as it is left
+(`release_native`). So does every press the window hears, since one in a page
+reaches the page alone; it is heard on the window, as Settings and a quick view
+keep presses from the elements under them.
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without
@@ -4617,6 +4619,8 @@ pane, counts only while the page has the keys by a press. A window that comes
 back in front gets X's focus for itself, so its pressed page is given it again
 (`Browser::refocus_page`), as long as its pane is the chosen one and no question
 is open: the app also brings a window forward to focus something else in it.
+One page in the whole app is the pressed one: whoever presses a page in a second
+window and goes back to the first by the keyboard types for the app there.
 While a page has X's focus GPUI knows no active window: the platform wrapper then
 names the page's (`window_of_focused_page`), so Close pane, Close tab, Detach
 session, Close window and Settings act on it. A pressed page has Escape too. WebKit

@@ -108,6 +108,14 @@ impl Render for Browser {
         self.forget_note_drag(cx);
         let resize_motion = cx.listener(Self::resize_motion);
         let resize_end = cx.listener(Self::finish_resize);
+        // A press in a page goes to the page alone, so one heard here is in the
+        // app's own part: the page pressed before gives the keyboard back. A GPUI
+        // focus handle does not move AppKit's first responder or X's focus.
+        let press_in_app = cx.listener(|browser, _: &gpui::MouseDownEvent, _, cx| {
+            for (view, _) in browser.views.values() {
+                view.read(cx).focus_native();
+            }
+        });
         let pane_drag_end = cx.listener(|browser, event: &gpui::MouseUpEvent, _, cx| {
             if event.button == gpui::MouseButton::Left
                 && browser.pane_drag.as_ref().is_some_and(|drag| drag.dragging)
@@ -1193,6 +1201,15 @@ impl Render for Browser {
                 gpui::canvas(
                     |_, _, _| (),
                     move |_, (), window, _| {
+                        // On the window, not on an element: a layer over the
+                        // panes, such as Settings, keeps presses from those.
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    press_in_app(event, window, cx);
+                                }
+                            },
+                        );
                         window.on_mouse_event(
                             move |event: &gpui::MouseMoveEvent, phase, window, cx| {
                                 if phase == gpui::DispatchPhase::Capture {
@@ -1242,11 +1259,6 @@ impl Render for Browser {
                 browser.dragged_since_press = false;
                 browser.close_peek(cx);
                 browser.peer_click = None;
-                // A GPUI focus handle alone does not change AppKit's first
-                // responder. Native clicks must leave an embedded HTML field.
-                for (view, _) in browser.views.values() {
-                    view.read(cx).focus_native();
-                }
             }))
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
