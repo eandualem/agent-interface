@@ -11,7 +11,7 @@
     {"name": "node", "label": "Node", "runs": "no", "version": null, "why": "not found on a member's PATH", "with_development_access": "yes"}
   ],
   "clean_browser": {"opens": "yes", "why": null, "localhost": false},
-  "network": {"internet": true, "localhost": "machine"},
+  "network": {"internet": true, "localhost": "machine", "why": null},
   "folders": [
     {"path": "/work/handbook", "access": "read", "from": "swarm_access", "given": false, "why": "it is not there"}
   ],

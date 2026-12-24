@@ -37,7 +37,13 @@ fn shown(value: &Value) -> Vec<(Standing, String, Option<String>)> {
                 Subject::CleanBrowser(_) => "CleanBrowser".into(),
                 Subject::Folder(folder) => name(folder.path.as_deref()),
                 Subject::Repository(repository) => name(repository.repo.as_deref()),
-                Subject::TurnOn(turn_on) => name(turn_on.command.as_deref()),
+                Subject::TurnOn(on) => {
+                    format!(
+                        "{}: {}",
+                        name(on.what.as_deref()),
+                        name(on.command.as_deref())
+                    )
+                }
                 subject => format!("{subject:?}"),
             })
             .collect();
@@ -149,7 +155,7 @@ fn what_stops_members_comes_first_and_each_loss_has_its_own_row() {
             row(MISSING, "CleanBrowser", "not found"),
             row(MISSING, "Internet", ""),
             row(MISSING, "LocalServers(None)", ""),
-            row(MISSING, "example two", ""),
+            row(MISSING, "something_newer: example two", ""),
         ]
     );
 }
@@ -159,14 +165,43 @@ fn a_machine_that_is_away_is_not_known_and_lacks_nothing() {
     let away = read(include_str!(
         "../swarm_preflight/fixtures/swarm-preflight-away.json"
     ));
-    let all = "Start, DevelopmentAccess, Git, uv, CleanBrowser, /work/handbook";
+    let all = "Start, DevelopmentAccess, Git, uv, CleanBrowser, /work/handbook, Internet, \
+               LocalServers(Unknown)";
     assert_eq!(
         shown(&away),
         [
             row(Standing::Unknown, all, "laptop did not answer"),
-            // Core gives no reason for the network.
-            row(Standing::Unknown, "Internet, LocalServers(Unknown)", ""),
             row(Standing::Has, "example/app", ""),
+        ]
+    );
+}
+
+#[test]
+fn the_networks_one_reason_stands_only_at_what_does_not_work() {
+    let why = "a proxy is in the way";
+    let mut value = fixture();
+    value["network"] = json!({"internet": false, "localhost": "private", "why": why});
+    let rows = shown(&value);
+    assert!(rows.contains(&row(MISSING, "Internet", why)));
+    assert!(rows.contains(&row(Standing::Has, "LocalServers(Private)", "")));
+}
+
+#[test]
+fn what_no_command_turns_on_is_still_said() {
+    let value = read(include_str!(
+        "../swarm_preflight/fixtures/swarm-preflight-no-command.json"
+    ));
+    let not_found = "not found on a member's PATH";
+    let tool = |answer| Standing::Missing {
+        with_development_access: Some(answer),
+    };
+    assert_eq!(
+        shown(&value)[..3],
+        [
+            row(tool(Answer::Yes), "uv", not_found),
+            row(tool(Answer::No), "Go", not_found),
+            // Development Access has a switch in the app, so no row.
+            row(MISSING, "something_newer: ?", ""),
         ]
     );
 }

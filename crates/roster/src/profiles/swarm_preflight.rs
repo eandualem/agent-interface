@@ -169,6 +169,10 @@ pub struct Network {
     /// Which local servers it reaches.
     #[serde(deserialize_with = "or_default")]
     pub localhost: LocalServers,
+    /// Core's one reason, if it gives one, for whichever of the two is not a
+    /// yes.
+    #[serde(deserialize_with = "text")]
+    pub why: Option<String>,
 }
 
 /// Which local servers a member reaches.
@@ -233,7 +237,7 @@ pub struct TurnOn {
     /// What to turn on, as sent.
     #[serde(deserialize_with = "text")]
     pub what: Option<String>,
-    /// Core's command that does it.
+    /// Core's command that does it; none when no single command fits.
     #[serde(deserialize_with = "text")]
     pub command: Option<String>,
     /// The names of the tools that run then.

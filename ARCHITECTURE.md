@@ -1080,9 +1080,10 @@ no. A list that is missing is not an empty one, and an entry that can't be read
 stays in its list as unknown. `swarm_preflight/rows.rs` puts the answer in rows
 without a word of its own: what keeps members from starting, what they go
 without, what is not known, what they have. Tools that stand the same for one
-reason share a row, as does all that is not known for one reason. What would
-turn a tool on is a row only where the app has no switch for it. No view shows
-it yet.
+reason share a row, as does all that is not known for one reason. The network
+has one reason for two answers, which goes only with one that is not a yes. What
+would turn a tool on is a row only where the app has no switch for it, with
+Core's command if a single one fits. No view shows it yet.
 
 `cleanup_notices` reads what Core no longer uses and left on disk
 (`GET /api/cleanup-notices`, empty from a Core without the route); the pane

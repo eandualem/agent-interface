@@ -126,14 +126,19 @@ impl SwarmPreflight {
         }
 
         let network = &self.network;
-        rows.add(network.internet.into(), None, Subject::Internet);
         let local = match network.localhost {
             LocalServers::Machine | LocalServers::Private => Answer::Yes,
             LocalServers::None => Answer::No,
             LocalServers::Unknown => Answer::Unknown,
         };
-        let subject = Subject::LocalServers(network.localhost);
-        rows.add(local.into(), None, subject);
+        for (answer, subject) in [
+            (network.internet, Subject::Internet),
+            (local, Subject::LocalServers(network.localhost)),
+        ] {
+            // Its one reason says nothing of the one that works.
+            let why = network.why.as_deref().filter(|_| answer != Answer::Yes);
+            rows.add(answer.into(), why, subject);
+        }
 
         for turn_on in self.turn_on.iter().flatten() {
             if turn_on.what.as_deref() != Some(DEVELOPMENT_ACCESS) {
