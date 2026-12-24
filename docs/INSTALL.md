@@ -82,8 +82,11 @@ build it on your computer.
 With the runtime prerequisites installed, install the latest release with:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -qO- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
+
+It downloads with curl, or with wget where there is no curl, as on a new Ubuntu
+desktop; the shell then says first that it can't find curl.
 
 The installer downloads the matching archive and checks its SHA-256 checksum
 before extracting or running it. You can also download and inspect `install.sh`
@@ -230,7 +233,7 @@ Open your **Ubuntu 24.04 or newer** distribution from the Windows Start menu.
 Run the installer in its Linux terminal, not PowerShell:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -qO- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
 
 The installer installs missing runtime packages, downloads the prebuilt app,
