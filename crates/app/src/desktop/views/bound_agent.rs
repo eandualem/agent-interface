@@ -876,6 +876,7 @@ impl Card {
                             header
                                 .child(
                                     ui::segment_if(ready, "bound-agent-resume", "Resume", false)
+                                        .debug_selector(|| "bound-agent-resume".into())
                                         .when(self.action_in_flight, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.run_lifecycle(
@@ -887,6 +888,7 @@ impl Card {
                                 )
                                 .child(
                                     ui::segment_if(ready, "bound-agent-start", "Start", false)
+                                        .debug_selector(|| "bound-agent-start".into())
                                         .when(self.action_in_flight, |el| el.opacity(0.4))
                                         .on_click(cx.listener(|card, _, _, cx| {
                                             card.run_lifecycle(
