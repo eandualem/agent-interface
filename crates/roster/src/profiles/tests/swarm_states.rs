@@ -121,7 +121,7 @@ fn an_entry_that_cannot_be_read_stays_and_costs_the_others_nothing() {
     // One grant this version can't read hides neither itself nor the others.
     let grants = json!([
         {"kind": "calendar", "calendar": "team"},
-        {"kind": "folder", "path": "/work/docs", "access": "read"},
+        {"kind": "folder", "entry": "folder", "path": "/work/docs", "access": "read"},
     ]);
     let ending = states(Some(json!([{
         "swarm": "c", "state": "ending",

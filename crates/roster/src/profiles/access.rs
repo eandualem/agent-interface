@@ -1029,7 +1029,8 @@ pub struct AgentAccess {
     /// Only in the agent's own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub development_access: Option<Box<DevelopmentAccess>>,
-    /// What the swarms it starts from now on begin with, only in the agent's
+    /// What the swarms it starts from now on begin with, and what the running
+    /// ones are to have where Core has it count for them; only in the agent's
     /// own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub swarm_access: Option<Box<SwarmAccess>>,

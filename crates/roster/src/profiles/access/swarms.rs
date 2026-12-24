@@ -1,6 +1,7 @@
 //! What the swarms an agent starts from now on begin with, from a Core that
 //! lists `swarm_access_v1`: a part of the agent's own record, replaced whole
-//! by `PUT /api/agents/{name}/swarm-access`.
+//! by `PUT /api/agents/{name}/swarm-access`. With `swarm_access_running_v1` it
+//! counts for its running swarms too ([`super::swarm_states`]).
 //!
 //! As a change replaces everything, each grant keeps the JSON it came as and
 //! goes back so: one this version does not know is not lost. The setting also
@@ -12,7 +13,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// What each member of a swarm the agent starts begins with. The agent itself
-/// gets nothing by it, nor does a swarm it already started.
+/// gets nothing by it, and a swarm it already started only from a Core that
+/// lists `swarm_access_running_v1`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SwarmAccess {
     /// The revision of the record it was read in, which a change names.
@@ -94,8 +96,9 @@ impl SwarmAccess {
 }
 
 impl Connection {
-    /// Give the swarms the agent `name` starts from now on exactly `access`,
-    /// drawn up from the setting last read. Refused as stale when the agent's
+    /// Give the swarms the agent `name` starts from now on, and the running ones
+    /// where Core has it count for them, exactly `access`, drawn up from the
+    /// setting last read. Refused as stale when the agent's
     /// record changed since that read. Runs on an I/O worker.
     pub fn set_swarm_access(
         &self,
