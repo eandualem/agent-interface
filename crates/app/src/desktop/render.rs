@@ -119,22 +119,30 @@ impl Render for Browser {
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);
-        // New profile's screen takes the keys as its workspace is shown again,
-        // however it was chosen, and as a menu over it is dismissed. Then only
-        // from the panel: what a press focused meanwhile keeps them.
+        // A menu was dismissed: what a press focused meanwhile keeps the keys,
+        // else the panel still has them and gives them on.
         let dismissed = std::mem::take(&mut self.menu_dismissed)
             && self
                 .navigation
                 .as_ref()
                 .is_some_and(|focus| focus.is_focused(window));
-        self.reset_focus |= self.profile_flow_here(cx)
-            && (dismissed
-                || self
-                    .profile_flow
-                    .as_ref()
-                    .is_some_and(|(flow, _)| !flow.read(cx).shown.get()));
+        // New profile's workspace is shown again, however it was chosen.
+        let returned = self.profile_flow_here(cx)
+            && self
+                .profile_flow
+                .as_ref()
+                .is_some_and(|(flow, _)| !flow.read(cx).shown.get());
+        self.reset_focus |= dismissed || returned;
         if std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
+        }
+        // The banner's field for a one-time code went with its sign-in. The
+        // panel has its keys: a code meant for it reaches no other field.
+        if self.code_has_keys(window, cx)
+            && !pro::pasting(cx)
+            && let Some(focus) = &self.navigation
+        {
+            window.focus(focus, cx);
         }
         self.show_requested_profile_picker(window, cx);
         // A new entity owns each connection generation. Results from a removed
@@ -1318,7 +1326,7 @@ impl Render for Browser {
                         }
                     }
                     if browser.menu_open() && key.key == "escape" {
-                        browser.dismiss_menus();
+                        browser.dismiss_menus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -1816,6 +1824,13 @@ impl Browser {
             })
     }
 
+    /// Whether the field for a one-time code in Pro's banner has the keys.
+    fn code_has_keys(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.pro_code
+            .as_ref()
+            .is_some_and(|code| code.read(cx).focus.is_focused(window))
+    }
+
     /// Put the keyboard where it belongs once something moved it: in an
     /// open overlay; after Settings or a quick view closed, back with what
     /// had it before (or a terminal that connected under it) while that
@@ -1870,14 +1885,9 @@ impl Browser {
             .is_some_and(|edit| edit.field.read(cx).focus.is_focused(window))
         {
             // A name being typed keeps the keys: losing them cancels it.
-        } else if super::pro::pasting(cx)
-            && self
-                .pro_code
-                .as_ref()
-                .is_some_and(|code| code.read(cx).focus.is_focused(window))
-        {
-            // So does the one-time code in Pro's banner, as when a press in it
-            // closed the profile picker: no other field may be given the code.
+        } else if self.code_has_keys(window, cx) {
+            // So does the one-time code in Pro's banner: no other field may be
+            // given it.
         } else if let Some(terminal) = waiting {
             // The panel holds the keyboard until the terminal can.
             if let Some(focus) = &self.navigation {

@@ -2840,72 +2840,123 @@ exit 2
                 .read_with(cx, |browser, _| assert!(browser.workspace_menu))
                 .unwrap();
         };
-        cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.start(cx)));
-        settle(cx);
-        cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.paste(true, cx)));
-        settle(cx);
-        let code = cx.debug_bounds("pro-banner-code").unwrap().center();
-        menu(cx);
-        cx.simulate_click(code, plain);
-        settle(cx);
-        cx.simulate_input("12");
-        harness
-            .window
-            .update(cx, |browser, _, cx| {
-                assert!(!browser.workspace_menu);
-                browser.profile_client = Some(Ok(picked));
-                browser.request_profile_workspace(cx);
-            })
-            .unwrap();
-        settle(cx);
-        harness
-            .window
-            .read_with(cx, |browser, _| assert!(browser.profile_picker.is_some()))
-            .unwrap();
-        cx.simulate_click(code, plain);
-        settle(cx);
-        cx.simulate_input("34");
-        harness
-            .window
-            .read_with(cx, |browser, cx| {
-                assert!(browser.profile_picker.is_none());
-                assert_eq!(browser.pro_code.as_ref().unwrap().read(cx).value(), "1234");
-                assert_eq!(flow.read(cx).name.read(cx).value(), "");
-            })
-            .unwrap();
-
-        // Pressed and let go before the window is drawn again: Change opens
-        // the Git name and gives it the keys.
-        let change = cx.debug_bounds("git-change").unwrap().center();
-        menu(cx);
-        cx.update(|window, cx| {
-            let button = gpui::MouseButton::Left;
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+        let picker = |cx: &mut gpui::VisualTestContext| {
+            harness
+                .window
+                .update(cx, |browser, _, cx| {
+                    browser.profile_client = Some(Ok(picked.clone()));
+                    browser.request_profile_workspace(cx);
+                })
+                .unwrap();
+            settle(cx);
+            harness
+                .window
+                .read_with(cx, |browser, _| assert!(browser.profile_picker.is_some()))
+                .unwrap();
+        };
+        // Pressed and let go before the window is drawn again, `meanwhile` in
+        // between.
+        let press = |at: gpui::Point<gpui::Pixels>,
+                     meanwhile: fn(&mut gpui::App),
+                     cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let button = gpui::MouseButton::Left;
+                let down = gpui::MouseDownEvent {
                     button,
-                    position: change,
+                    position: at,
                     modifiers: plain,
                     click_count: 1,
                     first_mouse: false,
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                };
+                window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                meanwhile(cx);
+                let up = gpui::MouseUpEvent {
                     button,
-                    position: change,
+                    position: at,
                     modifiers: plain,
                     click_count: 1,
-                }),
-                cx,
-            );
-        });
+                };
+                window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+            });
+            settle(cx);
+            harness
+                .window
+                .read_with(cx, |browser, _| {
+                    assert!(!browser.workspace_menu && browser.profile_picker.is_none());
+                })
+                .unwrap();
+        };
+        let name = |cx: &mut gpui::VisualTestContext| {
+            flow.read_with(cx, |flow, cx| flow.name.read(cx).value().to_owned())
+        };
+        let sign_in = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.start(cx)));
+            settle(cx);
+            cx.update(|_, cx| pro::session(cx).update(cx, |s, cx| s.paste(true, cx)));
+            settle(cx);
+            cx.debug_bounds("pro-banner-code").unwrap().center()
+        };
+        let code = sign_in(cx);
+        menu(cx);
+        press(code, |_| {}, cx);
+        cx.simulate_input("12");
+        picker(cx);
+        press(code, |_| {}, cx);
+        cx.simulate_input("34");
+        // Nor does the window take them, as when another copy of the app
+        // changed the layout.
+        harness
+            .window
+            .update(cx, |browser, _, cx| {
+                browser.reset_focus = true;
+                cx.notify();
+            })
+            .unwrap();
         settle(cx);
         cx.simulate_input("5");
-        flow.read_with(cx, |flow, cx| {
-            assert!(flow.git.name.read(cx).value().contains('5'));
-            assert_eq!(flow.name.read(cx).value(), "");
-        });
+        harness
+            .window
+            .read_with(cx, |browser, cx| {
+                assert_eq!(browser.pro_code.as_ref().unwrap().read(cx).value(), "12345");
+            })
+            .unwrap();
+        assert_eq!(name(cx), "");
+
+        // The picker's own sign-in ends as the picker goes, and with it the
+        // field pressed: what is typed for it goes nowhere, and the shortcuts
+        // still work.
+        picker(cx);
+        press(
+            code,
+            |cx| pro::session(cx).update(cx, |s, cx| s.cancel(cx)),
+            cx,
+        );
+        assert!(cx.debug_bounds("pro-banner-code").is_none());
+        cx.simulate_input("6");
+        assert_eq!(name(cx), "");
+        leave_and_return(&flow, false, cx);
+
+        // Change opens the Git name, which was not drawn before, and gives it
+        // the keys.
+        for (picks, typed) in [(false, "7"), (true, "8")] {
+            flow.update(cx, |flow, cx| {
+                flow.git.open = false;
+                cx.notify();
+            });
+            settle(cx);
+            let change = cx.debug_bounds("git-change").unwrap().center();
+            if picks {
+                picker(cx);
+            } else {
+                menu(cx);
+            }
+            press(change, |_| {}, cx);
+            cx.simulate_input(typed);
+            flow.read_with(cx, |flow, cx| {
+                assert!(flow.git.name.read(cx).value().contains(typed));
+            });
+            assert_eq!(name(cx), "");
+        }
         harness.close(&mut vcx);
     }
 

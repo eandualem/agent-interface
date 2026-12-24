@@ -385,9 +385,15 @@ impl Browser {
             || self.icon_picker
     }
 
-    /// Close the menus with nothing chosen in them: New profile's screen under
-    /// them has the keys that the panel held for them, once it is drawn.
-    pub(super) fn dismiss_menus(&mut self) {
+    /// Close the menus and the profile picker with nothing chosen in them. The
+    /// panel has their keys until the window is drawn, which gives them on
+    /// unless the press that closed them has put them somewhere.
+    pub(super) fn dismiss_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.profile_picker.take().is_some()
+            && let Some(focus) = &self.navigation
+        {
+            window.focus(focus, cx);
+        }
         self.close_menus();
         self.menu_dismissed = true;
     }
