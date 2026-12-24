@@ -33,6 +33,7 @@ mod next_file;
 mod open;
 mod reading;
 mod repositories;
+mod saving;
 mod surface;
 #[cfg(test)]
 mod test_support;
@@ -40,11 +41,15 @@ mod watch;
 mod workers;
 mod worktrees;
 
-use file::{File, Step};
+use file::{File, Saved, Step};
 use list::format_count;
 use open::*;
 use repositories::*;
 pub(super) use repositories::{Repositories, shared};
+#[cfg(test)]
+pub(in crate::desktop) use saving::closing::leave_unsaved_for_test;
+pub(in crate::desktop) use saving::closing::{edit_generation, finish_saves, store_unsaved};
+use saving::shelf::NotSaved;
 use workers::*;
 
 // ---------------------------------------------------------------- Code pane
@@ -60,6 +65,7 @@ pub(super) struct Code {
     shown: bool,
     clock: super::Clock,
     list: listing::Filter,
+    not_saved: NotSaved,
     search: Entity<NameField>,
     width: listing::Width,
     reveal: listing::Reveal,
@@ -102,6 +108,8 @@ impl Code {
             window,
             |code: &mut Self, _, event: &NameEvent, window, cx| match event {
                 NameEvent::Changed(query) => {
+                    // It finds repositories.
+                    code.not_saved = NotSaved::default();
                     code.list.query = query.clone();
                     code.list.cursor = None;
                     code.reveal.to_top();
@@ -122,7 +130,9 @@ impl Code {
         });
         let file = cx.new(File::new);
         let observed_file = cx.observe(&file, |code: &mut Self, _, cx| {
-            if code.shown && code.visible.get() && code.is_open() {
+            // Also where only the list is open: each file hears of all that is unsaved.
+            code.look_at_not_saved(cx);
+            if code.shown && code.visible.get() {
                 cx.notify();
             }
         });
@@ -131,6 +141,9 @@ impl Code {
             window,
             |code: &mut Self, _, step: &Step, window, cx| code.step(*step, window, cx),
         );
+        let saved = cx.subscribe(&file, |code: &mut Self, _, Saved(at): &Saved, cx| {
+            code.saved(*at, cx);
+        });
         let (open_tx, mut open_rx) = mpsc::unbounded::<OpenEvent>();
         let open_pump = cx.spawn(async move |this, cx| {
             while let Some(event) = open_rx.next().await {
@@ -155,6 +168,7 @@ impl Code {
             shown: false,
             clock: super::Clock::default(),
             list: listing::Filter::default(),
+            not_saved: NotSaved::default(),
             search,
             width: listing::Width::default(),
             reveal: listing::Reveal::default(),
@@ -174,7 +188,7 @@ impl Code {
             #[cfg(test)]
             watches: false,
             _open_pump: open_pump,
-            _subscriptions: vec![searched, observed, observed_file, stepped],
+            _subscriptions: vec![searched, observed, observed_file, stepped, saved],
         }
     }
 
@@ -223,14 +237,14 @@ impl Code {
         }
     }
 
-    /// Up one level: close an open menu or the files column over the code, or
-    /// close the open repository back to the list. Returns `false` on the plain
-    /// list.
+    /// Up one level: close an open menu, the files column over the code or a
+    /// question over the list, or close the open repository back to the list.
+    /// Returns `false` on the plain list.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.close_top(false, cx) {
             return true;
         }
-        if self.list.menu.take().is_some() {
+        if self.list.menu.take().is_some() || self.close_question() {
             cx.notify();
             return true;
         }
@@ -265,6 +279,7 @@ impl Code {
         if !shown {
             if was_shown {
                 self.list.reset();
+                self.not_saved = NotSaved::default();
                 self.search.update(cx, |field, cx| field.clear(cx));
                 self.clock = super::Clock::default();
                 self.close_menu(cx);
@@ -296,6 +311,10 @@ impl Code {
             key.modifiers.control
         };
         let in_file = self.is_in_file(window, cx);
+        if in_file && self.file.read(cx).has_caret(cx) {
+            // The text had the key first. What it left is for the input method.
+            return;
+        }
         if !in_file && !self.focus.is_focused(window) {
             return;
         } else if key.key == "escape" && !key.modifiers.modified() {
@@ -313,11 +332,26 @@ impl Code {
             self.text_selection.borrow().copy(cx);
         } else if !self.list_key(key, window, cx)
             && !(self.is_open() && self.file.update(cx, |file, cx| file.key(key, cx)))
+            && !(in_file && self.enter_in_empty(event, window, cx))
         {
             return;
         }
         window.prevent_default();
         cx.stop_propagation();
+    }
+
+    /// Enter where words say that the file is empty: the same as a click on them.
+    fn enter_in_empty(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        // One that is still held from opening the file asks for nothing.
+        let is_enter = key.key == "enter" && !key.modifiers.modified() && !event.is_held;
+        let file = self.file.clone();
+        is_enter && file.update(cx, |file, cx| file.type_in_empty(window, cx))
     }
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

@@ -2,7 +2,7 @@
 
 use gpui::{SharedString, px};
 
-use super::*;
+use super::{saving::shelf, *};
 use crate::desktop::{components as ui, design::tokens};
 
 impl Code {
@@ -19,6 +19,7 @@ impl Code {
             let shown = listing::show(self.repos.read(cx).entries(), &self.list, today);
             let choices = self.choices(&shown, today, cx);
             let label = match (&self.list.agent, self.list.shelf) {
+                _ if self.shows_not_saved(cx) => shelf::NAME.into(),
                 (Some(agent), _) => agent.name.clone(),
                 (None, listing::Shelf::Changed) => "Being changed".into(),
                 (None, listing::Shelf::All | listing::Shelf::Archived) => "All repositories".into(),
@@ -33,6 +34,9 @@ impl Code {
                     list,
                     cx,
                 ));
+        }
+        if self.shows_not_saved(cx) {
+            return controls;
         }
         let (sort, reversed) = self.list.sort;
         let orders = [listing::Sort::Newest, listing::Sort::Title]
@@ -65,6 +69,7 @@ impl Code {
             2
         };
         let mono_digit = mono_digit_advance(window);
+        let is_not_saved = self.shows_not_saved(cx);
         let (shown, scroll) = {
             let repos = self.repos.read(cx);
             let loading = repos.loading_state();
@@ -73,7 +78,7 @@ impl Code {
             let mut scroll = listing::page("code-catalog", &self.reveal, slim);
             // An agent's own list needs no agent column on each row.
             let writer = !slim && self.list.agent.is_none();
-            for (heading, group_rows) in &shown.groups {
+            for (heading, group_rows) in shown.groups.iter().filter(|_| !is_not_saved) {
                 let rows = group_rows
                     .iter()
                     .enumerate()
@@ -106,6 +111,7 @@ impl Code {
                 scroll = scroll.child(listing::rows(rows));
             }
             match loading {
+                _ if is_not_saved => scroll = self.not_saved_page(scroll, cx),
                 LoadingState::Empty => {}
                 LoadingState::Reading => {
                     scroll = scroll.child(listing::nothing("Reading…"));
@@ -128,6 +134,7 @@ impl Code {
             .flex_col()
             .relative()
             .child(listing::body(&self.width, &cx.entity(), list, side, scroll))
+            .children(self.not_saved_question(cx))
             .into_any_element()
     }
 
@@ -151,7 +158,8 @@ impl Code {
     ) -> Vec<gpui::AnyElement> {
         use listing::{Pick, Shelf};
         let filter = &self.list;
-        let shelf = |shelf: Shelf| filter.agent.is_none() && filter.shelf == shelf;
+        let is_not_saved = self.shows_not_saved(cx);
+        let shelf = |shelf: Shelf| filter.agent.is_none() && filter.shelf == shelf && !is_not_saved;
         let mut choices: Vec<gpui::AnyElement> = [
             ("code-all", "layers", "All repositories", Shelf::All),
             ("code-changed", "pencil", "Being changed", Shelf::Changed),
@@ -166,6 +174,7 @@ impl Code {
                 .into_any_element()
         })
         .collect();
+        choices.extend(self.not_saved_choice(cx));
         if !shown.writers.is_empty() {
             choices.push(listing::side_label("Agents").into_any_element());
             let working_flags: Vec<bool> = {
@@ -197,22 +206,24 @@ impl Code {
         choices
     }
 
-    fn pick(&mut self, pick: listing::Pick, cx: &mut Context<Self>) {
+    pub(super) fn pick(&mut self, pick: listing::Pick, cx: &mut Context<Self>) {
+        self.not_saved = NotSaved::default();
         self.list.pick(pick);
         self.reveal.to_top();
         cx.notify();
     }
 
-    /// List keyboard handling: an open menu takes keys first; `/` focuses the
-    /// search; up and down arrows step through visible rows; Enter opens the
-    /// focused repository if it has a worktree to open.
+    /// List keyboard handling, unless a question stands over the list: an open
+    /// menu takes keys first; `/` focuses the search; up and down arrows step
+    /// through visible rows; Enter opens the focused repository if it has a
+    /// worktree to open.
     pub(in crate::desktop::views) fn list_key(
         &mut self,
         key: &gpui::Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_open() || key.modifiers.modified() {
+        if self.is_open() || self.is_asking() || key.modifiers.modified() {
             return false;
         }
         if self.list.menu_key(key) {
@@ -229,6 +240,8 @@ impl Code {
             return true;
         }
         match key.key.as_str() {
+            // The repositories are not to be seen.
+            "down" | "up" | "enter" if self.shows_not_saved(cx) => false,
             "down" | "up" => {
                 let next = {
                     let repos = self.repos.read(cx);

@@ -91,15 +91,19 @@ impl Indent {
 /// How a line ends that is put in at another one: as that one does, or else
 /// the one above.
 pub fn ending(text: &Text, line: usize) -> &'static str {
+    known_ending(text, line).unwrap_or("\n")
+}
+
+/// The same, or `None` where neither has an ending. Then no line of the text has.
+pub(crate) fn known_ending(text: &Text, line: usize) -> Option<&'static str> {
     let lines = [Some(line), line.checked_sub(1)];
-    let found = lines.into_iter().flatten().find_map(|line| {
+    lines.into_iter().flatten().find_map(|line| {
         match text.start_of(line + 1) - text.line(line).end {
             0 => None,
             1 => Some("\n"),
             _ => Some("\r\n"),
         }
-    });
-    found.unwrap_or("\n")
+    })
 }
 
 /// Enter: a new line as deep as the one before it, and a step deeper after an

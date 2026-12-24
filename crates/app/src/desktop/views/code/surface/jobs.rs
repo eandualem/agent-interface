@@ -1,9 +1,9 @@
 //! What the background does for an open file.
 //!
-//! Two things go on side by side. One takes a new text from the disk, compares
-//! the text with its base and then looks for the longest line, the other reads
-//! the colours. Each does one job at a time, and an answer for a text that has
-//! changed meanwhile is dropped.
+//! Two things go on side by side. One takes a new base or a new text from the
+//! disk, compares the text with its base and then looks for the longest line, the
+//! other reads the colours. Each does one job at a time, and an answer for a text
+//! that has changed meanwhile is dropped.
 //!
 //! Where lines are broken to fit the view, nobody asks for the longest one. The
 //! first of the two measures characters of other fonts instead, and counts the
@@ -17,10 +17,16 @@ use std::{
     time::Duration,
 };
 
-use agent_interface_code_text::{columns::widest, diff, open::Arrived, rows::Hunk, text::Text};
+use agent_interface_code_text::{
+    columns::widest,
+    diff,
+    rows::{Hunk, Mode},
+    text::Text,
+    unsaved::{self, News, OnDisk, Prepared},
+};
 use gpui::{Context, Task};
 
-use super::{Surface, seen::Seen, wrap::Measured};
+use super::{GoTo, Surface, seen::Seen, wrap::Measured};
 
 /// How long the first frame waits for the background: less than an eye sees,
 /// and enough for most files.
@@ -30,13 +36,15 @@ const FIRST_FRAME: Duration = Duration::from_millis(30);
 pub(super) struct Jobs {
     /// Runs while nothing is drawn yet.
     first_frame: Option<Task<()>>,
-    /// The newest text from the disk, until it is shown.
-    arriving: Option<Text>,
+    /// The newest text of the disk that may be shown, until it is.
+    arriving: Option<(OnDisk, unsaved::Reading)>,
+    /// Another base, until the text is compared with it.
+    rebasing: Option<Rebasing>,
     /// Takes, compares, measures or counts a text. A comparison cannot be
     /// stopped, so there is never another one beside it.
     comparing: Option<Task<()>>,
     reading: Option<Reading>,
-    /// The columns of the longest line of the base text, which never changes.
+    /// The columns of the longest line of the base text.
     base: Option<usize>,
     /// The version of the text that was measured last.
     measured: Option<u64>,
@@ -47,6 +55,29 @@ impl Jobs {
     pub(super) fn measure_again(&mut self) {
         self.measured = None;
     }
+
+    /// Somebody types by now, so the file stays as it is shown, and they stay where
+    /// they are, when it is compared with another base.
+    pub(super) fn stay(&mut self) {
+        if let Some(rebasing) = &mut self.rebasing {
+            (rebasing.mode, rebasing.go_to) = (None, None);
+        }
+    }
+
+    /// How the file is to be shown once it is compared with another base, if that
+    /// waits.
+    pub(super) fn mode_to_come(&mut self) -> Option<&mut Mode> {
+        self.rebasing.as_mut()?.mode.as_mut()
+    }
+}
+
+/// Another base, and what waits for it.
+struct Rebasing {
+    base: Text,
+    /// In a view that was made before anybody knew a base: how the file is to be
+    /// shown, and where to begin in it. Until then nothing seems to have changed.
+    mode: Option<Mode>,
+    go_to: Option<GoTo>,
 }
 
 /// The colours of a text that are being read. It stops when this is dropped.
@@ -108,60 +139,155 @@ impl Surface {
         self.read_colours(cx);
     }
 
-    /// Show what the file holds now. Of several that come while one is taken,
-    /// only the last one is.
-    ///
-    /// Only for a text that holds nothing unsaved: before anybody can type, an
-    /// edit made while a text is prepared has to hand that text back as a
-    /// conflict, instead of having it prepared again and losing the edit.
-    pub(in super::super) fn arrived(&mut self, text: Text, cx: &mut Context<Self>) {
-        self.jobs.arriving = Some(text);
+    /// Take what came of a read of the file. Its number is from before the read
+    /// began. Of several texts that come while one is prepared, only the last one
+    /// is shown.
+    pub(in super::super) fn news(
+        &mut self,
+        reading: unsaved::Reading,
+        news: News,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving.disk.news(reading, news) {
+            self.settle(cx);
+        }
+        self.saving.look(cx);
+    }
+
+    /// See what is to be done about the disk, after each news of it, each change of
+    /// the text and each end of a save. A text of the disk may only go in where
+    /// nothing is unsaved, or where the person chose it.
+    pub(in super::super) fn settle(&mut self, cx: &mut Context<Self>) {
+        self.jobs.arriving = self.saving.settle(&self.open, cx);
         self.work(cx);
     }
 
-    /// Prepare the text from the disk to be shown. `None` stands for the same
-    /// bytes as before.
-    fn take_text(&mut self, text: Text, cx: &mut Context<Self>) {
-        let (base, left) = (self.open.base().clone(), self.open.left().clone());
-        let before = self.open.text().clone();
-        let version = before.version();
+    /// Store what is unsaved if it is time for that. Else this says how long it is
+    /// until then.
+    pub(in super::super) fn store_if_due(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        self.saving.store_if_due(&self.open, cx)
+    }
+
+    /// Store what is unsaved now, as the app is about to end. A save can have ended
+    /// that this was not told of yet.
+    pub(in super::super) fn store_now(&mut self, cx: &mut Context<Self>) {
+        self.settle(cx);
+        self.saving.store_now(&self.open, cx);
+    }
+
+    /// Count the changes from another base from now on, once that is compared. All
+    /// else stays as it is, but for the `mode` and where to go if they are given.
+    pub(in super::super) fn rebase(
+        &mut self,
+        base: Text,
+        mode: Option<Mode>,
+        go_to: Option<GoTo>,
+        cx: &mut Context<Self>,
+    ) {
+        // They are given only once, and this base can take the place of that one.
+        let before = self.jobs.rebasing.take();
+        let (mode, go_to) = match before {
+            Some(before) => (mode.or(before.mode), go_to.or(before.go_to)),
+            None => (mode, go_to),
+        };
+        if base.version() == self.open.base().version() {
+            self.begin_with(mode, go_to, cx);
+        } else {
+            self.jobs.rebasing = Some(Rebasing { base, mode, go_to });
+        }
+        self.work(cx);
+    }
+
+    fn begin_with(&mut self, mode: Option<Mode>, go_to: Option<GoTo>, cx: &mut Context<Self>) {
+        if let Some(mode) = mode {
+            self.set_mode(mode, cx);
+        }
+        if let Some(change) = go_to {
+            self.go_to_change(change, cx);
+        }
+    }
+
+    fn compare_with(&mut self, base: Text, cx: &mut Context<Self>) {
+        let (text, compared) = (self.open.text().clone(), base.clone());
+        let version = text.version();
+        let changes = cx
+            .background_executor()
+            .spawn(async move { diff::compare(&compared, &text) });
         self.jobs.comparing = Some(cx.spawn(async move |surface, cx| {
-            let taken = text.version();
-            let arrived = cx.background_executor().spawn(async move {
-                (!before.is_same(&text)).then(|| Arrived::new(&base, &left, &text))
-            });
-            let arrived = arrived.await;
+            let changes = changes.await;
             let _ = surface.update(cx, |surface, cx| {
-                // Else it is prepared again, for the text there is by now.
-                if version == surface.open.text().version() {
-                    surface.show_text(taken, arrived, cx);
-                }
+                surface.jobs.comparing = None;
+                surface.take_base(version, base, changes, cx);
+            });
+        }));
+    }
+
+    /// Take a base that was compared with the text of this version. If the text or
+    /// the wanted base is another one by now, it begins anew.
+    fn take_base(&mut self, version: u64, base: Text, changes: Vec<Hunk>, cx: &mut Context<Self>) {
+        let is_of_text = version == self.open.text().version();
+        let rebasing = self
+            .jobs
+            .rebasing
+            .take_if(|wanted| is_of_text && wanted.base.version() == base.version());
+        let Some(Rebasing { mode, go_to, .. }) = rebasing else {
+            return self.work(cx);
+        };
+        // Of the base there was, as is what was selected in it.
+        (self.jobs.base, self.jobs.measured) = (None, None);
+        if let Some(wrap) = &mut self.wrap {
+            wrap.rebased();
+        }
+        self.forget_removed();
+        self.seen = Seen::No;
+        self.change(cx, |open, heights| {
+            open.rebase(heights, version, base, changes)
+        });
+        self.begin_with(mode, go_to, cx);
+    }
+
+    fn prepare(&mut self, (on_disk, reading): (OnDisk, unsaved::Reading), cx: &mut Context<Self>) {
+        let (base, left) = (self.open.base().clone(), self.open.left().clone());
+        self.jobs.comparing = Some(cx.spawn(async move |surface, cx| {
+            let prepared = cx
+                .background_executor()
+                .spawn(async move { Prepared::new(&base, &left, on_disk, reading) });
+            let prepared = prepared.await;
+            let _ = surface.update(cx, |surface, cx| {
+                surface.put_in(prepared, cx);
                 surface.jobs.comparing = None;
                 surface.work(cx);
             });
         }));
     }
 
-    fn show_text(&mut self, version: u64, arrived: Option<Arrived>, cx: &mut Context<Self>) {
-        if let Some(arrived) = arrived {
-            if !self.change(cx, |open, heights| open.arrived(heights, arrived)) {
-                // The reader has moved meanwhile.
-                return;
-            }
+    /// Show a text that was prepared, unless the person has typed or moved
+    /// meanwhile. What follows from that is asked anew.
+    fn put_in(&mut self, prepared: Prepared, cx: &mut Context<Self>) {
+        let given_up = self.saving.chosen().cloned();
+        let is_in = self.change_by_disk(cx, |open, disk, heights| match &given_up {
+            Some(text) => disk.use_new(open, heights, prepared, text),
+            None => disk.put_in(open, heights, prepared),
+        });
+        if is_in {
+            self.saving.chosen_is_in();
             // Also where it changed no more than a word of a line that was
             // changed before: nobody has looked at that yet.
             self.seen = Seen::No;
         }
-        let arriving = self.jobs.arriving.take();
-        self.jobs.arriving = arriving.filter(|text| text.version() != version);
+        self.settle(cx);
     }
 
     fn compare(&mut self, cx: &mut Context<Self>) {
         if self.jobs.comparing.is_some() {
             return;
         }
-        if let Some(text) = self.jobs.arriving.clone() {
-            return self.take_text(text, cx);
+        let base = self.jobs.rebasing.as_ref().map(|one| one.base.clone());
+        if let Some(base) = base {
+            return self.compare_with(base, cx);
+        }
+        if let Some(arriving) = self.jobs.arriving.clone() {
+            return self.prepare(arriving, cx);
         }
         let version = self.open.text().version();
         let compares = self.open.wants_comparison();

@@ -12,6 +12,7 @@ use agent_interface_code_text::{
     place::{Place, top_of},
     rows::Row,
     text::{Selection, Text},
+    unsaved::{Question, Stand},
 };
 use gpui::{
     Entity, Keystroke, Modifiers, MouseDownEvent, Point, ScrollDelta, TestAppContext,
@@ -27,6 +28,7 @@ use super::{
 };
 
 mod broken;
+mod typing;
 
 const HEIGHTS: Heights = Heights {
     row: 20.0,
@@ -1408,7 +1410,7 @@ fn a_file_an_agent_wrote_is_to_be_seen_again(cx: &mut TestAppContext) {
     let write = |cx: &mut VisualTestContext, from: &str, to: &str| {
         surface.update(cx, |surface, cx| {
             let text: String = surface.open.text().chunks().collect();
-            surface.arrived(Text::new(&text.replace(from, to)), cx);
+            read(&text.replace(from, to), surface, cx);
         });
         cx.run_until_parked();
     };
@@ -1428,13 +1430,38 @@ fn a_file_an_agent_wrote_is_to_be_seen_again(cx: &mut TestAppContext) {
     assert!(!is_seen_after(2000, &events, cx), "it is what it was");
 }
 
+/// The file was read, and holds this.
+fn read(text: &str, surface: &mut Surface, cx: &mut Context<Surface>) {
+    let reading = surface.saving.disk.reading();
+    surface.news(reading, Ok(Text::new(text).into()), cx);
+}
+
+#[gpui::test]
+fn what_is_typed_while_a_text_of_the_disk_is_prepared_stays(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let text: String = file(300, Mode::Changed).text().chunks().collect();
+    surface.update(cx, |surface, cx| {
+        read(&("call();\n".to_owned() + &text), surface, cx);
+        surface.change(cx, |open, heights| {
+            open.edit(heights, &[(0..0, "typed ")], Selection::at(6));
+        });
+    });
+    cx.run_until_parked();
+    surface.update(cx, |surface, _| {
+        let now: String = surface.open.text().chunks().collect();
+        assert_eq!(now, "typed ".to_owned() + &text);
+        let stand = surface.saving.disk.weigh(surface.open.text());
+        assert!(matches!(stand, Stand::Ask(Question::Changed(..))));
+    });
+}
+
 #[gpui::test(iterations = 20)]
 fn the_last_of_many_writes_is_shown(cx: &mut TestAppContext) {
     let (surface, cx) = shown(unread(300), cx);
     let text: String = unread(300).text().chunks().collect();
     let write = |lines: usize, surface: &mut Surface, cx: &mut Context<Surface>| {
         let text = "call();\n".repeat(lines) + &text;
-        surface.arrived(Text::new(&text), cx);
+        read(&text, surface, cx);
     };
     surface.update(cx, |surface, cx| {
         for lines in 1..5 {

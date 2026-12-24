@@ -3005,7 +3005,8 @@ started the swarm, under that agent's name, and its worktree is not among the tw
 find it under **Worktrees** once the repository is open. Use the left column (or the bar's
 search and choices menu in a narrow pane) to search by repository, worktree,
 agent or commit subject, filter to **All repositories**, **Being changed** (marked
-with a dot whenever any worktree is being changed), or a single agent under
+with a dot whenever any worktree is being changed), **Not saved** (there while you
+have unsaved changes or kept texts), or a single agent under
 **Agents** (which shows the working symbol in place of the time while that
 agent is running). Press `/` to focus search, up and down arrows to move
 through the list, and Escape to close an open menu or leave the view.
@@ -3051,7 +3052,7 @@ files** lays it over the code, which stays where it is, and it goes again when y
 choose a file, press **Escape**, click on the code beside it or use **Hide the
 files**. What you chose for a wide pane counts again once the pane is wide.
 
-Beside the files column, Code shows the chosen file, read-only and in colour,
+Beside the files column, Code shows the chosen file in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
 lines to open it. **All files** shows the whole file. The lines of Markdown and
@@ -3081,9 +3082,49 @@ macOS, what a program writes to a file it keeps open may show only once the
 program closes it, or when you come back to Code after half a minute or more.
 The rows you look at in the files column stay where they are when files come and
 go above them; at the very top of the column you see new ones come in.
+
+To type in the file, click in the text or press **Enter**. A caret shows where, and
+the keys are now those of an editor: the arrows, **Home** and **End** move the caret,
+with Shift they select, and with Option (Ctrl on Linux) the left and right ones go by
+words. **Tab** and **Shift+Tab** indent lines, and brackets and quotes are closed for
+you. Cmd+Z takes back what you did and Shift+Cmd+Z does it again (Ctrl on Linux).
+**Escape** puts the caret away, and the keys scroll again.
+
+Some keys are for whole lines, for all that are selected or the one with the caret:
+Cmd+/ (Ctrl+/ on Linux) makes comments of them or takes that back, Option+Up and
+Option+Down (Alt on Linux) move them, and with Shift a copy goes above or below. With
+nothing selected, Cmd+X (Ctrl+X on Linux) cuts the line, and when you paste it, it
+goes in above the line with the caret.
+
+A file that is empty says so. Click there or press **Enter** to type in it.
+
+Save with Cmd+S (Ctrl+S on Linux). Nothing is written to the file before that. A file
+with unsaved changes has a dot beside it in the files column. You can open another
+file, close the pane or quit: what you typed is kept, and it is there again, with the
+text at the place where you typed last, when you next open the file. That holds also
+after a crash, but for the last few seconds of it. Undo goes back only as far as the
+app was started. One pane at a time can have unsaved changes in a file. In another one
+that shows it, **Bring them here** below the text takes them over.
+
+An agent can write a file while you type in it. Without unsaved changes its text comes
+into the view as in any other file. With some, nothing of either is written over, and
+a line below the text asks what is to happen: **Keep mine** goes on with yours, and
+your next save puts it in the place of the other, while **Use the new text** shows the
+one on the disk and keeps yours for 30 days. If the file was deleted meanwhile you can
+copy your text or discard it. If a file cannot be saved, the line says why, and **Try
+again** saves it once the reason is gone.
+
+**Not saved**, in the list of repositories below **Being changed**, leads to all of
+this. It is there as long as something is in it. Click a file under **Unsaved
+changes** to go on with it. Under **Kept for 30 days** are the texts you gave up, each
+with the day until which it stays. What another program wrote into a file at the
+moment you saved it is there too, and a line below the text says so. Copy one with
+**Copy text**, or **Delete** it before that day. Unsaved text of a worktree that is no
+longer there can be copied and deleted in the same way.
+
 Empty, deleted,
 missing, binary, oversized, submodule, and symlinked files, and those that are
-not UTF-8 text, show a clear notice instead of a blank page (Code never follows symlinks
-and never writes to your repositories). Returning to the list keeps your
+not UTF-8 text, show a clear notice instead of a blank page. Code never follows
+symlinks, and all it writes to your repositories are the files you save. Returning to the list keeps your
 search, filter, sort order, and scroll position, and switching to another
 section and back keeps the repository open.
