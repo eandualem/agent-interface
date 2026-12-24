@@ -247,17 +247,16 @@ with tempfile.TemporaryDirectory(prefix="ai-library-") as d:
     library = write_library(root, model)
 
     def opened(ui):
-        """Open the pinned document, whose card then has a picture of its page;
-        for the library, go back to the list. Returns what went wrong."""
+        """Wait for the list, or open a document of it. Returns what went wrong."""
         wait_for(lambda: "/api/documents" in " ".join(requests), "documents read", 60)
-        if not ui.click("sandboxed", tries=30, min_x=PANEL):
-            return "the document was not found"
-        if not ui.poll((root / "config/agent-interface/pictures.json").exists, 60):
-            return "no picture of the document's page was kept"
         if VIEW == "change:library":
-            ui.key("Escape")
+            # None is opened first: a card's picture is by design gone in another theme (tests in views/pictures.rs).
             if not ui.wait("Overnight", tries=30, min_x=PANEL):
-                return "the list did not come back"
+                return "the list did not come"
+        elif not ui.click("sandboxed", tries=30, min_x=PANEL):
+            return "the document was not found"
+        elif not ui.poll((root / "config/agent-interface/pictures.json").exists, 60):
+            return "no picture of the document's page was kept"
         # Read long after the rest, for the number beside Responses, which moves what follows it.
         wait_for(lambda: "/api/responses" in " ".join(requests), "responses read", 120)
         return None
