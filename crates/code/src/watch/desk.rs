@@ -12,13 +12,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{MOST, Touched, linux::Bell, records::Records};
+use super::{MOST, Touched, records::Records};
 use crate::{Until, place::Place};
 
 /// The time from a first change to the call that tells it, and between calls.
 pub(super) const PAUSE: Duration = Duration::from_millis(40);
 /// Longer than any `Watch` lives: it is ended, it does not run out.
 const NEVER: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
+/// Wakes the thread that tells. It is rung with the desk held, so it must
+/// neither wait nor ask for the desk.
+pub(super) type Bell = Box<dyn Fn() + Send>;
 
 pub(super) struct Shared {
     pub(super) place: Place,
@@ -112,7 +116,7 @@ impl Desk {
 
     fn ring(&self) {
         if let Some(bell) = &self.bell {
-            bell.ring();
+            bell();
         }
     }
 
