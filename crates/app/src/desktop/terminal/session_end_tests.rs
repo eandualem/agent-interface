@@ -273,3 +273,29 @@ fn a_remote_pane_opens_again_after_a_stalled_repaint(cx: &mut TestAppContext) {
     // At once: no tick of the reconnect task is waited for.
     pane.wait("open after the stall", NO_TICK, cx, attached_again(first));
 }
+
+/// Its terminal can be left to a person between the making of a pane and the
+/// open that follows it in the same turn. The pane then waits for one too.
+#[gpui::test]
+fn a_new_pane_left_to_a_person_before_it_opens_is_opened_by_one(cx: &mut TestAppContext) {
+    let core = FakeCore::start("left-before-its-open");
+    core.enable_remote_terminal("worker", "type", 80, 24, b"ready".to_vec());
+    let profile = core.profile_id().to_owned();
+    let mut pane = show(core, "worker", Some(profile), cx);
+    let target = pane
+        .terminal
+        .read_with(cx, |terminal, _| terminal.target.clone());
+    pane.terminal = cx.update(|cx| {
+        let next = cx.new(|cx| LiveTerminal::new(target.clone(), None, None, cx));
+        target.leave_to_a_person(cx);
+        next
+    });
+    let (error, connecting) = pane.terminal.read_with(cx, |terminal, _| {
+        (terminal.error.clone(), terminal.connecting)
+    });
+    assert_eq!(error.as_deref(), Some(crate::view::remote::ACCESS_ENDED));
+    assert!(!connecting, "it waits for a person and for an open at once");
+    pane.terminal
+        .update(cx, |terminal, cx| terminal.reopen_remote(cx));
+    pane.wait("open that a person asked for", NO_TICK, cx, attached);
+}
