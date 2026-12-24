@@ -295,7 +295,7 @@ impl FakeCore {
         Self::start_with(label, tmux_socket, &[])
     }
 
-    fn start_with(label: &str, tmux_socket: Option<PathBuf>, capabilities: &[&str]) -> Self {
+    pub fn start_with(label: &str, tmux_socket: Option<PathBuf>, capabilities: &[&str]) -> Self {
         use agent_interface_roster::profiles::{MINIMUM_CORE, Profile};
         use agent_interface_test_support::unix_http;
         use serde_json::json;

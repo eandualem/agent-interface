@@ -17,11 +17,11 @@ use super::core_terminals::{pane_error, pass_a_minute, press_open_again, termina
 use super::moved_agents::{place_worker, unlist_worker, worker_listed};
 use super::reconnecting::{
     drawn, find_profile_at, lose_the_session, print_older_lines, resolve_the_profile_again,
-    worker_on_another_machine,
+    resolve_the_profile_unseen, show_tab, worker_on_another_machine,
 };
 use super::{
     SCENARIO_TIMEOUT, close_browser, end_session, focus_terminal_pane, terminal_screen_text,
-    type_terminal_text, wait_for_terminal_text, wait_until,
+    type_terminal_text, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::{
     desktop::{
@@ -452,6 +452,17 @@ impl Lost {
         self.stays_shut();
     }
 
+    /// Whether its agent is still reached through Core, not over this machine's tmux.
+    fn is_remote(&self) -> bool {
+        self.window
+            .read_with(&self.vcx, |browser, cx| {
+                let terminal = browser.terminals[&self.pane].read(cx);
+                let attachment = terminal.target.leaf.attachment.as_ref().unwrap();
+                attachment.remote_profile.is_some()
+            })
+            .unwrap()
+    }
+
     /// The pane says that the connection was lost, and opens nothing by itself.
     fn stays_shut(&mut self) {
         pass_a_minute(&mut self.vcx);
@@ -507,12 +518,33 @@ fn a_pane_left_to_a_person_does_not_move(cx: &mut TestAppContext) {
     lost.core.route("GET", "/api/agents", third);
     lost.read_until_listed(Some(THIRD));
     lost.stays_shut();
-    let remote = lost.window.read_with(&lost.vcx, |browser, cx| {
-        let terminal = browser.terminals[&lost.pane].read(cx);
-        let attachment = terminal.target.leaf.attachment.as_ref().unwrap();
-        attachment.remote_profile.is_some()
+    assert!(lost.is_remote());
+    close_browser(lost.window, &mut lost.vcx);
+}
+
+/// Nor while it has no terminal, as its profile was resolved again unseen.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn a_pane_left_to_a_person_does_not_move_without_a_terminal(cx: &mut TestAppContext) {
+    let mut lost = taken_twice("name-taken-twice-unseen", cx);
+    lost.read_until_listed(None);
+    lost.lose_the_connection();
+    let _cli = resolve_the_profile_unseen(&lost.core, lost.window, &mut lost.vcx);
+    let here = lost.core.connection().identity().installation_id.clone();
+    let third = worker_listed(&lost.core, &here, "busy", Some(THIRD));
+    lost.core.route("GET", "/api/agents", third);
+    lost.read_until_listed(Some(THIRD));
+    wait_for_save(lost.window, &mut lost.vcx);
+
+    show_tab(lost.window, &mut lost.vcx, 1);
+    wait_until(&mut lost.vcx, lost.window, |browser, _| {
+        browser.terminals.contains_key(&lost.pane)
     });
-    assert!(remote.unwrap());
+    assert!(lost.is_remote());
+    lost.stays_shut();
     close_browser(lost.window, &mut lost.vcx);
 }
 

@@ -207,7 +207,7 @@ fn choosing_a_workspaces_own_profile_after_a_restart_of_core_closes_no_pane(
 
 /// Let the workspace resolve its profile anew, as it does once the profile's service
 /// refused the check of an open.
-pub(super) fn expire_the_profile(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
+fn expire_the_profile(window: WindowHandle<Browser>, vcx: &mut VisualTestContext) {
     let connection = binding(window, vcx).expect("a bound workspace");
     window
         .update(vcx, |browser, _, cx| {
@@ -215,6 +215,34 @@ pub(super) fn expire_the_profile(window: WindowHandle<Browser>, vcx: &mut Visual
             cx.notify();
         })
         .unwrap();
+}
+
+/// Show the tab at `index` of the only workspace, as a click on it does.
+pub(super) fn show_tab(window: WindowHandle<Browser>, vcx: &mut VisualTestContext, index: usize) {
+    window
+        .update(vcx, |browser, _, cx| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            let tab = model.workspace().unwrap().tabs[index].id.clone();
+            assert!(model.choose_tab(&tab));
+            cx.notify();
+        })
+        .unwrap();
+}
+
+/// Resolve the workspace's profile anew while its first tab is shown, which has only an
+/// empty pane. The panes of its other tabs then have no terminal until they are shown.
+pub(super) fn resolve_the_profile_unseen(
+    core: &FakeCore,
+    window: WindowHandle<Browser>,
+    vcx: &mut VisualTestContext,
+) -> tempfile::TempDir {
+    show_tab(window, vcx, 0);
+    let cli = find_profile_at(core, window, vcx);
+    expire_the_profile(window, vcx);
+    wait_until(vcx, window, |browser, _| {
+        browser.terminals.is_empty() && browser.active_agents().is_some()
+    });
+    cli
 }
 
 /// Resolve the workspace's profile anew, as after a refused check of any of its

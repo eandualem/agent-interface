@@ -5,21 +5,23 @@
 use std::collections::BTreeMap;
 
 use agent_interface_model::{Attachment, Direction};
+use agent_interface_test_support::TmuxServer;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle};
 
 use super::core_terminals::{
     choose_swarm, pane_error, pass_a_minute, press_open_again, route_research_swarm, terminal_opens,
 };
-use super::moved_agents::{place_worker, unlist_worker};
+use super::moved_agents::{place_worker, unlist_worker, worker_listed};
 use super::reconnecting::{
-    expire_the_profile, find_profile_at, resolve_the_profile_again, worker_on_another_machine,
+    find_profile_at, resolve_the_profile_again, resolve_the_profile_unseen, show_tab,
+    worker_on_another_machine,
 };
 use super::taken_name::{
     ANOTHER, CHECKS, CHECKS_NOTHING, NO_LONGER, expected, list_another, listed,
 };
 use super::{
     close_browser, end_session, jump_chord, open_bound_browser, route_default_core,
-    terminal_screen_text, wait_for_save, wait_for_terminal_text, wait_until,
+    start_tmux_session, terminal_screen_text, wait_for_save, wait_for_terminal_text, wait_until,
 };
 use crate::{
     desktop::{
@@ -376,17 +378,7 @@ fn a_swarms_tab_keeps_the_agent_of_a_pane_beside_the_swarm(cx: &mut TestAppConte
     wait_for_terminal_text(window, &mut vcx, &beside, "worker_LIVE");
 
     // Its terminal goes while another tab is shown, and so do the swarm's.
-    window
-        .update(&mut vcx, |browser, _, cx| {
-            let model = browser.layout.as_mut().unwrap().model_mut();
-            let first = model.workspace().unwrap().tabs[0].id.clone();
-            assert!(model.choose_tab(&first));
-            cx.notify();
-        })
-        .unwrap();
-    let _cli = find_profile_at(&core, window, &mut vcx);
-    expire_the_profile(window, &mut vcx);
-    wait_until(&mut vcx, window, |browser, _| browser.terminals.is_empty());
+    let _cli = resolve_the_profile_unseen(&core, window, &mut vcx);
 
     core.enable_remote_terminal("worker", "type", 80, 20, b"SOMEONE_ELSE".to_vec());
     core.register("worker", Some(ANOTHER));
@@ -420,6 +412,51 @@ fn a_pane_names_its_agent_also_once_its_profile_is_resolved_again(cx: &mut TestA
     let said = pane_error(window, &vcx, &pane);
     assert_eq!(said.as_deref(), Some(NO_LONGER));
     close_browser(window, &mut vcx);
+}
+
+/// A pane whose terminal is gone until its tab is shown moves as one with a terminal
+/// does: to this machine only with its own agent, not with another of its name.
+#[gpui::test]
+fn a_pane_without_a_terminal_moves_only_with_its_own_agent(cx: &mut TestAppContext) {
+    for (label, another) in [("first-open-moved", false), ("first-open-kept", true)] {
+        let tmux = TmuxServer::start().expect("start tmux server");
+        start_tmux_session(&tmux, "worker", "RUNS_HERE");
+        let socket = tmux.socket().expect("tmux socket");
+        let core = FakeCore::start_with(label, Some(socket), CHECKS);
+        let (_dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
+        let own = listed(window, &vcx).unwrap();
+        let _cli = resolve_the_profile_unseen(&core, window, &mut vcx);
+
+        let now = if another { ANOTHER } else { own.as_str() };
+        core.withdraw_remote_terminal("worker");
+        core.register("worker", Some(now));
+        let here = core.connection().identity().installation_id.clone();
+        let agents = worker_listed(&core, &here, "busy", Some(now));
+        core.route("GET", "/api/agents", agents);
+        wait_until(&mut vcx, window, |browser, _| {
+            let machine = browser.active_agents().unwrap().machine("worker");
+            machine.is_some_and(|machine| machine.id == here)
+        });
+        wait_for_save(window, &mut vcx);
+
+        show_tab(window, &mut vcx, 1);
+        let (mut remote, mut shown) = (false, false);
+        wait_until(&mut vcx, window, |browser, cx| {
+            let Some(terminal) = browser.terminals.get(&pane) else {
+                return false;
+            };
+            let terminal = terminal.read(cx);
+            let attachment = terminal.target.leaf.attachment.as_ref().unwrap();
+            let screen = terminal.terminal_view().map(|v| v.read(cx).screen_text());
+            remote = attachment.remote_profile.is_some();
+            shown = screen.is_some_and(|screen| screen.contains("RUNS_HERE"));
+            !terminal.is_connecting() && (shown || terminal.error().is_some())
+        });
+        assert_eq!((remote, shown), (another, !another), "{label}");
+        let said = pane_error(window, &vcx, &pane);
+        assert_eq!(said.as_deref(), another.then_some(NO_LONGER), "{label}");
+        close_browser(window, &mut vcx);
+    }
 }
 
 /// Where the service refused the check before an open, a person's Open again resolves
