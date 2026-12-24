@@ -470,15 +470,30 @@ fn a_chat_over_the_code_closes_for_what_is_done_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_chat_that_comes_to_lie_over_the_code_takes_the_keys(cx: &mut TestAppContext) {
     let mut desk = Desk::new(core("ask-narrower"), cx);
-    desk.ask();
-    desk.type_a_letter();
-    assert!(desk.is_open() && desk.is_in_file());
-    desk.resize(480.0);
-    desk.keys("y");
-    let chat = desk.chat().unwrap();
-    let text = desk.update(|_, _, cx| chat.read(cx).draft(cx).to_owned());
-    assert_eq!(text, "y");
-    drop(chat);
+    let before: [fn(&mut Desk); 2] = [
+        |desk| {
+            desk.type_a_letter();
+            assert!(desk.is_in_file());
+        },
+        // The files column gives the keys to neither the file nor the chat.
+        |desk| desk.harness.click("code-files-all"),
+    ];
+    for before in before {
+        desk.resize(1400.0);
+        desk.ask();
+        desk.write("");
+        before(&mut desk);
+        assert!(desk.is_open());
+        desk.resize(480.0);
+        desk.keys("y");
+        let chat = desk.chat().unwrap();
+        let text = desk.update(|_, _, cx| chat.read(cx).draft(cx).to_owned());
+        assert_eq!(text, "y");
+        drop(chat);
+        desk.keys("escape");
+        assert!(!desk.is_open());
+        assert!(desk.update(|code, _, _| code.open.is_some()));
+    }
     desk.close();
 }
 

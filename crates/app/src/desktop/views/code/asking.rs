@@ -294,7 +294,8 @@ impl Code {
             return body;
         };
         let over = self.chat_over(cx);
-        if let Some(chat) = over.as_ref().filter(|_| self.is_in_file(window, cx)) {
+        let is_under = self.is_in_file(window, cx) || self.focus.is_focused(window);
+        if let Some(chat) = over.as_ref().filter(|_| is_under) {
             // The pane has become too narrow for both. What is typed goes where it is seen.
             chat.update(cx, |chat, cx| chat.take_keys(window, cx));
         }
