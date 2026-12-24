@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Shoot the agents panel's rows for the signed-in browsers agents hold, on
-this machine and on others, under Xvfb: at the panel's usual width and at its
-narrowest, each with the list at its top and at its end, where the pointer
-rests on a swarm member's row.
+"""Shoot the agents panel's rows for agents' browsers, their preview browsers
+and the signed-in ones they hold, on this machine and on others, under Xvfb: at
+the panel's usual width and at its narrowest, each with the list at its top and
+at its end, where the pointer rests on a swarm member's row.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 held.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -30,10 +30,11 @@ HERE = dict(id=DEFAULT_MACHINE, name="laptop")
 BUILD = dict(id="b" * 64, name="build-box")
 LONG = dict(id="c" * 64, name="workstation-in-the-back-office")
 # Each agent's machine, the browser it holds there and its open pages, which
-# the app reads only of one on this machine. `lead` makes it a member of the
-# swarm its name starts with. Seven rows are in sight: the member's come last.
+# the app reads only of one on this machine. `preview` are the pages of its
+# preview browser, by port. `lead` makes it a member of the swarm its name
+# starts with. Seven rows are in sight: the member's come last.
 HOLDS = [
-    dict(agent="atlas", on=HERE, browser="Signed-in browser", pages=["Changelog", "Release notes"]),
+    dict(agent="atlas", on=HERE, browser="Signed-in browser", pages=["Changelog", "Release notes"], preview={42010: "Example app", 42011: ""}),
     dict(agent="moss", on=LONG, browser="Studio"),
     dict(agent="scout", on=BUILD, browser="Signed-in browser"),
     dict(agent="docs-coder", on=LONG, browser="Signed-in browser", lead="scout"),
@@ -43,8 +44,18 @@ SINCE = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600))
 
 def agent(hold):
     name = hold["agent"]
+    own = dict(preview_browser=preview(hold)) if "preview" in hold else {}
     return dict(name=name, registration_id="r-" + name, runtime="claude", model=None, role="main", state="idle", online=True,
-                state_since=time.time() - 300, dir="/work/" + name, machine=hold["on"])
+                state_since=time.time() - 300, dir="/work/" + name, machine=hold["on"], **own)
+
+
+def preview(hold, **more):
+    return dict(session="_preview_" + hold["agent"], open=True, window=False, **more)
+
+
+def preview_detail(hold):
+    pages = [dict(id=f"PREVIEW{port}", url=f"http://127.0.0.1:{port}/", title=title) for port, title in hold["preview"].items()]
+    return preview(hold, agent=hold["agent"], pages=pages)
 
 
 def browser(n, hold):
@@ -71,12 +82,14 @@ ANSWERS = {
     "/api/status/services": dict(machines=[dict(machine, home=machine is HERE, state="online") for machine in (HERE, BUILD, LONG)]),
     "/api/browsers": dict(items=[browser(n, hold) for n, hold in enumerate(HOLDS)]),
     **{f"/api/browsers/browser-{n}": detail(n, hold) for n, hold in enumerate(HOLDS)},
+    **{f"/api/agents/{hold['agent']}/preview-browser": preview_detail(hold) for hold in HOLDS if "preview" in hold},
 }
 NOTHING = dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
 
 with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
+    served["capabilities"] = ["preview_browsers_v1"]
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -100,8 +113,9 @@ with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
              tabs=[dict(id="000000000002", name="Release", focus=leaf["id"], tree=leaf)])]))
     try:
         with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
-            # Its pages are read last, once their browser's row is listed.
-            ui.wait("Changelog", tries=60, max_x=USUAL)
+            # Pages are read last, once their browser's row is listed.
+            for page in ("Changelog", "Example"):
+                ui.wait(page, tries=60, max_x=USUAL)
             heading = ui.wait("AGENTS", max_x=USUAL)
             inside = heading["top"] + 60 if heading else H * 3 // 4
             member = None
