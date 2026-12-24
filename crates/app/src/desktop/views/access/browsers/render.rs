@@ -124,7 +124,7 @@ impl Pane {
                 card = card
                     .children(self.sign_in_card(detail, model, cx))
                     .children(self.waiting_part(detail, &now))
-                    .child(self.signed_in_to(detail, &now, cx))
+                    .child(self.signed_in_to(browser, detail, &now, cx))
                     .children(self.sites_part(detail, model, cx));
                 // A browser given site by site is never given whole.
                 if !site_by_site(detail) {
@@ -335,24 +335,34 @@ impl Pane {
                         ),
                     );
                 }
-                if holder.agent.is_some()
-                    && self
-                        .browsing
-                        .taking_back
-                        .as_ref()
-                        .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
+                let (label, ending) = match holder.agent {
+                    Some(_) => ("Take it back", "Taking it back…"),
+                    None => ("Done", "Closing it…"),
+                };
+                if self
+                    .browsing
+                    .taking_back
+                    .as_ref()
+                    .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
                 {
-                    head = head.child("Taking it back…");
-                } else if holder.agent.is_some() {
+                    head = head.child(ending);
+                } else if holder.agent.is_some() || !signing_in(browser, detail) {
                     let (id, since) = (id.clone(), holder.since.clone());
+                    let selector = format!("access-browser-take-back-{id}");
                     head = head.child(
                         self.busy(
                             small(ui::button_if(
                                 self.sending.is_none(),
-                                SharedString::from(format!("access-browser-take-back-{id}")),
-                                "Take it back",
-                                Button::Secondary,
+                                SharedString::from(selector.clone()),
+                                label,
+                                // The first thing to do with one's own open.
+                                if open && holder.agent.is_none() {
+                                    Button::Primary
+                                } else {
+                                    Button::Secondary
+                                },
                             ))
+                            .debug_selector(move || selector)
                             .on_click(
                                 cx.listener(move |pane, _, _, cx| pane.take_back(&id, &since, cx)),
                             ),
@@ -374,14 +384,20 @@ impl Pane {
                 if let Some(n) = browser.waiting.filter(|n| *n > 0) {
                     head = head.child(format!("{n} waiting"));
                 }
-                if browser.state != State::SigningIn {
+                if !signing_in(browser, detail) {
                     head = head.child(
                         self.busy(
-                            small(ui::button_if(
+                            small(ui::icon_label_button_if(
                                 self.sending.is_none(),
                                 SharedString::from(format!("access-browser-window-{id}")),
+                                "arrow-up-right",
                                 "Open it yourself",
-                                Button::Secondary,
+                                // The first thing to do with the card open.
+                                if open {
+                                    Button::Primary
+                                } else {
+                                    Button::Secondary
+                                },
                             ))
                             .on_click(cx.listener({
                                 let id = id.clone();
@@ -816,6 +832,7 @@ impl Pane {
     /// signing in to another.
     fn signed_in_to(
         &self,
+        listed: &Browser,
         detail: &Detail,
         now: &DateTime<FixedOffset>,
         cx: &mut Context<Self>,
@@ -867,15 +884,17 @@ impl Pane {
         for note in detail.signed_in_to.iter().filter_map(|s| s.note.clone()) {
             lines = lines.child(note_line(note));
         }
-        // Where Core keeps sites, one is added under them instead.
-        if detail.sites_revision.is_none() {
+        // As the card's head offers it: by the list, which can be newer than
+        // the detail.
+        if listed.holder.is_none() && !signing_in(listed, Some(detail)) {
             let id = browser.id.clone();
             lines = lines.child(
                 self.busy(add_line(
                     self.sending.is_none(),
                     "access-browser-sign-in",
-                    "Sign in to another site",
+                    "Open it to sign in to another site",
                 ))
+                .debug_selector(|| "access-browser-sign-in".into())
                 .on_click(cx.listener(move |pane, _, _, cx| pane.open_yourself(&id, cx))),
             );
         }
