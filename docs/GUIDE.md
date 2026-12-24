@@ -1445,9 +1445,11 @@ agent goes on. Each time open pages close, anything typed in them is lost, and
 some sites may sign you out; the app says so before the button that does it.
 
 - **When the agent asks**, its row and the workspace are marked as needing you,
-  the open view says so under its header with the agent's reason, and
-  [Waiting on You](#waiting-on-you) lists it. Press **Open window** in either
-  place.
+  the **AGENTS** heading counts it, the open view says so under its header with
+  the agent's reason, and [Waiting on You](#waiting-on-you) lists it. Press
+  **Open window** in either place. The agent is listed with those that need
+  you, also while it is offline; its row ends with the same mark, folded too,
+  and the narrow rail marks it and says which browser it asks for.
 - **Without being asked**, press **Take over** in the view's header, then
   **Open window**, or **Not now** to leave it.
 - **While you have the window**, the agent's row says **with you** and the view
@@ -3073,9 +3075,11 @@ arrow keys, **Page Up**, **Page Down** and **Space** scroll, the left and right
 ones along a long line of code, and Cmd+A and Cmd+C (Ctrl on Linux) select all of
 it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
-when new changes arrive or you click the open file again. On Linux it follows the
-open worktree by itself: while an agent writes, the open file, its marks, the
-changed files with their counts and the tree under **All files** stay up to date.
+when new changes arrive or you click the open file again. It follows the open
+worktree by itself: while an agent writes, the open file, its marks, the changed
+files with their counts and the tree under **All files** stay up to date. On
+macOS, what a program writes to a file it keeps open may show only once the
+program closes it, or when you come back to Code after half a minute or more.
 The rows you look at in the files column stay where they are when files come and
 go above them; at the very top of the column you see new ones come in.
 

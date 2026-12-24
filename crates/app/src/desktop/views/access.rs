@@ -147,7 +147,8 @@ enum BrowserChange {
     Check(String),
     /// Its policies, as a change to the revision they were drawn from.
     Policies(String, Policies, Option<u64>),
-    TakeBack(String),
+    /// End the hold begun at this time, as Core gave it.
+    TakeBack(String, String),
     Delete(String),
     /// Open a browser's Chrome for the owner to sign in to a site.
     SignIn(SignInTo),
@@ -1770,8 +1771,8 @@ impl Pane {
                     BrowserChange::Policies(id, policies, revision) => connection
                         .set_browser_policies(&id, &policies, revision)
                         .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::TakeBack(id) => connection
-                        .take_back_browser(&id)
+                    BrowserChange::TakeBack(id, since) => connection
+                        .take_back_browser(&id, &since)
                         .map(|confirmed| Applied::Released(id, false, confirmed)),
                     BrowserChange::Delete(id) => connection
                         .delete_browser(&id)

@@ -205,3 +205,34 @@ fn a_root_that_went_away_counts_for_more_than_lost_changes() {
     assert_eq!(What::of(lost | root), What::Root);
     assert_eq!(What::of(0), What::Changed);
 }
+
+#[test]
+fn a_path_is_told_as_all_that_it_was() {
+    let folder = flag::kFSEventStreamEventFlagItemIsDir;
+    let link = flag::kFSEventStreamEventFlagItemIsSymlink;
+    let told = |flags| kinds(flags).collect::<Vec<_>>();
+    assert_eq!(told(folder), [true]);
+    assert_eq!(told(link), [false]);
+    assert_eq!(told(folder | link), [false, true]);
+    // A loss says nothing of the kind, and is told once.
+    assert_eq!(told(flag::kFSEventStreamEventFlagMustScanSubDirs), [false]);
+}
+
+#[test]
+fn a_folder_that_is_deleted_is_told_as_one() {
+    let (_root, top) = folder();
+    let gone = top.join("folder");
+    fs::create_dir(&gone).unwrap();
+    let (tell, told) = mpsc::channel();
+    let path = gone.clone();
+    let _stream = Stream::start(&[&top], &[], Duration::ZERO, move |event| {
+        if event.path == path {
+            let _ = tell.send(event.folder);
+        }
+    })
+    .unwrap();
+    // That it was made can still be told. Only the deletion is of interest.
+    while told.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    fs::remove_dir(&gone).unwrap();
+    assert_eq!(told.recv_timeout(LONG), Ok(true));
+}

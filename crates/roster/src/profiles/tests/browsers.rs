@@ -4,6 +4,9 @@ use crate::profiles::{
     browsers::{Detail, End, State, WindowState},
 };
 
+/// Since when the browser taken back is held.
+const HOLD: &str = "2026-11-27T10:12:00.25Z";
+
 fn text(name: &str) -> &'static str {
     match name {
         "browsers" => include_str!("../browsers/fixtures/browsers.json"),
@@ -118,10 +121,44 @@ fn taking_back_counts_only_a_readable_answer_as_confirmed() {
         (204, Value::Null),
     ]);
     for _ in 0..5 {
-        assert!(!c.take_back_browser("youtube").unwrap());
+        assert!(!c.take_back_browser("youtube", HOLD).unwrap());
     }
     // A Core before the answer replied 204 with no body.
-    assert!(c.take_back_browser("youtube").unwrap());
+    assert!(c.take_back_browser("youtube", HOLD).unwrap());
+}
+
+/// Core is told which hold is meant, to the last digit, only where it lists
+/// that it takes this, and refuses another one.
+#[test]
+fn a_take_back_names_its_hold_to_a_core_that_takes_it() {
+    use super::swarm_access::connect;
+    use crate::profiles::access::Failure;
+
+    let conflict = json!({"detail": {
+        "code": "conflict", "message": "Another agent holds this browser by now.",
+    }});
+    let ended = json!({"revocation": "confirmed"});
+    let (_dir, c, server) = connect(
+        "browser_release_expected_holder_v1",
+        vec![(200, ended.clone()), (409, conflict)],
+    );
+    assert!(c.take_back_browser("youtube", HOLD).unwrap());
+    match c.take_back_browser("youtube", HOLD) {
+        Err(Failure::Refused(refused)) => assert_eq!(refused.code, "conflict"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let body = |request: &str| request.split_once("\r\n\r\n").unwrap().1.to_owned();
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("delete /api/browsers/youtube/hold "));
+    // The server here keeps requests in lower case.
+    assert_eq!(
+        serde_json::from_str::<Value>(&body(&requests[1])).unwrap(),
+        json!({ "expected_holder_since": HOLD.to_lowercase() })
+    );
+
+    let (_dir, c, server) = connect("browser_handover_v1", vec![(200, ended)]);
+    assert!(c.take_back_browser("youtube", HOLD).unwrap());
+    assert_eq!(body(&server.join().unwrap()[1]), "");
 }
 
 #[test]
@@ -155,7 +192,7 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     // Empty browser ID is rejected client-side before sending a request.
     assert_eq!(c.browser(""), Err(Failure::Connection(Error::Invalid)));
     assert_eq!(
-        c.take_back_browser(""),
+        c.take_back_browser("", HOLD),
         Err(Failure::Connection(Error::Invalid))
     );
     assert_eq!(
@@ -194,7 +231,7 @@ fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
 
     // Taken back, but its machine has not confirmed the holder's Chrome
     // stopped.
-    assert!(!c.take_back_browser("youtube").unwrap());
+    assert!(!c.take_back_browser("youtube", HOLD).unwrap());
     c.delete_browser("youtube").unwrap();
 
     match c.delete_browser("youtube").unwrap_err() {

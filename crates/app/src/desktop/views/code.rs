@@ -256,9 +256,9 @@ impl Code {
     }
 
     /// Pane was shown or woken: retry a failed tree job, go on watching the
-    /// open worktree, reread it if it has changed or, where not every change is
-    /// told, if its last read is older than [`WORKTREE_FRESH`], and sync with
-    /// the store while keeping file, scrolls, and open folders.
+    /// open worktree, reread it if it has changed or, on a Mac and where not
+    /// every change is told, if its last read is older than [`WORKTREE_FRESH`],
+    /// and sync with the store while keeping file, scrolls, and open folders.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.open.as_mut()
             && open.failed_tree_of.is_some()

@@ -2586,7 +2586,10 @@ fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-browser-take-back".into(),
-                Change::Browser(BrowserChange::TakeBack("youtube".into())),
+                Change::Browser(BrowserChange::TakeBack(
+                    "youtube".into(),
+                    "2026-11-27T10:12:00Z".into(),
+                )),
                 cx,
             );
         })
@@ -4370,6 +4373,148 @@ fn a_browser_taken_back_stays_so_while_another_is(cx: &mut gpui::TestAppContext)
     h.finish();
 }
 
+/// Instagram's Take it back.
+#[cfg(debug_assertions)]
+const TAKE_BACK: &str = "access-browser-take-back-instagram";
+
+/// The browsers as listed, Instagram held on this machine, on a Core that is
+/// told which hold a take-back is of; and where Instagram's can be pressed.
+#[cfg(debug_assertions)]
+fn open_with_a_hold(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+) -> (AccessHarness, Value, gpui::Bounds<gpui::Pixels>) {
+    let core = FakeCore::start_listing(label, &["browser_release_expected_holder_v1"]);
+    let machine = json!(core.connection().identity().installation_id);
+    let mut list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    list["items"][0]["machine"] = machine.clone();
+    let mut h = AccessHarness::open_on(cx, core, &list.to_string(), |_| {});
+    let mut detail = browser_detail_for("instagram", "Instagram", "in_use", "https://example.com/");
+    detail["browser"]["machine"] = machine;
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&detail));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.settle();
+    let button = h.visual.debug_bounds(TAKE_BACK).expect("its hold can end");
+    (h, list, button)
+}
+
+/// Core can take two minutes to end a hold. The hold says so from the press on
+/// and offers nothing meanwhile; refused, it stands as before.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_hold_says_from_the_press_on_that_it_is_taken_back(cx: &mut gpui::TestAppContext) {
+    let (mut h, list, _) = open_with_a_hold(cx, "browser-take-back-slow");
+    let since = list["items"][0]["holder"]["since"].as_str().unwrap();
+    let shown = |h: &mut AccessHarness| {
+        // Drawn without running what was sent: no answer is in yet.
+        h.visual.update(|window, _| window.refresh());
+        [
+            TAKE_BACK,
+            "access-browser-watch-instagram",
+            "access-browser-ending-instagram",
+        ]
+        .map(|part| h.visual.debug_bounds(part).is_some())
+    };
+    assert_eq!(shown(&mut h), [true, true, false]);
+
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::refused(409, "conflict", "Not now."),
+    );
+    h.window
+        .update(&mut h.visual, |pane, _, cx| {
+            pane.take_back("instagram", since, cx)
+        })
+        .unwrap();
+    assert_eq!(shown(&mut h), [false, false, true]);
+    h.settle();
+    assert_eq!(shown(&mut h), [true, true, false]);
+    h.finish();
+}
+
+/// A press begun on one hold's Take it back and let go once the next hold
+/// stands there takes back neither.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_press_on_take_it_back_never_ends_the_next_hold(cx: &mut gpui::TestAppContext) {
+    let (mut h, mut list, button) = open_with_a_hold(cx, "browser-take-back-pressed");
+    let (at, left) = (button.center(), gpui::MouseButton::Left);
+    h.visual
+        .simulate_mouse_down(at, left, gpui::Modifiers::none());
+
+    list["items"][0]["holder"]["since"] = json!("2026-11-27T10:20:00Z");
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    let next = h.visual.debug_bounds(TAKE_BACK).expect("the next hold's");
+    assert!(next.contains(&at), "{next:?} is not where the press began");
+    h.visual
+        .simulate_mouse_up(at, left, gpui::Modifiers::none());
+    h.settle();
+    let asked = h.core.requests();
+    assert!(
+        asked.iter().all(|asked| asked.method != "DELETE"),
+        "the next hold was taken back"
+    );
+    h.finish();
+}
+
+/// The hold pressed on can be over before Core hears of it, and the next one
+/// begun. Core is told which was meant, ends neither and says so; the one that
+/// stands is shown with its own button, and nothing is sent for it.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn taking_back_a_hold_that_is_over_ends_no_other(cx: &mut gpui::TestAppContext) {
+    const REFUSED: &str = "Another agent holds this browser by now.";
+    let (mut h, mut list, button) = open_with_a_hold(cx, "browser-take-back-over");
+
+    // The next agent has it before the press arrives.
+    let since = list["items"][0]["holder"]["since"].clone();
+    let next = "2026-11-27T10:20:00Z";
+    list["items"][0]["holder"] = json!({ "agent": "editor", "since": next, "tabs": 1 });
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::refused(409, "conflict", REFUSED),
+    );
+    h.visual
+        .simulate_click(button.center(), gpui::Modifiers::none());
+    h.settle();
+
+    let asked = h.core.requests().into_iter();
+    let ended: Vec<Value> = asked
+        .filter(|asked| asked.method == "DELETE")
+        .map(|asked| serde_json::from_slice(&asked.body).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        ended,
+        [json!({ "expected_holder_since": since })],
+        "sent once, for the hold pressed on"
+    );
+    assert!(h.visual.debug_bounds(TAKE_BACK).is_some());
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let holder = pane.model.as_ref().unwrap().browsers.items[0]
+                .holder
+                .as_ref();
+            assert_eq!(holder.map(|holder| holder.since.as_str()), Some(next));
+            let notice = pane.notice.as_ref().expect("Core's reason");
+            assert!(notice.refused && notice.text.contains(REFUSED));
+        })
+        .unwrap();
+    h.finish();
+}
+
 /// The person's own use of a browser is ended on its row, which else would
 /// keep it from every agent, and once: Core would end the next agent's.
 #[gpui::test]
@@ -4421,6 +4566,58 @@ fn done_ends_the_persons_own_use_of_a_browser(cx: &mut gpui::TestAppContext) {
     h.finish();
 }
 
+/// Core can take "Add a site" and answer with a browser that has no sign-in
+/// under way, so no card to open: the field closes all the same.
+#[gpui::test]
+fn a_site_added_without_a_sign_in_closes_its_field(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_default_browser(cx, "browser-add-site", DEFAULT_HELD_FIXTURE);
+    h.core.enqueue(
+        "POST",
+        "/api/browser-sign-ins",
+        FakeReply::raw(201, DEFAULT_HELD_FIXTURE),
+    );
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.open_add_site(DEFAULT_ID, window, cx);
+            pane.site_field
+                .update(cx, |field, cx| field.set_value("https://example.com/", cx));
+        })
+        .unwrap();
+    // The edit is heard before the press on Sign in.
+    h.visual.run_until_parked();
+    let cursor = h.core.request_cursor();
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.add_site(cx))
+        .unwrap();
+    // Drawn before what was sent is run: Core can take three minutes.
+    h.visual.update(|window, _| window.refresh());
+    #[cfg(debug_assertions)]
+    assert!(
+        h.visual
+            .debug_bounds("access-browser-add-site-opening")
+            .is_some()
+    );
+    let sent = drive_until_request(
+        &h.core,
+        &mut h.visual,
+        cursor,
+        "POST",
+        "/api/browser-sign-ins",
+        TEST_TIMEOUT,
+    );
+    assert_eq!(sent.json()["url"], "https://example.com/");
+    h.settled();
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert_eq!(pane.browsing.adding_site, None);
+            assert_eq!(pane.site_field.read(cx).value(), "");
+            assert!(pane.browsing.is_open(DEFAULT_ID));
+            assert!(pane.notice.is_none());
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     cx: &mut gpui::TestAppContext,
@@ -4439,9 +4636,25 @@ fn signing_in_for_a_request_opens_its_card_and_done_keeps_it_while_refused(
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
+            let requests = pane.model.as_mut().unwrap().requests.as_mut().unwrap();
+            for request in &mut requests[..2] {
+                request.state = agent_interface_roster::profiles::browsers::RequestState::Pending;
+            }
             pane.sign_in_request(request, cx)
         })
         .unwrap();
+    // Drawn before what was sent is run: Core can take three minutes. Only the
+    // request pressed says so.
+    h.visual.update(|window, _| window.refresh());
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        [
+            "access-request-opening-019a7c105c407a108b203c40d5e60001",
+            "access-request-opening-019a7c105c407a108b203c40d5e60002",
+        ]
+        .map(|opening| h.visual.debug_bounds(opening).is_some()),
+        [false, true]
+    );
     let sent = drive_until_request(
         &h.core,
         &mut h.visual,

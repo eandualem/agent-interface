@@ -322,7 +322,8 @@ impl Pane {
                     let selector = format!("access-browser-unwatched-{id}");
                     div().debug_selector(move || selector).child(why)
                 }));
-                if here && (holder.agent.is_some() || endpoint) {
+                let taking_back = self.browsing.is_taking_back(&browser.id, &holder.since);
+                if here && !taking_back && (holder.agent.is_some() || endpoint) {
                     let (id, since) = (id.clone(), holder.since.clone());
                     let selector = format!("access-browser-watch-{id}");
                     head = head.child(
@@ -341,15 +342,18 @@ impl Pane {
                     Some(_) => ("Take it back", "Taking it back…"),
                     None => ("Done", "Closing it…"),
                 };
-                if self.browsing.is_taking_back(&browser.id, &holder.since) {
-                    head = head.child(ending);
+                if taking_back {
+                    let selector = format!("access-browser-ending-{id}");
+                    head = head.child(div().debug_selector(move || selector).child(ending));
                 } else if holder.agent.is_some() || !signing_in(browser, detail) {
                     let (id, since) = (id.clone(), holder.since.clone());
                     let selector = format!("access-browser-take-back-{id}");
                     head = head.child(
                         small(ui::button_if(
                             self.sending.is_none(),
-                            SharedString::from(selector.clone()),
+                            // The hold's, not the browser's: a press begun on
+                            // one is never let go on the next.
+                            SharedString::from(format!("{selector}-{since}")),
                             label,
                             // The first thing to do with one's own open.
                             if open && holder.agent.is_none() {

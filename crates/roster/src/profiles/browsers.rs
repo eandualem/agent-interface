@@ -26,13 +26,13 @@ use serde_json::value::RawValue;
 use std::time::Duration;
 
 pub mod handover;
+mod take_back;
 
-// Core's own budgets for these routes are 80 s to start a sign-in (Chrome
+// Core's own budgets for these routes are 185 s to start a sign-in (Chrome
 // starts first), 125 s to finish one or keep a new browser, and 50 s to
-// cancel one, take a browser back or change who may use a site (one order
-// to its machine); each
+// cancel one or change who may use a site (one order to its machine); each
 // wait here outlasts Core's so a slow success is not read as a failure.
-const SIGN_IN_START: Duration = Duration::from_secs(90);
+const SIGN_IN_START: Duration = Duration::from_secs(190);
 const SIGN_IN_FINISH: Duration = Duration::from_secs(135);
 const ONE_ORDER: Duration = Duration::from_secs(60);
 
@@ -682,26 +682,6 @@ impl Connection {
                 Failure::Stale(_) => Failure::StalePolicies(None),
                 other => other,
             })
-    }
-
-    /// Take the browser `id` back from whoever holds it, closing their tabs.
-    /// False when its machine has not confirmed that their Chrome stopped:
-    /// Core answers `pending` and keeps trying, and an answer this version
-    /// can't read is never taken for confirmation. A service before that
-    /// answer replies with no body, which is taken as before. Runs on an I/O worker.
-    pub fn take_back_browser(&self, id: &str) -> Result<bool, Failure> {
-        let response =
-            self.send_change_within("DELETE", &browser_path(id, "/hold")?, None, ONE_ORDER)?;
-        // A service before the answer replied 204 with no body.
-        if response.status == 204 {
-            return Ok(true);
-        }
-        let released: serde_json::Value =
-            serde_json::from_slice(&response.body).unwrap_or_default();
-        Ok(matches!(
-            released.get("revocation").and_then(|r| r.as_str()),
-            Some("confirmed" | "not_held")
-        ))
     }
 
     /// Set who may use the browser `id` on the site `host`, as a change to
