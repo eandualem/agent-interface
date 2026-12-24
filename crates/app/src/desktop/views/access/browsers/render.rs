@@ -162,6 +162,7 @@ impl Pane {
                         ))
                         .child(
                             ui::text_action("access-browser-remove", "Remove browser")
+                                .debug_selector(|| "access-browser-remove".into())
                                 .text_color(c.attention_text)
                                 .on_click(cx.listener(move |pane, _, _, cx| {
                                     pane.browsing.deleting.insert(id.clone(), None);
@@ -496,23 +497,22 @@ impl Pane {
                                 "Remove",
                                 Button::Danger,
                             )
+                            .debug_selector(|| "access-browser-delete-it".into())
                             .h(px(t.size.chip + t.space.s4))
-                            .on_click(cx.listener(
-                                move |pane, _, _, cx| {
-                                    if pane.sending.is_some() {
-                                        return;
-                                    }
-                                    if let Some(err) = pane.browsing.deleting.get_mut(&delete_id) {
-                                        *err = None;
-                                    }
-                                    pane.browsing.pending_browser_delete = Some(delete_id.clone());
-                                    pane.send(
-                                        "access-browser-delete".into(),
-                                        Change::Browser(BrowserChange::Delete(delete_id.clone())),
-                                        cx,
-                                    );
-                                },
-                            )),
+                            .on_click(ui::fresh_click(cx.listener(move |pane, _, _, cx| {
+                                if pane.sending.is_some() {
+                                    return;
+                                }
+                                if let Some(err) = pane.browsing.deleting.get_mut(&delete_id) {
+                                    *err = None;
+                                }
+                                pane.browsing.pending_browser_delete = Some(delete_id.clone());
+                                pane.send(
+                                    "access-browser-delete".into(),
+                                    Change::Browser(BrowserChange::Delete(delete_id.clone())),
+                                    cx,
+                                );
+                            }))),
                         ),
                 )
                 .children(error.map(super::super::inline_error)),

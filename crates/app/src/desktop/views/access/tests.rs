@@ -2454,6 +2454,37 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
     h.finish();
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_double_click_on_remove_browser_only_asks(cx: &mut gpui::TestAppContext) {
+    use crate::desktop::scenarios::press;
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-delete-twice");
+    // As wide as at the default window size, and tall enough for the card.
+    h.visual.simulate_resize(gpui::size(px(750.0), px(3000.0)));
+    draw_window(&mut h.visual);
+    let cursor = h.core.request_cursor();
+
+    let at = h.visual.debug_bounds("access-browser-remove").unwrap();
+    let at = at.center();
+    press(&mut h.visual, at, 1);
+    let answer = h.visual.debug_bounds("access-browser-delete-it").unwrap();
+    assert!(answer.contains(&at), "the answer stands under the press");
+    press(&mut h.visual, at, 2);
+
+    let sent = h.core.requests().split_off(cursor);
+    assert!(
+        sent.iter().all(|request| request.method != "DELETE"),
+        "the browser was removed: {sent:?}"
+    );
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            assert_eq!(pane.sending, None);
+            assert!(pane.browsing.deleting.contains_key("youtube"));
+        })
+        .unwrap();
+    h.finish();
+}
+
 #[gpui::test]
 fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-take-back-pending");
