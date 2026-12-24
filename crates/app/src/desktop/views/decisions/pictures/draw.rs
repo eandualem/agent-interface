@@ -2,7 +2,7 @@
 //! Video. Drawing only looks up what was read.
 
 use agent_interface_roster::views::decisions::{Block, Link, LinkState, Target, pictures::Source};
-use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px, relative};
 
 use super::{
     super::{
@@ -16,6 +16,10 @@ use crate::desktop::{
     components as ui,
     design::{colors, tokens},
 };
+
+/// How wide the room of a picture is for its height, until it is as tall as
+/// it gets.
+const ROOM: f32 = 4.0 / 3.0;
 
 /// A picture block: its frame with what it shows under it, or, for one known
 /// not to be shown here, the way to its Document. `key` names the block.
@@ -63,7 +67,8 @@ fn to_document(key: &str, document_id: &str, cx: &Context<ViewPane>) -> gpui::St
         .on_click(cx.listener(move |pane, _, window, cx| open_link(pane, &link, window, cx)))
 }
 
-/// The room a picture has, as tall before it is read as after: the picture
+/// The room a picture has, as wide as the text and as tall as that width
+/// allows, before it is read as after: the picture
 /// once it is there, its edge around the picture alone, and until then, or
 /// when it can't be shown, a quiet ground across the text.
 fn frame(
@@ -81,9 +86,11 @@ fn frame(
         Some(Held::Shown { image, size, .. }) => div()
             .id(id.clone())
             .debug_selector(move || id.to_string())
-            // As wide as it is drawn at most; narrower, it keeps its shape.
+            // Narrower, it keeps its shape: no wider than the room, nor than
+            // it may be to be no taller.
+            .flex_shrink_0()
             .w(size.width)
-            .max_w_full()
+            .max_w(relative((size.width / size.height / ROOM).min(1.0)))
             .aspect_ratio(size.width / size.height)
             .rounded(px(t.radius.slot))
             .border(px(t.size.hairline))
@@ -120,15 +127,24 @@ fn frame(
         .into_any_element(),
     };
     div()
+        .relative()
         .flex_shrink_0()
         .w_full()
-        .h(px(t.size.decision_picture))
-        .flex()
-        .flex_col()
-        .items_start()
-        // At its foot: what it shows stands right under it.
-        .justify_end()
-        .child(inside)
+        .max_h(px(t.size.decision_picture))
+        .overflow_hidden()
+        // Gives the room its height.
+        .child(div().w_full().aspect_ratio(ROOM))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_start()
+                // At its foot: what it shows stands right under it.
+                .justify_end()
+                .child(inside),
+        )
 }
 
 /// The quiet ground where a picture is not, or not yet.

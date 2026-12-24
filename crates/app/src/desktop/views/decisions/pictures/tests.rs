@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use gpui::Modifiers;
+use gpui::{Modifiers, px, size};
 use serde_json::{Value, json};
 
 use super::Held;
@@ -210,5 +210,34 @@ fn a_linked_video_stands_at_the_question(cx: &mut gpui::TestAppContext) {
             .iter()
             .any(|event| matches!(event, ViewEvent::OpenLinkBeside(_)))
     );
+    h.finish();
+}
+
+/// In a narrow window a standing picture is smaller, never squashed or cut,
+/// and still nothing moves when it comes.
+#[gpui::test]
+fn a_standing_picture_keeps_its_shape_in_a_narrow_window(cx: &mut gpui::TestAppContext) {
+    let mut decisions: Value = serde_json::from_str(DECISIONS).unwrap();
+    let details = decisions["items"][0]["details"].as_array_mut().unwrap();
+    details.truncate(1);
+    let mut held = None;
+    let mut h = open(
+        "dec-picture-narrow",
+        FakeReply::ok(decisions),
+        |core| held = Some(core.enqueue_held("GET", BYTES, png(300, 600))),
+        cx,
+    );
+    let held = held.unwrap();
+    held.wait_arrived();
+    h.visual.simulate_resize(size(px(400.), px(900.)));
+    h.draw();
+    let before = h.visual.debug_bounds(OPTION).unwrap();
+    held.release();
+    wait_held(&mut h, |held| matches!(held, Held::Shown { .. }));
+    assert_eq!(h.visual.debug_bounds(OPTION), Some(before));
+    let picture = h.visual.debug_bounds(PICTURE).unwrap().size;
+    let (width, height) = (f32::from(picture.width), f32::from(picture.height));
+    assert!(height < 300.0, "as tall as the narrow room: {height}");
+    assert!((height - 2.0 * width).abs() < 2.0, "{width} by {height}");
     h.finish();
 }

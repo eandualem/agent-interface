@@ -2047,7 +2047,8 @@ tried again. The app reads and decodes the pictures of the decisions that are op
 of its own, before the pane is drawn, for the size its frame has at the window's
 scale; drawing only looks them up. They are held by where they lie, which names bytes
 that never change, so a poll of the queue reads none again. A Video's still goes
-the same way; its room takes the shape the block gives the Video. A card folded, its
+the same way; its room takes the shape the block gives the Video, an image's
+room follows the width of the text, and neither waits for the picture. A card folded, its
 context hidden, another section or the pane leaving the layout stops the reads and
 lets go of the pixels, on the graphics card too. The large view is read anew at
 its own size, is drawn by the conversation's viewer, and closes when the keys go
