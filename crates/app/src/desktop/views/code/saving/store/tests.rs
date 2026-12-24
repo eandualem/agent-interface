@@ -448,7 +448,8 @@ fn only_what_is_no_text_is_said_to_be_none() {
     for (whose, bytes, is_text) in cases {
         let kept = store.keep(&file, whose, 0, bytes).unwrap();
         assert_eq!(kept.is_text, is_text, "{whose:?}, {} bytes", bytes.len());
-        assert_eq!(store.kept(None).unwrap().0, [kept.clone()]);
+        let listed = store.kept(None).unwrap().0;
+        assert_eq!(listed, std::slice::from_ref(&kept));
         store.forget(&kept).unwrap();
     }
 }
