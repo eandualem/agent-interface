@@ -13,6 +13,7 @@ use crate::desktop::{
     components::{mix, over},
     design::{self, Colors, Terminal},
     reads::{contrast, distance},
+    settings_pro::ok_pill,
     themes::{BUNDLED, resolve},
 };
 
@@ -42,7 +43,8 @@ const WORDS: &str = "
     info | panel | 4.5 | pane
     info | hover, selected | 3.5 | pane
     accent_text, attention_text | chrome, foot, raised_hover | 3.5 | pane
-    muted, attention_text | status row, tint in status row | 3.5 | pane
+    muted, attention_text | status row | 3.5 | pane
+    text_2, attention_text | tint in status row | 3.5 | pane
     muted, attention_text | status row hover | 3.0 | pane
     muted, accent_text, attention_text | menu | 4.5 | pane
     muted, accent_text, attention_text | menu row | 3.0 | pane
@@ -50,6 +52,8 @@ const WORDS: &str = "
     accent_text | tint on raised, tint on outgoing_surface | 4.5 | pane
     accent_text | tint on raised_hover, tint in status row | 3.5 | pane
     accent_text | tint on hover | 3.5 | pane, quick
+    accent_text | tint on chrome, tint on menu | 3.5 | pane
+    ok pill words | ok pill | 4.5 | lifted
     attention_text | attention tint, attention tint on panel | 4.5 | pane, quick
     attention_text | attention tint | 3.0 | lifted
     attention_text | attention tint on hover | 3.5 | pane, quick
@@ -63,6 +67,7 @@ const WORDS: &str = "
     code, muted | added word, removed word | 3.0 | pane
     code | inline code | 4.5 | pane, lifted, quick
     code | panel | 4.5 | lifted
+    code_string | field | 4.5 | lifted
     terminal text | terminal ground | 4.5 | pane
     selected text | selection | 4.5 | pane
 ";
@@ -123,41 +128,38 @@ const APART_LEAST: f32 = 5.0;
 /// Under their floor on purpose: Dark and Light are the measure for the other
 /// themes and do not move. Dark's dangerous menu items and its comments put in;
 /// both themes' errors on their tint in a quick view, and Light's `ok` on a card
-/// there; in Light's status row, the word whose view is open and the counts
-/// beside words that are lit. Nord's red stays the one of its palette: a disc, a
-/// bar or a dot in it shows by its hue, and words stand beside it.
+/// there; in Light's status row, the word whose view is open and Decisions'
+/// count while its word is lit. Nord's red stays the one of its palette: a disc,
+/// a bar or a dot in it shows by its hue, and words stand beside it.
 const KEPT: &str = "
     dark attention_text: menu 4.39, quick attention tint 4.22
     dark muted: added word 2.97
     light accent_text: tint in status row 3.37
     light attention_text: tint in status row 3.11, status row hover 2.99
     light attention_text: quick attention tint on panel 4.37
-    light muted: tint in status row 3.46
     light ok: quick panel 4.34
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.47
 ";
 
 /// Faults the bundled themes still have. A fix takes its pairs out.
 const NOT_YET: &str = "
-    catppuccin-latte muted: selected 3.49, tint in status row 3.04, added line 4.13
+    catppuccin-latte muted: selected 3.49, added line 4.13
     catppuccin-latte muted: removed line 4.10
     catppuccin-latte text_2: selected 4.45, added word 4.27, removed word 4.23
     github-dark hover: surface 1.01
-    github-light muted: tint in status row 3.27
     gruvbox-dark attention_text: tint in status row 3.15
-    gruvbox-dark muted: tint in status row 3.46
     nord attention_text: tint in status row 3.47
     nord text_2: added word 4.14
-    one-dark muted: tint in status row 3.16, menu 4.15, added line 3.53, removed line 3.91
+    one-dark muted: menu 4.15, added line 3.53, removed line 3.91
     one-dark muted: added word 2.63
     one-dark selected text: selection 4.30
     one-dark text_2: menu row 4.46, added word 3.35, removed word 3.88
-    one-light muted: status row 3.48, tint in status row 3.09
+    one-light muted: status row 3.48
     solarized-dark muted: menu 4.38, added line 4.01
     solarized-dark selected: hover 1.02
     solarized-dark selected text: selection 3.25
     solarized-dark text_2: added word 3.88
-    solarized-light muted: surface 4.30, selected 3.40, status row 3.34, tint in status row 2.94
+    solarized-light muted: surface 4.30, selected 3.40, status row 3.34
     solarized-light muted: added line 3.73, removed line 3.78
     solarized-light text: selected 4.36, status row 4.28, tab well hover 4.30, window chosen 4.30
     solarized-light text: tab well chosen 4.09, segment chosen 4.34, status row hover 3.85
@@ -223,10 +225,14 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "tint on raised_hover" => over(c.accent_soft, c.raised_hover),
         "tint on outgoing_surface" => over(c.accent_soft, c.outgoing_surface),
         "tint on hover" => over(c.accent_soft, c.hover),
+        "tint on chrome" => over(c.accent_soft, c.chrome),
+        "tint on menu" => over(c.accent_soft, c.menu),
         "tint in status row" => over(c.accent_soft, status),
         "attention tint" => over(c.attention_soft, c.surface),
         "attention tint on panel" => over(c.attention_soft, c.panel),
         "attention tint on hover" => over(c.attention_soft, c.hover),
+        "ok pill" => over(ok_pill(c).0, c.panel),
+        "ok pill words" => ok_pill(c).1,
         "inline code" => mix(c.surface, c.text, 0.05),
         "added line" => over(c.added_wash, c.surface),
         "added word" => over(c.added_strong, over(c.added_wash, c.surface)),

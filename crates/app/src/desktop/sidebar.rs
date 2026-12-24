@@ -907,9 +907,9 @@ impl Browser {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(c.accent);
+            .text_color(c.accent_text);
         match symbol {
-            Some(symbol) => tile.child(ui::icon(symbol, t.size.icon_large, c.accent)),
+            Some(symbol) => tile.child(ui::icon(symbol, t.size.icon_large, c.accent_text)),
             None => ui::text(tile, &t.text.row_selected)
                 .child(number.map_or(String::new(), |n| (n + 1).to_string())),
         }

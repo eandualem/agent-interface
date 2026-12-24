@@ -246,7 +246,7 @@ extending an existing component to drawing a similar one in a view.
   them and `window_inset` from the window's right and foot. Its words, in
   `text_2`, are `status_item` high, `status_item_inset` inside their ends, and
   touch; a count is in the mono font, Decisions' in `attention_text`, the
-  others `muted`. On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
+  others `muted`, or `text_2` while their word is open. On the left the profile's presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
   `muted` moon for Quiet) that opens a picker of the three, `presence_menu`
   wide and `s10` above the row at its left, each with what it means after it, then the For you group (Decisions, Responses, Notes). On the right
   are Fleet (Plans, Activity, Interactions, Usage, Team, Reviews), Setup
@@ -339,7 +339,7 @@ Every shipped theme is held to these contrasts by one test
 | --- | --- | --- |
 | Words and names (`text`, `text_2`) | Everything they stand on, a row under the pointer or chosen too | 4.5:1 |
 | Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too, `info` on its panel | 4.5:1 |
-| The same | The window and its wells; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
+| The same | The window and its wells; the accent's tint on the window (the workspace's tile) and on a menu, where it holds the chosen icon and no word; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
 | The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
 | Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
