@@ -42,6 +42,7 @@ mod switch;
 #[cfg(test)]
 mod tests;
 mod typing;
+mod widths;
 mod wrap;
 
 pub(super) use next::Next;

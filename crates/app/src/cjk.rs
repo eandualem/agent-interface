@@ -149,29 +149,47 @@ pub(crate) struct Fonts {
 /// the process.
 pub(crate) fn sets(many: bool) -> Vec<Arc<Fonts>> {
     println!("milliseconds: the middle one, 99th of 100, the slowest");
-    let system = faces();
-    let mut sets = vec![Fonts::new("the system".into(), true, system, Vec::new())];
-    let Some(folder) = std::env::var_os("AI_TEST_FONTS") else {
-        println!("no other fonts, as AI_TEST_FONTS names no folder");
-        return sets;
-    };
-    let all: [(&[&str], bool); 4] = [
+    let all: [Added; 4] = [
         (&["fonts-noto-cjk"], false),
         (&["fonts-wqy-zenhei"], false),
         (&["fonts-noto-core"], true),
         (&["fonts-noto-core", "fonts-wqy-zenhei"], false),
     ];
-    for (packages, lacks) in all.into_iter().take(if many { 4 } else { 2 }) {
+    let mut sets = vec![Fonts::new("the system".into(), true, faces(), Vec::new())];
+    sets.extend(with(&all[..if many { 4 } else { 2 }]));
+    sets
+}
+
+/// Noto Sans CJK with others that have some of its signs, but narrower ones. The
+/// first of them is found by its name, the second as it comes before.
+pub(crate) fn with_narrow_signs() -> Vec<Arc<Fonts>> {
+    with(&[
+        (&["fonts-noto-mono", "fonts-noto-cjk"], false),
+        (&["fonts-noto-core", "fonts-noto-cjk"], false),
+    ])
+}
+
+/// Some packages, and whether they lack the text.
+type Added<'a> = (&'a [&'a str], bool);
+
+/// The fonts of the system with those of each of these.
+fn with(all: &[Added]) -> Vec<Arc<Fonts>> {
+    let Some(folder) = std::env::var_os("AI_TEST_FONTS") else {
+        println!("no other fonts, as AI_TEST_FONTS names no folder");
+        return Vec::new();
+    };
+    let system = faces();
+    let one = |(packages, lacks): &Added| {
         let mut fonts = Vec::new();
-        for package in packages {
+        for package in *packages {
             let files = files(&Path::new(&folder).join(package));
             assert!(!files.is_empty(), "no fonts in {package}");
             fonts.extend(files.into_iter().map(|file| std::fs::read(file).unwrap()));
         }
         let faces = system + fonts.iter().map(|font| faces_in(font)).sum::<usize>();
-        sets.push(Fonts::new(packages.join(" and "), lacks, faces, fonts));
-    }
-    sets
+        Fonts::new(packages.join(" and "), *lacks, faces, fonts)
+    };
+    all.iter().map(one).collect()
 }
 
 /// Whether the text system reads a file.

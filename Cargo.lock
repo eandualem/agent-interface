@@ -155,6 +155,7 @@ dependencies = [
  "tracing-subscriber",
  "tungstenite",
  "unicode-bidi",
+ "unicode-linebreak",
  "unicode-properties",
  "unicode-segmentation",
  "uuid",
