@@ -20,6 +20,7 @@ struct Dropped {
 /// Why a file did not get there.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NotDropped {
+    /// What to tell the person.
     pub reason: AddError,
     /// The exchange was lost or the service busy: the same bytes may go once
     /// more under the same request ID.
