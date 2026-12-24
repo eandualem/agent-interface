@@ -4612,7 +4612,9 @@ another page is pressed (`give_keys`), so a page nobody pressed takes nothing
 typed for the app. On Linux alone the reader scrolls such a page itself, by a script
 of its own (`Surface::scroll`). The
 press is heard in GTK: the page's own notice comes late from a busy page, and
-its scripts can send one without a press. A pressed page has Escape too. WebKit
+its scripts can send one without a press. The notice, which chooses the page's
+pane, counts only while the page has the keys by a press. A pressed page has
+Escape too. WebKit
 passes a key its page did not use on to the view's parent widget, where
 `on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
 since it may close the page. WebKit also calls the Escape unused that closes a

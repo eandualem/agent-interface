@@ -1143,9 +1143,10 @@ impl Surface {
                     // The only bridge is a focus notification, never a command channel.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
                     // A parked page's late notice must not take focus. On Linux
-                    // the press itself set `focused`: a notice may come after
-                    // another page was pressed, or without a press.
-                    .with_ipc_handler({ let parked = self.parked.clone(); #[cfg(target_os = "macos")] let focused = self.focused.clone(); move |request| { if request.body() == "focus" && !parked.get() { #[cfg(target_os = "macos")] focused.set(true); on_notice(Notice::Focus); } } })
+                    // the press itself set `focused`, and a notice counts only
+                    // while that stands: one may come once the keyboard went
+                    // elsewhere, or without a press.
+                    .with_ipc_handler({ let parked = self.parked.clone(); let focused = self.focused.clone(); move |request| { if request.body() == "focus" && !parked.get() { #[cfg(target_os = "macos")] focused.set(true); if focused.get() { on_notice(Notice::Focus); } } } })
                     .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded(generation)); } });
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_initialization_script(DIALOG_KEEPS_ESCAPE);
