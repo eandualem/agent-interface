@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    StreamCancel,
+    StreamCancel, media,
     profiles::Connection,
     transport::local::{STALL_TIMEOUT, TransferError, TransferMethod},
     views::encode,
@@ -237,6 +237,11 @@ pub trait Source: Send + Sync {
     fn authors(&self, cancel: &StreamCancel) -> Result<Authors, Error>;
     /// The encoded still of the version `record`.
     fn still(&self, record: &Record, cancel: &StreamCancel) -> Result<Vec<u8>, Error>;
+    /// The file of the version `record`, to be read by ranges. A source of
+    /// invented videos has none.
+    fn file(&self, _: &Record, _: &StreamCancel) -> Result<media::Blocks, media::Error> {
+        Err(media::Error::Missing)
+    }
 }
 
 /// A connection bound to the profile whose videos are shown.
@@ -366,8 +371,12 @@ impl Source for Client {
             video_path(&record.video_id)?,
             record.id
         );
-        let etag = crate::media::strong_etag(&still.sha256);
+        let etag = media::strong_etag(&still.sha256);
         self.body(&path, STILL_LIMIT, Some(&etag), cancel)
+    }
+
+    fn file(&self, record: &Record, cancel: &StreamCancel) -> Result<media::Blocks, media::Error> {
+        media::Media::open_video(&self.connection, record, cancel).map(media::Blocks::new)
     }
 }
 

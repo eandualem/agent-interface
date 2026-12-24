@@ -244,6 +244,19 @@ pub(super) struct Placing {
     /// hide, park, occlusion, or `clear()` so reveal transitions are detected.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     was_shown: bool,
+    /// The window it was put in, to tell when it is in another.
+    #[cfg(target_os = "macos")]
+    home: Option<usize>,
+    /// Whether its page said that it fills the screen.
+    filling: bool,
+}
+
+/// The window `view` is in now, as an address to compare.
+#[cfg(target_os = "macos")]
+fn window_of(view: &wry::WebView) -> Option<usize> {
+    use wry::WebViewExtMacOS;
+    let window = view.webview().window()?;
+    Some(objc2::rc::Retained::as_ptr(&window) as usize)
 }
 
 impl Placing {
@@ -265,9 +278,51 @@ impl Placing {
         self.focused.clone()
     }
 
+    /// Whether the system has taken the view into a window of its own, as
+    /// WebKit does while a page or a video fills the screen. It is left
+    /// alone there, and nothing asked of it meanwhile is kept: a window asks
+    /// all of it again as it draws, so it stands right once it is back.
+    pub fn away(&self) -> bool {
+        self.filling || self.elsewhere()
+    }
+
+    fn elsewhere(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let now = self.view().and_then(window_of);
+            now.zip(self.home).is_some_and(|(now, home)| now != home)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// The page is about to fill the screen: take off the view what its place
+    /// put on it, the part cut out and the round corners, which it would
+    /// keep there. The next paint after [`Self::land`] puts them on again.
+    pub fn lift(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(view) = &self.view {
+            let _ = view.set_hole(None);
+            self.hole = None;
+        }
+        #[cfg(target_os = "macos")]
+        self.round((false, false), 0.);
+        self.filling = true;
+    }
+
+    /// The page no longer fills the screen. Whether its view is back too,
+    /// which takes the system a moment longer.
+    pub fn land(&mut self) -> bool {
+        self.filling = self.elsewhere();
+        !self.filling
+    }
+
     pub fn focus(&self) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.shown()
+            && !self.away()
             && let Some(view) = &self.view
         {
             self.focused.set(true);
@@ -298,6 +353,9 @@ impl Placing {
     }
 
     pub fn focus_parent(&self) {
+        if self.away() {
+            return;
+        }
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(view) = &self.view {
@@ -345,6 +403,7 @@ impl Placing {
         self.menu = None;
         self.uncut = false;
         self.stale = false;
+        self.filling = false;
         self.parked.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
@@ -354,12 +413,16 @@ impl Placing {
         {
             self.rounded = None;
             self.clipped = None;
+            self.home = None;
         }
     }
 
     /// Hide the page, keeping it with its scroll, while its pane is not laid
     /// out; the next paint shows it again.
     pub fn park(&mut self) {
+        if self.away() {
+            return;
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             self.was_shown = false;
@@ -380,6 +443,9 @@ impl Placing {
     /// whether it is shown again, so its pane draws it: a page never made
     /// while hidden is made only by a paint.
     pub fn occlude(&mut self, occluded: bool) -> bool {
+        if self.away() {
+            return false;
+        }
         let shown = self.occluded && !occluded;
         if self.occluded != occluded {
             self.occluded = occluded;
@@ -436,7 +502,7 @@ impl Placing {
     fn apply_hole(&mut self) {
         // A hidden page is cut when shown again: moving a panel over hidden
         // pages costs nothing a frame.
-        if self.occluded || self.parked.get() {
+        if self.occluded || self.parked.get() || self.away() {
             return;
         }
         let (Some(view), Some(page)) = (&self.view, self.bounds) else {
@@ -528,6 +594,10 @@ impl Placing {
     /// Take `view`, made at its place.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn put(&mut self, view: wry::WebView) {
+        #[cfg(target_os = "macos")]
+        {
+            self.home = window_of(&view);
+        }
         self.view = Some(NativeView::new(view, self.parked.clone()));
     }
 
@@ -541,6 +611,7 @@ impl Placing {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn move_to(&self, place: &Place) -> Result<(), String> {
         if self.bounds != Some(place.bounds)
+            && !self.away()
             && let Some(view) = &self.view
         {
             view.set_bounds(place.rect)
@@ -555,6 +626,7 @@ impl Placing {
     pub fn unpark(&mut self, place: &Place) -> Result<(), String> {
         if self.parked.get()
             && !self.occluded
+            && !self.away()
             && let Some(view) = &self.view
         {
             view.park(false);
@@ -572,8 +644,11 @@ impl Placing {
     /// End a paint at `place`: round the view and cut it there.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn settle(&mut self, place: &Place) {
+        if self.away() {
+            return;
+        }
         #[cfg(target_os = "macos")]
-        self.round(place);
+        self.round(place.corners, place.radius);
         self.bounds = Some(place.bounds);
         self.scale = place.scale;
         self.apply_hole();
@@ -581,10 +656,9 @@ impl Placing {
     }
 
     #[cfg(target_os = "macos")]
-    fn round(&mut self, place: &Place) {
+    fn round(&mut self, corners: (bool, bool), radius: f32) {
         if let Some(view) = &self.view {
-            let corners = place.corners;
-            let rounded = (corners, place.radius);
+            let rounded = (corners, radius);
             // A view never rounded needs nothing for square corners; a
             // rounded one is undone. Only a change the layer took is kept.
             let square = |rounded: Option<((bool, bool), f32)>| {

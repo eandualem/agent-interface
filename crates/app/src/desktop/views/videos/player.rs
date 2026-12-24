@@ -1,0 +1,336 @@
+//! An opened video, in the list's place: its file is looked for in Agent
+//! Interface Core, then a page plays it ([`page`]).
+//!
+//! At most one plays in the whole app, and it is claimed before anything is
+//! asked for. Each opening has a channel of its own, on which the thread that
+//! reads the file and the page tell what happened. It goes with the player,
+//! so nothing told late reaches the one after it.
+
+use std::{
+    cell::Cell,
+    ops::Range,
+    rc::Rc,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+
+use agent_interface_roster::{
+    StreamCancel, media,
+    videos::{Record, Source},
+};
+use futures::{
+    StreamExt as _,
+    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+};
+use gpui::{Context, Task, WeakEntity, Window, div, prelude::*};
+
+use super::{Videos, listing};
+
+mod page;
+
+/// Who has the one player of the app.
+#[derive(Default)]
+struct Playing(Option<WeakEntity<Videos>>);
+
+impl gpui::Global for Playing {}
+
+/// The page was pressed, so it has the keyboard and its pane is to be the
+/// selected one.
+pub(in crate::desktop::views) struct Pressed;
+
+impl gpui::EventEmitter<Pressed> for Videos {}
+
+/// The video opened in the list's place.
+pub(super) struct Open {
+    state: State,
+}
+
+enum State {
+    Plays(Player),
+    /// Why it isn't shown.
+    Refused(&'static str),
+}
+
+struct Player {
+    page: Rc<page::Page>,
+    /// Whether the file is there, so that its page can be made.
+    found: bool,
+    /// Whether it starts by itself once loaded.
+    starts: Cell<bool>,
+    _reads: Reads,
+    /// Hears what is [`Told`].
+    _hears: Task<()>,
+    /// Waits for the page to be back from filling the screen.
+    lands: Task<()>,
+}
+
+/// What a player hears.
+enum Told {
+    /// The file is there.
+    Found,
+    /// The bytes the page asked for under this number, and their range.
+    Bytes(u64, Range<u64>, Vec<u8>),
+    /// The file could not be read.
+    Unread(media::Error),
+    /// The page is loaded.
+    Loaded,
+    /// The page said something.
+    Said(page::Word),
+    /// The page could not be made, or its process ended.
+    Gone,
+}
+
+/// The thread that reads the file; it stops when this goes.
+struct Reads(StreamCancel);
+
+impl Reads {
+    fn start(
+        source: Arc<dyn Source>,
+        record: Arc<Record>,
+        asks: mpsc::Receiver<page::Ask>,
+        tell: UnboundedSender<Told>,
+    ) -> Self {
+        let cancel = StreamCancel::new();
+        let (stopped, unstarted) = (cancel.clone(), tell.clone());
+        let started = std::thread::Builder::new()
+            .name("video-read".into())
+            .spawn(move || {
+                if let Err(error) = read(&*source, &record, &asks, &stopped, &tell) {
+                    let _ = tell.unbounded_send(Told::Unread(error));
+                }
+            });
+        if let Err(error) = started {
+            tracing::warn!(%error, "Could not start the reads of a video");
+            let _ = unstarted.unbounded_send(Told::Gone);
+        }
+        Self(cancel)
+    }
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Look for the file of `record`, then read what is asked for until nobody
+/// can ask any more.
+fn read(
+    source: &dyn Source,
+    record: &Record,
+    asks: &mpsc::Receiver<page::Ask>,
+    cancel: &StreamCancel,
+    tell: &UnboundedSender<Told>,
+) -> Result<(), media::Error> {
+    let mut blocks = source.file(record, cancel)?;
+    let _ = tell.unbounded_send(Told::Found);
+    for (number, asked) in asks {
+        let (given, bytes) = blocks.read(asked, cancel)?;
+        let _ = tell.unbounded_send(Told::Bytes(number, given, bytes));
+    }
+    Ok(())
+}
+
+/// Why the file could not be read, for the person who opened it.
+fn unread(error: media::Error) -> &'static str {
+    match error {
+        media::Error::Missing => "This video is no longer there",
+        media::Error::Offline => "The machine that has this video is offline",
+        media::Error::Changed => "This video has changed. Open it again from the list",
+        media::Error::Revoked => "You no longer have access to this video",
+        _ => "The video could not be read",
+    }
+}
+
+impl Videos {
+    /// Open `record` in the list's place and play it.
+    pub(super) fn open(
+        &mut self,
+        record: Arc<Record>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.new.remove(&record.video_id);
+        self.end(None, cx);
+        let state = if !self.plays {
+            State::Refused("Videos can't be played on Linux yet")
+        } else if record.media_type != "video/mp4" {
+            State::Refused("Only MP4 videos can be played here")
+        } else {
+            State::Plays(self.play(&record, window, cx))
+        };
+        self.open = Some(Open { state });
+        cx.notify();
+    }
+
+    fn play(
+        &mut self,
+        record: &Arc<Record>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Player {
+        let me = cx.entity();
+        let before = cx.default_global::<Playing>().0.replace(me.downgrade());
+        let before = before.and_then(|before| before.upgrade());
+        if let Some(before) = before.filter(|before| *before != me) {
+            before.update(cx, |videos, cx| {
+                if videos.player().is_some() {
+                    videos.end(None, cx);
+                }
+            });
+        }
+        let (tell, told) = unbounded();
+        let (ask, asks) = mpsc::channel();
+        Player {
+            page: Rc::new(page::Page::new(record.bytes, ask, tell.clone())),
+            found: false,
+            starts: Cell::new(true),
+            _reads: Reads::start(self.source.clone(), record.clone(), asks, tell),
+            _hears: Self::hear(told, window, cx),
+            lands: Task::ready(()),
+        }
+    }
+
+    fn hear(
+        mut told: UnboundedReceiver<Told>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |videos, cx| {
+            while let Some(told) = told.next().await {
+                let plays = videos.update_in(cx, |videos, window, cx| {
+                    videos.heard(told, window, cx);
+                    videos.player().is_some()
+                });
+                if !plays.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn heard(&mut self, told: Told, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(player) = self.player_mut() else {
+            return;
+        };
+        match told {
+            Told::Found => {
+                player.found = true;
+                cx.notify();
+            }
+            Told::Bytes(number, range, bytes) => player.page.answer(number, &range, bytes),
+            Told::Unread(error) => self.end(Some(unread(error)), cx),
+            Told::Loaded => {
+                if player.starts.get() {
+                    self.run(page::PLAY);
+                }
+            }
+            Told::Gone => self.end(Some("The player stopped. Open the video again"), cx),
+            Told::Said(page::Word::Failed) => self.end(Some("This video can't be played"), cx),
+            Told::Said(page::Word::Escape) => self.back(window, cx),
+            Told::Said(page::Word::Pressed) => {
+                // Said late, when something hides it, it must not count.
+                let placing = self.placing.borrow();
+                if placing.shown() {
+                    placing.focused().set(true);
+                    cx.emit(Pressed);
+                }
+            }
+            Told::Said(page::Word::Full) => {
+                player.lands = Task::ready(());
+                self.placing.borrow_mut().lift();
+            }
+            Told::Said(page::Word::Inline) => player.lands = Self::land(cx),
+        }
+    }
+
+    /// Once the page is back in its place, draw all that stands around it.
+    fn land(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |videos, cx| {
+            loop {
+                let landed = videos.update(cx, |videos, cx| {
+                    let landed = videos.placing.borrow_mut().land();
+                    if landed {
+                        cx.refresh_windows();
+                    }
+                    landed
+                });
+                if landed.unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+        })
+    }
+
+    fn player(&self) -> Option<&Player> {
+        match &self.open.as_ref()?.state {
+            State::Plays(player) => Some(player),
+            State::Refused(_) => None,
+        }
+    }
+
+    fn player_mut(&mut self) -> Option<&mut Player> {
+        match &mut self.open.as_mut()?.state {
+            State::Plays(player) => Some(player),
+            State::Refused(_) => None,
+        }
+    }
+
+    fn run(&self, script: &str) {
+        if let Some(view) = self.placing.borrow().view()
+            && let Err(error) = view.evaluate_script(script)
+        {
+            tracing::warn!(event = "video_script_failed", %error);
+        }
+    }
+
+    /// The one way out of an opened video: its page goes, and with the player
+    /// its reads and all that is still told. In its place stands `why`, or
+    /// the list again.
+    pub(super) fn end(&mut self, why: Option<&'static str>, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        self.placing.borrow_mut().clear();
+        match why {
+            Some(why) => open.state = State::Refused(why),
+            None => self.open = None,
+        }
+        cx.notify();
+    }
+
+    /// Back to the list, which has the keyboard again.
+    pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(None, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// What stands in the list's place while a video is open.
+    pub(super) fn draw_open(&self) -> Option<gpui::Div> {
+        let inside = match &self.open.as_ref()?.state {
+            &State::Refused(why) => listing::nothing(why).into_any_element(),
+            State::Plays(player) if !player.found => {
+                listing::nothing("Opening video…").into_any_element()
+            }
+            State::Plays(player) => {
+                let (page, placing) = (player.page.clone(), self.placing.clone());
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        page.paint(&mut placing.borrow_mut(), bounds, window)
+                    },
+                )
+                .size_full()
+                .into_any_element()
+            }
+        };
+        Some(div().size_full().bg(listing::page_ground()).child(inside))
+    }
+}
+
+#[cfg(test)]
+mod tests;

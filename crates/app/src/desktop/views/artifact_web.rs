@@ -727,7 +727,12 @@ impl Surface {
 /// The web surface starts with the same reading background as native readers.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn background() -> wry::RGBA {
-    let color = crate::desktop::design::colors().surface;
+    rgba(crate::desktop::design::colors().surface)
+}
+
+/// `color`, opaque, as a web view takes it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn rgba(color: gpui::Rgba) -> wry::RGBA {
     (
         (color.r * 255.).round() as u8,
         (color.g * 255.).round() as u8,
@@ -970,7 +975,7 @@ fn linux_shortcut(event: &gtk::gdk::EventKey) -> Option<gpui::Keystroke> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn page_zoom(window: &Window, view: &wry::WebView) -> f32 {
+pub(super) fn page_zoom(window: &Window, view: &wry::WebView) -> f32 {
     #[cfg(target_os = "linux")]
     {
         use gtk::prelude::WidgetExt;

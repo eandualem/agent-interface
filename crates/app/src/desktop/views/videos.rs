@@ -4,7 +4,8 @@
 //! It is made for a very large number. Agent Interface Core orders and
 //! filters, and the list holds the pages scrolled to: the first at once, the
 //! next ahead of the scroll, one read at a time. Only cards in or near sight
-//! are built ([`listing::long`]) and read their stills ([`stills`]).
+//! are built ([`listing::long`]) and read their stills ([`stills`]). A card
+//! opens its video in the list's place ([`player`]).
 
 use std::{
     cell::RefCell,
@@ -27,6 +28,7 @@ use gpui::{
 use super::{
     listing::{self, Agent, Entry, Filter, Pick, Piece, Shelf, Sort, Spot},
     selection::{self, Selectable, Selection, Words},
+    web_placing::Placing,
 };
 use crate::desktop::{
     components as ui,
@@ -34,6 +36,7 @@ use crate::desktop::{
     name::{NameEvent, NameField},
 };
 
+mod player;
 mod stills;
 pub(in crate::desktop) mod trial;
 
@@ -176,6 +179,13 @@ pub(in crate::desktop) struct Videos {
     width: listing::Width,
     reveal: listing::Reveal,
     reach: f32,
+    /// The video opened in the list's place.
+    open: Option<player::Open>,
+    /// Its page and where that stands, also for the pane, which hides and
+    /// cuts it.
+    placing: Rc<RefCell<Placing>>,
+    /// Whether videos can be played on this system.
+    plays: bool,
     _searched: Subscription,
 }
 
@@ -212,6 +222,7 @@ impl Videos {
                 cancel.stop();
             }
             stills::release(&mut view.stills, cx);
+            view.placing.borrow_mut().clear();
         })
         .detach();
         let mut view = Self {
@@ -235,6 +246,9 @@ impl Videos {
             width: Default::default(),
             reveal: Default::default(),
             reach: REACH,
+            open: None,
+            placing: Default::default(),
+            plays: cfg!(target_os = "macos"),
             _searched: searched,
         };
         view.read_page(cx);
@@ -435,6 +449,9 @@ impl Videos {
     }
 
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        if let Some(open) = self.draw_open() {
+            return open;
+        }
         let today = listing::today();
         if self.held.today.is_some_and(|made| made != today) {
             self.held.lay(0, today);
@@ -588,6 +605,7 @@ impl Videos {
             self.built = self.built.max(place + 1);
         }
         let record = self.held.records[place].clone();
+        let opened = record.clone();
         let entry = &entry(&record, self.new.contains(&record.video_id));
         let focused = self.list.cursor.as_deref() == Some(entry.key.as_str());
         let side = (width * window.scale_factor()).ceil() as u32;
@@ -716,6 +734,13 @@ impl Videos {
             .children(focused.then(|| self.reveal.mark()))
             .child(picture)
             .child(words)
+            .on_click(
+                cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                    if !view.selection.borrow().dragged(event) {
+                        view.open(opened.clone(), window, cx);
+                    }
+                }),
+            )
     }
 
     /// All videos, then who made them, the latest first.
@@ -766,9 +791,13 @@ impl Videos {
         self.held.places.get(cursor).copied()
     }
 
-    /// The list's keys: the arrows move over the cards, and / goes to the
-    /// search; an open menu has them first. Whether the key was used.
+    /// The list's keys: the arrows move over the cards, Enter opens one, and
+    /// / goes to the search; an open menu has them first. Whether the key
+    /// was used.
     fn key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.open.is_some() {
+            return false;
+        }
         if self.list.menu_key(key) {
             cx.notify();
             return true;
@@ -793,6 +822,10 @@ impl Videos {
             ("right", Some(at)) => (at + 1).min(last),
             ("up", Some(at)) => listing::step_line(&groups, columns, at, true),
             ("down", Some(at)) => listing::step_line(&groups, columns, at, false),
+            ("enter", Some(at)) => {
+                self.open(self.held.records[at].clone(), window, cx);
+                return true;
+            }
             _ => return false,
         };
         self.list.cursor = Some(self.held.records[to].video_id.clone());

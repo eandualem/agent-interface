@@ -1400,7 +1400,7 @@ stream over `transport::local` with a 95-second no-byte stall guard (no total
 deadline). `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
 transport, for a Document's linked media and, through `Media::open_video`, for
-the file of one version of a video; nothing in the app calls it yet. Transport
+the file of one version of a video, which the player reads. Transport
 failures remain typed and invalidate the whole read even during optional
 metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
@@ -3284,8 +3284,11 @@ memory monitoring can overshoot between samples and is not a hard allocation san
 
 ### Videos
 
-A player does not exist yet. It is to play MP4 smoothly and nothing else:
-agents can produce MP4, so other formats are out of scope.
+The app plays MP4 and nothing else: agents can produce MP4, so other formats are
+out of scope. It plays on macOS; on Linux the list and the stills are there, and
+opening a video says that it can't be played yet. WebKitGTK's player takes the
+length of an answer for the length of the file, so it would need the whole rest
+of a file in memory for each request.
 
 `agent-interface-roster::videos` reads the videos agents made through the same
 authenticated private Unix socket. Agent Interface Core keeps the files and
@@ -3334,6 +3337,32 @@ built for a very large number:
   longest unseen first. That is a target and not a ceiling: stills in or near
   sight always stay. GPUI's atlas holds the drawn ones again on the graphics
   card.
+
+A card opens its video in the list's place. `videos::player` holds it:
+
+- At most one video plays in the whole app, over all panes and windows. Opening
+  one claims that place before Core is asked for anything and ends the one
+  before, whose pane is back at its list. What isn't `video/mp4` is refused
+  before.
+- One thread looks for the file and reads the ranges the page asks for, by
+  number. Each opening has a channel of its own, on which that thread and the
+  page tell what happened. The channel goes with the player, so a late answer
+  reaches nobody. There is one way out, `Videos::end`: back, Escape, another
+  video, an error of Core, a page that fails. It stops the read under way and
+  frees the web view and the blocks; the list stands there again, or why the
+  video could not be played.
+- `player::page` is a system web view with one `<video>` and WebKit's own
+  controls. Its scheme `clip` serves the page and the file: a range is answered
+  with the range the blocks gave, and a request without one gets the whole file
+  or is refused, never a part that looks like the whole. The view is configured
+  as a Document's and its policy allows that file alone. The page's only script
+  is `assets/video/player.js`, which can say five words to the app.
+- The page is placed by `web_placing`, as a Document's is. While a page fills
+  the screen, WebKit has its view in a window of its own. `Placing::away` tells
+  that by the window the view is in, and until it is back nothing places, cuts,
+  hides or focuses it. That also holds for a video a Document plays. The
+  player's page says so too, so that the part cut out and the round corners come
+  off the view before.
 
 Each read runs on a thread of its own and a still is decoded there, so a Core
 that hangs holds neither the interface nor the workers other views share.
