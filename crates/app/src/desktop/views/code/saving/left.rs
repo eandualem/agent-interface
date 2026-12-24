@@ -7,12 +7,15 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use agent_interface_code_text::unsaved::{Draft, Unsaved};
+use agent_interface_code_text::{
+    text::Text,
+    unsaved::{Draft, Unsaved},
+};
 use gpui::{App, EntityId};
 
 use super::{
     holders::{self, Holder},
-    now,
+    now, shelf,
     store::Store,
 };
 use crate::desktop::views::code::{
@@ -57,6 +60,15 @@ fn left<'a>(target: &Target, cx: &'a mut App) -> Option<&'a mut Unsaved> {
     }
 }
 
+/// What is unsaved in this file, if it is not only in the store.
+pub(super) fn text(target: &Target, cx: &mut App) -> Option<Text> {
+    if let Some(view) = holders::view(target, cx) {
+        let [text, _] = view.read(cx).texts();
+        return Some(text);
+    }
+    left(target, cx).map(|left| left.text().clone())
+}
+
 /// Take what was left of this file. Whoever does claims the file in the same call.
 pub(in super::super) fn take_left(target: &Target, cx: &mut App) -> Option<Unsaved> {
     left(target, cx)?;
@@ -71,14 +83,21 @@ pub(in super::super) fn take_left(target: &Target, cx: &mut App) -> Option<Unsav
 /// The same, also where a view has it that is still there, as in a hidden tab. That
 /// one is over then.
 pub(in super::super) fn take(target: &Target, cx: &mut App) -> Option<Unsaved> {
-    if let Some(view) = holders::view(target, cx) {
-        let left = view.update(cx, |view, cx| {
-            cx.emit(SurfaceEvent::GaveUp);
-            view.give_up(cx)
-        });
-        leave(target, view.entity_id(), left, cx);
+    if let Some((view, left)) = end_view(target, cx) {
+        leave(target, view, left, cx);
     }
     take_left(target, cx)
+}
+
+/// Have the view that holds this file give up, if there is one. Gives what was unsaved
+/// of it, for whoever says next who has the file.
+pub(super) fn end_view(target: &Target, cx: &mut App) -> Option<(EntityId, Option<Unsaved>)> {
+    let view = holders::view(target, cx)?;
+    let left = view.update(cx, |view, cx| {
+        cx.emit(SurfaceEvent::GaveUp);
+        view.give_up(cx)
+    });
+    Some((view.entity_id(), left))
 }
 
 fn put(target: &Target, draft: Option<Draft>, cx: &mut App) {
@@ -210,7 +229,10 @@ pub(super) fn start(cx: &mut App) {
                 let files = unreadable.len();
                 tracing::warn!(event = "code_drafts_unknown", files, "Some stored files do not tell which path they are for");
             }
-            cx.update(|cx| holders::add_stored(targets, cx));
+            cx.update(|cx| {
+                holders::add_stored(targets, cx);
+                shelf::look(cx);
+            });
         }
         Err(error) => {
             tracing::warn!(event = "code_drafts_not_listed", error_kind = ?error.kind(), "Unsaved code of an earlier run was not looked for");

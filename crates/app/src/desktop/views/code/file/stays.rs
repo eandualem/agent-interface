@@ -138,6 +138,16 @@ impl File {
         self.read(cx);
     }
 
+    /// Stand where somebody has typed last in the open file, once it is there.
+    pub(in super::super) fn go_to_cursor(&mut self, cx: &mut Context<Self>) {
+        self.begin = Begin::Line(0);
+        let shown = self.shown.as_ref().filter(|view| self.is_open(view));
+        if let Some(view) = shown.filter(|view| view.surface.read(cx).stays()) {
+            view.surface
+                .update(cx, |surface, cx| surface.go_to_cursor(cx));
+        }
+    }
+
     /// Something was left in this file. It is taken if the file is open here and
     /// nobody has typed in it. A caret alone does not count: its next letter would
     /// be refused, and often there is no other pane to type in.

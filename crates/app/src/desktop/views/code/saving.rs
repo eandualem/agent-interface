@@ -2,7 +2,8 @@
 //!
 //! `holders` knows which view may be typed in, `left` has what no view shows any
 //! more, `store` keeps what must not be lost, also when the app ends, for which
-//! `closing` waits, and `strip` says below the text what the person has to know.
+//! `closing` waits, `strip` says below the text what the person has to know, and
+//! `shelf` lists all that is not saved.
 //! Here is what one view knows beside its text, and what follows for the path from
 //! each change of that text, each news of the disk and each end of a save.
 
@@ -25,11 +26,12 @@ use super::{
     file::Target,
     surface::{Surface, SurfaceEvent},
 };
-use store::{Kept, Whose};
+use store::Kept;
 
 pub(super) mod closing;
 pub(super) mod holders;
 pub(super) mod left;
+pub(super) mod shelf;
 mod store;
 pub(super) mod strip;
 #[cfg(test)]
@@ -419,29 +421,19 @@ impl Saving {
         };
         self.not_kept = None;
         cx.notify();
-        let store = match holders::store(cx) {
-            Ok(store) => store,
+        let told = match shelf::keep(target, text.clone(), cx) {
+            Ok(told) => told,
             Err(error) => {
                 (self.choosing, self.not_kept) = (None, Some(error.to_string()));
                 return;
             }
         };
-        let kept = text.clone();
-        let keeping = cx.background_executor().spawn(async move {
-            let (whose, at) = (Whose::Mine, now());
-            let text = text.slice(0..text.end());
-            let file = store.keep(&target, whose, at, text.as_bytes())?;
-            io::Result::Ok(Kept {
-                file,
-                target,
-                whose,
-                at,
-            })
-        });
         let keeping = cx.spawn(async move |surface, cx| {
-            let result = keeping.await;
+            let Ok(result) = told.await else {
+                return;
+            };
             let _ = surface.update(cx, |surface, cx| {
-                surface.saving.was_kept(kept, result);
+                surface.saving.was_kept(text, result);
                 cx.notify();
                 surface.settle(cx);
             });
@@ -493,7 +485,7 @@ impl Saving {
         }
         // Either they have typed on, or there is nothing to choose any more.
         if let Some(kept) = self.choosing.take().and_then(|choosing| choosing.kept) {
-            forget(kept.kept, cx);
+            shelf::forget(kept.kept, cx).detach();
         }
         cx.notify();
         if choice == Choice::UseNew && matches!(self.asked(), Some(Asked::Changed(_))) {
@@ -516,19 +508,6 @@ impl Saving {
         if mem::take(&mut self.unmade).is_some() {
             cx.notify();
         }
-    }
-}
-
-/// Delete a text that was kept, in the background. It goes after 30 days in any
-/// case.
-fn forget(kept: Kept, cx: &mut App) {
-    if let Ok(store) = holders::store(cx) {
-        let forgotten = async move {
-            if let Err(error) = store.forget(&kept) {
-                tracing::warn!(event = "code_kept_not_deleted", error_kind = ?error.kind(), "A kept text was not deleted");
-            }
-        };
-        cx.background_executor().spawn(forgotten).detach();
     }
 }
 

@@ -3768,8 +3768,7 @@ nothing, also right after some lines were selected to be copied. A caret
 released, or with Enter, and goes with Escape. Every press in a pane takes the
 focus from the text, also one on a button that gives it back with the click, so
 without the focus the caret stays where it is: it is not drawn, no key goes to
-it, and what was composed is no longer marked. Until what is typed outlives its
-view only tests get one (`IS_OPEN`). With a caret the text takes its keys first
+it, and what was composed is no longer marked. With a caret the text takes its keys first
 (`surface/typing.rs`), and `Code` uses none of those it leaves, which are for the
 input method. The letters of that come through `surface/input.rs`, which finds a
 place counted in UTF-16 units without reading what is before it. What is composed
@@ -4007,8 +4006,7 @@ each end of a save `Surface::settle` asks `Disk::weigh`, and with nothing unsave
 the claim ends. A draft is stored a second after the last letter and at most five
 after the first one that is not stored, by one timer for each view. What was stored
 is known by the versions of its two texts, so nothing is written twice, and a new
-draft follows where only the text of the disk is another one. Nobody but a test can
-type yet.
+draft follows where only the text of the disk is another one.
 
 What is unsaved in a file has one holder there: a view, or what a view has left, or
 the store, for a draft of an earlier run whose file nobody has opened since. A view
@@ -4041,6 +4039,23 @@ line, and all else until the next save begins or nothing is unsaved.
 `saving/strip.rs` says one thing at a time below the text. To use the new text or
 to discard theirs, `Store::keep` writes theirs first. If they have typed on by then,
 it is written anew before the new text goes in, and nothing is discarded.
+
+`saving/shelf.rs` is the choice **Not saved** in the list of repositories, so that no
+text is on the disk to which nothing leads: of a file that was deleted, of a worktree
+that is gone, or one that was given up. It lists every file that has a holder, and the
+texts that are kept. Those are looked for in the background at the start and each time
+something was kept or deleted (`shelf::look`), by a task of the app and not of a view,
+which can go before that. They stand in the one registry for all panes, so nothing is
+read to draw a row. A look that ends after a later one has begun
+says nothing. Each `File` hears of a change there, and by that its `Code`, also where
+only the list is open. An unsaved file opens as any other, by `Code::open_worktree` and
+`Code::select_file`, and stands where it was typed in (`File::go_to_cursor`). Where
+`Repositories` knows no such worktree its text can be copied and deleted instead. Such
+a deletion goes through the queue of the store (`Store::delete`), also for a draft that
+cannot be read: a view that has it is over first, without a draft of its text
+(`left::end_view`), and the pane that then opens the file again waits for the queue and
+finds none. If it fails, all is as before, and the row says why. Which row is asked about, and which one failed, is state of the
+pane.
 
 `File` puts no other view in the place of one that has a caret or was typed in, as
 its steps would go with it: a new text goes in by `Disk`, a new base by

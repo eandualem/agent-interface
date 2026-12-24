@@ -49,6 +49,7 @@ pub(super) use repositories::{Repositories, shared};
 #[cfg(test)]
 pub(in crate::desktop) use saving::closing::leave_unsaved_for_test;
 pub(in crate::desktop) use saving::closing::{edit_generation, finish_saves, store_unsaved};
+use saving::shelf::NotSaved;
 use workers::*;
 
 // ---------------------------------------------------------------- Code pane
@@ -64,6 +65,7 @@ pub(super) struct Code {
     shown: bool,
     clock: super::Clock,
     list: listing::Filter,
+    not_saved: NotSaved,
     search: Entity<NameField>,
     width: listing::Width,
     reveal: listing::Reveal,
@@ -106,6 +108,8 @@ impl Code {
             window,
             |code: &mut Self, _, event: &NameEvent, window, cx| match event {
                 NameEvent::Changed(query) => {
+                    // It finds repositories.
+                    code.not_saved = NotSaved::default();
                     code.list.query = query.clone();
                     code.list.cursor = None;
                     code.reveal.to_top();
@@ -126,7 +130,9 @@ impl Code {
         });
         let file = cx.new(File::new);
         let observed_file = cx.observe(&file, |code: &mut Self, _, cx| {
-            if code.shown && code.visible.get() && code.is_open() {
+            // Also where only the list is open: each file hears of all that is unsaved.
+            code.look_at_not_saved(cx);
+            if code.shown && code.visible.get() {
                 cx.notify();
             }
         });
@@ -162,6 +168,7 @@ impl Code {
             shown: false,
             clock: super::Clock::default(),
             list: listing::Filter::default(),
+            not_saved: NotSaved::default(),
             search,
             width: listing::Width::default(),
             reveal: listing::Reveal::default(),
@@ -230,14 +237,14 @@ impl Code {
         }
     }
 
-    /// Up one level: close an open menu or the files column over the code, or
-    /// close the open repository back to the list. Returns `false` on the plain
-    /// list.
+    /// Up one level: close an open menu, the files column over the code or a
+    /// question over the list, or close the open repository back to the list.
+    /// Returns `false` on the plain list.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.close_top(false, cx) {
             return true;
         }
-        if self.list.menu.take().is_some() {
+        if self.list.menu.take().is_some() || self.close_question() {
             cx.notify();
             return true;
         }
@@ -272,6 +279,7 @@ impl Code {
         if !shown {
             if was_shown {
                 self.list.reset();
+                self.not_saved = NotSaved::default();
                 self.search.update(cx, |field, cx| field.clear(cx));
                 self.clock = super::Clock::default();
                 self.close_menu(cx);

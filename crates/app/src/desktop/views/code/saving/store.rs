@@ -148,10 +148,26 @@ impl Store {
     /// neither waits nor copies a text. One that still waits for the same path is
     /// never written then, and nothing comes of it.
     pub(super) fn put(&self, target: Target, draft: Option<Draft>) -> oneshot::Receiver<Outcome> {
+        self.queue_up(target, draft, false)
+    }
+
+    /// Delete the draft of this path, as the person wants it gone: also one that nobody
+    /// can read. If that fails it counts as before.
+    pub(super) fn delete(&self, target: Target) -> oneshot::Receiver<Outcome> {
+        self.queue_up(target, None, true)
+    }
+
+    fn queue_up(
+        &self,
+        target: Target,
+        draft: Option<Draft>,
+        is_wanted_gone: bool,
+    ) -> oneshot::Receiver<Outcome> {
         let (tell, told) = oneshot::channel();
         let put = Put {
             target,
             draft,
+            is_wanted_gone,
             tell,
         };
         let mut state = self.queue.lock();
@@ -190,6 +206,7 @@ impl Store {
             .map(|failed| Put {
                 target: failed.target.clone(),
                 draft: failed.draft.clone(),
+                is_wanted_gone: false,
                 // Nobody waits for it.
                 tell: oneshot::channel().0,
             })
@@ -278,8 +295,7 @@ impl Store {
         Ok((kept, unreadable))
     }
 
-    /// The text that was kept. In the background. Nobody but a test asks for it yet.
-    #[cfg(test)]
+    /// The text that was kept. In the background.
     pub(super) fn text(&self, kept: &Kept) -> Result<Vec<u8>, Unreadable> {
         let read = || -> Result<Vec<u8>, Why> {
             let name = kept.file.file_name().and_then(OsStr::to_str);
@@ -377,6 +393,8 @@ struct Failed {
 struct Put {
     target: Target,
     draft: Option<Draft>,
+    /// See [`Store::delete`].
+    is_wanted_gone: bool,
     tell: oneshot::Sender<Outcome>,
 }
 
@@ -417,6 +435,7 @@ fn write_puts(folder: &Path, queue: &Queue) {
         let Some(Put {
             target,
             draft,
+            is_wanted_gone,
             tell,
         }) = state.waiting.pop_front()
         else {
@@ -428,6 +447,10 @@ fn write_puts(folder: &Path, queue: &Queue) {
 
         let outcome = match &draft {
             Some(draft) => write_draft(folder, &target, draft, is_unread),
+            None if is_wanted_gone => Outcome {
+                result: delete(folder, &folder.join(draft_name(&target))),
+                aside: None,
+            },
             None if is_unread => Outcome {
                 result: Ok(()),
                 aside: None,
@@ -438,8 +461,9 @@ fn write_puts(folder: &Path, queue: &Queue) {
             },
         };
         let error = outcome.result.as_ref().err().map(copy_of);
-        // What nobody has read is elsewhere then, or it was gone before.
-        let is_out_of_the_way = draft.is_some() && (error.is_none() || outcome.aside.is_some());
+        // What nobody has read is elsewhere then, or it is gone.
+        let is_out_of_the_way =
+            outcome.aside.is_some() || error.is_none() && (draft.is_some() || is_wanted_gone);
         // Nobody has to wait for it.
         let _ = tell.send(outcome);
         if let Some(error) = &error {
@@ -451,8 +475,13 @@ fn write_puts(folder: &Path, queue: &Queue) {
         if is_out_of_the_way {
             state.unread.remove(&target);
         }
-        state.failed.retain(|failed| failed.target != target);
-        if let Some(error) = error {
+        // Where it could not be deleted all is as before.
+        if !is_wanted_gone || error.is_none() {
+            state.failed.retain(|failed| failed.target != target);
+        }
+        if let Some(error) = error
+            && !is_wanted_gone
+        {
             state.failed.push(Failed {
                 target,
                 draft,

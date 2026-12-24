@@ -111,6 +111,44 @@ fn what_comes_of_a_save_is_settled_also_where_nobody_shows_the_file(cx: &mut Tes
     assert!(desk.disk().contains('y') && !desk.is_unsaved());
 }
 
+/// "Not saved" does this, and a pane can show the file meanwhile.
+#[gpui::test]
+fn what_was_deleted_is_not_stored_again_by_the_view_that_had_it(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.keys(0, "enter x");
+    let target = desk.target();
+    desk.cx.update(|_, cx| {
+        let deleted = shelf::delete_unsaved(&target, cx);
+        cx.spawn(async move |_| deleted.await.unwrap()).detach();
+    });
+    desk.wait(2 * AT_LATEST);
+    assert_eq!(desk.text(0), "one\n");
+    assert!(!desk.is_unsaved() && !desk.has_draft());
+    // The file is free, and what comes next counts as any other text.
+    desk.keys(0, "enter y");
+    assert!(desk.text(0).contains('y') && desk.is_unsaved());
+}
+
+/// Else it would be on the disk with nothing that leads to it, until the next start.
+#[gpui::test]
+fn a_text_that_is_kept_is_listed_also_if_its_view_has_gone(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let folder = desk.folder.path().join(DRAFTS);
+    desk.store_in(folder);
+    desk.keys(0, "enter x");
+    desk.write("new\n");
+    desk.files[0].update(desk.cx, |file, cx| {
+        let view = file.surface().unwrap().clone();
+        view.update(cx, |view, cx| view.act(Act::UseNew, cx));
+        file.clear(cx);
+    });
+    // As in `leave_during_a_save`.
+    desk.cx.update(|window, _| window.refresh());
+    desk.settle();
+    assert_eq!(desk.kept(), ["xone\n"]);
+    assert_eq!(desk.cx.update(|_, cx| holders::kept(cx).len()), 1);
+}
+
 /// Its view stays, so nothing is handed on by itself.
 #[gpui::test]
 fn what_a_hidden_pane_has_is_brought_here(cx: &mut TestAppContext) {

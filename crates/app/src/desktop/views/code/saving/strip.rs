@@ -2,10 +2,9 @@
 //! where it moves nothing they type.
 
 use agent_interface_code_text::{undo::Unmade, unsaved::Reading, write::Unwritten};
-use chrono::{DateTime, Local};
 use gpui::{App, Context, Div, Focusable, Stateful, Window, div, prelude::*, px};
 
-use super::{Asked, Saving, holders};
+use super::{Asked, Saving, holders, shelf};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -153,11 +152,12 @@ impl Strip {
     /// What only this view knows.
     fn of_view(saving: &Saving) -> Option<Self> {
         if let Some(put_away) = &saving.put_away {
-            let until = i64::try_from(put_away.kept.until()).ok();
-            let until = until.and_then(DateTime::from_timestamp_millis)?;
-            let day = until.with_timezone(&Local).format("%-d %B");
+            let day = shelf::last_day(&put_away.kept)?;
             return Some(Self::news(
-                format!("Your text is in \"Not saved\" until {day}. Undo does not bring it back."),
+                format!(
+                    "Your text is in \"{}\" until {day}. Undo does not bring it back.",
+                    shelf::NAME
+                ),
                 &[Act::CopyPutAway],
                 Some(Act::ClosePutAway),
             ));

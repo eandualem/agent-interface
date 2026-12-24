@@ -27,7 +27,7 @@ use gpui::{App, Entity, EntityId, Global, Task, WeakEntity};
 use super::{
     closing::{Running, Saves},
     left,
-    store::{Outcome, Store},
+    store::{Kept, Outcome, Store},
 };
 use crate::desktop::views::code::{
     file::{File, Target},
@@ -46,6 +46,10 @@ struct Holders {
     /// Goes up with each change that somebody makes.
     typed: u64,
     saves: Arc<Saves>,
+    /// The texts that are kept for 30 days, the newest first, as the last look at the
+    /// store found them, and the number of the look that began last.
+    kept: Vec<Kept>,
+    look: u64,
     /// What an earlier run has left was looked for.
     has_looked: bool,
 }
@@ -167,6 +171,14 @@ pub(super) fn held(cx: &App) -> Vec<Target> {
         matches!(holder, Some(Holder::View(_) | Holder::Left(_)))
     });
     held.map(|(target, _)| target.clone()).collect()
+}
+
+/// All files with something unsaved, also of an earlier run, in any order.
+pub(super) fn unsaved(cx: &App) -> Vec<Target> {
+    let paths = cx.try_global::<Holders>().map(|holders| &holders.paths);
+    let paths = paths.into_iter().flatten();
+    let unsaved = paths.filter(|(_, known)| known.holder.is_some());
+    unsaved.map(|(target, _)| target.clone()).collect()
 }
 
 /// Whether somebody has something unsaved in this file, also of an earlier run.
@@ -320,6 +332,28 @@ pub(super) fn put(target: &Target, draft: Draft, cx: &mut App) -> Task<Option<io
         }
         Some(result)
     })
+}
+
+/// The texts that are kept for 30 days, the newest first.
+pub(super) fn kept(cx: &App) -> &[Kept] {
+    let holders = cx.try_global::<Holders>();
+    holders.map_or(&[], |holders| holders.kept.as_slice())
+}
+
+/// A look for the texts that are kept begins. This is its number.
+pub(super) fn look_begins(cx: &mut App) -> u64 {
+    let holders = cx.default_global::<Holders>();
+    holders.look += 1;
+    holders.look
+}
+
+/// Take what a look has found, unless a later one has begun.
+pub(super) fn look_ended(number: u64, kept: Vec<Kept>, cx: &mut App) {
+    let holders = cx.default_global::<Holders>();
+    if holders.look == number {
+        holders.kept = kept;
+        draw_again(cx);
+    }
 }
 
 /// These files have a draft. One of which anything is known already has it no more,

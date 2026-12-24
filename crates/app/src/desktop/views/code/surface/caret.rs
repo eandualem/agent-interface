@@ -22,10 +22,6 @@ use super::{
     lines::{Lines, Side, Stretch, width},
 };
 
-/// What is typed goes with the view when another file is opened, so only tests get a
-/// caret yet.
-const IS_OPEN: bool = cfg!(test);
-
 /// The columns that stay in sight on both sides of the caret.
 const SPARE: usize = TAB;
 
@@ -46,7 +42,7 @@ impl Surface {
 
     /// Let the person type where the cursor is.
     pub(super) fn bring_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !IS_OPEN || self.has_caret() {
+        if self.has_caret() {
             return;
         }
         self.jobs.stay();
@@ -79,9 +75,6 @@ impl Surface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !IS_OPEN {
-            return false;
-        }
         let (sight, cursor) = (self.sight(), self.caret_part());
         let is_text = |line: &&Shown| matches!(line.on, Row::Same { .. } | Row::Added { .. });
         let mut lines = sight.lines.iter().filter(is_text);

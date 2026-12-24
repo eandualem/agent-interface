@@ -191,6 +191,39 @@ fn a_draft_that_was_not_read_is_kept_also_if_it_reads_well_again() {
     }
 }
 
+/// The person says so, whatever is in it.
+#[test]
+fn a_draft_that_is_wanted_gone_is_deleted_also_if_nobody_can_read_it() {
+    let (_folder, store) = new();
+    let file = target("/w", "a");
+    let delete = || block_on(store.delete(file.clone())).unwrap().result;
+    store.puts(&file, Some("typed")).result.unwrap();
+    fs::write(store.draft_of(&file), "broken").unwrap();
+    assert!(store.read(&file).is_err());
+    delete().unwrap();
+    assert!(!store.draft_of(&file).exists() && store.has(&file, None));
+
+    // The person is told that it failed, and the end of the app is not held up by it.
+    fs::create_dir(store.draft_of(&file)).unwrap();
+    assert!(delete().is_err());
+    store.wait(LONG).unwrap();
+}
+
+/// It was only in memory, and is all there is of the text.
+#[test]
+fn a_deletion_that_fails_leaves_a_draft_that_could_not_be_written() {
+    let folder = tempfile::tempdir().unwrap();
+    // Below a file nothing can be stored, and nothing deleted.
+    let above = folder.path().join("above");
+    fs::write(&above, "").unwrap();
+    let store = Store::new(above.join(FOLDER)).unwrap();
+    let file = target("/w", "a");
+    assert!(store.puts(&file, Some("typed")).result.is_err());
+    let told = block_on(store.delete(file.clone())).unwrap();
+    assert!(told.result.is_err());
+    assert!(store.has(&file, Some("typed")));
+}
+
 /// What a newer copy of the app writes.
 const NEWER: &str = "agent-interface code 2\nmore";
 
@@ -317,6 +350,7 @@ fn what_failed_is_put_again_only_where_nothing_newer_is() {
     state.waiting.push_back(Put {
         target: file.clone(),
         draft: Some(draft("newer")),
+        is_wanted_gone: false,
         tell: oneshot::channel().0,
     });
     drop(state);

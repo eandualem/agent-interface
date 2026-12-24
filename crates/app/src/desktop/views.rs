@@ -2939,12 +2939,11 @@ impl ViewPane {
                 }
                 return sheets.update(cx, |sheets, cx| sheets.escape(cx));
             }
-            // An open repository goes back to the Code list first.
-            if let Some(code) = self
-                .code
-                .clone()
-                .filter(|code| self.shown == Shown::Code && code.read(cx).is_open())
-            {
+            // An open repository goes back to the Code list first; an open
+            // question over that list closes.
+            if let Some(code) = self.code.clone().filter(|code| {
+                self.shown == Shown::Code && (code.read(cx).is_open() || code.read(cx).is_asking())
+            }) {
                 if key.key != "escape" {
                     return false;
                 }
