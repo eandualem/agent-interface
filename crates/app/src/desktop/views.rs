@@ -98,6 +98,7 @@ mod team;
 mod test_core;
 mod usage;
 pub(super) mod videos;
+mod web_placing;
 
 /// How many of the newest responses on `page`, read through `identity`'s
 /// profile, the Responses inbox shows as unread.
@@ -884,7 +885,7 @@ impl ViewPane {
             self.feeds_drawn(),
         );
         if !visible && dispose {
-            self.documents.surface.borrow_mut().park();
+            self.documents.surface.borrow_mut().placing.park();
         }
         (appeared, left)
     }
@@ -1022,7 +1023,11 @@ impl ViewPane {
     /// Hide its page while something is over it; returns whether the page
     /// is shown again and so must be drawn.
     pub fn occlude_web(&self, occluded: bool) -> bool {
-        self.documents.surface.borrow_mut().occlude(occluded)
+        self.documents
+            .surface
+            .borrow_mut()
+            .placing
+            .occlude(occluded)
     }
 
     /// Close any open document bar menu (Versions, Headings, More, or Share).
@@ -1068,21 +1073,21 @@ impl ViewPane {
 
     /// Whether its page is shown now: not hidden under something nor parked.
     pub(super) fn page_shown(&self) -> bool {
-        self.documents.surface.borrow().shown()
+        self.documents.surface.borrow().placing.shown()
     }
 
     /// Cut what lies `over` part of its page, in the window, out of the page.
     pub(super) fn cut_web(&self, over: Option<gpui::Bounds<gpui::Pixels>>) {
-        self.documents.surface.borrow_mut().cut(over);
+        self.documents.surface.borrow_mut().placing.cut(over);
     }
 
     pub fn focus_native(&self) {
-        self.documents.surface.borrow().focus_parent();
+        self.documents.surface.borrow().placing.focus_parent();
     }
 
     /// Take the keyboard back from its page if the page was pressed.
     pub(super) fn release_native(&self) {
-        self.documents.surface.borrow().release_focus();
+        self.documents.surface.borrow().placing.release_focus();
     }
 
     /// Whether this pane is visible, shared with its conversations.

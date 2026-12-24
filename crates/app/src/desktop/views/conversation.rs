@@ -3651,7 +3651,7 @@ impl Conversation {
             _ => {}
         }
         if inside && let Some(surface) = &self.surface {
-            surface.borrow().focus();
+            surface.borrow().placing.focus();
         }
         cx.notify();
     }

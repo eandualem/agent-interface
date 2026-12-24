@@ -2573,6 +2573,9 @@ panel meets only the card's outer bottom corner and handles that one; only a
 view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
+Where a view stands is `desktop::views::web_placing`, which knows nothing of
+the page: its place in the pane, those corners, what is cut out of it, whether
+it is hidden, parked or has the keyboard. `artifact_web::Surface` holds one.
 The view is hidden while native overlays or pane dragging need that space. A
 saved view pane lives while its pane is in the layout (quick views live in
 `QuickViews`, and Access is dropped whenever hidden so its browser stream ends):

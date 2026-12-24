@@ -697,7 +697,7 @@ fn gate_figures(pane: &ViewPane, expected_generation: u64) -> GenerationGate {
     if !figures.has_unresolved() {
         return GenerationGate::Done;
     }
-    let live = pane.documents.surface.borrow().has_live_view();
+    let live = pane.documents.surface.borrow().placing.has_live_view();
     if !pane.visible.get() || !live {
         return GenerationGate::Hidden;
     }
@@ -752,7 +752,7 @@ fn on_page_revealed(pane: &mut ViewPane, generation: u64, cx: &mut Context<ViewP
 fn arm_figures(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     let (surface_gen, live) = {
         let surface = pane.documents.surface.borrow();
-        (surface.page_generation(), surface.has_live_view())
+        (surface.page_generation(), surface.placing.has_live_view())
     };
     let visible = pane.visible.get();
     let Some((generation, poll_script, count)) = pane.documents.figures.as_ref().and_then(|f| {
@@ -3403,7 +3403,11 @@ mod tests {
                               menu_selector: &'static str,
                               scroll_check: bool| {
                 harness.update(|pane, _, cx| {
-                    pane.documents.surface.borrow().set_focused_for_test(true);
+                    pane.documents
+                        .surface
+                        .borrow()
+                        .placing
+                        .set_focused_for_test(true);
                     open_fn(pane, cx);
                     // Unoccluded, opening the bar menu must keep the page shown.
                     pane.occlude_web(false);
@@ -3422,7 +3426,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("{name}: missing debug bounds for {menu_selector}"));
                 let (recorded, focused) = harness.read(|pane, _| {
                     let s = pane.documents.surface.borrow();
-                    (s.menu(), s.is_focused_for_test())
+                    (s.placing.menu(), s.placing.is_focused_for_test())
                 });
                 assert_eq!(
                     recorded,
@@ -3453,7 +3457,8 @@ mod tests {
                         row_after.origin.y < row_before.origin.y,
                         "{name}: Headings list did not scroll: before={row_before:?} after={row_after:?}"
                     );
-                    let after = harness.read(|pane, _| pane.documents.surface.borrow().menu());
+                    let after =
+                        harness.read(|pane, _| pane.documents.surface.borrow().placing.menu());
                     assert_eq!(
                         after,
                         Some(drawn),
@@ -3466,7 +3471,7 @@ mod tests {
                 assert!(handled, "{name}: Escape should close open bar menu");
                 harness.draw();
                 assert_eq!(
-                    harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                    harness.read(|pane, _| pane.documents.surface.borrow().placing.menu()),
                     None,
                     "{name}: closing bar menu must clear Surface::menu in the same frame"
                 );
@@ -3523,7 +3528,7 @@ mod tests {
             assert!(!harness.read(|pane, cx| pane.has_bar_menu_open_for_test(cx)));
             harness.draw();
             assert_eq!(
-                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                harness.read(|pane, _| pane.documents.surface.borrow().placing.menu()),
                 None,
                 "close_bar_menu must close Share and clear Surface::menu"
             );
@@ -3668,7 +3673,7 @@ mod tests {
                 .debug_bounds("document-page-body")
                 .expect("document page bounds while chat is closed");
             assert_eq!(
-                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                harness.read(|pane, _| pane.documents.surface.borrow().placing.menu()),
                 None,
                 "closed covering chat must leave no cut"
             );
@@ -3696,7 +3701,7 @@ mod tests {
                 "covering chat must not draw a resize handle"
             );
             let cut = harness
-                .read(|pane, _| pane.documents.surface.borrow().menu())
+                .read(|pane, _| pane.documents.surface.borrow().placing.menu())
                 .expect("covering chat must record a cut rectangle");
             assert_eq!(
                 cut, panel_open,
@@ -3721,7 +3726,7 @@ mod tests {
                 .debug_bounds("document-more-menu")
                 .expect("More menu bounds over covering chat");
             let cut_both = harness
-                .read(|pane, _| pane.documents.surface.borrow().menu())
+                .read(|pane, _| pane.documents.surface.borrow().placing.menu())
                 .expect("cut rectangle with both covering chat and More menu open");
             assert_eq!(
                 cut_both,
@@ -3738,7 +3743,7 @@ mod tests {
             });
             harness.draw();
             assert_eq!(
-                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                harness.read(|pane, _| pane.documents.surface.borrow().placing.menu()),
                 None,
                 "closing covering chat must remove the cut"
             );
@@ -3788,7 +3793,7 @@ mod tests {
                 "side-by-side chat at 575 px should keep its resize handle"
             );
             assert_eq!(
-                harness.read(|pane, _| pane.documents.surface.borrow().menu()),
+                harness.read(|pane, _| pane.documents.surface.borrow().placing.menu()),
                 None,
                 "side-by-side chat at 575 px must not record a cover cut"
             );
