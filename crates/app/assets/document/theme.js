@@ -151,8 +151,9 @@
     [0, theme.page], [0.07, theme.tint], [0.2, theme.lineStrong], [0.4, theme.faint],
     [0.6, theme.muted], [0.9, theme.text2], [1, theme.text],
   ];
-  // Page lightness and distance to text, measured before mapping.
-  let page = { from: 1, span: -1 };
+  // Page lightness and distance to text, measured before mapping, and where a
+  // sheet over the page that holds the text sits; 0 without one.
+  let page = { from: 1, span: -1, sheet: 0 };
 
   // `color` in the theme. `fill` says whether it is a background (true), a
   // foreground such as text or a border (false), or unknown (null), as in a
@@ -173,7 +174,12 @@
       const amount = Math.min(1, Math.max(0.16, at / reach));
       return css(mix(theme.page, hue.color, amount), color.a);
     }
-    // Lighter than a light page, or darker than a dark one: a raised card.
+    // Lighter than a light page, or darker than a dark one: a raised card. A
+    // sheet that holds the text would then be one that fills the view, so it
+    // takes the theme's page and what is behind it the tint.
+    if (page.sheet < -0.005 && at < 0.07) {
+      return css(mix(theme.tint, theme.page, Math.min(1, Math.max(0, at / page.sheet))), color.a);
+    }
     if (at < -0.005) return css(theme.raised, color.a);
     let below = ramp[0];
     for (const stop of ramp) {
@@ -508,7 +514,8 @@
   // The elements that each hold the middle half of the document's text, the
   // innermost first. A sheet laid over the page, as `main { background: #fff }` on
   // a grey body, is one of them; a card among others is not.
-  const holders = (parts = texts()) => {
+  const holders = () => {
+    const parts = texts();
     const first = Math.floor(parts.length / 4);
     const last = parts[parts.length - 1 - first];
     const found = [];
@@ -523,56 +530,27 @@
       const color = element && parse(getComputedStyle(element)[property]);
       return color && color.a > 0.5 ? color : null;
     };
-    const parts = texts();
+    const white = { r: 1, g: 1, b: 1 };
+    const black = { r: 0, g: 0, b: 0 };
     const ink = solid(document.body || document.documentElement, 'color');
-    let text = ink ? oklch(ink).l : 0;
+    const text = ink ? oklch(ink).l : 0;
     const fill =
       solid(document.body, 'backgroundColor') ??
       solid(document.documentElement, 'backgroundColor') ??
-      (text > 0.6 ? BLACK : WHITE);
-    const body = oklch(fill).l;
-    // What each part is read against, down to the page.
-    const grounds = new Map([[document.documentElement, fill]]);
-    const isClose = () => Math.abs(text - body) < 0.2;
-    // A body whose text is close to its page leaves the colours to what is in
-    // it, so the text there is asked, if it lies on the same side of the body as
-    // of the fill it stands on.
-    if (isClose()) {
-      const part = parts[Math.floor(parts.length / 4)];
-      const drawn = solid(part, 'color');
-      const ground = part && behind(part, grounds);
-      if (drawn && ground) {
-        const { l } = oklch(drawn);
-        if (Math.sign(l - oklch(ground).l) === Math.sign(l - body)) text = l;
-      }
-    }
-    const plain = !isClose()
-      ? { from: body, span: text - body }
-      : text > 0.5
+      (text > 0.6 ? black : white);
+    const from = oklch(fill).l;
+    // Text too close to its page says nothing about which end is which.
+    page = Math.abs(text - from) < 0.2
+      ? text > 0.5
         ? { from: 0, span: 1 }
-        : { from: 1, span: -1 };
-    page = plain;
-    // A sheet beyond the page, seen from the text, would be a raised card that
-    // fills the view. It is what one reads on, so it takes the theme's page.
-    const at = (l) => (l - plain.from) / plain.span;
-    let { from } = plain;
-    for (const element of holders(parts)) {
+        : { from: 1, span: -1 }
+      : { from, span: text - from };
+    // The sheet lies beyond the page, seen from the text.
+    const at = holders().map((element) => {
       const own = solid(element, 'backgroundColor');
-      if (own && at(oklch(own).l) < at(from)) from = oklch(own).l;
-    }
-    if (from === plain.from) return;
-    // The body moves towards the text then. What stands on it, as a header
-    // beside the sheet, has to stay readable, or the body stays the page.
-    const reads = () =>
-      parts.map((part) => {
-        const drawn = solid(part, 'color');
-        const ground = behind(part, grounds);
-        if (!drawn || !ground) return 21;
-        return contrast(parse(mapped(drawn, false)), parse(mapped(ground, true)));
-      });
-    const before = reads();
-    page = { from, span: text - from };
-    if (reads().some((now, i) => now < Math.min(4.5, before[i] * 0.9))) page = plain;
+      return own ? (oklch(own).l - page.from) / page.span : 0;
+    });
+    page.sheet = Math.min(0, ...at);
   };
 
   const host = () => {
