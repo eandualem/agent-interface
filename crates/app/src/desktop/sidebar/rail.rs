@@ -2,13 +2,15 @@
 //! the workspace tile, tab numbers, the agents at work, Connections and the
 //! workspace switcher, in one column.
 
+use std::collections::HashMap;
+
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 
 use super::super::{
     Browser, components as ui,
     design::{colors, tokens},
 };
-use super::tab_needs_you_in;
+use super::{AgentState, tab_needs_you_in};
 use crate::desktop::components::Scrolling as _;
 
 /// A rail button: a tab's number, an agent or Connections.
@@ -188,8 +190,9 @@ impl Browser {
         .into_any_element()
     }
 
-    /// The agents that need the person or are at work, then how many others
-    /// there are, while the panel shows agents.
+    /// The agents that need the person, by their own state or with a browser
+    /// they hold, or are at work, then how many others there are, while the
+    /// panel shows agents.
     fn rail_agents(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let show = self
             .layout
@@ -198,15 +201,25 @@ impl Browser {
         let agents = self.active_agents().filter(|_| show)?;
         let (t, c) = (tokens(), colors());
         let states = self.agent_states()?;
-        let mut shown: Vec<_> = states
-            .iter()
-            .filter(|(name, state)| {
-                !agents.get(name).stale && (state.needs_you() || state.working())
-            })
-            .map(|(name, state)| (name.clone(), *state))
+        // The browser each asks with. One of them can be offline, or not in
+        // the roster yet, which is read apart; it is then none of `states`.
+        let asking: HashMap<&str, &str> = self
+            .asking_browsers(cx)
+            .map(|held| (held.agent.as_str(), held.name.as_str()))
             .collect();
+        let (mut shown, others): (Vec<_>, Vec<_>) = states
+            .iter()
+            .filter(|(name, _)| !asking.contains_key(name.as_str()))
+            .map(|(name, state)| (name.clone(), *state, name.clone()))
+            .partition(|(name, state, _)| {
+                !agents.get(name).stale && (state.needs_you() || state.working())
+            });
+        let others = others.len();
+        shown.extend(asking.into_iter().map(|(name, browser)| {
+            let tip = format!("{name} asks you to take over {browser}");
+            (name.to_owned(), AgentState::NeedsYou, tip)
+        }));
         shown.sort_by(|a, b| b.1.needs_you().cmp(&a.1.needs_you()).then(a.0.cmp(&b.0)));
-        let others = states.len() - shown.len();
         let mut group = div()
             .id("rail-agents")
             .map(|group| {
@@ -224,22 +237,30 @@ impl Browser {
             .gap(px(t.size.hairline))
             .pt(px(t.space.s4))
             .pb(px(t.space.s8));
-        for (name, state) in shown {
+        for (name, state, says) in shown {
             let target = self.agent_target(&name);
+            // No session of it is known to go to.
+            let unlisted = !states.contains_key(&name);
             group = group.child(
                 rail_button(format!("rail-agent-{name}"), false)
+                    .debug_selector(|| format!("rail-{name}-{}", state.word()))
                     .child(ui::agent_symbol(state))
-                    .tooltip(tip(name))
-                    .on_click(cx.listener(move |browser, _, window, cx| {
-                        if let Some(target) = &target {
-                            browser.go_to_agent_target(target, window, cx);
-                        }
-                    })),
+                    .tooltip(tip(says))
+                    .on_click(
+                        cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
+                            if unlisted {
+                                browser.open_agent_menu(&name, event.position(), window, cx);
+                            } else if let Some(target) = &target {
+                                browser.go_to_agent_target(target, window, cx);
+                            }
+                        }),
+                    ),
             );
         }
         if others > 0 {
             group = group.child(
                 ui::text(div().pt(px(t.space.s2)).text_color(c.muted), &t.text.meta)
+                    .debug_selector(|| format!("rail-others-{others}"))
                     .child(format!("+{others}")),
             );
         }

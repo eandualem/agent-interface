@@ -1107,9 +1107,9 @@ impl Pane {
         if self.sending.is_some() {
             return;
         }
-        // Core ends whatever hold the browser has by then, the next agent's
-        // too: nothing is sent unless this one is still listed and not
-        // ended already.
+        // An older Core is not told which hold is meant and ends whatever
+        // hold the browser has by then, the next agent's too: nothing is sent
+        // unless this one is still listed and not ended already.
         let listed = self.model.as_ref().is_some_and(|model| {
             let mut items = model.browsers.items.iter();
             items.any(|b| b.id == id && held_since(b).is_some_and(|held| held == since))
@@ -1120,7 +1120,7 @@ impl Pane {
         self.browsing.pending_take_back = Some((id.to_owned(), since.to_owned()));
         self.send(
             "access-browser-take-back".into(),
-            Change::Browser(BrowserChange::TakeBack(id.to_owned())),
+            Change::Browser(BrowserChange::TakeBack(id.to_owned(), since.to_owned())),
             cx,
         );
     }
