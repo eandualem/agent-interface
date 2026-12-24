@@ -417,21 +417,21 @@ fn frames() {
     }
 
     // Each text has its own limit. Those of a page have no line in common.
-    let many = |count: usize, bytes: usize| -> Vec<String> {
+    let many = |texts: Range<usize>, bytes: usize| -> Vec<String> {
         let one = |n: usize| {
             let (fence, line) = languages[n % 2];
-            text(fence, line, n * 1000..n * 1000 + fit(line, bytes))
+            text(fence, line, n * 80..n * 80 + fit(line, bytes))
         };
-        (0..count).map(one).collect()
+        texts.map(one).collect()
     };
-    let review = many(8, 2 * 1024);
+    let review = many(0..8, 2 * 1024);
     let mut pages = both(&fonts, "a review of 8 texts", &review, COLOURED);
     scroll(500, &mut pages);
 
-    let chat = many(25, 4 * 1024);
+    let chat = many(0..25, 4 * 1024);
     let mut pages = both(&fonts, "a chat of 25 messages", &chat, COLOURED);
-    compare("all parsed, not drawn", 500, &mut pages, |bench, _| {
-        bench.learn(&chat)
+    compare("all parsed, not drawn", 500, &mut pages, |bench, n| {
+        bench.learn(&many((n + 1) * 25..(n + 2) * 25, 4 * 1024))
     });
 
     let mut pages = both(&fonts, "one line of JSON", &[json()], COLOURED);
