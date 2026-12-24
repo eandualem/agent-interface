@@ -43,6 +43,31 @@ impl Words {
             Self::Plain => SharedString::from(text.to_owned()).into_any_element(),
         }
     }
+
+    /// `+n` and `−n` for lines put in and taken out, without what is nothing.
+    pub(super) fn counts(
+        self,
+        code: &Code,
+        (added, removed): (u64, u64),
+        cx: &Context<Code>,
+    ) -> Option<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let counts = [("+", added, c.ok), ("\u{2212}", removed, c.attention_text)];
+        let counts = counts.into_iter().filter(|(_, count, _)| *count > 0);
+        let counts: Vec<_> = counts
+            .map(|(sign, count, colour)| {
+                let text = format!("{sign}{}", format_count(count));
+                div().text_color(colour).child(self.of(code, &text, cx))
+            })
+            .collect();
+        let both = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s4))
+            .font_family(t.font.mono.clone());
+        (!counts.is_empty()).then(|| ui::text(both, &t.text.label).children(counts))
+    }
 }
 
 /// Width of the files column in a slim pane (px).
@@ -279,7 +304,10 @@ impl Code {
                     let range = visible_window(total, scroll_y, viewport_h);
                     let items = range
                         .clone()
-                        .map(|idx| self.changed_file_row(open, idx, &read.rows[idx], cx))
+                        .map(|idx| {
+                            let row = &read.rows[idx];
+                            self.changed_file_row(open, idx, row, Words::Selectable, cx)
+                        })
                         .collect();
                     (total, range, items)
                 }
@@ -368,12 +396,14 @@ impl Code {
             .child(scroll_list)
     }
 
-    fn changed_file_row(
+    /// The row of a changed file, which opens it.
+    pub(super) fn changed_file_row(
         &self,
         open: &Opened,
         index: usize,
         row: &ChangedRow,
-        cx: &mut Context<Self>,
+        words: Words,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let selected = open.file.as_deref() == Some(row.path.as_str());
@@ -385,15 +415,6 @@ impl Code {
         } else {
             c.text_2
         };
-
-        let added = (!row.binary)
-            .then(|| row.added.filter(|&n| n > 0))
-            .flatten()
-            .map(|n| format!("+{}", format_count(n)));
-        let removed = (!row.binary)
-            .then(|| row.removed.filter(|&n| n > 0))
-            .flatten()
-            .map(|n| format!("\u{2212}{}", format_count(n)));
 
         let tip = SharedString::from(match &row.from {
             Some(old) => format!("{} (was {old})", row.path),
@@ -409,7 +430,7 @@ impl Code {
             .overflow_hidden()
             .text_ellipsis()
             .text_color(name_color)
-            .child(super::super::selection::row_text(self, &row.name, cx));
+            .child(words.of(self, &row.name, cx));
 
         let folder_el = row.folder.as_ref().map(|folder| {
             ui::text(
@@ -422,30 +443,11 @@ impl Code {
                     .text_color(c.muted),
                 &t.text.meta,
             )
-            .child(super::super::selection::row_text(self, folder, cx))
+            .child(words.of(self, folder, cx))
         });
-
-        let counts_el = (added.is_some() || removed.is_some()).then(|| {
-            ui::text(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .font_family(t.font.mono.clone()),
-                &t.text.label,
-            )
-            .children(added.map(|text| {
-                div()
-                    .text_color(c.ok)
-                    .child(super::super::selection::row_text(self, &text, cx))
-            }))
-            .children(removed.map(|text| {
-                div()
-                    .text_color(c.attention_text)
-                    .child(super::super::selection::row_text(self, &text, cx))
-            }))
-        });
+        let counts_el = row
+            .counts()
+            .and_then(|counts| words.counts(self, counts, cx));
 
         ui::text(
             div()
@@ -465,10 +467,14 @@ impl Code {
                 })
                 .hover(move |el| if selected { el } else { el.bg(ui::wash(false)) })
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+                .debug_selector(move || format!("code-changed-row-{index}"))
                 .on_click(cx.listener(move |code, event, window, cx| {
-                    if !code.text_selection.borrow().dragged(event) {
-                        code.click_file(path.clone(), window, cx);
+                    if words == Words::Plain {
+                        cx.stop_propagation();
+                    } else if code.text_selection.borrow().dragged(event) {
+                        return;
                     }
+                    code.click_file(path.clone(), window, cx);
                 })),
             &t.text.row,
         )

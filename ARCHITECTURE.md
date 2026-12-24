@@ -3480,8 +3480,9 @@ the bar, else the column (`Code::close_top`), and one of them only while it is h
 How far down the column is belongs to `Opened`, so it comes back where it was, and
 steps to another file scroll it also while it is away. The bar names the worktree and
 the open file meanwhile (`reader_bar::Reader::names`, made in `code::bar::names`), and
-lists the worktrees under the first (`code::bar::menu`, one menu of the bar at a time).
-The row is that of the column (`code::worktrees`), but its words are plain: the pane
+lists the worktrees under the first and the changed files under the second, of which
+it draws those in sight (`code::bar::menu`, one menu of the bar at a time). The rows
+are those of the column, but their words are plain (`code::files::Words`): the pane
 draws the bar before `Code` begins to count its selectable texts, and one more there
 would clear what is selected in the file.
 

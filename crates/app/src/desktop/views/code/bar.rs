@@ -21,7 +21,7 @@ pub(super) use menu::Menu;
 impl Opened {
     /// Whether a step can lead to a change. It cannot where the same words stand
     /// in place of every file.
-    fn has_steps(&self) -> bool {
+    pub(super) fn has_steps(&self) -> bool {
         let says_why = self.worktree_gone || self.store_error.is_some() || self.error.is_some();
         !says_why && self.read.as_ref().is_some_and(|read| !read.rows.is_empty())
     }

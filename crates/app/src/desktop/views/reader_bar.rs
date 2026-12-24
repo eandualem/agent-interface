@@ -31,7 +31,7 @@ pub(super) struct Names {
     /// The title comes before them.
     pub with_title: bool,
     pub worktree: Option<gpui::Div>,
-    pub file: Option<gpui::Stateful<gpui::Div>>,
+    pub file: Option<gpui::Div>,
 }
 
 /// How much more readily each of the names shrinks than the next: the title down to

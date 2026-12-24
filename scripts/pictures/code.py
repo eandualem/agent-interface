@@ -832,9 +832,9 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ui.click_at(*button)
                 ui.still()
 
-            def worktrees_menu(shot_name, x):
-                """Picture the menu of the worktree's name in the bar, which is
-                at `x` while the files column is away."""
+            def name_menu(shot_name, x):
+                """Picture the menu of the name in the bar that is at `x` while
+                the files column is away: the worktree's or the open file's."""
                 ui.click_at(x, BAR_Y)
                 ui.still()
                 ui.shot(shot_name)
@@ -885,9 +885,12 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
                     ui.shot("09-code-open-changed")
                     turn_files("09f-code-files-away")
-                    # 09i: The worktrees from the bar, with the column away.
+                    # 09i, 09j: The worktrees and the changed files from the
+                    #     bar, with the column away.
                     ui.click_at(ui.size[0] - 64, BAR_Y)
-                    worktrees_menu("09i-code-worktrees-menu", PANEL + 260)
+                    ui.still()
+                    name_menu("09i-code-worktrees-menu", PANEL + 260)
+                    name_menu("09j-code-changed-files-menu", PANEL + 510)
                     ui.click_at(ui.size[0] - 64, BAR_Y)
                     ui.still()
                     wrap_lines("09g-code-menu", "09h-code-lines-wrapped")
@@ -1006,7 +1009,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
                     ui.shot("14d-code-prose-slim")
                     turn_files("14g-code-prose-files-over-slim")
-                    worktrees_menu("14i-code-worktrees-menu-slim", PANEL + 72)
+                    name_menu("14i-code-worktrees-menu-slim", PANEL + 72)
+                    name_menu("14j-code-changed-files-menu-slim", PANEL + 330)
                     ui.key("End")
                     ui.still()
                     ui.shot("14b-code-prose-changed-end")

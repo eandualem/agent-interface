@@ -2,11 +2,17 @@
 
 use std::time::Instant;
 
-use gpui::{App, Context, Div, Entity, EntityId, Stateful, div, prelude::*};
+use gpui::{
+    App, Context, Div, Entity, EntityId, ScrollHandle, Stateful, div, point, prelude::*, px,
+};
 
 use crate::desktop::{
     components::{self as ui, Scrolls},
-    views::code::Code,
+    design::tokens,
+    views::{
+        code::{Code, files::scroll_offset_for_row},
+        reader_bar,
+    },
 };
 
 /// One of the menus.
@@ -17,6 +23,8 @@ pub(super) enum Which {
     More(EntityId),
     /// The worktrees of the repository.
     Worktree,
+    /// The changed files of the open one.
+    File,
 }
 
 #[derive(Default)]
@@ -24,12 +32,36 @@ pub(in super::super) struct Menu {
     open: Option<Which>,
     /// The one that a press outside closed last, and when.
     dismissed: Option<(Which, Instant)>,
+    /// How far the open one is scrolled. A new one for each, without a height until
+    /// that is drawn.
+    scroll: ScrollHandle,
 }
 
 impl Menu {
-    /// The names in the bar go, and their menus with them.
+    /// How far the open menu is scrolled. As long as it was not drawn, the row `at`
+    /// of its many is brought into sight.
+    pub(super) fn beginning_at(
+        &self,
+        at: Option<usize>,
+        of: usize,
+        room: &reader_bar::Room,
+    ) -> &ScrollHandle {
+        if self.scroll.bounds().size.height <= px(0.0)
+            && let Some(at) = at
+        {
+            let t = tokens();
+            // Its border and padding are no room for rows.
+            let edges = 2.0 * (t.size.hairline + t.size.menu_padding);
+            let height = (room.menu_height() - edges).max(0.0);
+            let down = scroll_offset_for_row(at, of, height);
+            self.scroll.set_offset(point(px(0.0), px(-down)));
+        }
+        &self.scroll
+    }
+
+    /// Forget the menu of a name that is no button in the bar any more.
     pub(in super::super) fn leave_names(&mut self) {
-        self.open = self.open.filter(|open| *open != Which::Worktree);
+        self.open = self.open.filter(|open| matches!(open, Which::More(_)));
     }
 }
 
@@ -48,7 +80,7 @@ impl Code {
             let was_open = code.menu.open == Some(which);
             code.close_menu(cx);
             if !was_open && !dismissed {
-                code.menu.open = Some(which);
+                (code.menu.open, code.menu.scroll) = (Some(which), ScrollHandle::new());
                 cx.notify();
             }
             code.focus_file(window, cx);
@@ -71,6 +103,7 @@ impl Code {
                 surface.map(Entity::entity_id) == Some(view)
             }
             Some(Which::Worktree) => self.has_worktree_button(),
+            Some(Which::File) => self.has_file_button(),
             None => false,
         }
     }

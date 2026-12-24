@@ -52,6 +52,14 @@ pub(super) struct ChangedRow {
     pub(super) binary: bool,
 }
 
+impl ChangedRow {
+    /// The lines put in and taken out, where they were counted.
+    pub(super) fn counts(&self) -> Option<(u64, u64)> {
+        let counts = (self.added.unwrap_or(0), self.removed.unwrap_or(0));
+        (!self.binary).then_some(counts)
+    }
+}
+
 /// Per-worktree state remembered while the pane lives, keyed by `(common, top)`.
 #[derive(Clone, Debug)]
 pub(super) struct WorktreeMemory {
@@ -961,6 +969,11 @@ impl Code {
             }
             (read_advanced, start)
         };
+        // Else the menu of a name comes back by itself when its button does, as
+        // with the next change after a commit.
+        if !self.has_menu(cx) {
+            self.menu.leave_names();
+        }
 
         if let Some((due, newest)) = start_for {
             let wait = due.saturating_duration_since(Instant::now());

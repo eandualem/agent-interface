@@ -8,7 +8,6 @@ use gpui::{Context, Div, SharedString, Stateful, canvas, div, prelude::*, px};
 use super::{
     Code,
     files::{FILE_ROW_HEIGHT, Words, row_lead_size},
-    list::format_count,
     open::Opened,
 };
 use crate::desktop::{
@@ -84,13 +83,7 @@ impl Code {
         let selected = wt.top == open.top;
         let working = repos.is_worktree_working(&wt.top);
         let wt_error = repos.worktree_error(&open.common, &wt.top);
-        let show_counts =
-            wt_error.is_none() && wt.counts_known && (wt.total_added > 0 || wt.total_removed > 0);
-        let added = (show_counts && wt.total_added > 0)
-            .then(|| format!("+{}", format_count(wt.total_added)));
-        let removed = (show_counts && wt.total_removed > 0)
-            .then(|| format!("\u{2212}{}", format_count(wt.total_removed)));
-
+        let is_counted = wt_error.is_none() && wt.counts_known;
         let folder = wt.top.to_string_lossy();
         let tip = SharedString::from(match wt_error {
             Some(err) => format!("{folder}\n{err}"),
@@ -152,25 +145,12 @@ impl Code {
                 .text_ellipsis()
                 .child(words.of(self, &wt.name, cx)),
         )
-        .when(added.is_some() || removed.is_some(), |el| {
-            el.child(
-                ui::text(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(t.space.s4))
-                        .font_family(t.font.mono.clone()),
-                    &t.text.label,
-                )
-                .children(added.map(|text| div().text_color(c.ok).child(words.of(self, &text, cx))))
-                .children(removed.map(|text| {
-                    div()
-                        .text_color(c.attention_text)
-                        .child(words.of(self, &text, cx))
-                })),
-            )
-        });
+        // After the name, as a selection goes through the words in this order.
+        .children(
+            is_counted
+                .then(|| words.counts(self, (wt.total_added, wt.total_removed), cx))
+                .flatten(),
+        );
         Some(row)
     }
 }

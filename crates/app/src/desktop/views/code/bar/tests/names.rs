@@ -3,6 +3,7 @@
 use super::*;
 
 const MENU: &str = "code-worktree-menu";
+const FILE_MENU: &str = "code-file-menu";
 
 /// Draw what the next frame brings as well: a menu learns there where its button
 /// is.
@@ -77,38 +78,123 @@ fn the_worktrees_name_lists_them_all_and_a_row_opens_one(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_files_name_lists_the_changed_ones_and_draws_those_in_sight(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("many-files");
+    init_repo(&top, "initial");
+    for number in 0..1000 {
+        fs::write(top.join(format!("f{number:03}")), "new\n").unwrap();
+    }
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    resize(600.0, &code, visual);
+    code.update(visual, |code, cx| {
+        // It lists them all the same.
+        code.set_files_mode(FilesMode::AllFiles, cx);
+        code.select_file("f500".into(), cx);
+    });
+    draw(&code, visual);
+    press("code-file", &code, visual);
+    let rows = [
+        "code-changed-row-0",
+        "code-changed-row-500",
+        "code-changed-row-999",
+    ];
+    assert_eq!(drawn(rows, visual), [false, true, false], "the open one");
+    let menu = visual.debug_bounds(FILE_MENU).unwrap();
+    let open = visual.debug_bounds(rows[1]).unwrap();
+    assert!(menu.contains(&open.center()), "{open:?} in {menu:?}");
+
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: menu.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-1e6))),
+        ..Default::default()
+    });
+    draw(&code, visual);
+    assert_eq!(drawn(rows, visual), [false, false, true], "at the end");
+    press(rows[2], &code, visual);
+    assert_eq!(drawn([FILE_MENU], visual), [false]);
+    let (file, has_keys) = visual.update(|window, cx| {
+        let code = code.read(cx);
+        let file = code.open.as_ref().unwrap().file.clone();
+        (file, code.is_in_file(window, cx))
+    });
+    assert_eq!((file.as_deref(), has_keys), (Some("f999"), true));
+
+    // Down to its lower edge, though nothing comes after it.
+    press("code-file", &code, visual);
+    let menu = visual.debug_bounds(FILE_MENU).unwrap();
+    let last = visual.debug_bounds(rows[2]).unwrap();
+    assert!(last.is_contained_within(&menu), "{last:?} in {menu:?}");
+    harness.finish();
+}
+
+/// Whether the file's name is there and whether it is a button, with the only file
+/// of a repository open.
+fn name_of_the_only_file(is_deleted: bool, cx: &mut TestAppContext) -> [bool; 2] {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("one-file");
+    init_repo(&top, "initial");
+    if is_deleted {
+        fs::remove_file(top.join("README.md")).unwrap();
+    }
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    resize(600.0, &code, visual);
+    code.update(visual, |code, cx| code.select_file("README.md".into(), cx));
+    draw(&code, visual);
+    let parts = drawn(["reader-file", "code-file"], visual);
+    harness.finish();
+    parts
+}
+
+#[gpui::test]
+fn without_changes_the_files_name_has_nothing_to_list(cx: &mut TestAppContext) {
+    assert_eq!(name_of_the_only_file(false, cx), [true, false]);
+}
+
+/// It has only words to show, and there can be others to go to.
+#[gpui::test]
+fn the_name_of_a_deleted_file_lists_the_changes(cx: &mut TestAppContext) {
+    assert_eq!(name_of_the_only_file(true, cx), [true, true]);
+}
+
+#[gpui::test]
 fn one_menu_of_the_bar_is_open_at_a_time(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, _, top, _) = init_repo_with_worktrees(dir.path());
     let (mut harness, code) = with_bar(&top, cx);
     let visual = &mut harness.visual;
     resize(600.0, &code, visual);
-    let menus = [MENU, "code-more-menu"];
+    let menus = [MENU, FILE_MENU, "code-more-menu"];
+    let none = [false; 3];
     press("code-worktree", &code, visual);
-    assert_eq!(drawn(menus, visual), [true, false]);
+    assert_eq!(drawn(menus, visual), [true, false, false]);
+    press("code-file", &code, visual);
+    assert_eq!(drawn(menus, visual), [false, true, false]);
     press("code-more", &code, visual);
-    assert_eq!(drawn(menus, visual), [false, true]);
+    assert_eq!(drawn(menus, visual), [false, false, true]);
     press("code-worktree", &code, visual);
-    assert_eq!(drawn(menus, visual), [true, false]);
+    assert_eq!(drawn(menus, visual), [true, false, false]);
     // The press on its own button closes it, and the click does not open it.
     press("code-worktree", &code, visual);
-    assert_eq!(drawn(menus, visual), [false, false]);
+    assert_eq!(drawn(menus, visual), none);
 
-    press("code-worktree", &code, visual);
+    press("code-file", &code, visual);
     visual.simulate_keystrokes("escape");
     draw(&code, visual);
-    assert_eq!(drawn(menus, visual), [false, false]);
+    assert_eq!(drawn(menus, visual), none);
     assert!(code.read_with(visual, |code, _| code.is_open()));
 
     // It goes with the next file, and when the column comes.
     press("code-worktree", &code, visual);
     visual.simulate_keystrokes("f7");
     draw(&code, visual);
-    assert_eq!(drawn(menus, visual), [false, false]);
-    press("code-worktree", &code, visual);
+    assert_eq!(drawn(menus, visual), none);
+    press("code-file", &code, visual);
     resize(1000.0, &code, visual);
     resize(600.0, &code, visual);
-    assert_eq!(drawn(menus, visual), [false, false]);
+    assert_eq!(drawn(menus, visual), none);
     harness.finish();
 }
 
@@ -118,6 +204,60 @@ const NAMES: [&str; 4] = [
     "code-worktree",
     "reader-file",
 ];
+
+/// Read again what has changed on disk, until this many files have.
+fn look_again(changed: usize, code: &Entity<Code>, visual: &mut VisualTestContext) {
+    code.update(visual, |code, cx| {
+        let common = code.open.as_ref().unwrap().common.clone();
+        code.repos.update(cx, |repos, _| {
+            let state = repos.repos.get_mut(&common).unwrap();
+            state.worktree_read_at.clear();
+        });
+        code.wake(cx);
+    });
+    wait_for(visual, code, |code| {
+        let open = code.open.as_ref().unwrap();
+        let rows = open.read.as_ref().map(|read| read.rows.len());
+        open.is_idle() && rows == Some(changed)
+    });
+    draw(code, visual);
+}
+
+/// An agent works on and commits while the changed files are listed, and then
+/// changes the next one.
+#[gpui::test]
+fn a_menu_whose_button_was_gone_does_not_come_back_with_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("agent-commits");
+    init_repo(&top, "initial");
+    fs::write(top.join("README.md"), "new\n").unwrap();
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    resize(600.0, &code, visual);
+    press("code-file", &code, visual);
+    let parts = ["code-file", FILE_MENU];
+    assert_eq!(drawn(parts, visual), [true, true]);
+
+    fs::write(top.join("b"), "new\n").unwrap();
+    look_again(2, &code, visual);
+    assert_eq!(
+        drawn(parts, visual),
+        [true, true],
+        "it goes on listing them"
+    );
+    fixtures::git(&top, &["add", "-A"]);
+    fixtures::git(&top, &["commit", "-qm", "both"]);
+    look_again(0, &code, visual);
+    assert_eq!(drawn(parts, visual), [false, false], "nothing to list");
+    fs::write(top.join("b"), "newer\n").unwrap();
+    look_again(1, &code, visual);
+    assert_eq!(
+        drawn(parts, visual),
+        [true, false],
+        "nobody opened it again"
+    );
+    harness.finish();
+}
 
 /// It lists the worktrees and the files itself.
 #[gpui::test]
@@ -155,20 +295,32 @@ fn what_is_selected_stays_while_a_menu_of_the_bar_is_open(cx: &mut TestAppContex
     let (_, _, top, _) = init_repo_with_worktrees(dir.path());
     let (mut harness, code) = with_bar(&top, cx);
     let visual = &mut harness.visual;
-    resize(600.0, &code, visual);
-    code.update(visual, |code, cx| {
-        code.file
-            .update(cx, |file, cx| file.show_message("words to copy", cx));
-    });
-    press("code-worktree", &code, visual);
-    assert_eq!(drawn([MENU], visual), [true]);
-    code.update(visual, |code, _| {
-        code.text_selection.borrow_mut().select_all()
-    });
-    for _ in 0..2 {
-        draw(&code, visual);
-        let selected = code.read_with(visual, |code, _| code.text_selection.borrow().selected());
-        assert_eq!(selected, "words to copy");
+    resize(1000.0, &code, visual);
+    press("code-files-button", &code, visual);
+    // The file's button has its counts only in a wide pane.
+    for (width, button, menu) in [
+        (600.0, "code-worktree", MENU),
+        (1000.0, "code-file", FILE_MENU),
+    ] {
+        resize(width, &code, visual);
+        code.update(visual, |code, cx| {
+            code.file
+                .update(cx, |file, cx| file.show_message("words to copy", cx));
+        });
+        press(button, &code, visual);
+        let parts = [menu, "code-file-counts"];
+        assert_eq!(drawn(parts, visual), [true, width == 1000.0]);
+        code.update(visual, |code, _| {
+            code.text_selection.borrow_mut().select_all();
+        });
+        for _ in 0..2 {
+            draw(&code, visual);
+            let selected = code.read_with(visual, |code, _| {
+                let selection = code.text_selection.borrow();
+                selection.selected()
+            });
+            assert_eq!(selected, "words to copy", "{menu}");
+        }
     }
     harness.finish();
 }
@@ -224,8 +376,10 @@ fn the_worktrees_name_is_cut_only_where_there_is_no_room_for_it(cx: &mut TestApp
     press("code-files-button", &code, visual);
     let names = ["code-worktree-name", "reader-file"];
     let whole = names.map(|part| width_of(part, visual));
-    let is_whole =
-        |[worktree, file]: [Pixels; 2]| [whole[0] - worktree < px(1.0), whole[1] - file < px(1.0)];
+    assert!(whole[0] > px(90.0) && whole[1] > px(20.0), "{whole:?}");
+    let is_whole = |[worktree, file]: [Pixels; 2]| {
+        [whole[0] - worktree, whole[1] - file].map(|short| short.abs() < px(1.0))
+    };
     resize(695.0, &code, visual);
     let shown = names.map(|part| width_of(part, visual));
     assert_eq!(is_whole(shown), [true, true], "{shown:?} of {whole:?}");
@@ -233,6 +387,29 @@ fn the_worktrees_name_is_cut_only_where_there_is_no_room_for_it(cx: &mut TestApp
     resize(300.0, &code, visual);
     let shown = names.map(|part| width_of(part, visual));
     assert_eq!(is_whole(shown), [false, true], "{shown:?} of {whole:?}");
+    harness.finish();
+}
+
+#[gpui::test]
+fn a_long_worktree_name_leaves_the_repository_its_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = two_worktrees(dir.path(), &"a-branch-name-".repeat(11), "bar.rs");
+    let (mut harness, code) = with_bar(&top, cx);
+    let visual = &mut harness.visual;
+    // Beside the column the bar has the whole name, and needs the room for it, or
+    // the button is out of reach.
+    resize(2600.0, &code, visual);
+    press("code-files-button", &code, visual);
+    resize(1000.0, &code, visual);
+    let worktree = width_of("code-worktree", visual);
+    assert!((worktree - px(240.0)).abs() < px(1.0), "{worktree:?}");
+    let repository = width_of("reader-title", visual);
+    assert!(repository > px(200.0), "{repository:?}");
+    // Alone in the bar it has all the room.
+    resize(600.0, &code, visual);
+    press("code-files-button", &code, visual);
+    let worktree = width_of("code-worktree-name", visual);
+    assert!(worktree > px(300.0), "{worktree:?}");
     harness.finish();
 }
 

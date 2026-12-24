@@ -454,8 +454,9 @@ fn a_long_repository_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAp
     ];
     let [[_, whole, ..], narrow @ ..] =
         parts_with_the_column_away(names, [1600.0, 420.0, 300.0, 250.0], cx);
+    assert!(whole.size.width > px(20.0), "{whole:?}");
     for [_, name, ..] in narrow {
-        let short = whole.size.width - name.size.width;
+        let short = (whole.size.width - name.size.width).abs();
         assert!(short < px(1.0), "{name:?}, whole {whole:?}");
     }
 }
@@ -469,8 +470,8 @@ fn the_buttons_stay_in_the_bar_however_narrow_the_pane_is(cx: &mut TestAppContex
         "a_file_whose_name_alone_fills_a_narrow_bar_as_well.rs",
     ];
     let [_, [_, name, ..], _] = parts_with_the_column_away(names, [1000.0, 300.0, 188.0], cx);
-    // The other name has given way to it, with what stands before it.
-    assert!(name.size.width > px(110.0), "{name:?}");
+    // The other name has given way to it. Its button has a chevron as well.
+    assert!(name.size.width > px(95.0), "{name:?}");
 }
 
 /// The repository's name is gone in this wide pane, and the worktree's is cut.
