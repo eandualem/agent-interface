@@ -164,8 +164,9 @@ a private terminal fixture (`scripts/test-linux-desktop.py`), and Documents
 (`scripts/test-linux-documents.py`) across four interface zoom and display DPI
 settings (`100%/96`, `150%/96`, `100%/144`, `100%/192`), checking WebRTC and
 network isolation, the WebKit process sandbox, and (at `100%/96`) file-chooser,
-navigation and popup denial and fail-closed sandbox override refusal. Record
-local verification in the pull request alongside hosted CI.
+navigation and popup denial, typing in the page and then in a native field,
+scrolling, closing and opening again, and fail-closed sandbox override refusal.
+Record local verification in the pull request alongside hosted CI.
 
 ## The terminal engine's native build
 

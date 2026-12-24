@@ -63,6 +63,8 @@ body { background: white; color: black; font: 24px sans-serif; padding: 24px; } 
 <input id="file" type="file" hidden>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p>
+<p><label for="field">TYPEHERE</label> <input id="field" oninput="typed.textContent=this.value"> <span id="typed"></span></p>
+<p style="margin-top: 1200px">FARBELOW</p>
 <script>
 // Read after the host has applied its palette, not the authored CSS alone.
 window.addEventListener('load', () => {
@@ -126,7 +128,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
     leaf = dict(id="000000000003", agent=None, view="reports", view_feed="documents")
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002", tabs=[
-            dict(id="000000000002", name="Fixture tab", focus=leaf['id'], tree=leaf)])])
+            dict(id="000000000002", name="NATIVE", focus=leaf['id'], tree=leaf)])])
     library = write_library(root, model)
 
     def command(*args, check=True):
@@ -173,11 +175,18 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 found.sort(key=lambda word: (int(word['top']), int(word['left'])))
                 return (found[-1] if last else found[0]) if found else None
 
-            def click(text, last=False):
+            def click(text, last=False, press=('click', '1')):
                 word = wait_for(lambda: find(text, last), text)
                 x = int(word['left']) + int(word['width']) // 2
                 y = int(word['top']) + int(word['height']) // 2
-                command('xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1')
+                command('xdotool', 'mousemove', '--window', window, str(x), str(y), *press)
+
+            def type_in_page(text):
+                click('TYPEHERE')
+                # The page keeps the keyboard with the pointer on a native control.
+                click('Documents', press=())
+                command('xdotool', 'type', '--delay', '50', text)
+                wait_for(lambda: find(text), f'{text} typed in the page')
 
             def sandboxed_processes():
                 # Inspect only this fixture's descendants, without command arguments.
@@ -226,6 +235,23 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 click('POPUPTEST')
                 wait_for(lambda: find('POPUPBLOCKED'), 'new window denied')
                 assert set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines()) == native_windows, 'unexpected popup'
+                type_in_page('PAGETYPED')
+                # Renaming the tab adds to its name. Keys that still reached the
+                # page would add to the word there.
+                click('NATIVE', press=('click', '--repeat', '2', '--delay', '80', '1'))
+                command('xdotool', 'type', '--delay', '50', 'TYPED')
+                command('xdotool', 'key', 'Return')
+                wait_for(lambda: find('NATIVETYPED') and find('PAGETYPED'), 'typing in a native field after the page')
+                assert not find('FARBELOW'), 'the page is not long enough to scroll'
+                click('DOCUMENTREADY', press=('click', '--repeat', '30', '--delay', '20', '5'))
+                wait_for(lambda: find('FARBELOW'), 'page scrolled by the wheel')
+                click('Documents')
+                wait_for(lambda: not any(Path(f'/proc/{pid}').exists() for pid in sandbox_pids),
+                         'web process gone with its Document')
+                click('Renderer')
+                wait_for(lambda: find('DOCUMENTREADY'), 'Document opened again')
+                type_in_page('TYPEDAGAIN')
+                sandbox_pids += wait_for(sandboxed_processes, 'sandboxed WebKit process of the reopened Document')
             assert not leaks, f'document made network requests: {leaks}'
             command('import', '-window', window, str(OUTPUT / 'document.png'))
             command('xdotool', 'windowactivate', '--sync', window)
@@ -254,7 +280,9 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 'Document API load', 'HTML render', 'authored fill opacity',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
                 'process seccomp and mount isolation',
-                *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
+                *(['file chooser denied', 'external navigation/new windows denied',
+                   'typing in the page and back in a native field', 'wheel scrolling',
+                   'closing ends the web process', 'opening again'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
                 *(['unsafe sandbox override refused'] if SCALE == 100 and DPI == 96 else []),
             ], scale=SCALE, dpi=DPI, sandbox_pids=sandbox_pids, requests=requests), indent=2))
