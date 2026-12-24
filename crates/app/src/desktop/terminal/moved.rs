@@ -48,6 +48,18 @@ pub(super) enum Unnamed {
     Lost,
 }
 
+/// Which agent a pane without a terminal is to open once it gets one.
+#[derive(Debug)]
+pub(in crate::desktop) enum Expected {
+    /// The one registered so, and no other of its name.
+    Registered(String),
+    /// Whichever has the name, as a person asked. No roster has named it yet.
+    Unnamed,
+    /// None before a person asks: the session of an agent that no roster had named
+    /// was lost, and this is what the pane says of it.
+    Nobody(String),
+}
+
 impl Target {
     /// Whether `leaf` of `space` is this pane with the same agent of its
     /// profile, reached another way.
@@ -65,15 +77,36 @@ impl Target {
 }
 
 impl LiveTerminal {
-    /// Open only the agent registered as `registration`: the one a person chose, or
-    /// the one its pane showed before. For a terminal just made.
-    pub fn expect_agent(&mut self, registration: String) {
-        self.registration = Some(registration);
+    /// Open only `agent`: the one a person chose, or the one its pane went by before.
+    /// For a terminal just made, whose first open has not begun.
+    pub fn expect_agent(&mut self, agent: Expected) {
+        match agent {
+            Expected::Registered(registration) => self.registration = Some(registration),
+            Expected::Unnamed => self.unnamed = Unnamed::Opened,
+            Expected::Nobody(said) => {
+                self.unnamed = Unnamed::Lost;
+                self.connecting = false;
+                self.error = Some(said);
+                self.error_is_end = true;
+            }
+        }
     }
 
-    /// The registration of the agent that it goes by now, if it knows one.
-    pub fn registration(&self) -> Option<String> {
-        self.registration.clone()
+    /// Which agent the next terminal of its pane is to open, if this one knows. A
+    /// session that it still shows is lost with it.
+    pub fn expected_agent(&self, cx: &gpui::App) -> Option<Expected> {
+        if let Some(registration) = &self.registration {
+            return Some(Expected::Registered(registration.clone()));
+        }
+        match self.unnamed {
+            Unnamed::None => None,
+            Unnamed::Opened if !self.attached(cx) => Some(Expected::Unnamed),
+            Unnamed::Opened | Unnamed::Lost => {
+                let said = self.error.clone();
+                let lost = || crate::view::remote::CONNECTION_LOST.into();
+                Some(Expected::Nobody(said.unwrap_or_else(lost)))
+            }
+        }
     }
 
     /// Whether the session this pane attached is still there.

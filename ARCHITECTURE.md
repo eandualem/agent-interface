@@ -213,7 +213,11 @@ goes with the press: in `AgentTarget` from the sidebar, an agent's menu and Jump
 swarm's tab as the roster gives it at the press. A pane gets its terminal only once
 its save has landed, or its tab is shown, so `Browser::expected_agents` holds the
 registration until then, by pane and for the attachment it was chosen with. The
-terminals that a profile resolved again drops leave theirs there for the next ones.
+terminals that a profile resolved again drops leave there what they go by, for the
+next ones: their registration, or that a person opened whoever has the name, or that
+only a person opens the next session, which a new terminal says at once and asks for
+nothing. A swarm's tab that is there already is given only what the press named, so
+a pane beside the swarm keeps its agent.
 A row without a registration, a run's view and a pane of the saved layout that no row
 led to name none, and local panes attach over tmux by the name.
 The roster may be older than the open. So a remote open also carries the

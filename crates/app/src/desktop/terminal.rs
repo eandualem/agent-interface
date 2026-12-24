@@ -11,6 +11,7 @@ mod stopped;
 mod waiting;
 
 use crate::desktop::components::Scrolling as _;
+pub(super) use moved::Expected;
 pub(super) use retry::Observation;
 use retry::*;
 use stopped::Launch;
@@ -1321,7 +1322,8 @@ impl LiveTerminal {
         cx.defer(move |cx| {
             let _ = this.update(cx, |terminal, cx| {
                 // Unless its agent was found elsewhere meanwhile, which has
-                // begun an open of its own or called this one off.
+                // begun an open of its own or called this one off, or the
+                // pane is left to a person.
                 if terminal.connecting && terminal.task.is_none() {
                     // From here `start_remote` says whether one is under way.
                     terminal.connecting = false;

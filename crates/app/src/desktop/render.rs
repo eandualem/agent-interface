@@ -27,7 +27,7 @@ impl Render for Browser {
             // Resolved again, its pane goes on with the same agent.
             let terminal = terminal.read(cx);
             if let Some(attachment) = terminal.target.leaf.attachment.clone() {
-                self.expect_agent(&id, attachment, terminal.registration());
+                self.expect_agent(&id, attachment, terminal.expected_agent(cx));
             }
         }
         self.settle_peek(cx);
@@ -398,8 +398,8 @@ impl Render for Browser {
                     .filter(|(attachment, _)| leaf.attachment.as_ref() == Some(attachment));
                 let terminal = cx.new(|cx| LiveTerminal::new(target, selected, environment, cx));
                 // It opens at the end of this turn.
-                if let Some((_, registration)) = expected {
-                    terminal.update(cx, |terminal, _| terminal.expect_agent(registration));
+                if let Some((_, agent)) = expected {
+                    terminal.update(cx, |terminal, _| terminal.expect_agent(agent));
                 }
                 cx.subscribe(
                     &terminal,
@@ -1720,7 +1720,8 @@ impl Browser {
                         session: name.clone(),
                         source_socket: None,
                     };
-                    browser.expect_agent(&pane, attachment, registration.clone());
+                    let agent = registration.clone().map(terminal::Expected::Registered);
+                    browser.expect_agent(&pane, attachment, agent);
                     if let Some((profile, agent)) = went.as_ref() {
                         recent_agents::went_to(profile, agent);
                     }

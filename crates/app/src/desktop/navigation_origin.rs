@@ -1,6 +1,6 @@
 //! Delayed navigation retains the displayed workspace and connection epoch.
 
-use super::{Browser, workspace_profiles::Route};
+use super::{Browser, terminal::Expected, workspace_profiles::Route};
 use agent_interface_model::Workspace;
 use agent_interface_roster::profiles::ConnectionKey;
 use std::{path::PathBuf, rc::Rc};
@@ -229,7 +229,8 @@ impl Browser {
             && model.choose_pane(&pane);
         // One not shown since the app started opens its terminal only now.
         if chosen && let Some(attachment) = model.pane().and_then(|leaf| leaf.attachment.clone()) {
-            self.expect_agent(&pane, attachment, target.registration.clone());
+            let agent = target.registration.clone().map(Expected::Registered);
+            self.expect_agent(&pane, attachment, agent);
         }
         chosen
     }

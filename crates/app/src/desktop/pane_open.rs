@@ -8,7 +8,8 @@ use gpui::{AnyElement, Context, PathPromptOptions, Window, div, prelude::*};
 
 use super::{
     Attaching, AttachmentEdit, Beside, Browser, Choice, Owed, Selection, SessionChooser, Target,
-    agent_status, navigation_origin, settings, split_resize, views, workspace, workspace_profiles,
+    agent_status, navigation_origin, settings, split_resize, terminal::Expected, views, workspace,
+    workspace_profiles,
 };
 use crate::library::{Library, WindowLayout};
 
@@ -31,32 +32,25 @@ pub(super) fn profile_attachment(
 }
 
 impl Browser {
-    /// Note that the pane `id`, attached as `attachment`, is to open the agent
-    /// registered as `registration` and no other of its name, or whichever has the
-    /// name with none. Only a remote pane that has no terminal: one that has knows
-    /// its agent itself, and a local one goes over tmux.
+    /// Note which `agent` the pane `id`, attached as `attachment`, is to open. None
+    /// leaves what is noted, as a terminal does that is there. Only a remote pane that
+    /// has no terminal: one that has knows its agent itself, and a local one goes over
+    /// tmux.
     pub(super) fn expect_agent(
         &mut self,
         id: &str,
         attachment: Attachment,
-        registration: Option<String>,
+        agent: Option<Expected>,
     ) {
-        if self.terminals.contains_key(id) {
-            return;
-        }
-        match registration.filter(|_| attachment.remote_profile.is_some()) {
-            Some(registration) => {
-                let agent = (attachment, registration);
-                self.expected_agents.insert(id.to_owned(), agent);
-            }
-            None => {
-                self.expected_agents.remove(id);
-            }
+        let opens = attachment.remote_profile.is_some() && !self.terminals.contains_key(id);
+        if let Some(agent) = agent.filter(|_| opens) {
+            self.expected_agents
+                .insert(id.to_owned(), (attachment, agent));
         }
     }
 
-    /// [`Self::expect_agent`] for every pane of the tab selected in `layout`, by the
-    /// registration of the agent it is attached to.
+    /// [`Self::expect_agent`] for every pane of the tab selected in `layout` whose
+    /// agent has a `registration` by its name.
     pub(super) fn expect_agents(
         &mut self,
         layout: &Layout,
@@ -65,8 +59,8 @@ impl Browser {
         let leaves = layout.tab().map(|tab| tab.tree.leaves());
         for leaf in leaves.unwrap_or_default() {
             if let Some(attachment) = leaf.attachment.clone() {
-                let registration = registration(&attachment.session);
-                self.expect_agent(&leaf.id, attachment, registration);
+                let agent = registration(&attachment.session).map(Expected::Registered);
+                self.expect_agent(&leaf.id, attachment, agent);
             }
         }
     }
