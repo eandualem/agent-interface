@@ -47,26 +47,37 @@ jobs:
             --log trial-out/requests.txt > ready.json 2> trial-out/stand-in.txt &
           cargo build --release --locked -p agent-interface-video-trial
           for _ in $(seq 240); do [ -s ready.json ] && break; sleep 1; done
-          # A clip of about 1 GiB in the place of the long one: the short one, 17 times.
-          mkdir clips-gib
-          ln clips/* clips-gib/
-          rm clips-gib/long.mp4
-          ffmpeg -nostdin -loglevel error -stream_loop 16 -i clips/short.mp4 -c copy -movflags +faststart clips-gib/long.mp4
-          python3 -B scripts/video-stand-in.py --serve-only --clips "$PWD/clips-gib" --seconds 60 \
-            --log trial-out/requests-gib.txt > ready-gib.json 2>> trial-out/stand-in.txt &
-          for _ in $(seq 60); do [ -s ready-gib.json ] && break; sleep 1; done
-          cat trial-out/stand-in.txt; ls -l clips clips-gib; ffprobe -v error -show_entries format=duration,size clips-gib/long.mp4
-      - name: The page as it is, which should keep the whole file
-        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-gib.json trial-out/auto auto long 16
-      - name: Only the metadata first, and then playing
+          # In the place of the short one that of 720p, 10 s and 4 MB; of the two others one of
+          # about 1 GiB, the short one 17 times: with its index at the end, and in fragments.
+          mkdir clips-made
+          ln clips/page.mp4 clips-made/short.mp4
+          for each in page short long uhd; do ln clips/$each.jpg clips-made/$each.jpg; done
+          ln clips/page.mp4 clips-made/page.mp4
+          ffmpeg -nostdin -loglevel error -stream_loop 16 -i clips/short.mp4 -c copy clips-made/long.mp4 &
+          ffmpeg -nostdin -loglevel error -stream_loop 16 -i clips/short.mp4 -c copy \
+            -movflags +frag_keyframe+empty_moov+default_base_moof clips-made/uhd.mp4
+          wait $!
+          python3 -B scripts/video-stand-in.py --serve-only --clips "$PWD/clips-made" --seconds 60 \
+            --log trial-out/requests-made.txt > ready-made.json 2>> trial-out/stand-in.txt &
+          for _ in $(seq 60); do [ -s ready-made.json ] && break; sleep 1; done
+          cat trial-out/stand-in.txt; ls -l clips clips-made
+          for each in clips/short clips-made/short clips-made/long clips-made/uhd; do
+            ffprobe -v error -show_entries format=duration,size $each.mp4
+          done
+      - name: A clip of 4 MB, from its start to its end
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-made.json trial-out/small whole short 16
+      - name: A clip of 59 MiB, from its start to its end
         if: success() || failure()
-        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-gib.json trial-out/metadata metadata long 16
-      - name: Looping until it plays
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready.json trial-out/short whole short 16
+      - name: About 1 GiB with its index at the end
         if: success() || failure()
-        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-gib.json trial-out/loop loop long 16
-      - name: The shared memory of the three, second by second
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-made.json trial-out/index-at-end metadata long 16
+      - name: About 1 GiB in fragments
         if: success() || failure()
-        run: python3 -B crates/video-trial/run.py memory trial-out/auto trial-out/metadata trial-out/loop | tee trial-out/memory.txt
+        run: xvfb-run -a -s '-screen 0 1280x800x24 -noreset' dbus-run-session -- python3 -B crates/video-trial/run.py target/release/video-trial ready-made.json trial-out/fragmented metadata uhd 16
+      - name: The shared memory of the four, second by second
+        if: success() || failure()
+        run: python3 -B crates/video-trial/run.py memory trial-out/small trial-out/short trial-out/index-at-end trial-out/fragmented | tee trial-out/memory.txt
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
         if: always()
         with:

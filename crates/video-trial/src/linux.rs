@@ -352,7 +352,7 @@ impl Opened {
         assert!(PAGE.contains(SOURCE), "the player's page has changed");
         let policy = |more: &str| format!("default-src 'none'; style-src 'unsafe-inline'; {more}");
         let size = record.bytes;
-        let about = json!({"way": way, "size": size, "hangs": hang.is_some()});
+        let about = json!({"way": way, "size": size, "hangs": hang.is_some(), "seconds": record.duration_ms as f64 / 1000.0});
         let waiting = Waiting::default();
         let said = teller.clone();
         let builder = WebViewBuilder::new()
@@ -376,7 +376,7 @@ impl Opened {
             let policy = policy("media-src clip:");
             // What a way sets stands before the source, as WebKit chooses once for all.
             let about = match way {
-                "metadata" => r#"preload="metadata""#,
+                "metadata" | "whole" => r#"preload="metadata""#,
                 "loop" => r#"preload="auto" loop"#,
                 _ => r#"preload="auto""#,
             };

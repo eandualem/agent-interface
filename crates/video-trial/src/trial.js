@@ -52,7 +52,10 @@
     const quality = () => video.getVideoPlaybackQuality?.() ?? {};
     const shown = () => quality().totalVideoFrames ?? 0;
     let waits = 0;
-    video.addEventListener('waiting', () => waits++);
+    video.addEventListener('waiting', () => {
+      waits++;
+      tell('waiting', { time: video.currentTime });
+    });
     let going = false;
     video.addEventListener('timeupdate', () => going ||= video.currentTime > 0);
     const failed = new Promise((_, fail) => {
@@ -77,9 +80,8 @@
       stood = standstill();
       video.src = made;
     }
-    if (ABOUT.way === 'metadata') {
-      await unlessFailed(new Promise(done => video.readyState > 0 ? done()
-        : video.addEventListener('loadedmetadata', done, { once: true })));
+    if (ABOUT.way === 'metadata' || ABOUT.way === 'whole') {
+      if (!await unlessFailed(when(() => video.readyState > 0, now() + 30000))) throw new Error('no metadata within 30 s');
     }
     if (ABOUT.way === 'loop') video.addEventListener('playing', () => { video.loop = false; }, { once: true });
     video.play().catch(error => tell('play was refused', { why: String(error) }));
@@ -87,13 +89,30 @@
     if (ABOUT.hangs) return;
     const limit = now() + 20000;
     const [picture, time] = await unlessFailed(Promise.all([when(() => shown() > 0, limit), when(() => going, limit)]));
-    tell('first', { picture, time, stood: stood(), duration: video.duration });
+    // A fragmented file may not say its length, or say it late.
+    const length = Math.abs(video.duration - ABOUT.seconds) < 1 ? video.duration : ABOUT.seconds;
+    tell('first', { picture, time, stood: stood(), length, told: String(video.duration) });
     if (!picture && !time) throw new Error('neither a picture nor the time going on within 20 s');
+
+    if (ABOUT.way === 'whole') {
+      const [clock, place] = [now(), video.currentTime];
+      tell('plays on');
+      const ended = await unlessFailed(when(() => video.ended, clock + (length - place) * 1500 + 10000));
+      const all = quality();
+      tell('played', {
+        clock: (ended ?? now()) - clock, came: (video.currentTime - place) * 1000, waits,
+        shown: all.totalVideoFrames, dropped: all.droppedVideoFrames,
+      });
+      tell('ends', { took: ended && ended - clock, time: video.currentTime });
+      tell('look', { what: 'end' });
+      await rest(1000);
+      return tell('measured', { told: String(video.duration) });
+    }
 
     await unlessFailed(rest(1000));
     // From the second on, the 40 s below stay within one of the copies the clip is made of.
-    for (const part of [0.8, 0.42]) {
-      const to = part * video.duration;
+    for (const [what, part] of [['seek-1', 0.8], ['seek-2', 0.42]]) {
+      const to = part * length;
       let done = false;
       video.addEventListener('seeked', () => done = true, { once: true });
       const asked = now();
@@ -107,7 +126,7 @@
       const took = at => at && at - asked;
       tell('seek', { to, seeked: took(seeked), picture: took(picture), time: took(time) });
       await unlessFailed(rest(1000));
-      tell('look', { time: video.currentTime });
+      tell('look', { what, time: video.currentTime });
       await unlessFailed(rest(1000));
     }
 
@@ -126,10 +145,13 @@
     const end = new Promise(done => video.addEventListener('ended', () => done(now()), { once: true }));
     const last = now();
     tell('seeking');
-    video.currentTime = video.duration - 2;
+    video.currentTime = length - 2;
     const ended = await unlessFailed(Promise.race([end, rest(10000)]));
     tell('ends', { took: ended ? ended - last : null, time: video.currentTime, loop: video.loop });
-    tell('measured');
+    // Its controls show, and with them the length a person sees.
+    tell('look', { what: 'end' });
+    await rest(1000);
+    tell('measured', { told: String(video.duration) });
   };
 
   addEventListener('DOMContentLoaded', () => {

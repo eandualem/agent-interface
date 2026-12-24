@@ -49,7 +49,7 @@ def memory(folders):
             given = [event["unix"] for event in data["events"] if event["name"] == "piece"]
             marks = {int((event["unix"] - start) / 1000): event["name"] for event in data["events"]
                      if event["name"] in ("first", "seeking", "plays on", "played", "closing")}
-            ways[path.stem.split("-")[0]] = {second: f"{(each['shared'] - before) / MIB:.0f} / {sum(time <= each['unix'] for time in given)}"
+            ways[Path(folder).name] = {second: f"{(each['shared'] - before) / MIB:.0f} / {sum(time <= each['unix'] for time in given)}"
                                              f" {marks.get(second, ''):<9}" for second, each in told.items()}
     print("Shared memory grew by / given out until then, MiB\n" + "second".ljust(8) + "".join(f"{way:>24}" for way in ways))
     for second in range(max(map(max, ways.values()), default=-1) + 1):
@@ -122,9 +122,8 @@ def play(loop, env):
             if events[-1]["name"] == "plays on":
                 threading.Timer(2, look).start()
             # The clip's own clock in this picture says whether the seek came to its place.
-            if events[-1]["name"] == "look":
-                seen["looks"] = seen.get("looks", 0) + 1
-                threading.Thread(target=picture, args=[f"seek-{seen['looks']}"]).start()
+            if events[-1]["name"] in ("look", "broken"):
+                threading.Thread(target=picture, args=[events[-1].get("what", "broken")]).start()
 
     def picture(when):
         subprocess.run(["import", "-window", "root", str(OUT / f"{name}-{when}.png")], env=env, timeout=20)
@@ -174,11 +173,13 @@ def summary(events, samples, seen):
         for name, what in (("first picture", "picture"), ("time goes on after", "time")):
             row[f"{name}, ms"] = first[what] and round(first[what] - opening["unix"])
         row["page stood still till then, ms"] = round(first["stood"])
+        row["the length it tells first / last, s"] = f"{first['told'][:8]} / {(said('measured') or {}).get('told', '-')[:8]}"
     if played:
         row["came against the clock, %"] = round(100 * played["came"] / played["clock"], 1)
         row["pictures shown / dropped"] = f"{played.get('shown')} / {played.get('dropped')}"
         row["dropped, %"] = round(100 * (played.get("dropped") or 0) / max(played.get("shown") or 0, 1), 1)
         row["waits"] = played["waits"]
+        row["waits from the opening on, at s"] = ", ".join(f"{event['time']:.1f}" for event in events if event["name"] == "waiting") or "-"
         if row["came against the clock, %"] < 95:
             faults.append("falls behind the clock")
     else:
@@ -188,7 +189,8 @@ def summary(events, samples, seen):
         row["requests for the file"] = len(asks)
     # What was read in each part of the run, and how fast until WebKit first held back.
     marks = [event for event in events if event["name"] in ("opening", "seeking", "plays on", "played", "closing")]
-    for name, begin, end in zip(("opening", "seek 1", "seek 2", "the 40 s"), marks, marks[1:]):
+    parts = ("opening", "the rest") if WAY == "whole" else ("opening", "seek 1", "seek 2", "the 40 s")
+    for name, begin, end in zip(parts, marks, marks[1:]):
         pieces = [event["unix"] for event in events if event["name"] == "piece" and begin["unix"] <= event["unix"] < end["unix"]]
         run = pieces[:next((place for place, (one, next_) in enumerate(zip(pieces, pieces[1:]), 1) if next_ - one > 500), len(pieces))]
         speed = f"{(len(run) - 1) / (run[-1] - run[0]) * 1000:.1f}" if len(run) > 3 else "-"
@@ -206,14 +208,14 @@ def summary(events, samples, seen):
         row[f"seek {number}: seeked/picture/time, ms"] = " / ".join("never" if time is None else f"{time:.0f}" for time in times)
         if any(time is None or time > 3000 for time in times):
             faults.append(f"seek {number} over 3 s")
-    if played and len(seeks) < 2:
+    if played and WAY != "whole" and len(seeks) < 2:
         faults.append(f"{len(seeks)} of 2 seeks")
     if ends := said("ends"):
         row["ended after, ms"] = ends["took"] and round(ends["took"])
         if not ends["took"]:
             faults.append("does not end")
     row["seeks to, s"] = ", ".join(f"{seek['to']:.1f}" for seek in seeks) or "-"
-    row["the clip's clocks should show"] = ", ".join(f"{look['time'] % (first['duration'] / COPIES):.1f}" for look in looks) or "-"
+    row["the clip's clocks should show"] = ", ".join(f"{look['time'] % (first['length'] / COPIES):.1f}" for look in looks if "time" in look) or "-"
     if turns:
         row["longest turn / gap, ms"] = f"{turns['longest']:.1f} / {turns['gap']:.1f}"
         row["turns over 50 ms"] = turns["over 50 ms"]

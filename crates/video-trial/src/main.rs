@@ -5,7 +5,8 @@
 //! of them, or `stream`, which plays the file's own address. `auto`,
 //! `metadata` and `loop` play that through a pipe between the reader and GTK: with the page
 //! as it is, with preload="metadata" and no play before the metadata is there, and looping
-//! until it plays. LOOP is the milliseconds between two turns of GTK, or `own` for GTK's own
+//! until it plays. `whole` is `metadata` without the seeks, from the start to the end of the
+//! clip. LOOP is the milliseconds between two turns of GTK, or `own` for GTK's own
 //! loop.
 //! Each step is a line of JSON with the wall clock in milliseconds.
 
