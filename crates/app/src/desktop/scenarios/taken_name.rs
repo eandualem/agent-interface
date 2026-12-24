@@ -10,7 +10,7 @@ use std::{
 
 use agent_interface_roster::Snapshot;
 use gpui::{Keystroke, TestAppContext, VisualTestContext, WindowHandle};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::core_terminals::{pane_error, pass_a_minute, press_open_again, terminal_opens, typed};
 use super::moved_agents::{place_worker, unlist_worker, worker_listed};
@@ -410,6 +410,43 @@ fn a_pane_goes_on_by_itself_once_its_agent_has_the_name_again(cx: &mut TestAppCo
     assert_eq!(terminal_opens(&lost.core), lost.opens + 2);
     assert_eq!(expected(&lost.core).pop().flatten(), Some(own));
     assert!(typed(lost.theirs.as_ref().unwrap()).is_empty());
+    close_browser(lost.window, &mut lost.vcx);
+}
+
+/// Its agent can be restarting when it gets its name back. That is no restart of a
+/// session that the pane had, and it opens the agent as it would without one.
+#[gpui::test]
+fn a_restart_does_not_keep_a_pane_from_its_agent_that_has_the_name_again(cx: &mut TestAppContext) {
+    let mut lost = Lost::once_the_name_is(Some(ANOTHER), "name-returned-restarting", cx);
+    let own = expected(&lost.core).pop().flatten().unwrap();
+    lost.read_until_listed(Some(ANOTHER));
+
+    let restarted = json!({
+        "name": "worker",
+        "registration_id": own,
+        "runtime": "codex",
+        "restart": {"id": 7, "phase": "ready", "status": "finished"},
+    });
+    let inspect = "/api/agents/worker/inspect";
+    lost.core.route("GET", inspect, FakeReply::ok(restarted));
+    let stopped = worker_listed(&lost.core, "other-machine", "offline", Some(&own));
+    let mut agents: Value = serde_json::from_str(&stopped.body).unwrap();
+    for agent in agents["items"].as_array_mut().unwrap() {
+        if agent["name"] == "worker" {
+            agent["restart"] = json!({"id": 7, "phase": "starting", "status": "pending"});
+        }
+    }
+    lost.core.route("GET", "/api/agents", FakeReply::ok(agents));
+    wait_until(&mut lost.vcx, lost.window, |browser, _| {
+        let agents = browser.active_agents().unwrap();
+        agents.get("worker").restart.is_some()
+    });
+
+    give_the_name_back(&lost.core, &own);
+    wait_for_terminal_text(lost.window, &mut lost.vcx, &lost.pane, "ITS_OWN_AGAIN");
+    pass_a_minute(&mut lost.vcx);
+    assert_eq!(terminal_opens(&lost.core), lost.opens + 2, "once");
+    assert_eq!(expected(&lost.core).pop().flatten(), Some(own));
     close_browser(lost.window, &mut lost.vcx);
 }
 
