@@ -2586,7 +2586,10 @@ fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::
         .update(&mut h.visual, |pane, _, cx| {
             pane.send(
                 "access-browser-take-back".into(),
-                Change::Browser(BrowserChange::TakeBack("youtube".into())),
+                Change::Browser(BrowserChange::TakeBack(
+                    "youtube".into(),
+                    "2026-11-27T10:12:00Z".into(),
+                )),
                 cx,
             );
         })
@@ -4367,6 +4370,110 @@ fn a_browser_taken_back_stays_so_while_another_is(cx: &mut gpui::TestAppContext)
     assert_eq!(offered(&mut h), [true, false], "its next hold");
     take_back(&mut h, "instagram", next);
     assert_eq!(sent(&h).len(), 3);
+    h.finish();
+}
+
+/// Instagram's Take it back.
+#[cfg(debug_assertions)]
+const TAKE_BACK: &str = "access-browser-take-back-instagram";
+
+/// The browsers as listed, on a Core that is told which hold a take-back is
+/// of, and where Instagram's can be pressed.
+#[cfg(debug_assertions)]
+fn open_with_a_hold(
+    cx: &mut gpui::TestAppContext,
+    label: &str,
+) -> (AccessHarness, Value, gpui::Bounds<gpui::Pixels>) {
+    let core = FakeCore::start_listing(label, &["browser_release_expected_holder_v1"]);
+    let list: Value = serde_json::from_str(BROWSERS_FIXTURE).unwrap();
+    let mut h = AccessHarness::open_on(cx, core, &list.to_string(), |_| {});
+    let detail = browser_detail_for("instagram", "Instagram", "in_use", "https://example.com/");
+    h.core
+        .route("GET", "/api/browsers/instagram", FakeReply::ok(&detail));
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    h.settle();
+    let button = h.visual.debug_bounds(TAKE_BACK).expect("its hold can end");
+    (h, list, button)
+}
+
+/// A press begun on one hold's Take it back and let go once the next hold
+/// stands there takes back neither.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_press_on_take_it_back_never_ends_the_next_hold(cx: &mut gpui::TestAppContext) {
+    let (mut h, mut list, button) = open_with_a_hold(cx, "browser-take-back-pressed");
+    let (at, left) = (button.center(), gpui::MouseButton::Left);
+    h.visual
+        .simulate_mouse_down(at, left, gpui::Modifiers::none());
+
+    list["items"][0]["holder"]["since"] = json!("2026-11-27T10:20:00Z");
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+    let next = h.visual.debug_bounds(TAKE_BACK).expect("the next hold's");
+    assert!(next.contains(&at), "{next:?} is not where the press began");
+    h.visual
+        .simulate_mouse_up(at, left, gpui::Modifiers::none());
+    h.settle();
+    let asked = h.core.requests();
+    assert!(
+        asked.iter().all(|asked| asked.method != "DELETE"),
+        "the next hold was taken back"
+    );
+    h.finish();
+}
+
+/// The hold pressed on can be over before Core hears of it, and the next one
+/// begun. Core is told which was meant, ends neither and says so; the one that
+/// stands is shown with its own button, and nothing is sent for it.
+// `debug_bounds` is recorded only with debug assertions.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn taking_back_a_hold_that_is_over_ends_no_other(cx: &mut gpui::TestAppContext) {
+    const REFUSED: &str = "Another agent holds this browser by now.";
+    let (mut h, mut list, button) = open_with_a_hold(cx, "browser-take-back-over");
+
+    // The next agent has it before the press arrives.
+    let since = list["items"][0]["holder"]["since"].clone();
+    let next = "2026-11-27T10:20:00Z";
+    list["items"][0]["holder"] = json!({ "agent": "editor", "since": next, "tabs": 1 });
+    h.core.route("GET", "/api/browsers", FakeReply::ok(&list));
+    h.core.enqueue(
+        "DELETE",
+        "/api/browsers/instagram/hold",
+        FakeReply::refused(409, "conflict", REFUSED),
+    );
+    h.visual
+        .simulate_click(button.center(), gpui::Modifiers::none());
+    h.settle();
+
+    let asked = h.core.requests().into_iter();
+    let ended: Vec<Value> = asked
+        .filter(|asked| asked.method == "DELETE")
+        .map(|asked| serde_json::from_slice(&asked.body).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        ended,
+        [json!({ "expected_holder_since": since })],
+        "sent once, for the hold pressed on"
+    );
+    assert!(h.visual.debug_bounds(TAKE_BACK).is_some());
+    h.window
+        .read_with(&h.visual, |pane, _| {
+            let holder = pane.model.as_ref().unwrap().browsers.items[0]
+                .holder
+                .as_ref();
+            assert_eq!(holder.map(|holder| holder.since.as_str()), Some(next));
+            let notice = pane.notice.as_ref().expect("Core's reason");
+            assert!(notice.refused && notice.text.contains(REFUSED));
+        })
+        .unwrap();
     h.finish();
 }
 

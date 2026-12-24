@@ -837,24 +837,34 @@ fn the_agents_heading_counts_an_agent_that_asks_with_its_browser(cx: &mut TestAp
     });
     drawn(&mut vcx, "agent-worker");
     let says = |vcx: &mut VisualTestContext| {
-        vcx.refresh().expect("draw the heading");
+        // Drawn before it returns; `vcx.refresh()` leaves it to the next update.
+        vcx.update(|window, _| window.refresh());
         ["agents-all quiet", "agents-1 need you", "agents-2 need you"]
             .into_iter()
             .find(|&heading| vcx.debug_bounds(heading).is_some())
     };
     assert_eq!(says(&mut vcx), Some("agents-all quiet"));
 
-    // It asks with two browsers.
+    // It asks with one on another machine alone.
     let asked = hold(&held, Some("asked"), None);
     let mut away = asked["browser"].clone();
     away["id"] = json!("studio");
     away["name"] = json!("Studio");
     away["machine"] = json!("machine-elsewhere");
     away["machine_name"] = json!("build-box");
+    route(&core, &taken, &[&away]);
+    tell(&core, &taken);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 2
+    });
+    assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    // Then with the one here as well.
     route(&core, &asked, &[&away]);
     tell(&core, &asked);
     wait_until(&mut vcx, window, |browser, cx| {
-        browser.held_browsers(cx).len() == 2
+        let mut held = browser.held_browsers(cx).iter();
+        held.all(|held| held.asking().is_some())
     });
     assert_eq!(says(&mut vcx), Some("agents-1 need you"));
 
@@ -880,6 +890,138 @@ fn the_agents_heading_counts_an_agent_that_asks_with_its_browser(cx: &mut TestAp
             .is_some_and(|state| state.needs_you())
     });
     assert_eq!(says(&mut vcx), Some("agents-1 need you"));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// An agent that asks for the person with its browser is in sight as one that
+/// needs them, whatever its own state: the panel keeps a row of one that is
+/// offline, and the rail marks both and counts only the others with `+`. One
+/// that the roster doesn't know has no session to go to, so the rail opens its
+/// menu.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_agent_that_asks_with_its_browser_is_in_sight(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-in-sight");
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let one = agents["items"][0].clone();
+    agents["items"] = [("worker", "idle"), ("helper", "idle"), ("gone", "offline")]
+        .into_iter()
+        .enumerate()
+        .map(|(at, (name, state))| {
+            let mut agent = one.clone();
+            agent["name"] = json!(name);
+            agent["session"] = json!(name);
+            agent["registration_id"] = json!(format!("{:0>32}", at + 1));
+            agent["state"] = json!(state);
+            agent["online"] = json!(state != "offline");
+            agent["machine"]["id"] = held["browser"]["machine"].clone();
+            agent
+        })
+        .collect();
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let asked = hold(&held, Some("asked"), None);
+    let mut other = asked["browser"].clone();
+    other["id"] = json!("studio");
+    other["name"] = json!("Studio");
+    other["holder"]["agent"] = json!("gone");
+    let mut third = other.clone();
+    third["id"] = json!("archive");
+    third["name"] = json!("Archive");
+    third["holder"]["agent"] = json!("stranger");
+    route(&core, &asked, &[&other, &third]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.held_browsers(cx).len() == 3
+    });
+    drawn(&mut vcx, "agent-worker");
+    let seen = |vcx: &mut VisualTestContext, all: &[&'static str]| -> Vec<&'static str> {
+        // Drawn before it returns; `vcx.refresh()` leaves it to the next update.
+        vcx.update(|window, _| window.refresh());
+        let all = all.iter().copied();
+        all.filter(|&one| vcx.debug_bounds(one).is_some()).collect()
+    };
+    let panel = ["agent-gone"];
+    let rail = [
+        "rail-worker-needs you",
+        "rail-gone-needs you",
+        "rail-stranger-needs you",
+        "rail-others-1",
+    ];
+    let in_panel = seen(&mut vcx, &panel);
+    settings::set_sidebar_collapsed(true);
+    let in_rail = seen(&mut vcx, &rail);
+    assert_eq!((in_panel, in_rail), (panel.to_vec(), rail.to_vec()));
+
+    let tabs = |vcx: &mut VisualTestContext| {
+        super::wait_for_save(window, vcx);
+        window
+            .read_with(vcx, |browser, _| {
+                let model = browser.layout.as_ref().expect("a layout").model();
+                model.workspace().expect("a workspace").tabs.len()
+            })
+            .expect("read the tabs")
+    };
+    let before = tabs(&mut vcx);
+    press(&mut vcx, "rail-stranger-needs you");
+    let after = tabs(&mut vcx);
+    let menu = window
+        .read_with(&vcx, |browser, _| {
+            browser.agent_menu.as_ref().map(|menu| menu.name.clone())
+        })
+        .expect("read the menu");
+    assert_eq!((after, menu.as_deref()), (before, Some("stranger")));
+
+    close_browser(window, &mut vcx);
+    drop(core);
+    drop(dir);
+}
+
+/// What a folded agent's row counts gives way first, its browsers too, so the
+/// needs-you mark at the row's end says that it asks with one of them: whole,
+/// beside its machine at the usual width as in the narrowest panel.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_folded_agents_row_shows_whole_that_it_asks(cx: &mut TestAppContext) {
+    let (core, held) = core_with_hold("handover-folded");
+    let mut agents: Value = serde_json::from_str(AGENTS).expect("parse agents");
+    let mut worker = agents["items"][0].clone();
+    worker["machine"] = json!({ "id": "machine-elsewhere", "name": "build-box" });
+    worker["state"] = json!("idle");
+    worker["background"] = Value::Null;
+    agents["items"] = json!([worker]);
+    core.route("GET", "/api/agents", FakeReply::ok(&agents));
+    let mut asked = hold(&held, Some("asked"), None);
+    asked["browser"]["machine"] = json!("machine-elsewhere");
+    asked["browser"]["machine_name"] = json!("build-box");
+    route(&core, &asked, &[]);
+
+    let (dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    drawn(&mut vcx, "browser-asked");
+    window
+        .update(&mut vcx, |browser, _, cx| {
+            browser.folded_agents.insert("worker".into());
+            cx.notify();
+        })
+        .expect("fold the agent");
+    let size = &tokens().size;
+    for width in [size.panel_width, size.panel_min] {
+        settings::set_sidebar_width(width as u32);
+        vcx.update(|window, _| window.refresh());
+        assert!(vcx.debug_bounds("browser-asked").is_none(), "not folded");
+        assert!(vcx.debug_bounds("machine-agent-worker").is_some());
+        let row = vcx.debug_bounds("agent-worker").expect("its row");
+        let mark = vcx
+            .debug_bounds("agent-asks-agent-worker")
+            .unwrap_or_else(|| panic!("nothing in the row says that it asks, at {width}"));
+        assert!(
+            mark.left() >= row.left() && mark.right() <= row.right(),
+            "the mark {mark:?} is cut by its row {row:?}"
+        );
+    }
 
     close_browser(window, &mut vcx);
     drop(core);

@@ -349,7 +349,9 @@ impl Pane {
                     head = head.child(
                         small(ui::button_if(
                             self.sending.is_none(),
-                            SharedString::from(selector.clone()),
+                            // The hold's, not the browser's: a press begun on
+                            // one is never let go on the next.
+                            SharedString::from(format!("{selector}-{since}")),
                             label,
                             // The first thing to do with one's own open.
                             if open && holder.agent.is_none() {
