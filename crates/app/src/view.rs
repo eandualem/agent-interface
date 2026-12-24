@@ -3531,8 +3531,13 @@ mod tests {
             assert_eq!(message, Some(until_clicked(remote::NOT_SENT)));
 
             *backend.pending.lock().unwrap() = Some(own);
-            vcx.refresh().unwrap();
-            vcx.run_until_parked();
+            // Drawn as this update ends. After a refresh alone it would be
+            // drawn only with the key.
+            next.update(vcx, |_, cx| cx.notify());
+            assert!(
+                next.read_with(vcx, |next, _| next.has_own_screen()),
+                "the new screen was not drawn before the key"
+            );
             vcx.simulate_keystrokes("c");
             let sent = backend.wait_sent(1);
             assert!(matches!(
