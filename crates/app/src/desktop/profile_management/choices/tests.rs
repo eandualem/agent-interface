@@ -1082,6 +1082,15 @@ fn codex_sign_in(state: &str, account: Value) -> Value {
     })
 }
 
+/// The guide in the column setup draws it in, which is only as tall as what
+/// it holds.
+struct Column(Entity<Form>);
+impl Render for Column {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        ui::setup_stage("column", 0., div(), div(), div(), self.0.clone())
+    }
+}
+
 /// A guide that isn't the first run's, once it has read its tools.
 fn opened_guide<'a>(
     root: &Path,
@@ -1091,15 +1100,18 @@ fn opened_guide<'a>(
     let project = root.join("guide-home");
     std::fs::create_dir(&project).unwrap();
     let library = root.to_path_buf();
-    let (form, cx) = cx.add_window_view(|window, cx| {
-        let mut form = Form::new(client, library, profile, "Skip", window, cx);
-        form.project = Some(project);
-        form.as_guide(false, Some(connection), window, cx);
-        window.focus(&form.name_focus(cx), cx);
-        form
+    let (column, cx) = cx.add_window_view(|window, cx| {
+        let form = cx.new(|cx| {
+            let mut form = Form::new(client, library, profile, "Skip", window, cx);
+            form.project = Some(project);
+            form.as_guide(false, Some(connection), window, cx);
+            form
+        });
+        window.focus(&form.read(cx).name_focus(cx), cx);
+        Column(form)
     });
     settle(cx);
-    (form, cx)
+    (column.read_with(cx, |column, _| column.0.clone()), cx)
 }
 
 fn settle(cx: &mut gpui::VisualTestContext) {
