@@ -3084,7 +3084,8 @@ impl Conversation {
             self.redraw(cx);
             return;
         }
-        let chosen = self.addressee();
+        // One that names nobody was written to the agent responsible then.
+        let chosen = self.addressee().filter(|_| self.needs_recipient());
         let binding = self.draft_binding.clone();
         let message = &mut self.messages[index];
         // A retry reuses the request, so it keeps the first recipient too.

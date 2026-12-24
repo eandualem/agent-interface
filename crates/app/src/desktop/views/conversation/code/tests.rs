@@ -307,10 +307,11 @@ fn unsent_messages_about_code_lie_in_a_file_of_their_own(cx: &mut TestAppContext
 
 #[gpui::test]
 fn the_agent_that_was_chosen_gets_it_though_another_became_responsible(cx: &mut TestAppContext) {
-    let core = core_with(
-        "code-chosen",
-        &page(None, &["builder", "writer"], json!([])),
-    );
+    let mut open = page(None, &["before", "builder", "writer"], json!([]));
+    // Another one had the name before.
+    open["participants"][0]["name"] = json!("writer");
+    open["participants"][0]["status"] = json!("retired");
+    let core = core_with("code-chosen", &open);
     let mut chat = Chat::open(&core, cx);
     chat.wait(|chat, _| chat.stored_live());
     let named = |chat: &Chat| chat.read(|chat, _| chat.agent());
@@ -339,6 +340,20 @@ fn the_agent_that_was_chosen_gets_it_though_another_became_responsible(cx: &mut 
     });
     chat.wait(|chat, _| chat.agent() == "Choose who to ask");
     assert!(!chat.read(|chat, cx| chat.can_send(cx)));
+    chat.close();
+}
+
+#[gpui::test]
+fn a_message_to_who_is_responsible_stays_theirs_when_another_is_chosen(cx: &mut TestAppContext) {
+    let both = page(Some("builder"), &["builder", "writer"], json!([]));
+    let core = core_with("code-theirs", &both);
+    let mut chat = Chat::open(&core, cx);
+    chat.wait(|chat, _| chat.stored_live());
+    chat.leave_waiting();
+    chat.act(|chat, _, cx| chat.choose("writer", cx));
+    let sent = chat.sent(&core, |chat, cx| chat.retry(1, cx));
+    assert_eq!(sent["text"], "Second");
+    assert_eq!(sent["recipient"], Value::Null);
     chat.close();
 }
 

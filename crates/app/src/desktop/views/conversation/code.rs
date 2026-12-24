@@ -243,10 +243,11 @@ impl Conversation {
     }
 
     /// What is kept of the choice of the agent `name`: for code its ID, as it can get
-    /// another name.
+    /// another name, and one who takes part no more can have had the same.
     pub(super) fn choice(&self, name: &str) -> String {
         self.participants()
-            .find(|agent| self.code.is_some() && agent.name == name)
+            .filter(|agent| self.code.is_some() && agent.status == "active")
+            .find(|agent| agent.name == name)
             .map_or_else(|| name.to_owned(), |agent| agent.agent_id.clone())
     }
 
