@@ -339,12 +339,7 @@ impl Pane {
                     Some(_) => ("Take it back", "Taking it back…"),
                     None => ("Done", "Closing it…"),
                 };
-                if self
-                    .browsing
-                    .taking_back
-                    .as_ref()
-                    .is_some_and(|(id, since)| *id == browser.id && *since == holder.since)
-                {
+                if self.browsing.is_taking_back(&browser.id, &holder.since) {
                     head = head.child(ending);
                 } else if holder.agent.is_some() || !signing_in(browser, detail) {
                     let (id, since) = (id.clone(), holder.since.clone());

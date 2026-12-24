@@ -68,9 +68,9 @@ pub(super) struct Browsing {
     /// The browser whose "Add a site" line is open, by ID, with why the
     /// last sign-in from it was refused.
     pub adding_site: Option<(String, Option<String>)>,
-    /// The browser being taken back, by ID, with since when the hold
+    /// The browsers being taken back, by ID, each with since when the hold
     /// taken back began, until that hold is no longer shown.
-    pub taking_back: Option<(String, String)>,
+    pub taking_back: HashMap<String, String>,
     /// Why the hold Watch was pressed on, `(browser_id, since)`, could not
     /// be watched, until that hold is no longer shown.
     pub unwatched: Option<(String, String, &'static str)>,
@@ -260,6 +260,12 @@ impl Browsing {
         })
     }
 
+    /// Whether the hold of the browser `id` begun at `since` is being taken
+    /// back.
+    pub fn is_taking_back(&self, id: &str, since: &str) -> bool {
+        self.taking_back.get(id).is_some_and(|taken| taken == since)
+    }
+
     /// Stop offering changes from the shown detail of the browser `id`, which
     /// may be gone or made again under its ID, until it is read again.
     pub fn forget_detail(&mut self, id: &str) {
@@ -320,13 +326,11 @@ impl Pane {
         let items = &model.browsers.items;
         // Taken back once the hold taken back is no longer shown, even if
         // the next agent holds it by now.
-        if let Some((id, since)) = &self.browsing.taking_back
-            && !items
+        self.browsing.taking_back.retain(|id, since| {
+            items
                 .iter()
-                .any(|b| &b.id == id && held_since(b) == Some(since))
-        {
-            self.browsing.taking_back = None;
-        }
+                .any(|b| &b.id == id && held_since(b) == Some(&*since))
+        });
         if let Some((id, since, _)) = &self.browsing.unwatched
             && !items
                 .iter()
@@ -723,10 +727,16 @@ impl Pane {
     ) {
         let id = detail.browser.id.clone();
         // Only a read gives the DevTools endpoint, so a change's reply keeps
-        // the one read before it; saving closes the sign-in window's Chrome.
+        // the one read before it, unless it names a holder and that is not the
+        // hold it was read in: an endpoint is its hold's alone. Saving closes
+        // the sign-in window's Chrome.
         if detail.devtools.is_none()
             && key != "access-browser-save"
             && let Some(read) = self.browsing.detail.as_ref().filter(|d| d.browser.id == id)
+            && detail.holder.as_ref().is_none_or(|now| {
+                let before = read.holder.as_ref();
+                before.is_some_and(|before| before.since == now.since)
+            })
         {
             detail.devtools = read.devtools.clone();
         }
@@ -798,11 +808,11 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Option<Notice> {
         if !deleted {
-            self.browsing.taking_back = self
-                .browsing
-                .pending_take_back
-                .take()
-                .filter(|(taken, _)| taken == id);
+            if let Some((taken, since)) = self.browsing.pending_take_back.take()
+                && taken == id
+            {
+                self.browsing.taking_back.insert(taken, since);
+            }
             // The holder is gone from the list before its Chrome stops.
             if confirmed {
                 return None;
@@ -1088,15 +1098,14 @@ impl Pane {
         // Core ends whatever hold the browser has by then, the next agent's
         // too: nothing is sent unless this one is still listed and not
         // ended already.
-        let hold = Some((id.to_owned(), since.to_owned()));
         let listed = self.model.as_ref().is_some_and(|model| {
             let mut items = model.browsers.items.iter();
             items.any(|b| b.id == id && held_since(b).is_some_and(|held| held == since))
         });
-        if !listed || self.browsing.taking_back == hold {
+        if !listed || self.browsing.is_taking_back(id, since) {
             return;
         }
-        self.browsing.pending_take_back = hold;
+        self.browsing.pending_take_back = Some((id.to_owned(), since.to_owned()));
         self.send(
             "access-browser-take-back".into(),
             Change::Browser(BrowserChange::TakeBack(id.to_owned())),
@@ -1147,7 +1156,7 @@ impl Pane {
         // Not of a hold being taken back, or taken back and still listed:
         // it is ended, whatever its endpoint still answers.
         let hold = Some((id.clone(), since.clone()));
-        if self.browsing.pending_take_back == hold || self.browsing.taking_back == hold {
+        if self.browsing.pending_take_back == hold || self.browsing.is_taking_back(&id, &since) {
             return;
         }
         let connection = self.connection.clone();

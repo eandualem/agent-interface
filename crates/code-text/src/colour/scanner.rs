@@ -34,6 +34,12 @@ pub(super) fn blank(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r')
 }
 
+/// Whether `text` starts with `sign`. The first byte is looked at alone, as
+/// this is asked at most names and signs of a file, and mostly in vain.
+pub(super) fn begins(text: &[u8], sign: &[u8]) -> bool {
+    text.first() == sign.first() && text.starts_with(sign)
+}
+
 /// Past the bracket that closes the one `text` starts with. The end of an
 /// arrow closes nothing.
 pub(super) fn matching(text: &[u8], open: u8, close: u8) -> Option<usize> {
@@ -225,14 +231,14 @@ impl Lexer<'_> {
     pub(super) fn comment_starts(&mut self) -> bool {
         let rest = &self.text[self.at..];
         let line = self.rules.line_comment;
-        if line.is_some_and(|sign| rest.starts_with(sign)) {
+        if line.is_some_and(|sign| begins(rest, sign)) {
             self.comment_line();
             return true;
         }
         let Some((opener, _)) = self.rules.block_comment else {
             return false;
         };
-        if !rest.starts_with(opener) {
+        if !begins(rest, opener) {
             return false;
         }
         // It says nothing about the token around it.
