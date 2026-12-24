@@ -702,73 +702,25 @@ impl Browser {
                 }
             }
             agent_groups::Row::Browser {
+                swarm,
+                label: name,
+                named: Some((id, _)),
+                elsewhere: Some(machine),
+                ..
+            } => super::browser_rows::elsewhere_row((id, swarm.as_deref()), symbol, name, machine),
+            agent_groups::Row::Browser {
                 agent,
                 swarm,
                 page,
                 named,
                 ..
-            } => {
-                let row_el = ui::nav_row(
-                    SharedString::from(format!(
-                        "browser-{}/{agent}/{}{}",
-                        swarm.as_deref().unwrap_or_default(),
-                        page.as_deref().unwrap_or_default(),
-                        named
-                            .as_ref()
-                            .map(|(id, _)| format!("/held/{id}"))
-                            .unwrap_or_default()
-                    )),
-                    false,
-                )
-                .children(symbol)
-                .children(label);
-                // A signed-in browser is opened in the hold listed here.
-                let named = named.clone();
-                let (agent_name, page) = (agent.clone(), page.clone());
-                match self.selected_navigation_origin() {
-                    Some(origin) => row_el
-                        .on_click(cx.listener(move |browser, _, window, cx| {
-                            // The workspace may have changed since.
-                            if !browser.selected_origin_is_current(Some(&origin)) {
-                                return;
-                            }
-                            if let Some((id, since)) = &named {
-                                browser.open_held_browser(
-                                    id,
-                                    since,
-                                    None,
-                                    page.as_deref(),
-                                    window,
-                                    cx,
-                                );
-                                return;
-                            }
-                            match browser.browser_route(&agent_name) {
-                                Some(super::super::browser_view::BrowserRoute::Clean) => browser
-                                    .open_clean_browser(
-                                        &agent_name,
-                                        None,
-                                        page.as_deref(),
-                                        window,
-                                        cx,
-                                    ),
-                                // A page's row opens only that page.
-                                Some(super::super::browser_view::BrowserRoute::Session)
-                                    if page.is_none() =>
-                                {
-                                    // The latest click: a browser still
-                                    // asked for from here opens no more.
-                                    let asker = super::super::browser_view::asker(None);
-                                    *browser.clean_asks.entry(asker).or_default() += 1;
-                                    browser.open_agent_browser(&agent_name, window, cx)
-                                }
-                                _ => {}
-                            }
-                        }))
-                        .into_any_element(),
-                    None => row_el.into_any_element(),
-                }
-            }
+            } => self.browser_row(
+                (agent, swarm.as_deref()),
+                page.as_deref(),
+                named.as_ref(),
+                (symbol, label),
+                cx,
+            ),
             agent_groups::Row::Swarm {
                 initiator,
                 name,

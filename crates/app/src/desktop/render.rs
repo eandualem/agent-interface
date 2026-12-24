@@ -1060,7 +1060,10 @@ impl Render for Browser {
         let (browsers, held) = if self.new_panes.is_empty() {
             (Vec::new(), Vec::new())
         } else {
-            (self.chooser_browsers(cx), self.held_browsers(cx).to_vec())
+            // It lists only what it can open: none held on another machine.
+            let held = self.held_browsers(cx).iter();
+            let here = held.filter(|held| held.elsewhere.is_none()).cloned();
+            (self.chooser_browsers(cx), here.collect::<Vec<_>>())
         };
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.

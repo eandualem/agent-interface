@@ -132,7 +132,7 @@ pub(super) struct NewPane {
     /// Running agent-browser sessions by name, each with its page's host.
     browsers: Vec<(String, String)>,
     /// The signed-in browsers agents hold on this machine.
-    held: Vec<super::site_requests::Held>,
+    held: Vec<super::held_browsers::Held>,
     /// Agents opened in this list, by name: its own folds, apart from the panel's.
     expanded: HashSet<String>,
     /// Swarms folded in this list, by [`agent_groups::swarm_key`]; a swarm is
@@ -460,11 +460,11 @@ impl NewPane {
     }
 
     /// The running agent-browser sessions, by name with their pages' hosts,
-    /// and the signed-in browsers agents hold.
+    /// and the signed-in browsers agents hold on this machine.
     pub fn set_browsers(
         &mut self,
         browsers: Vec<(String, String)>,
-        held: Vec<super::site_requests::Held>,
+        held: Vec<super::held_browsers::Held>,
         cx: &mut Context<Self>,
     ) {
         if self.browsers != browsers || self.held != held {
@@ -586,9 +586,11 @@ impl NewPane {
                     .held
                     .iter()
                     .filter(|held| held.agent == name && local(name))
-                    .map(|held| {
-                        let hold = (held.id.clone(), held.since.clone());
-                        (held.name.clone(), hold, None)
+                    .map(|held| agent_groups::HeldRow {
+                        label: held.name.clone(),
+                        hold: (held.id.clone(), held.since.clone()),
+                        page: None,
+                        elsewhere: held.elsewhere.clone(),
                     })
                     .collect(),
             },
@@ -1002,6 +1004,12 @@ impl NewPane {
     pub(super) fn focus_search_for_test(&self, window: &mut Window, cx: &mut gpui::App) {
         let focus = self.field.read(cx).focus.clone();
         window.focus(&focus, cx);
+    }
+
+    /// The signed-in browsers it can list, by ID.
+    #[cfg(test)]
+    pub(super) fn held_ids(&self) -> Vec<&str> {
+        self.held.iter().map(|held| held.id.as_str()).collect()
     }
 
     #[cfg(test)]

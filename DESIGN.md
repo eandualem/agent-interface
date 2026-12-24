@@ -71,7 +71,7 @@ token: where a drawing and a principle disagree, the principle wins.
 | Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/themes/vscode.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols, view/card/conversation/interaction primitives…) | `crates/app/src/desktop/components.rs`, `crates/app/src/desktop/components/{views,cards,conversation,interactions,reveal,scrolls}.rs` | change how a component is built |
-| The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,rail,sections}.rs` | rearrange the panel |
+| The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,browser_rows,rail,sections}.rs` | rearrange the panel |
 | Pane cards and headers; the empty pane's chooser | `crates/app/src/desktop/pane_cards.rs`; `crates/app/src/desktop/new_pane.rs`, `crates/app/src/desktop/new_pane/{catalog,render}.rs` | change the panes or what an empty pane offers |
 | Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
 | The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
@@ -160,7 +160,9 @@ extending an existing component to drawing a similar one in a view.
   list scrolls. Each level of the tree is in by a symbol and its gap, with no
   lines joining the levels. A swarm's row is one line, its name, a merge
   glyph while it merges, its count and its fold; what stage it is at is its
-  tooltip. A fold's target is a little smaller than an icon button and
+  tooltip. A signed-in browser held on another machine is its name and, muted,
+  `watch on` with the machine's: it opens nothing here, so it has no pointer
+  and no wash. A fold's target is a little smaller than an icon button and
   nearer the row's end. In a panel too short for all of it, the unpinned
   tabs give way first, down to two rows, then the agents list, down to one,
   then the connections, down to their heading and a row, then the pinned
@@ -408,7 +410,7 @@ views also compose these pieces locally. Both use the design tokens.
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in; for a first agent also **Not signed in**, which the main button puts right, and **Can't be used yet**, whose reason stands under the cards), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
 | `filter_frame`, `choice_frame`, `choice_peek_slot` | A list's filter; a selectable chooser row (the new pane's agent tree under an agent); and the room at a row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent |
-| `view_header`, `back_button`, `pill`, `info_card` | A view's 28 px header; the reading view's way back; a tag; a summary panel |
+| `view_header`, `keep_double_click`, `back_button`, `pill`, `info_card` | A view's 28 px header; what a control in a pane's top strip is wrapped in; the reading view's way back; a tag; a summary panel |
 | `agent_mark`, `agent_tile`, `machine_chip` | An agent's upper-case initial on a round tint from its name (`access_mark`, `access_mark_large`); the same initial on a square tile of the `selected` ground, the agent's mark in the workspace views (`decision_mark` on a decision's card); the machine a grant is on, a server icon and its name in a mono badge |
 | `reach_pill` | Who loads or is given what a quick view's reader shows, on the line under its name: a name on `wash_strong`, and how many agents that is, muted |
 | `tag` with `Tone` | How something is delivered: `Plain` for `all` and plain facts, `Tag` in the accent tint for a tag, `Quiet` outline for a direct assignment; a state: `Attention` for one that needs the person, such as a group with members waiting, `Done` for one that is settled, such as a grant active in the agent's launch |
@@ -476,7 +478,10 @@ counts them ("N · newest first", or "N of M" for a search), and its last row
 opens the whole view. Escape empties the prompt, then leaves the group. A chosen section, or
 the document or sheet it opens on, opens once and is not saved with the pane. Each view lives in `desktop/views/` and follows its design board with its own
 header (`view_header` for pane views, `quick_header` for quick views), controls
-and list; pane views also draw a footer and have no generic pane header. The workspace view's pane has one bar (`view_bar` high): a grid
+and list; pane views also draw a footer and have no generic pane header. A double
+click in the top `pane_header` of a pane expands it, so controls there end a second
+press (`keep_double_click`; the lead of `view_header_led` has it), else the pane
+expands under them. The workspace view's pane has one bar (`view_bar` high): a grid
 button that returns the pane to the chooser, then Documents and Sheets as
 tabs; as a quick view (Decisions, Responses, Plans) the bar
 names it and what waits there instead. Over a list, an opened document
