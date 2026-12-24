@@ -7,13 +7,17 @@ mod extras;
 #[cfg(debug_assertions)]
 mod swarms;
 
+use super::browsers::BrowserChange;
 use super::*;
 use crate::desktop::tests::is_filled;
 use crate::desktop::views::test_core::{
     FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request, open_window,
     wait_until,
 };
-use agent_interface_roster::profiles::access::{Access, RepositoryAccess};
+use agent_interface_roster::profiles::{
+    access::{Access, RepositoryAccess},
+    browsers::{Policies, Site},
+};
 use gpui::{Keystroke, VisualTestContext, WindowHandle};
 use serde_json::{Value, json};
 
@@ -2251,9 +2255,9 @@ fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
+            pane.order(
                 "access-browser-check".into(),
-                Change::Browser(BrowserChange::Check("youtube".into())),
+                BrowserChange::Check("youtube".into()),
                 cx,
             );
         })
@@ -2342,9 +2346,9 @@ fn refused_browser_delete_keeps_inline_confirmation_error(cx: &mut gpui::TestApp
         .update(&mut h.visual, |pane, _, cx| {
             pane.browsing.deleting.insert("youtube".into(), None);
             pane.browsing.pending_browser_delete = Some("youtube".into());
-            pane.send(
+            pane.order(
                 "access-browser-delete".into(),
-                Change::Browser(BrowserChange::Delete("youtube".into())),
+                BrowserChange::Delete("youtube".into()),
                 cx,
             );
         })
@@ -2401,9 +2405,9 @@ fn a_closed_cards_delete_refusal_is_a_notice(cx: &mut gpui::TestAppContext) {
         .update(&mut h.visual, |pane, _, cx| {
             pane.browsing.deleting.insert("youtube".into(), None);
             pane.browsing.pending_browser_delete = Some("youtube".into());
-            pane.send(
+            pane.order(
                 "access-browser-delete".into(),
-                Change::Browser(BrowserChange::Delete("youtube".into())),
+                BrowserChange::Delete("youtube".into()),
                 cx,
             );
             pane.toggle_browser("youtube", cx);
@@ -2453,9 +2457,9 @@ fn deleting_a_browser_sends_delete_removing_it_from_list(cx: &mut gpui::TestAppC
         .update(&mut h.visual, |pane, _, cx| {
             pane.browsing.deleting.insert("youtube".into(), None);
             pane.browsing.pending_browser_delete = Some("youtube".into());
-            pane.send(
+            pane.order(
                 "access-browser-delete".into(),
-                Change::Browser(BrowserChange::Delete("youtube".into())),
+                BrowserChange::Delete("youtube".into()),
                 cx,
             );
         })
@@ -2584,12 +2588,9 @@ fn taking_a_browser_back_says_when_its_machine_has_not_confirmed(cx: &mut gpui::
     let cursor = h.core.request_cursor();
     h.window
         .update(&mut h.visual, |pane, _, cx| {
-            pane.send(
+            pane.order(
                 "access-browser-take-back".into(),
-                Change::Browser(BrowserChange::TakeBack(
-                    "youtube".into(),
-                    "2026-11-27T10:12:00Z".into(),
-                )),
+                BrowserChange::TakeBack("youtube".into(), "2026-11-27T10:12:00Z".into()),
                 cx,
             );
         })

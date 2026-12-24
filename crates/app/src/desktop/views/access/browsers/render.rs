@@ -445,9 +445,9 @@ impl Pane {
             return;
         }
         self.browsing.pending_browser_draft = None;
-        self.send(
+        self.order(
             "access-browser-window".into(),
-            Change::Browser(BrowserChange::Show(id.to_owned())),
+            BrowserChange::Show(id.to_owned()),
             cx,
         );
     }
@@ -507,9 +507,9 @@ impl Pane {
                                     *err = None;
                                 }
                                 pane.browsing.pending_browser_delete = Some(delete_id.clone());
-                                pane.send(
+                                pane.order(
                                     "access-browser-delete".into(),
-                                    Change::Browser(BrowserChange::Delete(delete_id.clone())),
+                                    BrowserChange::Delete(delete_id.clone()),
                                     cx,
                                 );
                             }))),
@@ -837,9 +837,9 @@ impl Pane {
             self.busy(
                 ui::text_action_if(self.sending.is_none(), "access-browser-check", checked)
                     .on_click(cx.listener(move |pane, _, _, cx| {
-                        pane.send(
+                        pane.order(
                             "access-browser-check".into(),
-                            Change::Browser(BrowserChange::Check(id.clone())),
+                            BrowserChange::Check(id.clone()),
                             cx,
                         );
                     })),
@@ -1137,9 +1137,9 @@ impl Pane {
                             draft_id = Some(new.draft_id);
                         }
                         pane.browsing.pending_browser_draft = draft_id;
-                        pane.send(
+                        pane.order(
                             "access-browser-window".into(),
-                            Change::Browser(BrowserChange::Show(browser_id.clone())),
+                            BrowserChange::Show(browser_id.clone()),
                             cx,
                         );
                     })),
