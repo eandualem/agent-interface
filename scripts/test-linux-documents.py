@@ -236,19 +236,21 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 wait_for(lambda: find('POPUPBLOCKED'), 'new window denied')
                 assert set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines()) == native_windows, 'unexpected popup'
                 type_in_page('PAGETYPED')
-                # Renaming the tab adds to its name. Keys that still reached the
+                # Renaming the tab replaces its name; keys that still reached the
                 # page would add to the word there.
                 click('NATIVE', press=('click', '--repeat', '2', '--delay', '80', '1'))
                 # The app takes the keyboard back only once it handles the press. -f
                 # names the window that has it, not a parent of the page's own.
                 wait_for(lambda: command('xdotool', 'getwindowfocus', '-f') == window, 'keyboard back from the page')
-                command('xdotool', 'type', '--delay', '50', 'TYPED')
+                command('xdotool', 'type', '--delay', '50', 'NATIVETYPED')
                 command('xdotool', 'key', 'Return')
                 wait_for(lambda: find('NATIVETYPED') and find('PAGETYPED'), 'typing in a native field after the page')
                 assert not find('FARBELOW'), 'the page is not long enough to scroll'
-                click('DOCUMENTREADY', press=('click', '--repeat', '30', '--delay', '20', '5'))
+                click('DOCUMENTREADY', press=('click', '--repeat', '60', '--delay', '20', '5'))
                 wait_for(lambda: find('FARBELOW'), 'page scrolled by the wheel')
                 click('Documents')
+                # Until the list is drawn, the reader's bar still names the Document.
+                wait_for(lambda: not find('Share'), 'back in the list')
                 wait_for(lambda: not any(Path(f'/proc/{pid}').exists() for pid in sandbox_pids),
                          'web process gone with its Document')
                 click('Renderer')
