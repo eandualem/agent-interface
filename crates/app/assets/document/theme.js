@@ -498,13 +498,18 @@
     return out;
   };
 
+  // The parts that hold the document's text. A `div` is one if it has words of its
+  // own: some documents are written in `div` alone, others draw bars with empty ones.
+  const texts = () => {
+    const says = (node) => node.nodeType === Node.TEXT_NODE && node.data.trim();
+    const parts = document.body?.querySelectorAll('h1, h2, h3, p, li, td, div') ?? [];
+    return [...parts].filter((part) => part.localName !== 'div' || [...part.childNodes].some(says));
+  };
+
   // The elements that each hold the middle half of the document's text, the
   // innermost first. A sheet laid over the page, as `main { background: #fff }` on
   // a grey body, is one of them; a card among others is not.
-  const holders = () => {
-    // Some documents are written in `div` alone.
-    const parts = document.body?.querySelectorAll('h1, h2, h3, p, li, td, div') ?? [];
-    if (!parts.length) return [];
+  const holders = (parts = texts()) => {
     const first = Math.floor(parts.length / 4);
     const last = parts[parts.length - 1 - first];
     const found = [];
@@ -519,32 +524,44 @@
       const color = element && parse(getComputedStyle(element)[property]);
       return color && color.a > 0.5 ? color : null;
     };
-    const white = { r: 1, g: 1, b: 1 };
-    const black = { r: 0, g: 0, b: 0 };
+    const parts = texts();
     const ink = solid(document.body || document.documentElement, 'color');
-    const text = ink ? oklch(ink).l : 0;
+    let text = ink ? oklch(ink).l : 0;
     const fill =
       solid(document.body, 'backgroundColor') ??
       solid(document.documentElement, 'backgroundColor') ??
-      (text > 0.6 ? black : white);
-    let from = oklch(fill).l;
+      (text > 0.6 ? BLACK : WHITE);
+    const body = oklch(fill).l;
+    const isClose = (from) => Math.abs(text - from) < 0.2;
+    // A body whose text is close to its page leaves the colours to what is in
+    // it, so the text is asked where it stands.
+    if (isClose(body)) {
+      const drawn = solid(parts[Math.floor(parts.length / 4)], 'color');
+      if (drawn) text = oklch(drawn).l;
+    }
     // A sheet further from the text than the page behind it is what one reads
     // on, so it takes the theme's page. Else it would be a raised card that
-    // fills the view. It lies on the same side of the text as the page, but
-    // text too close to its page says nothing about which end is which.
-    const isClose = () => Math.abs(text - from) < 0.2;
-    const side = isClose() ? 0 : Math.sign(text - from);
-    for (const element of holders()) {
+    // fills the view. It lies on the same side of the text as the page, unless
+    // that is still close to the text and says nothing about which end is which.
+    const side = isClose(body) ? 0 : Math.sign(text - body);
+    let from = body;
+    for (const element of holders(parts)) {
       const own = solid(element, 'backgroundColor');
       const away = own ? text - oklch(own).l : 0;
       const isSameSide = !side || Math.sign(away) === side;
       if (isSameSide && Math.abs(away) > Math.abs(text - from)) from = text - away;
     }
-    page = isClose()
-      ? text > 0.5
-        ? { from: 0, span: 1 }
-        : { from: 1, span: -1 }
-      : { from, span: text - from };
+    const spanned = (start) =>
+      isClose(start)
+        ? text > 0.5
+          ? { from: 0, span: 1 }
+          : { from: 1, span: -1 }
+        : { from: start, span: text - start };
+    page = spanned(from);
+    // The body moves towards the text then. What stands on it, as a header
+    // beside the sheet, has to stay readable, or the body stays the page.
+    const exposed = from === body ? null : parse(mapped({ ...fill, a: 1 }, true));
+    if (exposed && contrast(exposed, theme.text) < 4.5) page = spanned(body);
   };
 
   const host = () => {

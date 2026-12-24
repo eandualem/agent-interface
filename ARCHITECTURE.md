@@ -2539,7 +2539,8 @@ Stored HTML is not rewritten; the script changes the page in memory:
   foregrounds reach the full theme colour by halfway to the text colour, where
   most text colours sit. The document's page is the ground its text stands on:
   the body's, or that of a sheet over it which holds most of the text and is
-  further from the text colour, as a white `main` on a grey body. The mapper keeps authored alpha so the browser
+  further from the text colour, as a white `main` on a grey body, unless text on
+  the body beside it would then read at less than 4.5:1. The mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including
