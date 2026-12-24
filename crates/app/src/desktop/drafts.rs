@@ -2,10 +2,10 @@
 //!
 //! Only fields that explicitly construct a [`DraftKey`] can reach this store:
 //! - the shared discussion composer (Documents, Responses, Sheets, Skills,
-//!   Policies, Interactions), keyed by stable artifact identity while keeping
-//!   original revision metadata, plus per-message waiting sends stored under
-//!   `waiting:<discussion storage key>:<request id>` until promoted to the
-//!   single outgoing slot, edited, or discarded;
+//!   Policies, Interactions, the code of a worktree), keyed by stable artifact
+//!   identity while keeping original revision metadata, plus per-message waiting
+//!   sends stored under `waiting:<discussion storage key>:<request id>` until
+//!   promoted to the single outgoing slot, edited, or discarded;
 //! - decision notes (only when non-empty note text exists, never standalone
 //!   unsubmitted option choices and never question text) and unknown submitted
 //!   decision batches;
@@ -17,7 +17,8 @@
 //!
 //! Files live locally beside the desktop settings under `drafts/<hash>.json`
 //! (one atomic `0600` file per `profile_id`, inside a `0700` directory) and
-//! are never synced or sent to Agent Interface Core.
+//! are never synced or sent to Agent Interface Core. Those about code lie in a
+//! file of their own beside the profile's ([`code_store`]).
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -78,17 +79,36 @@ impl Origin {
 /// Stable artifact identity for a shared discussion composer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(in crate::desktop) enum DiscussionKey {
-    Artifact { kind: Kind, id: String },
-    ResponseRecord { id: u64, created_at: String },
+    Artifact {
+        kind: Kind,
+        id: String,
+    },
+    ResponseRecord {
+        id: u64,
+        created_at: String,
+    },
+    /// The code in a worktree, by a hash of where it is: text is taken before
+    /// Agent Interface Core has given its conversation an ID.
+    Worktree {
+        hash: String,
+    },
 }
 
 impl DiscussionKey {
+    /// The worktree at `path` of the repository with the Git directory `common`.
+    pub(in crate::desktop) fn worktree(common: &str, path: &str) -> Self {
+        // No path holds the byte between them.
+        let hash = digest(&format!("{common}\0{path}"));
+        Self::Worktree { hash }
+    }
+
     fn storage_key(&self) -> String {
         match self {
             Self::Artifact { kind, id } => format!("discussion:{}:{id}", kind.name()),
             Self::ResponseRecord { id, created_at } => {
                 format!("discussion:response-record:{id}@{created_at}")
             }
+            Self::Worktree { hash } => format!("discussion:code:{hash}"),
         }
     }
 }
@@ -206,8 +226,9 @@ impl PersistedAnswerDraft {
 }
 
 /// Current editable text plus minimal recovery metadata (never edit history,
-/// never decision question text, never image bytes or filesystem paths).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+/// never decision question text, never image bytes or where a file is on this
+/// machine).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(in crate::desktop) enum DraftData {
     Discussion {
@@ -222,6 +243,10 @@ pub(in crate::desktop) enum DraftData {
         /// can indicate which attached images were dropped. Never paths or bytes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dropped_images: Vec<String>,
+        /// About code: the file in the worktree, or the lines of it, that the
+        /// text is about. Never what stands there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Box<StoredAnchor>>,
     },
     /// Stored only while `note` has non-whitespace text. Never stored for a
     /// standalone unsubmitted option choice without a note.
@@ -1684,13 +1709,16 @@ fn read_profile_file(path: &Path, profile_id: &str) -> std::io::Result<BTreeMap<
 
 /// Deterministic, path-safe per-profile filename (`<sha256-hex>.json`).
 fn profile_filename(profile_id: &str) -> String {
-    let digest = Sha256::digest(profile_id.as_bytes());
-    let mut name = String::with_capacity(64 + 5);
-    for byte in digest {
-        let _ = write!(&mut name, "{byte:02x}");
+    digest(profile_id) + ".json"
+}
+
+/// The SHA-256 of `text` in hexadecimal digits.
+fn digest(text: &str) -> String {
+    let mut digits = String::with_capacity(64);
+    for byte in Sha256::digest(text.as_bytes()) {
+        let _ = write!(&mut digits, "{byte:02x}");
     }
-    name.push_str(".json");
-    name
+    digits
 }
 
 /// Write `payload` atomically to `path` with mode `0600` inside a `0700`
@@ -1998,16 +2026,33 @@ fn promote_waiting_with(
     }
 }
 
-/// Count of unsent drafts and uncertain/in-flight sends for `profile_id`, or
-/// `None` when its saved drafts could not be read and the number isn't known.
+/// Count of unsent drafts and uncertain/in-flight sends for `profile_id`, those
+/// about code too, or `None` when some of its saved drafts could not be read and
+/// the number isn't known.
 pub(in crate::desktop) fn unsent_count(profile_id: &str) -> Option<usize> {
     let mut store = lock_store();
-    let count = store.unsent_count(profile_id);
-    let unreadable = store
-        .profiles
-        .get(profile_id)
-        .is_some_and(|state| state.corrupt_on_disk);
-    (!unreadable).then_some(count)
+    [profile_id, code_store(profile_id).as_str()]
+        .into_iter()
+        .map(|name| {
+            let count = store.unsent_count(name);
+            let unreadable = store
+                .profiles
+                .get(name)
+                .is_some_and(|state| state.corrupt_on_disk);
+            (!unreadable).then_some(count)
+        })
+        .sum()
+}
+
+/// What stands for `profile_id` where its drafts about code are kept, so that they
+/// lie in a file of their own: an app from before them could read none of the
+/// profile's drafts with one of these among them. An ID holds no space, so this is
+/// no profile's; without an ID there is none here either, and nothing is kept.
+pub(in crate::desktop) fn code_store(profile_id: &str) -> String {
+    if profile_id.is_empty() {
+        return String::new();
+    }
+    format!("{profile_id} code")
 }
 
 /// Bumped on the UI thread whenever local draft state changes, so views bound
@@ -2512,6 +2557,7 @@ mod tests {
             revision_label: Some(format!("rev #{rev}")),
             recipient: None,
             dropped_images,
+            place: None,
         }
     }
 

@@ -1004,8 +1004,9 @@ seen. **No report from its machine yet** means that Agent Interface Core has
 restarted and that machine has not reported the agent since, which can take a
 minute or so. In both cases nobody knows
 whether the agent runs, so the pane does not call it stopped.
-If Agent Interface Core refuses the access, or fails
-five times in a row to open the terminal, the pane shows the reason and waits for
+If Agent Interface Core fails five times in a row to
+open the terminal, the pane shows the reason and goes on trying; **Open again** tries
+at once. If it refuses the access, the pane shows the reason and waits for
 **Open again**. On a machine that is not the profile's home, it does so whenever
 its access ended, also in a new pane or window for the same agent, and no terminal
 of another machine opens before the home answers. When Agent Interface Core moves an
@@ -2551,7 +2552,7 @@ Interface Core does not keep still disappear when you close the pane or quit
 the app. A message never changes the authored record.
 
 **Local draft recovery** saves your in-progress text in three places. Those are
-the chat box beside Documents and Sheets and in a recorded conversation
+the chat box beside Documents, Sheets and Code and in a recorded conversation
 opened from Interactions, Decision notes (preserving wording-changed checks without saving
 question text or unsubmitted option choices that have no note), and live
 Connection **Ask to revise** notes. Setup briefs, secrets, tokens, sign-in or
@@ -3155,6 +3156,35 @@ there by then, and nobody else can read it until you change that. You can also c
 text or discard it. If a file cannot be saved, the line says why, and **Try again** saves
 it once the reason is gone. A text over 16 MB is not saved, as Code could not open it
 again: the line says how much has to go.
+
+To ask an agent about the code, select some of it, or click the number of a line or
+drag over several, and press Cmd+L (Ctrl+L on Linux), or choose **Chat** at the end of
+the top bar. The chat opens beside the code, or over it in a pane narrower than 500
+points. What your message is about stands above the message box: "render.rs, lines
+40–52", or "render.rs, old lines 40–52" for lines that were taken out. With nothing
+selected it is about the file. It stays so when you select something else, until you
+press Cmd+L again. Write your question and press Enter. **Escape** closes the chat, and
+the keys are in the code again. Where the chat lies over the code, the arrows, the files
+button and the menus of the top bar close it too, so that you see what they do.
+
+What a message was about stands above it in the chat. Click that to go back there: the
+file opens at the first of the lines, also where they are folded away. Old lines are shown
+where they were taken out, or where they are back, as long as the file is still compared
+with the same commit; otherwise the file opens at its top. The numbers are those from when
+you asked, so once the file has changed other text can stand there. Where the chat lies
+over the code, it closes for this.
+
+The agent reads the file on the disk. While it has unsaved changes, line 40 can be
+another line there, so your message is about the file only, and **Save** above the
+message box saves it and points at the lines. Old lines need no save.
+
+Each worktree has its own chat. Agent Interface Core says who is asked: an agent that
+works in the worktree, the coordinator of its swarm or the main agent. If it names
+nobody, choose one above the message box. What you write is kept while Agent Interface
+Core does not answer, and can be sent once it does. Your messages carry the path, the
+line numbers and the commit, and Agent Interface Core is told the worktree's folder and
+branch. The text of a file is never sent. Where Agent Interface Core on this computer
+cannot keep such chats yet, there is no **Chat**.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
 this. It is there as long as something is in it. Click a file under **Unsaved

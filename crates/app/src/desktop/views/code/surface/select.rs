@@ -30,6 +30,14 @@ const ASIDE: usize = 2 * TAB;
 /// Some bytes of one of the texts. Empty, it is a place.
 type Part = (Side, Range<usize>);
 
+/// Lines that are selected, counted from 1.
+pub(in super::super) struct Lines {
+    pub(in super::super) first: usize,
+    pub(in super::super) last: usize,
+    /// They were taken out, and are counted in the text before the changes.
+    pub(in super::super) are_old: bool,
+}
+
 /// By what a selection grows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum By {
@@ -118,6 +126,34 @@ impl Surface {
                 removed.filter(|bytes| self.shows(bytes)).unwrap_or(0..0)
             }
         }
+    }
+
+    /// The lines that something is selected in. One that is selected as a whole ends
+    /// before the next one, which is not among them.
+    pub(in super::super) fn selected_lines(&self) -> Option<Lines> {
+        let mut sides = [Side::Current, Side::Base].into_iter();
+        let side = sides.find(|side| !self.selected(*side).is_empty())?;
+        let (text, bytes) = (text(&self.open, side), self.selected(side));
+        Some(Lines {
+            first: text.line_of(bytes.start) + 1,
+            last: text.line_of(bytes.end - 1) + 1,
+            are_old: side == Side::Base,
+        })
+    }
+
+    /// What a drag over the numbers of these lines does, counted from 1.
+    #[cfg(test)]
+    pub(in super::super) fn select_lines(
+        &mut self,
+        (first, last): (usize, usize),
+        are_old: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let side = if are_old { Side::Base } else { Side::Current };
+        let of = text(&self.open, side);
+        let whole = |line: usize| (side, of.start_of(line - 1)..of.start_of(line));
+        let selected = between(&self.open, &whole(first), &whole(last));
+        self.select(selected, cx);
     }
 
     /// Whether some lines of the base text are still shown as taken out. An

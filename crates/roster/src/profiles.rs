@@ -420,6 +420,14 @@ impl Connection {
         self.local_machine.setup_agent_mode_listed
     }
 
+    /// Whether the profile's Core keeps conversations about code, as the connected one
+    /// says by `code_conversations_v1`. None where it cannot say it, on a joined
+    /// machine: only asking the home tells there. Set and kept as
+    /// [`Self::document_streams_listed`] is.
+    pub fn keeps_code_conversations(&self) -> Option<bool> {
+        self.local_machine.code_conversations
+    }
+
     /// Whether Core advertised per-agent development access on connection.
     pub fn development_access_listed(&self) -> bool {
         self.local_machine.development_access_listed

@@ -738,6 +738,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                             ui.poll(lambda: ui.find("release-key", min_x=280) or scroll(2), 40)
                             if click("release-key", tries=5) and click("compared", tries=5):
                                 shot(v, "ssh-key-form")
+                            scroll(20)  # its buttons stand last
                             click("Cancel", tries=3)
                     scroll(20)  # the last row of all, below what the pane shows at once
                     shot(v, "swarms-closed")

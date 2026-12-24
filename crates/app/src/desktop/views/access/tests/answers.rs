@@ -1,6 +1,6 @@
 //! Where the answer to a browser's order finds the person once Access is
 //! closed, or was opened again, or in another window.
-use super::orders::{SINCE, in_use, open_in_use, press_in, sent};
+use super::orders::{SINCE, in_use, open_in_use, open_sheet, press_in, sent, unsaved, words_in};
 use super::*;
 use crate::desktop::{
     Browser,
@@ -259,6 +259,25 @@ fn a_sign_in_pressed_in_access_is_under_way_in_waiting_on_you(cx: &mut gpui::Tes
     w.finish();
 }
 
+/// Access on its browsers in another window beside that of `h`.
+fn beside(
+    h: &AccessHarness,
+    cx: &mut gpui::TestAppContext,
+) -> (WindowHandle<Pane>, VisualTestContext) {
+    let (connection, visible) = (h.core.connection(), h.visible.clone());
+    let (window, mut visual) = open_window(cx, |window, cx| {
+        let agents = crate::desktop::agent_status::LiveAgents::default();
+        let mut pane = Pane::new(connection, visible, agents, window, cx);
+        pane.show(Shown::Browsers, window, cx);
+        pane
+    });
+    wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
+        pane.model.is_some() && !pane.reading && !pane.again
+    });
+    draw_window(&mut visual);
+    (window, visual)
+}
+
 /// Every window reads the browsers for itself, some over a connection of
 /// their own. An order pressed in one is under way in all, and a hold ended
 /// is not offered again while Core still lists it.
@@ -270,20 +289,6 @@ fn an_order_is_under_way_in_every_window(cx: &mut gpui::TestAppContext) {
     let ended = FakeReply::ok(json!({"revocation": "confirmed"}));
     h.core
         .route("DELETE", "/api/browsers/instagram/hold", ended);
-    let beside = |h: &AccessHarness, cx: &mut gpui::TestAppContext| {
-        let (connection, visible) = (h.core.connection(), h.visible.clone());
-        let (window, mut visual) = open_window(cx, |window, cx| {
-            let agents = crate::desktop::agent_status::LiveAgents::default();
-            let mut pane = Pane::new(connection, visible, agents, window, cx);
-            pane.show(Shown::Browsers, window, cx);
-            pane
-        });
-        wait_until(&mut visual, window, TEST_TIMEOUT, |pane, _| {
-            pane.model.is_some() && !pane.reading && !pane.again
-        });
-        draw_window(&mut visual);
-        (window, visual)
-    };
     let (second, mut second_visual) = beside(&h, cx);
     let cursor = h.core.request_cursor();
     press_in(&mut h.visual, TAKE_BACK);
@@ -325,5 +330,34 @@ fn an_order_is_under_way_in_every_window(cx: &mut gpui::TestAppContext) {
     );
     close_window(&mut third_visual, third);
     close_window(&mut second_visual, second);
+    h.finish();
+}
+
+/// The new browser's sheet stands for that browser's card. What refused an
+/// order to it from another window, closed meanwhile, is said in the sheet.
+#[gpui::test]
+fn a_sheet_says_what_was_refused_in_another_window(cx: &mut gpui::TestAppContext) {
+    const REFUSED: &str = "Billing is still opening.";
+    let mut h = open_sheet(cx, "answers-sheet", &unsaved());
+    let refused = FakeReply::refused(409, "conflict", REFUSED);
+    h.core.route("DELETE", DEFAULT_PATH, refused);
+    let (second, mut second_visual) = beside(&h, cx);
+    let cursor = h.core.request_cursor();
+    second
+        .update(&mut second_visual, |pane, window, cx| {
+            pane.order(BrowserChange::Delete(DEFAULT_ID.into()), None, cx);
+            window.remove_window();
+        })
+        .unwrap();
+    h.settle();
+    let unseen = h
+        .window
+        .read_with(&h.visual, |pane, cx| pane.orders.read(cx).unseen())
+        .unwrap();
+    let said = words_in(&mut h, "access-refused-signed-in-browser");
+    assert_eq!(
+        (sent(&h.core, cursor), unseen, said),
+        (vec![DEFAULT_PATH.to_owned()], 0, vec![REFUSED.to_owned()])
+    );
     h.finish();
 }

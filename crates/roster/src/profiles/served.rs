@@ -256,6 +256,9 @@ pub(super) struct LocalMachine {
     pub runtime_skills_listed: bool,
     /// Whether it listed `setup_agent_mode_v1` there.
     pub setup_agent_mode_listed: bool,
+    /// Whether it listed `code_conversations_v1` there; none where it did not and did
+    /// not say either that it is the home, which alone lists what the profile has.
+    pub code_conversations: Option<bool>,
     /// Whether it listed `terminal_registration_v1` there, as a joined machine
     /// does for itself.
     pub terminal_registration_listed: bool,
@@ -297,9 +300,10 @@ pub(super) fn verify(
         .filter(|name| !name.is_empty());
     let capabilities = reply.capabilities.unwrap_or_default();
     let listed = |token: &str| capabilities.iter().any(|cap| cap == token);
+    let home = reply.home == Some(true);
     Ok(LocalMachine {
         name,
-        home: reply.home == Some(true),
+        home,
         document_streams_listed: listed("document_streams_v1"),
         reviews_listed: listed("review_runs_v1"),
         conversations_changed_listed: listed("conversations_changed_v1"),
@@ -313,6 +317,11 @@ pub(super) fn verify(
         swarm_preflight_listed: listed("swarm_preflight_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
         setup_agent_mode_listed: listed("setup_agent_mode_v1"),
+        code_conversations: if listed("code_conversations_v1") {
+            Some(true)
+        } else {
+            home.then_some(false)
+        },
         terminal_registration_listed: listed("terminal_registration_v1"),
     })
 }

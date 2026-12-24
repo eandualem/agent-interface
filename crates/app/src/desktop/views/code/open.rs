@@ -518,6 +518,7 @@ impl Code {
             scroll_open_worktree: Rc::new(Cell::new(true)),
             worktree_order,
         });
+        self.follow_open(cx);
         self.start_watch();
         if self.changes_due(cx).is_some() {
             self.start_read_job(cx);
@@ -825,14 +826,8 @@ impl Code {
         let (accepted, listed, has_error) = self.repos.update(cx, |repos, cx| {
             let (changed, accepted) = match answer.outcome {
                 ReadOutcome::FolderGone { read_seq, repo } => {
-                    let ok = repos.apply_worktree_error(
-                        None,
-                        read_seq,
-                        &common,
-                        top.clone(),
-                        repo.as_ref(),
-                        "This worktree is no longer there".to_owned(),
-                    );
+                    let ok =
+                        repos.apply_worktree_gone(read_seq, &common, top.clone(), repo.as_ref());
                     (ok, ok)
                 }
                 ReadOutcome::RepoError { .. } if is_kept_back => (false, true),
@@ -1013,6 +1008,7 @@ impl Code {
             }
         }
         self.sync_file(read_advanced.then(Instant::now), cx);
+        self.follow_open(cx);
     }
 
     fn start_tree_job(&mut self, top: PathBuf, of: Arc<WorktreeRead>) {

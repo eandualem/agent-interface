@@ -7,7 +7,8 @@ agents that ask folded, and as the rail, the pointer on one of them. Or a handov
 the open view of a browser and Waiting on You, from the agent that asks to the
 window given back. Or Access while the service takes its time to take a browser
 back: what the others of its machine say meanwhile, and one whose machine is busy;
-then the answer once Access is closed, counted beside it and said in it.
+then the answer once Access is closed, counted beside it and said in it; and the
+sheet of a browser made and not saved yet, at both widths of the window.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 held.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
@@ -363,29 +364,39 @@ def waits(ui):
     ui.resize(SMALLEST, H)
     ui.wait("Access", tries=30, **heading)
     ui.shot("3-narrowest")
-    ui.scroll((USUAL + SMALLEST) // 2, H // 2)
-    ui.wait("Reports", tries=30, **beside)
-    ui.shot("4-narrowest-browsers")
     ui.resize(W, H)
-    need(ui.click("Travel", tries=30, **beside), "5-another-open")
-    need(ui.click("Add", tries=30, **beside), "5-another-open")
+    need(ui.click("Travel", tries=30, **beside), "4-another-open")
+    need(ui.click("Add", tries=30, **beside), "4-another-open")
     ui.wait("Cancel", tries=30, **beside)
-    ui.shot("5-another-open")
+    ui.shot("4-another-open")
 
     # Closed before the answer comes, by the word that opened it.
     ui.click_on(word)
     ui.hover_at(5, 5)
     uncounted = ui.poll(apart, 30)
-    need(uncounted, "6-counted")
+    need(uncounted, "5-counted")
     DRAWN.set()
-    need(ui.poll(lambda: (apart() or 0) >= uncounted + 8, 60), "6-counted")
-    ui.shot("6-counted")
-    need(ui.click("Access", tries=30, **status), "7-said")
+    need(ui.poll(lambda: (apart() or 0) >= uncounted + 8, 60), "5-counted")
+    ui.shot("5-counted")
+    need(ui.click("Access", tries=30, **status), "6-said")
     # It opens on Browsers by itself, the first card open until it is folded.
-    need(ui.wait("confirmed", tries=60, **beside), "7-said")
-    need(ui.click("Studio", tries=30, **beside), "7-said")
-    need(ui.wait("confirmed", tries=30, **beside), "7-said")
-    ui.shot("7-said")
+    need(ui.wait("confirmed", tries=60, **beside), "6-said")
+    need(ui.click("Studio", tries=30, **beside), "6-said")
+    need(ui.wait("confirmed", tries=30, **beside), "6-said")
+    ui.shot("6-said")
+
+    # One made and not saved yet, on a machine without a name. It is listed only
+    # now: the pictures before it show the others alone.
+    HOLDS.append(dict(agent="moss", on=dict(id="d" * 64, name=None), browser="Billing",
+                      listed=dict(state="signing_in", agents=0, holder=None), read=dict(holder=None, pages=None)))
+    # Once open, its card offers to finish it, which opens the sheet.
+    need(ui.click("Billing", tries=60, **beside), "7-sheet")
+    need(ui.click("Finish", tries=30, **beside), "7-sheet")
+    need(ui.wait("Rename", tries=30, **beside), "7-sheet")
+    ui.shot("7-sheet")
+    ui.resize(SMALLEST, H)
+    need(ui.wait("Rename", tries=30, **beside), "8-narrowest-sheet")
+    ui.shot("8-narrowest-sheet")
 
 
 with tempfile.TemporaryDirectory(prefix="ai-held-") as d:

@@ -1074,6 +1074,12 @@ fn an_agents_options_lie_over_nothing_of_its_machine(cx: &mut gpui::TestAppConte
     // gives way, so it stays whole and in its place in the narrowest panel.
     crate::desktop::settings::set_sidebar_width(size.panel_min as u32);
     settle(&mut vcx);
+    // So do the heading's words: AGENTS gives way to them.
+    let words = vcx.debug_bounds("agents-1 need you").unwrap();
+    assert!(
+        words.right() <= px(size.panel_min - space.s8),
+        "{words:?} is cut by the panel's edge"
+    );
     let row = vcx.debug_bounds("agent-reviewer").unwrap();
     let mark = vcx.debug_bounds("agent-state-agent-reviewer").unwrap();
     assert_eq!(mark.size.width, px(size.agent_symbol));

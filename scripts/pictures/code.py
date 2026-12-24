@@ -2,10 +2,13 @@
 """Shoot the Code repositories list and opened repository views under Xvfb.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
-         python3 code.py ROOT OUT - [THEME] [WIDTH HEIGHT]
+         python3 code.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
+VIEW: - for these, typing for a file that is typed in and its unsaved text, undo for the button
+that puts one change back, or asking for the chat about the code, in windows of its own sizes.
 Everything (HOME, XDG, repositories, fake Core) is private to this run; every
 agent, repository, branch and commit below is invented sample data.
 """
+import hashlib
 import http.server
 import json
 import os
@@ -16,13 +19,12 @@ import time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
-ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
+if len(sys.argv) < 4 or sys.argv[3] not in ("-", "typing", "undo", "asking"):
+    sys.exit(__doc__)
+ROOT, OUT, VIEW = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
-# "typing" draws a file that is typed in and its unsaved text, instead of the reading.
-TYPING = len(sys.argv) > 3 and sys.argv[3] == "typing"
-# "undo" draws the button that puts one change of the diff back.
-UNDO = len(sys.argv) > 3 and sys.argv[3] == "undo"
+TYPING, UNDO, ASKING = (VIEW == view for view in ("typing", "undo", "asking"))
 OUT.mkdir(parents=True, exist_ok=True)
 for old in OUT.glob("*.png"):
     old.unlink()
@@ -37,6 +39,14 @@ from linux_smoke import (
 from window import open_window, window_manager
 
 NOW = int(time.time())
+
+PANEL = 260
+# What a window has beside its one pane.
+BESIDE = 286
+# The middle of the bar over an opened repository, in any window, and how far from the
+# window's right side its last buttons are: the files column's, the menu's, the chat's.
+BAR_Y = 75
+FILES, MORE, CHAT = 136, 105, 50
 
 
 def git(cwd, *args, stamp=None):
@@ -601,13 +611,31 @@ def build_fixtures(repos_root):
         NOW - 4 * 86400,
     )
 
-    # 5. Earlier month: clean repository.
+    # 5. Earlier month: a worktree whose branch has a name of 100 letters.
     terracotta = repos_root / "terracotta-cli"
     init_repo(
         terracotta,
         "Format table output with fixed column widths",
         NOW - 35 * 86400,
     )
+    wt_columns = repos_root / "terracotta-cli-columns"
+    ts_columns = NOW - 34 * 86400
+    git(
+        terracotta,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature/keep-the-columns-of-every-table-aligned-when-a-cell-holds-wide-letters"
+        "-or-a-line-break-in-it",
+        str(wt_columns),
+        "main",
+        stamp=ts_columns,
+    )
+    write_lines(wt_columns / "src/columns.rs", 48, "// column", ts_columns)
+    git(wt_columns, "add", "-A", stamp=ts_columns)
+    git(wt_columns, "commit", "-qm", "Measure wide letters by their cells", stamp=ts_columns)
+    os.utime(wt_columns / "src/columns.rs", (ts_columns, ts_columns))
 
     # 6. Unreadable repository (discovered by place::find, fails git read).
     meadow = repos_root / "meadow-bridge"
@@ -626,15 +654,159 @@ def build_fixtures(repos_root):
     }
 
 
+def said(id, minutes, text, agent=None, anchor=None):
+    """A message about code, so many minutes old: the agent's, or the person's."""
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60 * minutes))
+    author = dict(type="agent", agent_id="r-" + agent, name=agent) if agent else dict(type="owner")
+    delivery = None if agent else "delivered"
+    return dict(id=id, kind="message", created_at=at, author=author, text=text, anchor=anchor, delivery=delivery)
+
+
+def asking(ui, mode, repos_root):
+    """The chat about the code: beside it and over it, what its next message is about,
+    and each case in which nothing can be sent. Returns what could not be taken."""
+    missed = []
+    # The line numbers beside the files column, a line's height, and where words are
+    # looked for: in the code beside an open chat, in the column and at its foot.
+    numbers, row = PANEL + 290, 20
+    code = dict(min_x=numbers + 30, max_x=PANEL + 930, min_y=BAR_Y + 30)
+    files = dict(min_x=PANEL, max_x=PANEL + 280, min_y=80, max_y=720)
+    worktrees = dict(min_x=PANEL, max_x=PANEL + 280, min_y=680, max_y=872)
+
+    def press(words, shot_name, **part):
+        """Click the first of `words` that is read there: a long name is cut."""
+        found = any(ui.click(word, tries=5, **part) for word in words)
+        if not found:
+            missed.append(f"{shot_name}: could not find {' or '.join(words)}")
+        ui.still()
+        return found
+
+    def write(text):
+        ui.command("xdotool", "type", "--clearmodifiers", "--delay", "20", text)
+        ui.still()
+
+    def ask_about(word, text, shot_name, lines=1):
+        """Select lines by their numbers, down from the one with `word`, and ask by the
+        key. Else the text would go into the file."""
+        found = ui.wait(word, **code)
+        if not found:
+            missed.append(f"{shot_name}: could not find {word}")
+            return False
+        y = ui.middle(found)[1]
+        ui.command("xdotool", "mousemove", "--window", ui.id, str(numbers), str(y))
+        ui.command("xdotool", "mousedown", "1")
+        for line in range(1, lines):
+            ui.command("xdotool", "mousemove", "--window", ui.id, str(numbers), str(y + line * row))
+            time.sleep(0.2)
+        ui.command("xdotool", "mouseup", "1")
+        ui.key("ctrl+l")
+        write(text)
+        return True
+
+    def ask_in(names, text, shot_name, file=None):
+        """Go to another worktree, by a part of its name, and ask there by the pill."""
+        if press(names, shot_name, **worktrees):
+            if file:
+                press((file,), shot_name, **files)
+            ui.click_at(ui.size[0] - CHAT, BAR_Y)
+            write(text)
+            ui.shot(shot_name)
+
+    ui.resize(1400 + BESIDE, 900)
+    ui.still()
+    if not press(("harbor-router",), "20-chat", min_x=PANEL + 260, min_y=80):
+        return missed
+    press(("window.rs",), "20-chat", **files)
+
+    # 20: Lines that were put in, asked about in panes of four widths.
+    if ask_about("ratio", "Is three quarters also right for a window of four frames?", "20-chat", lines=3):
+        for pane in (1400, 900, 700, 480):
+            ui.resize(pane + BESIDE, 900)
+            ui.still()
+            ui.shot(f"20-chat-{pane}")
+        ui.resize(1400 + BESIDE, 900)
+        ui.still()
+        ui.key("Return")
+
+    # 21: A line that was taken out. The question before it is sent.
+    if ask_about("Paused", "Did anything still wait for this one?", "21-chat-old-line"):
+        ui.shot("21-chat-old-line")
+        ui.key("Return")
+
+    # 22: Lines of a text that is not saved, and the same after Save.
+    if press(("ratio",), "22-chat-unsaved", **code):
+        ui.key("End")
+        write(" Counted in frames.")
+        if ask_about("ratio", "Should these two be one fraction?", "22-chat-unsaved", lines=3):
+            ui.shot("22-chat-unsaved")
+            if press(("Save",), "22b-chat-saved", min_x=PANEL + 950, min_y=450):
+                ui.shot("22b-chat-saved")
+
+    # 23 to 25: A joined machine whose home is too old, a Core that does not answer,
+    #     and a worktree in which nobody works.
+    mode["chats"] = "old"
+    ask_in(("reconnect", "fix/recon"), "Is this budget for each peer?", "23-chat-core-too-old")
+    mode["chats"] = "away"
+    ask_in(("swarm/fra", "frame-limits"), "Where does this limit come from?", "24-chat-core-away")
+    mode["chats"] = "kept"
+    ask_in(("v2-baseline", "release/v2"), "Which crates ship with it?", "25-chat-nobody", file="Cargo.toml")
+
+    # 26: The first worktree again, whose folder goes while its chat is open.
+    if press(("feature/s", "streaming"), "26-chat-folder-gone", **worktrees):
+        stream = repos_root / "harbor-router-stream"
+        git(repos_root / "harbor-router", "worktree", "remove", "--force", str(stream))
+        if not ui.wait("longer", tries=90, **code):
+            missed.append("26-chat-folder-gone: the app did not say that it is gone")
+        ui.still()
+        ui.shot("26-chat-folder-gone")
+    return missed
+
+
 with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(
         root, settings_prefix=f'theme = "{THEME}"\n'
     )
     agents_by_name = build_fixtures(root / "repos")
-    mode = {"agents": "full"}
+    # `chats`: Core keeps those about code, is too old for them, or does not answer.
+    mode = {"agents": "full", "chats": "kept"}
     polls = {"n": 0}
     requests = []
+    chats = {}
+
+    def chat_about(folder):
+        """The chat about the worktree at `folder`, with the agent that works there."""
+        folders = {str(agent[3].resolve()): name for name, agent in agents_by_name.items()}
+        chat = dict(id=hashlib.md5(folder.encode()).hexdigest(), agent=folders.get(folder), entries=[])
+        if chat["agent"] == "sparrow":
+            place = dict(path="crates/router/src/queue/window.rs", first_line=6, last_line=6, side="current")
+            chat["entries"] = [
+                said(1, 14, "Why is the limit 128 now?", anchor=dict(label="window.rs, line 6", code=place)),
+                said(2, 12, "Two paired workers share one window. With 64 frames **one burst filled it**, and both "
+                     "stood still until the next acknowledgement.", agent="sparrow"),
+            ]
+        return chats.setdefault(chat["id"], chat)
+
+    def chat_at(path):
+        """The chat that a request is about, and what it asks for besides the messages."""
+        id, _, act = path.partition("/api/conversations/code/")[2].partition("/")
+        return chats.get(id), act
+
+    def chat_page(chat):
+        agent, entries = chat["agent"], chat["entries"]
+        responsible = dict(agent_id=agent and "r-" + agent, name=agent, status="active" if agent else "unassigned")
+        return dict(
+            kind="code",
+            artifact_id=chat["id"],
+            responsible=responsible,
+            participants=[dict(responsible, responsible=True)] if agent else [],
+            total=len(entries),
+            unread=0,
+            read_through=entries[-1]["id"] if entries else None,
+            entries=entries,
+            older=None,
+            newer=None,
+        )
 
     def agent_item(name, runtime, state, since, folder, swarm=None, superior=None):
         return dict(
@@ -653,9 +825,19 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
         )
 
     class Provider(http.server.BaseHTTPRequestHandler):
+        def is_away(self, path):
+            """Whether this is about code while Core does not answer that."""
+            is_about_code = path.startswith(("/api/code/", "/api/conversations/code/"))
+            return mode["chats"] == "away" and is_about_code
+
+        def sent(self):
+            return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+
         def do_GET(self):
             requests.append(self.path)
             path = self.path.split("?", 1)[0]
+            if self.is_away(path):
+                return
             status = 200
             body = dict(items=[], has_more=False, next_cursor=None, next_before_id=None)
             if path == "/health":
@@ -689,13 +871,39 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                         )
                     ]
                 )
+            elif chat_at(path)[0]:
+                body = chat_page(chat_at(path)[0])
+            elif path == "/api/code/worktrees" and mode["chats"] == "old":
+                status, body = 404, {}
             elif path.startswith("/api/conversations") or path == "/api/stream":
                 status, body = 404, {}
             send_json(self, status, body)
 
+        def do_PUT(self):
+            requests.append("PUT " + self.path)
+            told = self.sent()
+            if self.is_away(self.path):
+                return
+            if self.path == "/api/code/worktrees":
+                send_json(self, 200, dict(worktree_id=chat_about(told["path"])["id"]))
+            else:
+                send_json(self, 404, {})
+
         def do_POST(self):
             requests.append("POST " + self.path)
-            send_json(self, 404, {})
+            sent = self.sent()
+            if self.is_away(self.path):
+                return
+            chat, act = chat_at(self.path)
+            if chat and act == "messages":
+                entry = said(len(chat["entries"]) + 1, 0, sent["text"], anchor=sent.get("anchor"))
+                chat["entries"].append(entry)
+                send_json(self, 201, dict(result="accepted", entry=entry))
+            elif chat and act == "read":
+                total = len(chat["entries"])
+                send_json(self, 200, dict(read_through=sent["read_through"], unread=0, total=total))
+            else:
+                send_json(self, 404, {})
 
         def log_message(self, *_):
             pass
@@ -731,12 +939,17 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
     library = write_library(root, model)
 
     try:
+        if ASKING:
+            with window_manager(env, OUT), open_window(
+                ROOT, env, library, OUT, (1400 + BESIDE, 900)
+            ) as ui:
+                wait_for(lambda: polls["n"] >= 1, "initial agents poll", 60)
+                time.sleep(5)
+                missed = asking(ui, mode, root / "repos")
+            sys.exit("missed shots: " + "; ".join(missed) if missed else 0)
         with window_manager(env, OUT), open_window(
             ROOT, env, library, OUT, (W, H)
         ) as ui:
-            PANEL = 260
-            # The middle of the bar over an opened repository, in any window.
-            BAR_Y = 75
             missed = []
 
             def require_click(word, shot_name, **kwargs):
@@ -1012,9 +1225,9 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
 
             def turn_files(shot_name):
                 """Picture the open file with the files column put away or, in a
-                narrow pane, laid over it, by the button before the last one of
-                the bar. No word is on it."""
-                button = (ui.size[0] - 64, BAR_Y)
+                narrow pane, laid over it, by its button in the bar. No word is
+                on it."""
+                button = (ui.size[0] - FILES, BAR_Y)
                 ui.click_at(*button)
                 ui.still()
                 ui.shot(shot_name)
@@ -1033,7 +1246,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             def wrap_lines(menu_shot, shot_name):
                 """Picture the menu at the end of the bar, and the open file with
                 its lines wrapped by it, or no longer."""
-                button = (ui.size[0] - 33, BAR_Y)
+                button = (ui.size[0] - MORE, BAR_Y)
                 for shot in (shot_name, None):
                     ui.click_at(*button)
                     ui.still()
@@ -1075,12 +1288,21 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.shot("09-code-open-changed")
                     turn_files("09f-code-files-away")
                     # 09i, 09j: The worktrees and the changed files from the
-                    #     bar, with the column away.
-                    ui.click_at(ui.size[0] - 64, BAR_Y)
+                    #     bar, with the column away. 09k, 09l: The worktrees in
+                    #     panes of 1200 and 420 px, whose names begin alike.
+                    ui.click_at(ui.size[0] - FILES, BAR_Y)
                     ui.still()
                     name_menu("09i-code-worktrees-menu", PANEL + 260)
                     name_menu("09j-code-changed-files-menu", PANEL + 510)
-                    ui.click_at(ui.size[0] - 64, BAR_Y)
+                    ui.resize(1200 + BESIDE, 900)
+                    ui.still()
+                    name_menu("09k-code-worktrees-menu-1200", PANEL + 260)
+                    ui.resize(420 + BESIDE, 900)
+                    ui.still()
+                    name_menu("09l-code-worktrees-menu-420", PANEL + 72)
+                    ui.resize(W, H)
+                    ui.still()
+                    ui.click_at(ui.size[0] - FILES, BAR_Y)
                     ui.still()
                     wrap_lines("09g-code-menu", "09h-code-lines-wrapped")
 
@@ -1187,7 +1409,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
                     ui.shot("14-code-prose-changed")
                     # 14h: The menu, ticked, as these lines wrap by themselves.
-                    ui.click_at(ui.size[0] - 33, BAR_Y)
+                    ui.click_at(ui.size[0] - MORE, BAR_Y)
                     ui.still()
                     ui.shot("14h-code-prose-menu")
                     ui.key("Escape")
@@ -1333,6 +1555,22 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 ):
                     ui.still()
                     ui.shot("14b-code-open-markdown")
+                ui.key("Escape")
+                ui.still()
+
+            # 15: The bar beside the files column in a pane of 900 px, with a
+            #     branch of 100 letters.
+            if require_click(
+                "terracotta-cli",
+                "15-code-long-branch-900",
+                tries=10,
+                min_x=PANEL + 260,
+                min_y=80,
+            ):
+                ui.resize(900 + BESIDE, 900)
+                ui.still()
+                ui.shot("15-code-long-branch-900")
+                ui.resize(W, H)
                 ui.key("Escape")
                 ui.still()
 

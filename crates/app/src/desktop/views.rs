@@ -901,6 +901,18 @@ impl ViewPane {
         if let Some(sheets) = &self.sheets {
             sheets.update(cx, |sheets, cx| sheets.release_images(cx));
         }
+        for conversation in self.code_chats(cx).cloned().collect::<Vec<_>>() {
+            conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
+        }
+    }
+
+    /// The conversations about code that were opened here.
+    fn code_chats<'a>(
+        &self,
+        cx: &'a gpui::App,
+    ) -> impl Iterator<Item = &'a Entity<conversation::Conversation>> + use<'a> {
+        let code = self.code.as_ref().map(|code| code.read(cx));
+        code.into_iter().flat_map(code::Code::chats)
     }
 
     /// Whether this pane holds unfinished user work (unsent decision answers or
@@ -926,6 +938,9 @@ impl ViewPane {
                 .sheets
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).has_retained_conversations(cx))
+            || self
+                .code_chats(cx)
+                .any(|conversation| conversation.read(cx).keep_for_eviction(cx))
             || self
                 .accounts
                 .as_ref()
@@ -1986,7 +2001,11 @@ impl ViewPane {
                 .clone()
                 .unwrap_or_else(|| code::shared(origin, cx));
             let visible = self.visible.clone();
-            let code = cx.new(|cx| code::Code::new(repos.clone(), visible, window, cx));
+            let (connection, agents) = (self.connection.clone(), self.agents.clone());
+            let code = cx.new(|cx| {
+                code::Code::new(repos.clone(), visible, window, cx)
+                    .asking_through(connection, agents)
+            });
             self._search.push(cx.observe(&code, |pane, _, cx| {
                 if pane.visible.get() && pane.shown == Shown::Code {
                     cx.notify();
@@ -2449,7 +2468,7 @@ impl ViewPane {
     }
 
     /// Whether leaving would lose work: a conversation's draft or message
-    /// not yet delivered, a document's or a workbook's.
+    /// not yet delivered, a document's, a workbook's or one about code.
     fn unfinished(&self, cx: &gpui::App) -> bool {
         self.conversations
             .values()
@@ -2458,6 +2477,9 @@ impl ViewPane {
                 .sheets
                 .as_ref()
                 .is_some_and(|sheets| sheets.read(cx).unfinished(cx))
+            || self
+                .code_chats(cx)
+                .any(|conversation| conversation.read(cx).unfinished(cx))
     }
 
     /// Close the open record, back to the list it came from, or to
