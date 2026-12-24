@@ -65,6 +65,8 @@ impl Pane {
                 _ => {
                     let (sign, decline) = (request.id.clone(), request.id.clone());
                     let ready = self.is_free(&about);
+                    // Not for its machine's orders, which can take minutes.
+                    let declines = !self.browsing.is_ordered(&about);
                     let opening = self.browsing.ordered(
                         |change| matches!(change, BrowserChange::SignIn(id) if *id == sign),
                     );
@@ -78,10 +80,11 @@ impl Pane {
                         let offered = self.browsing.new.is_none();
                         small(ui::button_if(
                             offered && ready,
-                            sign_key,
+                            sign_key.clone(),
                             "Sign in",
                             Button::Primary,
                         ))
+                        .debug_selector(move || sign_key)
                         .when(offered, |el| {
                             el.on_click(
                                 cx.listener(move |pane, _, _, cx| pane.sign_in_request(&sign, cx)),
@@ -91,10 +94,12 @@ impl Pane {
                     line.children(self.waits(&about))
                         .child(button)
                         .child(resting_unless(
-                            ready,
-                            ui::text_action_if(ready, decline_key.clone(), "Decline").on_click(
-                                cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
-                            ),
+                            declines,
+                            ui::text_action_if(declines, decline_key.clone(), "Decline")
+                                .debug_selector(move || decline_key)
+                                .on_click(
+                                    cx.listener(move |pane, _, _, cx| pane.decline(&decline, cx)),
+                                ),
                         ))
                 }
             };

@@ -147,6 +147,11 @@ impl Browsing {
         self.orders.values().any(|order| is(&order.change))
     }
 
+    /// Whether an order about `about` itself is under way.
+    pub(super) fn is_ordered(&self, about: &About) -> bool {
+        self.ordered(|change| change.about() == *about)
+    }
+
     /// Whether the new browser sheet is still the one `order` was sent from.
     fn is_sheet_of(&self, order: &Order) -> bool {
         !matches!(order.change, BrowserChange::AddSite(..))
@@ -156,9 +161,10 @@ impl Browsing {
 }
 
 impl Pane {
-    /// The machine, by ID, that carries out an order about `about`: the one
-    /// key of the orders under way, as Core gives the browsers of one machine
-    /// one order at a time, and those of two machines theirs side by side.
+    /// The machine, by ID, that carries out an order about `about`: the key
+    /// of the orders under way, as Core gives the browsers of one machine one
+    /// order at a time, and those of two machines theirs side by side. A
+    /// Decline alone goes by its request, as Core makes it without the machine.
     fn machine_of(&self, about: &About) -> String {
         let model = self.model.as_ref();
         let machine = match about {
@@ -177,9 +183,10 @@ impl Pane {
         machine.cloned().unwrap_or_default()
     }
 
-    /// Whether an order about `about` would be sent now.
+    /// Whether an order about `about` would be sent now, other than a Decline.
     pub(super) fn is_free(&self, about: &About) -> bool {
-        !self.browsing.orders.contains_key(&self.machine_of(about))
+        !self.browsing.is_ordered(about)
+            && !self.browsing.orders.contains_key(&self.machine_of(about))
     }
 
     /// Whether an order to the browser `id` would be sent now.
@@ -222,7 +229,7 @@ impl Pane {
             (None, BrowserChange::AddSite(_, SignInTo::Site { url, .. })) => {
                 host(url).split('/').next().unwrap_or_default().to_owned()
             }
-            (None, BrowserChange::SignIn(id) | BrowserChange::Decline(id)) => {
+            (None, BrowserChange::SignIn(id)) => {
                 let mut asked = self.model.iter().flat_map(|m| m.requests.iter().flatten());
                 asked
                     .find(|r| &r.id == id)
@@ -265,8 +272,8 @@ impl Pane {
     }
 
     /// Send `change` to Core, from the `draft` it was made in, if any, unless
-    /// its machine is carrying out another; then show what Core returned and
-    /// read again.
+    /// another about the same is under way or its machine is carrying one out;
+    /// then show what Core returned and read again.
     pub(in crate::desktop::views::access) fn order(
         &mut self,
         change: BrowserChange,
@@ -274,8 +281,11 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         let about = change.about();
-        let machine = self.machine_of(&about);
-        if self.browsing.orders.contains_key(&machine) {
+        let turn = match &change {
+            BrowserChange::Decline(id) => id.clone(),
+            _ => self.machine_of(&about),
+        };
+        if self.browsing.is_ordered(&about) || self.browsing.orders.contains_key(&turn) {
             return;
         }
         // A Watch being read would close Access over the change, and its
@@ -288,7 +298,7 @@ impl Pane {
             draft,
             opened: self.browsing.opened,
         };
-        self.browsing.orders.insert(machine.clone(), order);
+        self.browsing.orders.insert(turn.clone(), order);
         let connection = self.connection.clone();
         let sent = cx
             .background_executor()
@@ -296,7 +306,7 @@ impl Pane {
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             let _ = this.update(cx, |pane, cx| {
-                if let Some(order) = pane.browsing.orders.remove(&machine) {
+                if let Some(order) = pane.browsing.orders.remove(&turn) {
                     pane.settle_order(&order, result, cx);
                 }
             });

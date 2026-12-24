@@ -427,3 +427,63 @@ fn a_first_browser_listed_late_closes_no_card_opened_since(cx: &mut gpui::TestAp
     assert_eq!(said, [NOT_KNOWN]);
     h.finish();
 }
+
+/// Core declines a request without its machine, which can be at work for
+/// minutes. A Decline waits for its own request's Sign in alone, as that waits
+/// for it, and nothing else does.
+#[gpui::test]
+fn a_request_is_declined_while_its_machine_is_at_work(cx: &mut gpui::TestAppContext) {
+    const START: &str = "/api/browser-sign-ins";
+    let mut h = open_in_use(cx, "orders-decline");
+    let mut asked: Value = serde_json::from_str(REQUESTS_FIXTURE).unwrap();
+    for at in [0, 2, 3] {
+        asked["items"][at]["state"] = json!("pending");
+        asked["items"][at]["machine"] = json!("5f2c9e0d1b7a4e38");
+    }
+    h.core.route(
+        "GET",
+        "/api/browser-requests?state=open",
+        FakeReply::ok(&asked),
+    );
+    let declined =
+        [1, 3, 4].map(|n| format!("/api/browser-requests/019a7c105c407a108b203c40d5e6000{n}"));
+    for path in &declined {
+        h.core.route("DELETE", path, FakeReply::raw(204, ""));
+    }
+    let failed = FakeReply::refused(409, "conflict", "Chrome did not open.");
+    h.core.route("POST", START, failed);
+    h.window
+        .update(&mut h.visual, |pane, _, cx| pane.read(cx))
+        .unwrap();
+    h.settle();
+
+    let cursor = h.core.request_cursor();
+    press(
+        &mut h,
+        "access-request-decline-019a7c105c407a108b203c40d5e60001",
+    );
+    press(
+        &mut h,
+        "access-request-sign-in-019a7c105c407a108b203c40d5e60001",
+    );
+    let waits = h.drawn("access-waits-019a7c105c407a108b203c40d5e60003-Waits for docs.example.org");
+    press(
+        &mut h,
+        "access-request-sign-in-019a7c105c407a108b203c40d5e60003",
+    );
+    press(
+        &mut h,
+        "access-request-decline-019a7c105c407a108b203c40d5e60003",
+    );
+    press(
+        &mut h,
+        "access-request-decline-019a7c105c407a108b203c40d5e60004",
+    );
+    h.settle();
+    let [first, _, last] = declined;
+    assert_eq!(
+        (waits, sent(&h, cursor)),
+        (false, vec![first, last, START.to_owned()])
+    );
+    h.finish();
+}

@@ -44,7 +44,7 @@ pub(super) struct Browsing {
     /// opens its own over none opened since its press.
     pub opened: u64,
     /// The orders Core has not answered yet, each by the machine that carries
-    /// it out, which takes one at a time.
+    /// it out, which takes one at a time, a Decline by its request.
     pub orders: HashMap<String, Order>,
     /// What an order came to that was refused or not confirmed, where no form
     /// says it, until the next order there.
