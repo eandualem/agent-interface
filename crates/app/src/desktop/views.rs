@@ -1111,6 +1111,12 @@ impl ViewPane {
         self.documents.surface.borrow().focus_parent();
     }
 
+    /// Give its page the keyboard again if the page was pressed.
+    #[cfg(target_os = "linux")]
+    pub(super) fn refocus_native(&self) {
+        self.documents.surface.borrow().focus_again();
+    }
+
     /// Take the keyboard back from its page if the page was pressed.
     pub(super) fn release_native(&self) {
         self.documents.surface.borrow().release_focus();

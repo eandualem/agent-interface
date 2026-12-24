@@ -51,6 +51,10 @@ impl Render for Browser {
                             cx.notify();
                         }
                     }
+                    #[cfg(target_os = "linux")]
+                    if window.is_window_active() {
+                        Self::refocus_page(window, cx);
+                    }
                 }));
         }
         if self.window_visibility.is_none() {
@@ -1866,6 +1870,31 @@ impl Browser {
             .is_some_and(|terminal| {
                 terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
             })
+    }
+
+    /// Its window came back in front, and X gave the focus to the window alone:
+    /// a page pressed before goes on with the keys, unless the app brought the
+    /// window forward for another pane. Only after a moment: a press that brought
+    /// it back is heard after the focus is, and where it lands decides. A focus
+    /// given meanwhile would be newer to X than the press, which drops the
+    /// focus that press asks for.
+    #[cfg(target_os = "linux")]
+    fn refocus_page(window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |browser, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+            let _ = browser.update_in(cx, |browser, window, cx| {
+                if window.is_window_active()
+                    && !browser.quick.keyed()
+                    && let Some(pane) = browser.keyboard_pane()
+                    && let Some((view, _)) = browser.views.get(&pane.id)
+                {
+                    view.read(cx).refocus_native();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Put the keyboard where it belongs once something moved it: in an

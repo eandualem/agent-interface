@@ -145,7 +145,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
         # Bound OCR worker count on constrained runners.
         return run_command(env, *args, check=check, ocr_timeout=15)
 
-    app = wm = window = None
+    app = wm = window = other = None
     with (OUTPUT / 'app.txt').open('w') as app_log, (OUTPUT / 'wm.txt').open('w') as wm_log:
         try:
             subprocess.run(['xrdb', '-merge'], input=f'Xft.dpi: {DPI}\n', text=True, env=env, check=True)
@@ -196,6 +196,9 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             def back_in_the_list(right=None):
                 seen = {(word.get('text') or '').strip() for word in words(right)}
                 return 'Renderer' in seen and not seen & {'DOCUMENTREADY', 'FILEBLOCKED', 'Share'}
+
+            def focused():
+                return command('xdotool', 'getwindowfocus', '-f').strip()
 
             def sandboxed_processes():
                 # Inspect only this fixture's descendants, without command arguments.
@@ -305,6 +308,20 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 command('xdotool', 'type', '--delay', '50', 'nowhere')
                 wait_for(lambda: find('Nothing', right=True), 'search typed over the page pressed first')
                 command('import', '-window', window, str(OUTPUT / 'side-by-side.png'))
+                # Another window comes in front and the app's comes back: a page pressed
+                # before has the keyboard again, wherever the pointer is.
+                click('ESCAPETEST', right=False)
+                wait_for(lambda: find('ESCAPEREADY'), 'press in a page that uses one Escape')
+                page = focused()
+                assert page != window, 'the pressed page does not have the keyboard'
+                other = subprocess.Popen(['xev', '-name', 'elsewhere', '-event', 'focus'], env=env, stdout=wm_log)
+                elsewhere = wait_for(lambda: command('xdotool', 'search', '--name', '^elsewhere$', check=False),
+                                     'another window').splitlines()[0]
+                wait_for(lambda: focused() == elsewhere, 'keyboard in another window')
+                command('xdotool', 'windowactivate', '--sync', window)
+                wait_for(lambda: focused() == page, 'keyboard back in the pressed page with its window')
+                command('xdotool', 'mousemove', '--window', window, '130', '500', 'key', 'Escape')
+                wait_for(lambda: find('ESCAPEKEPT'), 'Escape heard by the page once its window was back')
             command('xdotool', 'windowactivate', '--sync', window)
             command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
             assert app.wait(timeout=15) == 0, 'application quit failed'
@@ -331,7 +348,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 'Document API load', 'HTML render', 'authored fill opacity', 'sheet under the text',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
                 *(['Escape from the page, and kept by a page that uses it', 'scrolling and letters for the app over the page',
-                  'keys taken from a page by a press in another'] if SCALE == 100 and DPI == 96 else []),
+                  'keys taken from a page by a press in another', 'keys back in a page with its window'] if SCALE == 100 and DPI == 96 else []),
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
@@ -345,7 +362,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                     command('import', '-window', window, str(OUTPUT / 'current.png'))
                 except subprocess.SubprocessError:
                     pass
-            terminate_processes(app, wm, timeout=15)
+            terminate_processes(app, other, wm, timeout=15)
             server.shutdown()
             server.server_close()
             trap.shutdown()

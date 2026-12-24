@@ -521,6 +521,19 @@ impl Surface {
         }
     }
 
+    /// Give a page that was pressed X's focus again: its window came back in
+    /// front, and only the window was given the focus.
+    #[cfg(target_os = "linux")]
+    pub fn focus_again(&self) {
+        if self.focused.get()
+            && self.shown()
+            && let Some(view) = &self.view
+        {
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
+            let _ = wry::WebViewExtUnix::focus_window(&**view);
+        }
+    }
+
     /// Whether the page is shown: not hidden under something, for a cut
     /// that failed, nor parked. Note that this defaults true before any
     /// WebView is created; use [`Self::has_live_view`] when a live WebView is

@@ -1208,6 +1208,26 @@ impl InnerWebView {
     Ok(())
   }
 
+  /// Focus the view's own X11 window, as a native click in it does.
+  pub fn focus_window(&self) -> Result<()> {
+    #[cfg(feature = "x11")]
+    if let Some(data) = &self.x11
+      && let Some(window) = data.gtk_window.window()
+    {
+      unsafe {
+        (data.xlib.XSetInputFocus)(
+          data.x11_display as _,
+          gdkx11::ffi::gdk_x11_window_get_xid(window.as_ptr() as _),
+          RevertToParent,
+          CurrentTime,
+        );
+        (data.xlib.XFlush)(data.x11_display as _);
+      }
+    }
+
+    Ok(())
+  }
+
   fn cookie_from_soup_cookie(mut cookie: soup::Cookie) -> cookie::Cookie<'static> {
     let name = cookie.name().map(|n| n.to_string()).unwrap_or_default();
     let value = cookie.value().map(|n| n.to_string()).unwrap_or_default();

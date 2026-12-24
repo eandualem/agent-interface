@@ -7,6 +7,7 @@ licences retained; trailing whitespace in SECURITY.md is normalized. The patches
 - Focus the GTK child on native pointer clicks so keyboard input stays there
   after pointer movement. Retain the embedding X11 parent XID and focus it when returning to native controls,
   instead of focusing GTK's intermediary window.
+  `WebViewExtUnix::focus_window` focuses the child again without a click.
 - Preserve GTK ownership of its realized GdkWindow and reparent it beneath the
   X11 container instead of replacing it with an unregistered foreign window.
   Destroy GTK synchronously before its owned container, including construction

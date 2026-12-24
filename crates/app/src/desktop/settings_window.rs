@@ -274,7 +274,10 @@ pub fn show(cx: &mut App) {
         }
         // Something under way, or unsaved theme edits, keep it where it is.
         if !view.update(cx, |view, cx| view.may_dismiss(cx)) {
-            let _ = open_host.update(cx, |_, window, _| window.activate_window());
+            let _ = open_host.update(cx, |browser, window, cx| {
+                window.activate_window();
+                browser.focus_settings(&view, window, cx);
+            });
             return;
         }
         let _ = open_host.update(cx, |browser, _, cx| browser.close_settings(cx));

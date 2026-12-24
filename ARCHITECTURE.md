@@ -4613,7 +4613,10 @@ typed for the app. On Linux alone the reader scrolls such a page itself, by a sc
 of its own (`Surface::scroll`). The
 press is heard in GTK: the page's own notice comes late from a busy page, and
 its scripts can send one without a press. The notice, which chooses the page's
-pane, counts only while the page has the keys by a press. A pressed page has
+pane, counts only while the page has the keys by a press. A window that comes
+back in front gets X's focus for itself, so its pressed page is given it again
+(`Browser::refocus_page`), as long as its pane is the chosen one: the app also
+brings a window forward to focus something else in it. A pressed page has
 Escape too. WebKit
 passes a key its page did not use on to the view's parent widget, where
 `on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
