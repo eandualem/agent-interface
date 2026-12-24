@@ -408,6 +408,8 @@ pub(super) struct Conversation {
     /// Text selected in the thread, and the focus that copies it.
     selection: RefCell<Selection>,
     thread_focus: FocusHandle,
+    /// Around the agents to choose from, each of which takes the keys when it is pressed.
+    chooser_focus: FocusHandle,
     /// Redraws a thread drawn on its own when its day labels change.
     clock: super::Clock,
     /// The newest entry a frame painted at the bottom of the open thread,
@@ -1325,7 +1327,7 @@ impl Conversation {
             window,
             |conversation, _, event, window, cx| match event {
                 NameEvent::Save => conversation.send(cx),
-                NameEvent::Cancel => conversation.close(window, cx),
+                NameEvent::Cancel => conversation.escape(window, cx),
                 NameEvent::Changed(value) => {
                     let marked = conversation.field.read(cx).marked_range();
                     let ended_composition = if let Some(marked) = marked {
@@ -1429,6 +1431,7 @@ impl Conversation {
             parsed_bodies: RefCell::default(),
             selection: RefCell::default(),
             thread_focus: cx.focus_handle(),
+            chooser_focus: cx.focus_handle(),
             clock: super::Clock::default(),
             painted: None,
             tall: false,
@@ -3599,9 +3602,11 @@ impl Conversation {
         window.focus(&focus, cx);
     }
 
-    /// Reader shortcuts must not consume typing or navigation in this thread.
+    /// Whether the keys are in the thread, on the agents to choose from or in the message
+    /// box. Reader shortcuts must not consume typing or navigation there.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.thread_focus.contains_focused(window, cx)
+            || self.chooser_focus.contains_focused(window, cx)
             || self.field.read(cx).focus.is_focused(window)
     }
 
@@ -3698,6 +3703,7 @@ impl Conversation {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.stop_choosing(cx);
         self.release_hidden(cx);
         self.remember_panel();
         if let Some(stored) = &mut self.stored {
@@ -3882,6 +3888,7 @@ impl Conversation {
         self.draft_revision = None;
         // The next message is mostly about the answer, not the same lines.
         self.put_place(None);
+        self.stop_choosing(cx);
         self.restored_dropped_images.clear();
         self.dropped_images_notice = None;
         self.composition_span = None;

@@ -3185,12 +3185,16 @@ message box saves it and points at the lines. Old lines need no save.
 
 Each worktree has its own chat. Agent Interface Core says who is asked: an agent that
 works in the worktree, the coordinator of its swarm or the main agent. If it names
-nobody, choose one above the message box. What you write is kept while Agent Interface
-Core does not answer, and can be sent once it does. Your messages carry the path, the
-line numbers and the commit, and Agent Interface Core is told the worktree's folder and
-branch, and once Git no longer has the worktree, that it is gone. The text of a file is
-never sent. Where Agent Interface Core on this computer cannot keep such chats yet, there
-is no **Chat**.
+nobody, choose one above the message box. To ask another agent of the worktree, click the
+name at the top of the chat and choose one there too: this message and the next ones go
+to that agent. After a restart of the app this still holds for a message you have not
+sent, and else the one that Agent Interface Core names is asked again.
+
+What you write is kept while Agent Interface Core does not answer, and can be sent once
+it does. Your messages carry the path, the line numbers and the commit, and Agent
+Interface Core is told the worktree's folder and branch, and once Git no longer has the
+worktree, that it is gone. The text of a file is never sent. Where Agent Interface Core on
+this computer cannot keep such chats yet, there is no **Chat**.
 
 **Not saved**, in the list of repositories below **Being changed**, leads to all of
 this. It is there as long as something is in it. Click a file under **Unsaved

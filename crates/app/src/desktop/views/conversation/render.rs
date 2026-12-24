@@ -220,12 +220,13 @@ impl Conversation {
         toggle_pill(label, self.open, unread, state, press)
     }
 
-    /// With nobody responsible, the agents the person can ask, one chosen.
+    /// The agents the person can ask, one chosen: with nobody responsible, or about code
+    /// once the person wants to ask another one.
     pub(super) fn chooser(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<crate::desktop::components::Scrolls> {
-        if !self.needs_recipient() || self.has_nobody() {
+        if self.has_nobody() || !(self.needs_recipient() || self.is_choosing()) {
             return None;
         }
         let t = tokens();
@@ -235,12 +236,26 @@ impl Conversation {
             .role(gpui::accesskit::Role::RadioGroup)
             .aria_label("Who to ask")
             .max_h(px(t.size.chooser_height))
+            // The thumb stands beside a name as wide as the row, not on its end.
+            .pr(px(t.size.scroll_thumb + t.space.s4))
+            .track_focus(&self.chooser_focus)
+            .on_key_down(
+                cx.listener(|conversation, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.key == "escape" && !key.modifiers.modified() {
+                        // The choice that has them goes with the row.
+                        conversation.take_keys(window, cx);
+                        conversation.escape(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .scrolls_y()
             .flex()
             .flex_wrap()
             .gap(px(t.space.s6));
         for name in self.askable() {
-            let chosen = self.recipient.as_ref() == Some(&self.choice(&name));
+            let chosen = self.is_marked(&name);
             let label = self
                 .interaction_roles
                 .get(&name)
@@ -251,6 +266,7 @@ impl Conversation {
                     SharedString::from(label.clone()),
                     chosen,
                 )
+                .debug_selector(|| format!("conversation-ask-{name}"))
                 .role(gpui::accesskit::Role::RadioButton)
                 .aria_selected(chosen)
                 .aria_label(label)
@@ -259,8 +275,12 @@ impl Conversation {
                     el.border(px(t.size.focus_ring))
                         .border_color(colors().focus)
                 })
-                .on_click(cx.listener(move |conversation, _, _, cx| {
+                .on_click(cx.listener(move |conversation, _, window, cx| {
                     conversation.choose(&name, cx);
+                    if conversation.code.is_some() {
+                        conversation.stop_choosing(cx);
+                        conversation.take_keys(window, cx);
+                    }
                 })),
             );
         }
@@ -1311,7 +1331,7 @@ impl Conversation {
 
     /// Around what the chat says outside its message box: a press there
     /// takes focus from the message box, so the copy and select-all keys act
-    /// on the text selected in it. Escape closes the chat from here too.
+    /// on the text selected in it. Escape does here what it does in that box.
     fn reading(&self, el: gpui::Div, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         el.id("conversation-reading")
             .track_focus(&self.thread_focus)
@@ -1323,7 +1343,7 @@ impl Conversation {
                     let key = &event.keystroke;
                     let is_escape = key.key == "escape" && !key.modifiers.modified();
                     if is_escape && !event.is_held {
-                        conversation.close(window, cx);
+                        conversation.escape(window, cx);
                     } else if !conversation.selection.borrow_mut().key(key, cx) {
                         return;
                     }
@@ -1456,7 +1476,13 @@ impl Conversation {
         // again while a part that changed clears the selection.
         let (header, thread, alert, note) = loop {
             self.selection.borrow_mut().begin();
-            let header = (!self.unchosen()).then(|| selection::text(&*self, &agent, cx));
+            let header = (!self.unchosen()).then(|| {
+                if self.can_choose_another() {
+                    self.agent_button(&agent, cx).into_any_element()
+                } else {
+                    selection::text(&*self, &agent, cx).into_any_element()
+                }
+            });
             let thread = self.thread(cx);
             let alert = failed.map(|(error, earlier)| {
                 ui::thread_alert(
@@ -1552,6 +1578,14 @@ impl Conversation {
             .child(thread)
             .children(alert);
         let card = ui::conversation_card()
+            // Held on, Escape has put the agents to choose from away, and does no more.
+            .when(self.code.is_some(), |card| {
+                card.capture_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+                    if event.is_held && event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                    }
+                })
+            })
             .child(self.reading(said, cx))
             .child(composer);
         let covering = !self.fills && self.covers();
