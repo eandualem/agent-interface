@@ -2166,6 +2166,12 @@ impl super::Browser {
         cx: &mut Context<Self>,
     ) {
         let key = named_key(profile, &watch.id);
+        // The latest choice: a row pressed before it, and still being read,
+        // does not take the person back, and an older answer of a chooser for
+        // this same browser changes no choice.
+        for asked in [asker(None), key.clone()] {
+            *self.clean_asks.entry(asked).or_default() += 1;
+        }
         // A hold the held browsers read here do not list yet is read for
         // again: only that read says whether it is still there.
         let listed_after = self
