@@ -4406,6 +4406,28 @@ opens fills a pane both wider and taller than the page (1440x900 points)
 until its first live frame, larger than its own size and, on a 2x screen,
 slightly soft.
 
+Chrome answers every start of the screencast with a frame, also of a page that
+stands still. `stream::owed` holds it to that: when a start has brought no frame
+that can be shown within five seconds, the page is silent. On macOS the page of
+a minimised or hidden Chrome window is. The wait begins when a start is sent and
+goes on through further starts and an immediate new connection, so that quick
+restarts don't put its end off. It ends when a frame that came after the last
+start is put in the view's slot, not when one arrives, since an outdated or
+unreadable one is never shown. While Chrome calls the page hidden, or a frame
+lies in the slot because the view is not painting, the time does not count, and
+a page out of reach owes nothing until the next start. The view then says that
+the browser sends no picture, or, over the last one, **View only** and **Refresh
+failed**, and the client drops the person's input as on a hidden page, until the
+view draws a new frame. While it is silent the client starts the screencast
+again every five seconds, since a page that can be drawn again but stands still
+sends nothing by itself, and the input that would start it is dropped. Before
+that no request is sent for this: the client starts the screencast at a rest, at
+the input that ends it and at a new address anyway. A known limit: a page that
+rests on a good picture and then stops at the same address is found only by the
+next input or resize, so that first click is still sent; typing without a pause
+puts the rest off, so those keys are sent until about six seconds after the last
+one; and a browser that answers with an old picture is not found at all.
+
 Core runs the browsers it watches through its endpoint at a desktop size (a
 1440x900 page), which the view never changes: it draws the whole page scaled
 into the pane, keeping the desktop layout rather than a narrow one. 300 ms
