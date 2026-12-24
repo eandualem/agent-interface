@@ -959,6 +959,8 @@ impl Flow {
         let opening = gated && self.opening(cx);
         let note = gated.then(|| self.pro_note(cx));
         let keep = gated.then(|| self.pro_keep(cx));
+        // Not twice: after Pro ended the button itself can say "Sign in".
+        let sign_in = !self.first && gated && !opening && self.pro_label(cx) != "Sign in";
         let label = match (&self.busy, &self.stalled) {
             _ if opening => "Opening browser\u{2026}".to_owned(),
             _ if gated => self.pro_label(cx).to_owned(),
@@ -1227,7 +1229,7 @@ impl Flow {
                     .pt(px(t.space.s10))
                     .child(meta(error, c.attention_text).w_full().text_center())
             }))
-            .when(!self.first && gated && !opening, |el| {
+            .when(sign_in, |el| {
                 el.child(
                     div().flex().justify_center().pt(px(t.space.s12)).child(
                         ui::text_action("profile-flow-sign-in", "Sign in")

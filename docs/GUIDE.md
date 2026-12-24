@@ -2092,7 +2092,7 @@ in the banner, which says "Pro continues" for a few seconds once it's done;
 is open, or on the day it ends, the banner says so, with **Renew Pro** or
 **Sign in**, and **See what's locked**, which opens Settings → Profiles. When Pro comes back, it says how
 many profiles are unlocked. In a narrow window the banner keeps a shorter
-sentence and its button.
+sentence and one button, **Plan details** while Pro can't be bought.
 
 When Pro ends, your main profile, the machine's first, stays fully usable.
 Other profiles are locked and their sign-ins are signed out: they show as
