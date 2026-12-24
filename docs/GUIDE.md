@@ -731,8 +731,8 @@ can't isolate the sign-in), follow the instructions on the account card.
 Renewing the same provider login confirms the renewal. If you sign in with a
 different provider account from Usage, that login is kept, the original
 account is unchanged, and no agents move. If a renewal can't be verified,
-nothing is replaced and the earlier login stays saved; if an account's
-identity isn't recorded, add the login as a new account instead.
+the app says why, nothing is replaced and the earlier login stays saved; if an
+account's identity isn't recorded, add the login as a new account instead.
 
 For additional accounts added with **Add account**, **Who uses it?** keeps
 the default as it is, makes the new account the default, or gives it only to

@@ -4876,8 +4876,8 @@ prior account is unchanged and no agents moved (with account labels looked
 up strictly within `(machine, runtime)` and falling back to "another
 account", never raw IDs). Failures show their own plain messages
 (`identity_unrecorded` directs adding as a new account; `verification_failed`
-on a renewal confirms nothing was replaced and the earlier login stays
-saved; `out_of_band_unsupported` names the target machine). An uncertain
+on a renewal shows Core's message as it is, then that the previous login is
+still saved; `out_of_band_unsupported` names the target machine). An uncertain
 result (`error.code == "outcome_unknown"` or `SignedIn` with an error or
 an unknown or incompatible outcome) uses a single unconfirmed result view
 that refreshes accounts once without selecting an account or showing

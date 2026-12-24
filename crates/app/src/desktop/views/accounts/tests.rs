@@ -2305,12 +2305,34 @@ fn an_unknown_outcome_is_never_called_a_refusal() {
         words::sign_in_body(&unrecorded, "Claude Code"),
         "This account cannot be signed in to again. Add the login as a new account."
     );
-    let unverified: agent_interface_roster::profiles::runtime_accounts::SignIn =
+}
+
+#[test]
+fn a_renewal_that_cannot_be_verified_says_why_and_that_the_login_is_kept() {
+    let renewals: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../roster/src/profiles/runtime_accounts/fixtures/runtime-account-renewals.json"
+    ))
+    .unwrap();
+    let mut action: agent_interface_roster::profiles::runtime_accounts::SignIn =
         serde_json::from_value(renewals["verification_failed"].clone()).unwrap();
+    let mut said = |message: &str, account: Option<&str>| {
+        action.error.as_mut().unwrap().message = message.into();
+        action.account_id = account.map(str::to_owned);
+        words::sign_in_body(&action, "Claude Code")
+    };
+    let core = renewals["verification_failed"]["error"]["message"].as_str();
+    let core = core.unwrap();
     assert_eq!(
-        words::sign_in_body(&unverified, "Claude Code"),
-        words::VERIFICATION_FAILED_RENEW
+        said(core, Some("a1")),
+        format!("{core} Your previous login is still saved.")
     );
+    assert_eq!(
+        said(" The code was refused (4)\n", Some("a1")),
+        "The code was refused (4). Your previous login is still saved."
+    );
+    assert_eq!(said(" ", Some("a1")), words::VERIFICATION_FAILED_RENEW);
+    // A new account has no login that could be kept.
+    assert_eq!(said(core, None), core);
 }
 
 /// A name field opened before a rename made elsewhere sends its name against
