@@ -12,7 +12,7 @@
 //! that writes wins.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     ffi::OsStr,
     fs::{self, File},
     io::{self, ErrorKind, Read as _},
@@ -169,9 +169,15 @@ impl Store {
     }
 
     /// The draft of this path. What was put for it is written before, however
-    /// long that takes, so this belongs in the background.
+    /// long that takes, so this belongs in the background. If that failed it
+    /// counts all the same: the disk has an older one then, or none.
     pub(super) fn read(&self, target: &Target) -> Result<Option<Draft>, Unreadable> {
-        drop(self.queue.wait_while(|state| state.has(target)));
+        let state = self.queue.wait_while(|state| state.has(target));
+        let mut failed = state.failed.iter();
+        if let Some((_, draft)) = failed.find(|(failed, _)| failed == target) {
+            return Ok(draft.clone());
+        }
+        drop(state);
         read_draft(&self.folder, target)
     }
 
@@ -245,7 +251,7 @@ impl Store {
 
     /// Delete a text that was kept. In the background.
     pub(super) fn forget(&self, kept: &Kept) -> io::Result<()> {
-        delete(&kept.file)
+        delete(&self.folder, &kept.file)
     }
 
     /// Delete all that was kept for 30 days. In the background.
@@ -310,8 +316,8 @@ struct State {
     waiting: VecDeque<Put>,
     /// The path that is written for just now.
     writing: Option<Target>,
-    /// The paths whose last put could not be written.
-    failed: Vec<Target>,
+    /// The last put of each path where that could not be written.
+    failed: Vec<(Target, Option<Draft>)>,
     is_closed: bool,
 }
 
@@ -348,9 +354,6 @@ impl State {
 /// Write what is put, one after the other. There is one thread for it, so an
 /// older draft never comes after a newer one.
 fn write_puts(folder: &Path, queue: &Queue) {
-    // The names of the drafts that were written here. Any other can be one that
-    // cannot be read.
-    let mut ours = HashSet::new();
     loop {
         let mut state = queue.wait_while(|state| state.waiting.is_empty() && !state.is_closed);
         let Some(Put {
@@ -364,40 +367,37 @@ fn write_puts(folder: &Path, queue: &Queue) {
         state.writing = Some(target.clone());
         drop(state);
 
-        let name = draft_name(&target);
-        let is_ours = ours.contains(&name);
         let outcome = match &draft {
-            Some(draft) => write_draft(folder, &target, draft, is_ours),
+            Some(draft) => write_draft(folder, &target, draft),
             None => Outcome {
-                result: delete_draft(folder, &target, is_ours),
+                result: delete_draft(folder, &target),
                 aside: None,
             },
         };
         let is_written = outcome.result.is_ok();
-        if is_written && draft.is_some() {
-            ours.insert(name);
-        }
         // Nobody has to wait for it.
         let _ = tell.send(outcome);
 
         let mut state = queue.lock();
         state.writing = None;
-        state.failed.retain(|failed| *failed != target);
+        state.failed.retain(|(failed, _)| *failed != target);
         if !is_written {
-            state.failed.push(target);
+            state.failed.push((target, draft));
         }
         drop(state);
         queue.changed.notify_all();
     }
 }
 
-fn write_draft(folder: &Path, target: &Target, draft: &Draft, is_ours: bool) -> Outcome {
+/// Another copy of the app can have put a file there since the last draft, so
+/// this looks each time whether there is one that cannot be read.
+fn write_draft(folder: &Path, target: &Target, draft: &Draft) -> Outcome {
     let file = folder.join(draft_name(target));
     let mut aside = None;
     let mut replace = || {
         // Nothing is moved in a folder that is not ours, as behind a link.
-        ensure_private_dir(folder)?;
-        if !is_ours && read_draft(folder, target).is_err() {
+        make_folder(folder)?;
+        if read_draft(folder, target).is_err() {
             let place = folder.join(new_name(target, "aside"));
             fs::rename(&file, &place)?;
             aside = Some(place);
@@ -412,14 +412,18 @@ fn write_draft(folder: &Path, target: &Target, draft: &Draft, is_ours: bool) -> 
     Outcome { result, aside }
 }
 
-/// One that cannot be read stays. Nothing is written, so it is in nobody's way.
-fn delete_draft(folder: &Path, target: &Target, is_ours: bool) -> io::Result<()> {
-    if !is_ours && !matches!(read_draft(folder, target), Ok(Some(_))) {
-        return Ok(());
+/// One that says it is something else stays. Nothing is written, so it is in
+/// nobody's way.
+fn delete_draft(folder: &Path, target: &Target) -> io::Result<()> {
+    match read_draft(folder, target) {
+        Ok(Some(_)) => delete(folder, &folder.join(draft_name(target))),
+        // It can be there still, and would come back after a restart.
+        Err(Unreadable {
+            why: Why::Failed(error),
+            ..
+        }) => Err(error),
+        Ok(None) | Err(_) => Ok(()),
     }
-    delete(&folder.join(draft_name(target)))?;
-    // Else a power failure could bring it back, though its text was saved.
-    ensure_private_dir(folder)?.sync_all()
 }
 
 // ------------------------------------------------------------------ The files
@@ -605,17 +609,31 @@ fn open(folder: &Path, name: &str) -> io::Result<Option<File>> {
 
 /// Write a whole file, so that it is also there after a power failure.
 fn write(folder: &Path, file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let folder = ensure_private_dir(folder)?;
+    let folder = make_folder(folder)?;
     write_profile_file(file, Some(bytes))?;
     folder.sync_all()
 }
 
-/// Delete a file, if it is still there.
-fn delete(file: &Path) -> io::Result<()> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        result => result,
+/// Delete a file, if it is still there. A power failure does not bring it back.
+fn delete(folder: &Path, file: &Path) -> io::Result<()> {
+    let folder = make_folder(folder)?;
+    if let Err(error) = fs::remove_file(file)
+        && error.kind() != ErrorKind::NotFound
+    {
+        return Err(error);
     }
+    folder.sync_all()
+}
+
+/// Open the folder, and make it if it is not there. With a new one the folder
+/// above is synced too, or a power failure could take all of it.
+fn make_folder(folder: &Path) -> io::Result<File> {
+    let is_new = fs::symlink_metadata(folder).is_err();
+    let made = ensure_private_dir(folder)?;
+    if is_new && let Some(above) = folder.parent() {
+        File::open(above)?.sync_all()?;
+    }
+    Ok(made)
 }
 
 #[cfg(test)]

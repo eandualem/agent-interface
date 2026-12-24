@@ -162,6 +162,31 @@ fn a_file_that_cannot_be_read_is_never_lost() {
     }
 }
 
+/// What a newer copy of the app writes.
+const NEWER: &str = "agent-interface code 2\nmore";
+
+#[test]
+fn a_draft_does_not_go_over_what_another_copy_wrote_since_the_last_one() {
+    let (_folder, store) = new();
+    let file = target("/w", "a");
+    store.puts(&file, Some("typed")).result.unwrap();
+    fs::write(store.draft_of(&file), NEWER).unwrap();
+    let outcome = store.puts(&file, Some("new"));
+    outcome.result.unwrap();
+    assert_eq!(fs::read_to_string(outcome.aside.unwrap()).unwrap(), NEWER);
+    assert!(store.has(&file, Some("new")));
+}
+
+#[test]
+fn what_another_copy_wrote_since_the_last_draft_is_not_deleted() {
+    let (_folder, store) = new();
+    let file = target("/w", "a");
+    store.puts(&file, Some("typed")).result.unwrap();
+    fs::write(store.draft_of(&file), NEWER).unwrap();
+    store.puts(&file, None).result.unwrap();
+    assert_eq!(fs::read_to_string(store.draft_of(&file)).unwrap(), NEWER);
+}
+
 /// Nobody knows a path for it, so only the list can tell of it.
 #[test]
 fn a_file_that_does_not_tell_its_path_is_listed_as_such() {
@@ -210,6 +235,48 @@ fn a_draft_that_could_not_be_written_is_told_until_one_is() {
     fs::remove_file(&store.folder).unwrap();
     store.puts(&file, Some("typed")).result.unwrap();
     assert!(store.wait(LONG));
+}
+
+/// It could still be there, and come back after a restart.
+#[test]
+fn a_draft_that_nobody_could_look_at_does_not_count_as_deleted() {
+    let (_folder, store) = new();
+    let file = target("/w", "a");
+    ensure_private_dir(&store.folder).unwrap();
+    fs::create_dir(store.draft_of(&file)).unwrap();
+    assert!(store.puts(&file, None).result.is_err());
+    assert!(!store.wait(LONG));
+    fs::remove_dir(store.draft_of(&file)).unwrap();
+    store.puts(&file, None).result.unwrap();
+    assert!(store.wait(LONG));
+}
+
+/// Put this where a draft is already, while nothing can be written, and read it.
+fn fails_and_is_read(text: Option<&str>) {
+    let (folder, store) = new();
+    let file = target("/w", "a");
+    store.puts(&file, Some("old")).result.unwrap();
+    let away = folder.path().join("away");
+    fs::rename(&store.folder, &away).unwrap();
+    fs::write(&store.folder, "x").unwrap();
+    assert!(store.puts(&file, text).result.is_err());
+    fs::remove_file(&store.folder).unwrap();
+    fs::rename(&away, &store.folder).unwrap();
+    assert!(store.has(&file, text));
+
+    // From then on the disk is right again.
+    store.puts(&file, Some("newest")).result.unwrap();
+    assert!(store.has(&file, Some("newest")));
+}
+
+#[test]
+fn a_draft_that_could_not_be_written_is_read_all_the_same() {
+    fails_and_is_read(Some("new"));
+}
+
+#[test]
+fn a_draft_that_could_not_be_deleted_is_not_read_any_more() {
+    fails_and_is_read(None);
 }
 
 #[test]

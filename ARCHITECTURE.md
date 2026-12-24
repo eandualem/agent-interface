@@ -3784,12 +3784,14 @@ as these texts can hold secrets. There is one draft for each path, and a path is
 the worktree and the path in it. The name of the file is a hash of both, and the
 file says them itself, as bytes, so that all of them are found after a restart.
 `Store::put` never waits. One thread writes, for each path only the newest draft,
-beside the old one and renamed, with file and folder synced. A file that cannot be
-read is never written over or deleted. A new draft moves it aside first, and what
-comes of the `put` says where to. `Store::keep` gives a text a file of its own for
-30 days: what the person gave up for the text of the disk, and what another
-program wrote into a file that had given way. Two copies of the app share the
-folder without a lock, and for one path the last one that writes wins.
+beside the old one and renamed, with file and folder synced. What could not be
+written stays in memory, and `Store::read` answers from that and not with the older
+draft on the disk. A file that cannot be read is never written over or deleted, so
+the thread looks at the one there before each `put`. A new draft moves it aside
+first, and what comes of the `put` says where to. `Store::keep` gives a text a file
+of its own for 30 days: what the person gave up for the text of the disk, and what
+another program wrote into a file that had given way. Two copies of the app share
+the folder without a lock, and for one path the last one that writes wins.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save
