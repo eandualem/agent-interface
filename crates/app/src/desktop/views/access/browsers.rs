@@ -727,10 +727,16 @@ impl Pane {
     ) {
         let id = detail.browser.id.clone();
         // Only a read gives the DevTools endpoint, so a change's reply keeps
-        // the one read before it; saving closes the sign-in window's Chrome.
+        // the one read before it, unless it names a holder and that is not the
+        // hold it was read in: an endpoint is its hold's alone. Saving closes
+        // the sign-in window's Chrome.
         if detail.devtools.is_none()
             && key != "access-browser-save"
             && let Some(read) = self.browsing.detail.as_ref().filter(|d| d.browser.id == id)
+            && detail.holder.as_ref().is_none_or(|now| {
+                let before = read.holder.as_ref();
+                before.is_some_and(|before| before.since == now.since)
+            })
         {
             detail.devtools = read.devtools.clone();
         }

@@ -2291,6 +2291,41 @@ fn checking_a_browser_preserves_existing_devtools_when_reply_omits_them(
     h.finish();
 }
 
+/// A change's reply has no endpoint. The one read before it is that hold's
+/// alone, so the reply of the next hold does not take it over.
+#[gpui::test]
+fn a_changes_reply_keeps_no_endpoint_of_an_earlier_hold(cx: &mut gpui::TestAppContext) {
+    let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-next-hold");
+    let endpoint = |h: &AccessHarness| {
+        h.window
+            .read_with(&h.visual, |pane, _| {
+                let detail = pane.browsing.detail.as_ref().expect("its detail");
+                detail.devtools.clone()
+            })
+            .unwrap()
+    };
+    let read = endpoint(&h);
+    assert!(read.is_some());
+    let mut reply: Value = serde_json::from_str(BROWSER_DETAIL_FIXTURE).unwrap();
+    reply["devtools"] = Value::Null;
+    let replied = |h: &mut AccessHarness, reply: &Value| {
+        let detail = serde_json::from_value(reply.clone()).unwrap();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                pane.browsed("access-browser-check", detail, None, cx);
+            })
+            .unwrap();
+    };
+    replied(&mut h, &reply);
+    assert_eq!(endpoint(&h), read, "in the same hold");
+    for holder in ["/browser/holder/since", "/holder/since"] {
+        *reply.pointer_mut(holder).unwrap() = json!("2026-11-27T10:20:00Z");
+    }
+    replied(&mut h, &reply);
+    assert_eq!(endpoint(&h), None, "in the next hold");
+    h.finish();
+}
+
 #[gpui::test]
 fn refused_browser_delete_keeps_inline_confirmation_error(cx: &mut gpui::TestAppContext) {
     let mut h = AccessHarness::open_browsers_on_youtube(cx, "browser-del-refused");
