@@ -248,6 +248,16 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 wait_for(back_in_the_list, 'Escape after a press in the page leads back to the list')
                 click('Renderer')
                 wait_for(lambda: find('ISOLATIONPASSED'), 'Document opened again')
+                # Nobody pressed this page. With the pointer over it, the reader's key
+                # and what is typed into the chat it opens are the app's.
+                command('xdotool', 'key', 'c')
+                wait_for(lambda: [(word.get('text') or '').strip() for word in words()].count('Chat') > 1,
+                         'chat opened by its key over a page nobody pressed')
+                # The space keeps the caret off the word.
+                command('xdotool', 'type', '--delay', '50', 'FORTHEAPP ')
+                wait_for(lambda: find('FORTHEAPP'), 'letters for the chat over a page nobody pressed')
+                click('Chat')
+                wait_for(lambda: not find('FORTHEAPP'), 'chat closed')
             sandbox_pids = wait_for(sandboxed_processes, 'sandboxed WebKit process')
             if SCALE == 100 and DPI == 96:
                 native_windows = set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines())
@@ -286,7 +296,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             (OUTPUT / 'result.json').write_text(json.dumps(dict(checks=[
                 'Document API load', 'HTML render', 'authored fill opacity', 'sheet under the text',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
-                *(['Escape from the page, and kept by a page that uses it'] if SCALE == 100 and DPI == 96 else []),
+                *(['Escape from the page, and kept by a page that uses it', 'letters for the app over the page'] if SCALE == 100 and DPI == 96 else []),
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
