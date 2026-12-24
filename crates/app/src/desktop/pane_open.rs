@@ -399,6 +399,7 @@ impl Browser {
     /// a workspace bound to that setup's profile. On first run, a fresh window's
     /// untouched workspace takes the binding; reconcile then verifies the connection,
     /// and the pane attaches once it is. `label` names a workspace this creates.
+    /// The window stays where it is: the person may be in another one by now.
     pub(super) fn open_setup_agent(
         &mut self,
         name: &str,
@@ -460,14 +461,12 @@ impl Browser {
                 }
                 cx.notify();
             }
-            window.activate_window();
             return true;
         };
         self.creation_from = Some(Selection::capture(layout.model()));
         self.terminal_to_focus = proposed.pane().map(|leaf| leaf.id.clone());
         self.pending_save = Some((base, proposed));
         self.save(cx);
-        window.activate_window();
         true
     }
 

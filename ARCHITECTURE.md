@@ -4985,8 +4985,8 @@ prior account is unchanged and no agents moved (with account labels looked
 up strictly within `(machine, runtime)` and falling back to "another
 account", never raw IDs). Failures show their own plain messages
 (`identity_unrecorded` directs adding as a new account; `verification_failed`
-on a renewal confirms nothing was replaced and the earlier login stays
-saved; `out_of_band_unsupported` names the target machine). An uncertain
+on a renewal shows Core's message as it is, then that the previous login is
+still saved; `out_of_band_unsupported` names the target machine). An uncertain
 result (`error.code == "outcome_unknown"` or `SignedIn` with an error or
 an unknown or incompatible outcome) uses a single unconfirmed result view
 that refreshes accounts once without selecting an account or showing
@@ -5163,9 +5163,10 @@ The banner's field for a one-time code goes as its sign-in ends, often while
 the rest of a code is still being typed. `desktop/ended_code.rs` then holds the
 keys on a focus of its own, drawn in the window's body wherever the banner is:
 shortcuts work, and what is typed goes to no terminal that connects, no finder
-and no field. A shortcut or a press acts from it as from the panel. What happens
-by itself takes the keys neither from the field nor from there: a terminal that
-connects, or New profile as its agent is up, which closes and goes to the agent.
+and no field. A shortcut acts from it as from the panel, and a press moves the
+keys as it does from anywhere else. What happens by itself takes them neither
+from the field nor from there: a terminal that connects, or New profile as its
+agent is up, which closes and goes to the agent.
 
 ### Joining a profile from this machine
 
@@ -5944,9 +5945,13 @@ be, and Start stays. Its Start saves and sends setup's `first_agent` request; Ad
 agent uses the service's own start instead. Setup is
 complete once setup says the CLI runs (`agent_ready`), whatever its terminal
 shows: its pane opens then, so a sign-in happens in its terminal and focus lands
-there. A CLI that exits right away is a failed setup, worded by its code under
-the button; recovery of its saved request stays under Earlier setups and in the
-profile's Settings page.
+there. It opens in the window setup runs in (for Settings, the one under it),
+which does not come to the front for it: the person may be in another window or
+program by now. If only another window shows the library that setup belongs to,
+it opens there, and that window comes forward while the person is still in
+Settings (`show_in_browser`). A CLI that exits right away is a failed setup,
+worded by its code under the button; recovery of its saved request stays under
+Earlier setups and in the profile's Settings page.
 
 Native profile management exposes saved first-agent setup separately from the
 current runtime catalog. It opens a private setup journal from the already

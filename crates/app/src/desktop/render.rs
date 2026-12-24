@@ -1205,9 +1205,7 @@ impl Render for Browser {
                     window.focus(focus, cx);
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|browser, _, window, cx| {
-                // Before what is pressed takes them, if it does.
-                browser.leave_ended_code(window, cx);
+            .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
                 // A new press is a click until it starts a drag.
                 browser.dragged_since_press = false;
                 browser.close_peek(cx);
