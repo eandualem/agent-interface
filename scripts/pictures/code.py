@@ -821,17 +821,36 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
 
             def files_away(shot_name):
                 """Picture the open file with the files column put away, by the
-                last button of the bar, which has no word to look for."""
+                button before the last one of the bar. No word is on it."""
                 title = ui.wait("harbor-router", min_x=PANEL, max_y=110)
                 if not title:
                     missed.append(f"{shot_name}: could not find the bar")
                     return
-                button = (ui.size[0] - 33, ui.middle(title)[1])
+                button = (ui.size[0] - 64, ui.middle(title)[1])
                 ui.click_at(*button)
                 ui.still()
                 ui.shot(shot_name)
                 ui.click_at(*button)
                 ui.still()
+
+            def wrap_lines(menu_shot, shot_name):
+                """Picture the menu at the end of the bar, and the open file with
+                its lines wrapped by it, or no longer."""
+                title = ui.wait("harbor-router", min_x=PANEL, max_y=110)
+                if not title:
+                    missed.append(f"{menu_shot}: could not find the bar")
+                    return
+                button = (ui.size[0] - 33, ui.middle(title)[1])
+                for shot in (shot_name, None):
+                    ui.click_at(*button)
+                    ui.still()
+                    if shot:
+                        ui.shot(menu_shot)
+                    if not require_click("Wrap", menu_shot, tries=8, min_x=PANEL):
+                        return
+                    ui.still()
+                    if shot:
+                        ui.shot(shot)
 
             # Back to wide for opened-repository shots (S4) before mutating agents.
             ui.resize(W, H)
@@ -862,6 +881,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
                     ui.shot("09-code-open-changed")
                     files_away("09f-code-files-away")
+                    wrap_lines("09g-code-menu", "09h-code-lines-wrapped")
 
                     # 09b: Same file scrolled sideways to the right stop so the
                     #      final word of the longest line is visible whole.

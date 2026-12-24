@@ -2930,7 +2930,7 @@ than one worktree, **Worktrees** appears at the foot of the column (up to five
 rows visible before scrolling) so you can switch between worktrees while each
 remembers its mode, file, line, and open folders.
 
-**Hide the files**, the last button of the top bar, puts the files column away, so
+**Hide the files**, a button at the end of the top bar, puts the files column away, so
 that the code has the whole pane, and **Show the files** brings it back where it was.
 While it is away the bar names the open file; rest the pointer on the name for its
 whole path. It stays away for every repository you open in that pane, but is there as
@@ -2941,7 +2941,10 @@ with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
 lines to open it. **All files** shows the whole file. The lines of Markdown and
 plain text wrap to the width of the pane; long lines of code go on past its
-edge.
+edge. **Wrap lines** in the **…** menu at the end of the top bar changes that for
+the open file and all others of its kind, either Markdown and plain text or
+everything else, until you close the pane. What you read stays at the top. Escape
+closes the menu.
 
 The two arrows in the top bar go to the change before and the next one, as
 **Shift+F7** and **F7** do, and past the first or the last one to the changed file

@@ -3594,8 +3594,12 @@ in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
 
 In Markdown and plain text, which `File` tells by the language and the name,
-lines are broken to fit the view (`surface/wrap.rs`). Each frame first says how
-many columns the pane has, and all that is looked for in it goes by the screen
+lines are broken to fit the view (`surface/wrap.rs`), unless the person has said
+otherwise in the menu of the bar. There are two choices, one for prose and one for
+all other files, kept in `File` until the pane closes; `File::wraps` says for a new
+view which counts. `Surface::set_wrapped` changes a view that is there in place,
+with its text, the steps of Undo and what is read at its top. Each frame first says
+how many columns the pane has, and all that is looked for in it goes by the screen
 lines that gives. How wide the characters are that another font draws is
 measured in the background, in place of the longest line, and the first frame
 waits for that in the same way. After it the screen lines are counted, for the
