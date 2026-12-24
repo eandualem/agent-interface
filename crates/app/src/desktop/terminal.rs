@@ -1194,6 +1194,9 @@ impl LiveTerminal {
         if self.refresh_on_reopen {
             cx.emit(RefreshProfile)
         } else {
+            // Its next tries come as quickly as after a loss.
+            self.failures = Failures::default();
+            self.retry = Retry::default();
             self.start(cx)
         }
     }
@@ -1488,7 +1491,7 @@ impl LiveTerminal {
                         terminal.refresh_on_reopen =
                             error.kind() == std::io::ErrorKind::PermissionDenied;
                         let seen = terminal.target.is_run_view() && terminal.view.is_some();
-                        terminal.remote_retry = terminal.failures.retries(&error, seen)
+                        terminal.remote_retry = terminal.failures.count(&error, seen)
                             || retries_after_open(&error, terminal.awaited);
                         let missing = agent_interface_roster::profiles::terminal::refusal_code(&error)
                             == Some("not_found");
@@ -1974,6 +1977,7 @@ impl Render for LiveTerminal {
                 // says what went wrong and offers to open it again.
                 let remote = remote_failure(remote_pane, agent, restart.as_ref());
                 let view_ended = self.error.as_deref() == Some(RUN_VIEW_ENDED);
+                let tries = remote && self.maintenance().reconnect;
                 // In a short pane the text scrolls and the buttons stay.
                 el.child(
                     div()
@@ -1995,7 +1999,7 @@ impl Render for LiveTerminal {
                                 line(error, if quiet { c.muted } else { c.attention_text })
                             }),
                         )
-                        .when(!remote || quiet || view_ended || adds, |el| {
+                        .when(!remote || quiet || view_ended || adds || tries, |el| {
                             let message = line(ended.message, c.muted);
                             el.child(message.when(self.another_is_listed(), |el| {
                                 el.debug_selector(|| "name-is-anothers".into())

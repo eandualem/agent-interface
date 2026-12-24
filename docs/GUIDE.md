@@ -1004,8 +1004,9 @@ seen. **No report from its machine yet** means that Agent Interface Core has
 restarted and that machine has not reported the agent since, which can take a
 minute or so. In both cases nobody knows
 whether the agent runs, so the pane does not call it stopped.
-If Agent Interface Core refuses the access, or fails
-five times in a row to open the terminal, the pane shows the reason and waits for
+If Agent Interface Core fails five times in a row to
+open the terminal, the pane shows the reason and goes on trying; **Open again** tries
+at once. If it refuses the access, the pane shows the reason and waits for
 **Open again**. On a machine that is not the profile's home, it does so whenever
 its access ended, also in a new pane or window for the same agent, and no terminal
 of another machine opens before the home answers. When Agent Interface Core moves an
