@@ -3429,8 +3429,8 @@ only once the profile's local agent roster has been observed. Worktree change
 counts not yet read stay blank rather than showing zeros.
 
 Opening a repository (`desktop::views::code`, split across `repositories`,
-`list`, `open`, `workers`, `watch`, `files`, `file`, `next_file`, `reading`, and
-`surface`) is state of the pane, with a memory per repository (the worktree last
+`list`, `open`, `workers`, `watch`, `bar`, `files`, `file`, `next_file`, `reading`,
+and `surface`) is state of the pane, with a memory per repository (the worktree last
 open) and per worktree (mode, file, line, open folders). The pane shows what
 `Repositories` holds: only the store decides which answer is newer, by one number
 shared by all reads and by the repository the changes were read against
@@ -3533,11 +3533,12 @@ A step past the last change of a file, or back past its first one, goes to the
 file beside it in the rows of Changed, also under All files and where words stand
 in place of a text (`desktop::views::code::next_file`). It chooses that file as a
 click does, gives it the keyboard and begins at its first change, or at the last
-one after a step back. Under Changed, an open file whose changes were taken back
-leads on from where its row would be: the files Git tracks come first, then the new
-ones, both by path. The files column scrolls to its row only if that is out of
-sight. `Code::sync_file` names the file after the open one, so the name follows
-the `WorktreeRead`.
+one after a step back. An open file that has not changed, or not any more, leads on
+from where its row would be: the files Git tracks come first, then the new ones,
+both by path. Where no file is open, a step leads to the first row, and one back to
+the last. The files column scrolls to its row only if that is out of sight.
+`Code::sync_file` names the file after the open one, so the name follows the
+`WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
 reader's place `code-text` keeps. A frame is one element: it paints the screen
@@ -3596,6 +3597,9 @@ comes back.
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
 view, and past the last or first one ask for another file (`NextFile`,
 `PreviousFile`). Going back from within a long change leads to its start first.
+The arrows in the bar (`desktop::views::code::bar`) make the same steps
+(`File::step`) and give the file the keyboard. They are there while the changes have
+rows, unless an error or a worktree that is gone stands in place of every file.
 The reader is at the change last gone to until they scroll, and then at the last
 one that starts in the upper four tenths of the view or above it. `Moved` says
 which, after a frame in which that or the number of changes is another. `Seen`

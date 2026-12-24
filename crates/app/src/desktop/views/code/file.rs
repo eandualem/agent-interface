@@ -317,6 +317,25 @@ impl File {
         if key.key != "f7" || mods.control || mods.alt || mods.platform {
             return false;
         }
+        let step = if mods.shift {
+            Step::Previous
+        } else {
+            Step::Next
+        };
+        self.step(step, cx);
+        true
+    }
+
+    /// Go to the change after the one the reader is at, or to the one before.
+    /// Past the last or the first one, and from words in place of a text, this
+    /// asks for another file.
+    pub(super) fn step(&mut self, step: Step, cx: &mut Context<Self>) {
+        if let Some(surface) = self.surface() {
+            return surface.update(cx, |surface, cx| match step {
+                Step::Next => surface.next_change(cx),
+                Step::Previous => surface.previous_change(cx),
+            });
+        }
         // Until the file is there to be drawn, the words can be of the one
         // before, and a second step would skip this one.
         let leads_on = match &self.shown {
@@ -324,13 +343,8 @@ impl File {
             None => self.words.is_some() && self.is_idle(),
         };
         if leads_on {
-            cx.emit(if mods.shift {
-                Step::Previous
-            } else {
-                Step::Next
-            });
+            cx.emit(step);
         }
-        true
     }
 
     fn is_open(&self, view: &View) -> bool {

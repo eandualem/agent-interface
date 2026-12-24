@@ -2929,14 +2929,20 @@ with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
 lines to open it. **All files** shows the whole file. The lines of Markdown and
 plain text wrap to the width of the pane; long lines of code go on past its
-edge. **F7** and **Shift+F7**
-go to the next change and the one before, and past the last or the first one to
-the next changed file or the one before. Under **Changed** they also lead on from
-a file whose changes were taken back while you read it, and a row below the last
-change names the next file; click it to go there. After a click on a file the
-keyboard is in its text: the arrows, **Page Up**, **Page Down** and **Space**
-scroll, the left and right arrows along a long line of code, and Cmd+A and Cmd+C (Ctrl
-on Linux) select all of it and copy. Code
+edge.
+
+The two arrows at the end of the top bar go to the change before and the next
+one, as **Shift+F7** and **F7** do, and past the first or the last one to the
+changed file before or the next. They also lead on from a file that has not
+changed, or whose changes were taken back while you read it, and with no file open
+to the last or the first changed file. The arrows are there while the worktree has
+changes. Under **Changed** a row below the last change names the next file; click
+it to go there.
+
+After a click on a file or on an arrow in the bar the keyboard is in the text: the
+arrow keys, **Page Up**, **Page Down** and **Space** scroll, the left and right
+ones along a long line of code, and Cmd+A and Cmd+C (Ctrl on Linux) select all of
+it and copy. Code
 keeps your place across refreshes and worktree switches, and refreshes quietly
 when new changes arrive or you click the open file again. On Linux it follows the
 open worktree by itself: while an agent writes, the open file, its marks, the
