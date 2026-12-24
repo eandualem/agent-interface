@@ -102,14 +102,15 @@ fn checked(h: &mut AccessHarness) {
     draw_window(&mut h.visual);
 }
 
-/// The selectable text of the answer, from its age on.
+/// The selectable text of the answer, from the machine and the CLI it was
+/// checked for on, which stand before its age.
 fn answered(h: &AccessHarness) -> Vec<String> {
     let texts = h
         .window
         .read_with(&h.visual, |pane, _| pane.selection.borrow().texts())
         .unwrap();
     let from = texts.iter().position(|text| text == "just now");
-    texts[from.expect("an answer")..].to_vec()
+    texts[from.expect("an answer") - 2..].to_vec()
 }
 
 /// Open the form `slot` at the access it opens with and type `text`.
@@ -387,6 +388,8 @@ fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestApp
     assert_eq!(
         answered(&h),
         [
+            "laptop",
+            "Claude Code by default",
             "just now",
             "uv,",
             "Node",
@@ -413,6 +416,8 @@ fn what_a_new_member_gets_is_asked_for_only_by_the_button(cx: &mut gpui::TestApp
     assert_eq!(
         answered(&h),
         [
+            "laptop",
+            "Claude Code by default",
             "just now",
             "Whether members can start,",
             "Development Access,",

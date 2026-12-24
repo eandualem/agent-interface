@@ -368,13 +368,15 @@ impl Pane {
             let of = &answer.preflight;
             let machine =
                 model::machine_label(of.machine.id.as_deref(), of.machine.name.as_deref(), None);
-            let cli = of.runtime.as_deref().map(|runtime| {
-                let label = format!("{} by default", runtime_label(runtime));
-                ui::tag(label, Tone::Plain)
-            });
+            let cli = of
+                .runtime
+                .as_deref()
+                .map(|runtime| format!("{} by default", runtime_label(runtime)));
+            // Selected with the answer, so a copy says what it was checked for.
+            let words = |words: String| selection::text(self, &words, cx);
             head = head
-                .children(machine.map(|machine| dim(ui::machine_chip(machine))))
-                .children(cli.map(dim));
+                .children(machine.map(|machine| dim(ui::machine_chip(words(machine)))))
+                .children(cli.map(|cli| dim(ui::tag_with(words(cli), Tone::Plain))));
         }
         head = head.child(div().flex_1());
         if let Some(answer) = answer {
