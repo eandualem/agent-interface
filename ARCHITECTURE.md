@@ -3600,7 +3600,8 @@ of these can have changed; one without a CR costs no more than before. CRLF that
 later commit brought into the index is always shown, whatever the attribute. So more
 is marked than `git diff` shows in such a file under `text` once it was written
 since, and in the lines of a file with mixed endings that have the rarer kind. Less
-is marked only in a file whose base has CRLF itself, under `text`.
+is marked only in a file whose base has CRLF itself while Git keeps LF for it by
+now, under `text`, `text=auto` or `core.autocrlf`.
 `cat-file --filters` gives what Git would write and not what is there: with LF on the
 disk in spite of `eol=crlf`, or with CRLF under `core.autocrlf=input`, every line
 would differ.
