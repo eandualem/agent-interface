@@ -510,17 +510,22 @@ for last do :; done
 printf '%s\\n' "$*" >> "$TEST_ASKED"
 case "$*" in
     *--spider*/releases/latest)
+        if [ -z "$TEST_LATEST" ]; then
+            printf '%s\\n' "ERROR: cannot verify github.com's certificate:" '  Issued certificate not yet valid.' \
+                "To connect to github.com insecurely, use \`--no-check-certificate'." >&2; exit 5
+        fi
         printf '  HTTP/1.1 302 Found\\n  Location: %s\\r\\n' "$TEST_LATEST" >&2; exit 8;;
     *--spider*) echo '  HTTP/1.1 200 OK' >&2; exit 0;;
 esac
-output=
+output= log=
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --output-document ]; then output=$2; fi
+    if [ "$1" = --output-file ]; then log=$2; fi
     shift
 done
 case "$last" in
     *.sha256) cp "$TEST_ARCHIVE.sha256" "$output";;
-    *) : > "$output"; exit 8;;
+    *) : > "$output"; printf '  HTTP/1.1 404 Not Found\\n2026-01-01 00:00:00 ERROR 404: Not Found.\\n\\n' > "$log"; exit 8;;
 esac''')
 
     def test_without_curl_only_https_is_followed(self):
@@ -532,10 +537,17 @@ esac''')
         self.assertIn('--max-redirect=0', asked[0])
         self.assertIn('--secure-protocol=TLSv1_2', asked[0])
 
+    def test_without_curl_wget_says_why_it_failed(self):
+        self.wget_answers('')
+        result = self.install(None, success=False)
+        self.assertIn('Issued certificate not yet valid.', result.stderr)
+        self.assertNotIn('no-check-certificate', result.stderr)
+
     def test_without_curl_a_missing_archive_ends_the_install(self):
         self.wget_answers('https://github.com/eandualem/agent-interface/releases/tag/vfixture', self.package())
         result = self.install(None, success=False)
-        self.assertIn('Download failed', result.stderr)
+        self.assertIn('HTTP 404', result.stderr)
+        self.assertIn('ERROR 404: Not Found.', result.stderr)
         self.assertNotIn('attempt 2/5', result.stderr)
         self.assertFalse(self.destination.exists())
 
@@ -854,6 +866,20 @@ if '--write-out' in args:
         self.assertIn(command, self.install(None).stdout)
         self.env["PATH"] += os.pathsep + str(self.core_cli.parent)
         self.assertNotIn(command, self.install(None).stdout)
+
+    def test_core_command_of_the_sandbox_note_works(self):
+        self.sandbox_fixture()
+        self.core_releases()
+        self.publish_core("0.2.0")
+        for on_path in (False, True):
+            with self.subTest(on_path=on_path):
+                if on_path:
+                    self.env["PATH"] = f"{self.core_cli.parent}{os.pathsep}{self.env['PATH']}"
+                said = self.install(None).stderr
+                command = said.split("and check with:\n", 1)[1].splitlines()[0].strip()
+                self.assertEqual(command.startswith("agent-interface "), on_path)
+                ran = subprocess.run(["sh", "-c", command], env=self.env, capture_output=True, text=True)
+                self.assertEqual(ran.stdout, "agent-interface 0.2.0\n", ran.stderr)
 
     def test_core_bad_signature_is_downloaded_again_once(self):
         self.core_releases()

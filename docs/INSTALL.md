@@ -82,7 +82,7 @@ build it on your computer.
 With the runtime prerequisites installed, install the latest release with:
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -qO- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -nv -O- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
 
 It downloads with curl, or with wget where there is no curl, as on a new Ubuntu
@@ -112,7 +112,8 @@ example uses Apple silicon; substitute the filename you downloaded for your
 computer.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh -o install.sh ||
+  wget -nv -O install.sh https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh
 sh install.sh --archive "$HOME/Downloads/agent-interface-aarch64-apple-darwin.tar.gz"
 ```
 
@@ -233,7 +234,7 @@ Open your **Ubuntu 24.04 or newer** distribution from the Windows Start menu.
 Run the installer in its Linux terminal, not PowerShell:
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -qO- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -nv -O- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
 
 The installer installs missing runtime packages, downloads the prebuilt app,

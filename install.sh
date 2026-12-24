@@ -52,13 +52,20 @@ wget_https() {
 wget_https_again() {
     wget_https --tries=5 --waitretry=2 --retry-connrefused --retry-on-http-error=408,429,500,502,503,504 "$@"
 }
+# Why wget failed, from what it said, without its advice to leave https unchecked.
+wget_reason() {
+    sed -e '/insecurely/d' -e '/^Giving up/d' -e '/^Retrying/d' -e 's/^ *//' -e '/^$/d' | tail -n 1 >&2
+}
 # Where $1 leads. wget would follow a redirect to any address, so each one is
 # asked for on its own. What the last one answers shows when it is fetched.
 wget_leads_to() {
     address=$1
     for _ in 1 2 3 4 5 6 7 8 9 10; do
         # wget ends with 8 at a redirect it may not follow, and at a refusal.
-        answer=$(wget_https_again --spider --server-response "$address" 2>&1) || [ "$?" -eq 8 ] || return 1
+        answer=$(wget_https_again --spider --server-response "$address" 2>&1) || [ "$?" -eq 8 ] || {
+            printf '%s\n' "$answer" | wget_reason
+            return 1
+        }
         next=$(printf '%s\n' "$answer" | tr -d '\r' | sed -n 's/^  [Ll]ocation: //p' | sed -n 1p)
         case $next in
             '') printf '%s' "$address"; return 0 ;;
@@ -89,11 +96,10 @@ fetch() {
         fi
         return
     fi
-    if leads_to=$(wget_leads_to "$1") &&
-        wget_https_again --quiet ${3:+--show-progress --progress=bar:force} --output-document "$2" "$leads_to"; then
-        return 0
-    fi
-    printf 'wget could not download %s\n' "$1" >&2
+    leads_to=$(wget_leads_to "$1") || return 1
+    wget_https_again --no-verbose --output-file "$staging/wget.log" ${3:+--show-progress --progress=bar:force} \
+        --output-document "$2" "$leads_to" && return
+    wget_reason < "$staging/wget.log"
     # Unlike curl, wget leaves an empty file.
     rm -f "$2"
     return 1
@@ -111,6 +117,7 @@ fetch_rest() {
     fetched=0
     wget_https --tries=1 --continue --server-response --output-file "$staging/wget.log" \
         --show-progress --progress=bar:force --output-document "$2" "$leads_to" || fetched=$?
+    [ "$fetched" -eq 0 ] || wget_reason < "$staging/wget.log"
     sed -n 's/^  HTTP[^ ]* \([0-9]*\).*/\1/p' "$staging/wget.log" | tail -n 1 | tr -d '\n'
     case $fetched in
         0) return 0 ;;
@@ -508,12 +515,20 @@ if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
+# How this terminal finds Core's command: by its name, or else by its whole path.
+core_command() {
+    case ":${PATH:-}:" in
+        *":$HOME/.local/bin:"*) printf agent-interface ;;
+        *) printf '"%s"' "$HOME/.local/bin/agent-interface" ;;
+    esac
+}
+
 # Say why agents may not start here. Only a note: it changes nothing.
 note_agent_sandbox() {
     [ "$platform" = unknown-linux-gnu ] || return 0
     [ -d /sys/kernel/security/apparmor ] || return 0
     [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ] || return 0
-    printf '\n%s\n' "AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. Check with 'agent-interface doctor'; see Linux agent sandbox in the installation guide." >&2
+    printf '\n%s\n  %s doctor\n' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide, and check with:' "$(core_command)" >&2
 }
 
 # Drop only an earlier GUI symlink owned by this installer so Core owns ~/.local/bin/agent-interface.
@@ -592,11 +607,8 @@ install_core() {
     fi
     if version=$("$app" core-install install --target "$target" "$manifest" "$manifest.minisig" "$core/$name"); then
         printf 'Installed Agent Interface Core %s in %s\n' "$version" "$placed"
-        case ":${PATH:-}:" in
-            *":$HOME/.local/bin:"*) ;;
-            *) printf 'Your terminal does not find agent-interface by its name yet; this works at once: "%s" doctor\n' \
-                "$HOME/.local/bin/agent-interface" ;;
-        esac
+        [ "$(core_command)" = agent-interface ] ||
+            printf 'Your terminal does not find agent-interface by its name; this works at once: %s doctor\n' "$(core_command)"
     else
         printf '%s\n' "$retry" >&2
     fi
