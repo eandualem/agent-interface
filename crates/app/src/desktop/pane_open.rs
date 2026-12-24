@@ -469,8 +469,9 @@ impl Browser {
     }
 
     pub(super) fn open_attach(&mut self, pane: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // A draft is what is selected: its finder offers what to attach.
-        if self.saving || self.save_failed || self.draft.is_some() {
+        // A draft is what is selected: its finder offers what to attach. Under
+        // New profile's screen the chooser would have the keys unseen.
+        if self.saving || self.save_failed || self.draft.is_some() || self.profile_flow_here(cx) {
             return;
         }
         let origin = self.pane_navigation_origin(pane);

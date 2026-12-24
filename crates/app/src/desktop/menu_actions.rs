@@ -374,6 +374,17 @@ impl Browser {
         cx.notify();
     }
 
+    /// Whether a menu is open, whose keys the panel holds.
+    pub(super) fn menu_open(&self) -> bool {
+        self.tab_menu.is_some()
+            || self.agent_menu.is_some()
+            || self.peer_menu.is_some()
+            || self.account_menu.is_some()
+            || self.presence_menu.is_some()
+            || self.workspace_menu
+            || self.icon_picker
+    }
+
     pub(super) fn close_menus(&mut self) {
         self.reset_focus |= self.profile_picker.is_some();
         self.profile_picker = None;

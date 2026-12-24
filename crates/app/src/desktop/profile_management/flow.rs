@@ -841,7 +841,8 @@ impl Flow {
         cx.notify();
     }
 
-    /// Make the guide's choices, focused on its name.
+    /// Make the guide's choices. Its name takes the keys as the screen
+    /// arrives, if the screen before had them.
     fn show_guide(
         &mut self,
         library: PathBuf,
@@ -859,7 +860,6 @@ impl Flow {
             form.shown = shown;
             form
         });
-        window.focus(&form.read(cx).name_focus(cx), cx);
         let events = cx.subscribe_in(&form, window, |flow, form, event, window, cx| {
             if !flow.form.as_ref().is_some_and(|(active, _)| active == form) {
                 return;
@@ -1376,7 +1376,7 @@ impl Flow {
             body,
         } = self.parts(window, cx);
         // A field that went with the screen before can't keep the keys.
-        if keyed && self.arrived.is_some_and(|(shown, _)| shown != key) {
+        if keyed && self.arrived.is_none_or(|(shown, _)| shown != key) {
             window.focus(&self.focus_handle(cx), cx);
         }
         // A screen fades in as it arrives; the first one is already there.
@@ -2557,9 +2557,11 @@ exit 2
         });
     }
 
-    /// A window whose second workspace shows the New profile `made`.
+    /// A window whose second workspace shows the New profile `made`, over a
+    /// tab of the first one's profile where it is `bound` to it too.
     fn beside_a_workspace(
         label: &str,
+        bound: bool,
         made: impl FnOnce(&mut Window, &mut Context<Flow>) -> Flow,
         cx: &mut gpui::TestAppContext,
     ) -> (
@@ -2574,14 +2576,28 @@ exit 2
             .update(&mut vcx, |browser, window, cx| {
                 window.activate_window();
                 let model = browser.layout.as_mut().unwrap().model_mut();
+                let profile = model.workspaces[0].profile_id.clone();
                 model.add_workspace("Second".into());
-                let home = model.workspace().map(|space| space.id.clone());
+                if bound {
+                    assert!(model.add_tab(Some("Under it".into()), "/work".into(), true));
+                    model.workspaces[1].profile_id = profile;
+                }
+                let space = model.workspaces[1].clone();
+                if bound {
+                    let connection = harness.server.as_ref().unwrap().connection();
+                    let agents = harness.agents.clone().unwrap();
+                    browser
+                        .workspace_rosters
+                        .insert(space.id.clone(), (connection.connection_key(), agents));
+                    assert!(browser.workspace_profiles.bind(&space, connection));
+                }
                 browser.save(cx);
                 let flow = cx.new(|cx| {
                     let mut flow = made(window, cx);
-                    flow.home = home;
+                    flow.home = Some(space.id);
                     flow
                 });
+                window.focus(&flow.read(cx).focus_handle(cx), cx);
                 let events = cx.subscribe(&flow, |browser, _, event: &Event, _| {
                     if matches!(event, Event::Close) {
                         browser.profile_flow = None;
@@ -2644,6 +2660,7 @@ exit 2
         let client = noop_cli(&root);
         let (harness, mut vcx, flow) = beside_a_workspace(
             "flow-keys",
+            false,
             |window, cx| {
                 let git = (String::new(), String::new());
                 Flow::for_test(client, Some(root), String::new(), None, git, window, cx)
@@ -2693,6 +2710,158 @@ exit 2
     }
 
     #[gpui::test]
+    fn new_profile_has_the_keys_again_after_a_quick_view_or_a_menu(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = noop_cli(&root);
+        let (harness, mut vcx, flow) = beside_a_workspace(
+            "flow-keys-beside",
+            false,
+            |window, cx| {
+                let git = (String::new(), String::new());
+                Flow::for_test(client, Some(root), String::new(), None, git, window, cx)
+            },
+            cx,
+        );
+        let cx = &mut vcx;
+        let name = |cx: &mut gpui::VisualTestContext| {
+            flow.read_with(cx, |flow, cx| flow.name.read(cx).value().to_owned())
+        };
+        // Usage of the other workspace's profile closes on the way here.
+        press_workspace(1, cx);
+        harness
+            .window
+            .update(cx, |browser, window, cx| {
+                browser.open_quick(crate::desktop::quick::Quick::Usage, window, cx);
+                assert!(browser.quick.shown().is_some());
+            })
+            .unwrap();
+        settle(cx);
+        let slot = cx.debug_bounds("workspace-slot-1").unwrap().center();
+        cx.simulate_click(slot, gpui::Modifiers::none());
+        settle(cx);
+        harness
+            .window
+            .read_with(cx, |browser, _| assert!(browser.quick.shown().is_none()))
+            .unwrap();
+        cx.simulate_input("a");
+        assert_eq!(name(cx), "a");
+
+        // Come back to by its slot's menu, it waits until that is closed.
+        press_workspace(1, cx);
+        let (right, plain) = (gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_down(slot, right, plain);
+        cx.simulate_mouse_up(slot, right, plain);
+        settle(cx);
+        harness
+            .window
+            .read_with(cx, |browser, _| assert!(browser.workspace_menu))
+            .unwrap();
+        assert!(flow.read_with(cx, |flow, _| flow.shown.get()));
+        cx.simulate_input("x");
+        assert_eq!(name(cx), "a");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.simulate_input("b");
+        assert_eq!(name(cx), "ab");
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn what_is_open_over_new_profile_keeps_the_keys_until_it_closes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (_server, profile, connection, client) =
+            choices::tests::profile_without_accounts("flow-keys-under", &root, false);
+        let directory = Some(root.clone());
+        let (harness, mut vcx, flow) = beside_a_workspace(
+            "flow-keys-over",
+            true,
+            |window, cx| {
+                let git = (String::new(), String::new());
+                Flow::for_test(client, directory, String::new(), None, git, window, cx)
+            },
+            cx,
+        );
+        let cx = &mut vcx;
+        let name = |cx: &mut gpui::VisualTestContext| {
+            flow.read_with(cx, |flow, cx| flow.name.read(cx).value().to_owned())
+        };
+        // Attach has no pane to show its list in, so it opens none.
+        harness
+            .window
+            .update(cx, |browser, window, cx| {
+                let layout = browser.layout.as_ref().unwrap();
+                let pane = layout.model().pane().unwrap().id.clone();
+                browser.open_attach(&pane, window, cx);
+                assert!(browser.chooser.is_none());
+            })
+            .unwrap();
+        settle(cx);
+        cx.simulate_input("a");
+        assert_eq!(name(cx), "a");
+
+        // Settings closes over Usage, which has the keys again: the next
+        // Escape closes it, not New profile.
+        let settings = |usage: bool, cx: &mut gpui::VisualTestContext| {
+            harness
+                .window
+                .update(cx, |browser, window, cx| {
+                    if usage {
+                        browser.open_quick(crate::desktop::quick::Quick::Usage, window, cx);
+                        assert!(browser.quick.shown().is_some());
+                    }
+                    let origin = crate::desktop::settings_profiles::Origin::capture(cx);
+                    browser.open_settings(origin, window, cx);
+                })
+                .unwrap();
+            settle(cx);
+        };
+        settings(true, cx);
+        for (open, usage) in [(true, true), (false, true), (false, false)] {
+            harness
+                .window
+                .read_with(cx, |browser, _| {
+                    assert_eq!(browser.settings.is_some(), open);
+                    assert_eq!(browser.quick.shown().is_some(), usage);
+                    assert!(browser.profile_flow.is_some());
+                })
+                .unwrap();
+            if usage {
+                cx.simulate_keystrokes("escape");
+                settle(cx);
+            }
+        }
+        cx.simulate_input("b");
+        assert_eq!(name(cx), "ab");
+
+        // The guide arrives under Settings, and has the keys once it closes.
+        settings(false, cx);
+        flow.update(cx, |flow, cx| {
+            flow.screen = Screen::Guide;
+            flow.connection = Some(connection);
+            flow.pending_guide = Some((root, profile));
+            cx.notify();
+        });
+        settle(cx);
+        harness
+            .window
+            .update(cx, |browser, window, cx| {
+                assert!(flow.read(cx).form.is_some());
+                let settings = browser.settings.as_ref().unwrap().0.read(cx);
+                assert!(settings.focus_handle().contains_focused(window, cx));
+            })
+            .unwrap();
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        cx.update(|window, cx| {
+            let form = flow.read(cx).form.as_ref().unwrap().0.read(cx);
+            assert!(form.name_focus(cx).is_focused(window));
+        });
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
     fn a_sign_in_to_pro_has_the_keys_again_once_its_workspace_is_back(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2703,6 +2872,7 @@ exit 2
         let directory = root.clone();
         let (harness, mut vcx, flow) = beside_a_workspace(
             "flow-keys-pro",
+            false,
             |window, cx| {
                 pro::use_session(client.clone(), cx);
                 let git = (String::new(), String::new());
@@ -2767,6 +2937,7 @@ exit 2
             choices::tests::profile_without_accounts("flow-keys-tools", &root, true);
         let (harness, mut vcx, flow) = beside_a_workspace(
             "flow-keys-guide",
+            false,
             |window, cx| {
                 let (directory, git) = (Some(root.clone()), (String::new(), String::new()));
                 let mut flow =

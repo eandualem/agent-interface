@@ -112,12 +112,6 @@ impl Render for Browser {
             self.chooser = None;
             self.reset_focus = true;
         }
-        // New profile's workspace is shown again, however it was chosen.
-        self.reset_focus |= self.profile_flow_here(cx)
-            && self
-                .profile_flow
-                .as_ref()
-                .is_some_and(|(flow, _)| !flow.read(cx).shown.get());
         // Before anything drawn below asks whether a quick view is open or
         // what the status row counts.
         self.sync_quick(cx);
@@ -125,7 +119,16 @@ impl Render for Browser {
         // Before the keys are given back: a dropped draft may have had them.
         self.sync_draft(window, cx);
         self.maybe_start_deferred_upgrade_onboarding(window, cx);
-        if std::mem::take(&mut self.reset_focus) {
+        // New profile's workspace is shown again, however it was chosen.
+        let new_profile = self.profile_flow_here(cx);
+        self.reset_focus |= new_profile
+            && self
+                .profile_flow
+                .as_ref()
+                .is_some_and(|(flow, _)| !flow.read(cx).shown.get());
+        // Its screen waits for the keys until a menu open over it closes.
+        let menu = new_profile && self.menu_open();
+        if !menu && std::mem::take(&mut self.reset_focus) {
             self.give_keys_back(window, cx);
         }
         self.show_requested_profile_picker(window, cx);
@@ -1309,15 +1312,7 @@ impl Render for Browser {
                             return;
                         }
                     }
-                    if (browser.tab_menu.is_some()
-                        || browser.agent_menu.is_some()
-                        || browser.peer_menu.is_some()
-                        || browser.account_menu.is_some()
-                        || browser.presence_menu.is_some()
-                        || browser.workspace_menu
-                        || browser.icon_picker)
-                        && key.key == "escape"
-                    {
+                    if browser.menu_open() && key.key == "escape" {
                         browser.close_menus();
                         cx.stop_propagation();
                         cx.notify();
@@ -1884,10 +1879,16 @@ impl Browser {
                     .is_some_and(|navigation| navigation.contains_focused(window, cx))
             });
             if !restored {
-                let waits = self.terminal_to_focus.is_some() && self.terminal_to_focus == selected;
-                if waits || self.profile_flow_here(cx) {
+                let takes = if self.profile_flow_here(cx) {
+                    // Its screen does, unless a quick view over it has the
+                    // keys, which reach it through the panel.
+                    !self.quick.keyed()
+                } else {
                     // Left selected by a pane that closed: it has the keys
                     // at once when connected, else as it connects.
+                    self.terminal_to_focus.is_some() && self.terminal_to_focus == selected
+                };
+                if takes {
                     if self.focus_selected(window, cx) {
                         self.terminal_to_focus = None;
                     }
