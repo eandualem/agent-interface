@@ -230,9 +230,9 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
 | `roster` | Agent Interface Core profile discovery and handshake, roster and SSE streaming, remote terminals, pane and quick views, conversations, sheets, videos, review records and stop requests, setup/join, peer sharing, Pro status, and explicit user feedback and access changes through bounded local requests |
 | `code` | Safe read-only Git execution, deadlines and cancellation, and local repository reads; no GPUI |
-| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and rows, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
+| `code-text` | The text of one working file: reading it below its worktree without following links, writing it back without losing what another program wrote, holding every byte of it through edits that move the reader's place and the cursor along, taking the person's own edits back and doing them again step by step, also past what an agent wrote in other lines since, moving the cursor by characters, words, lines and screen lines, putting text in and deleting it there, closing its brackets, and its quotes where they are not in a string or comment, moving, copying, joining and commenting whole lines, saying what becomes of unsaved text when another program writes the file or a save ends, keeping it when the file is left and in a form that can be stored, indenting its lines as the file does, comparing its lines and words with the base text, colouring it and finding its definitions line by line, also the code in a fence of Markdown in the language that the fence names, keeping both through edits while the background reads on, estimating the columns of long lines, breaking a line to fit a view, stepping over the screen lines that gives and finding those in the view, and which line stands on which row when unchanged lines are folded away, the place a reader is at, and where a cursor can stand in shaped text; no GPUI, no Git, and of the project's crates only `native-fs`, on macOS |
 | `native-fs` | Safe descriptor-based native filesystem checks, reading, setting and clearing a file's access list on macOS, and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
-| `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
+| `webview-host` | What embedding a document's web view needs from the system: borrowed XCB-to-Xlib window-handle adaptation on Linux; the `WKWebView`'s configuration, rounded corners and picture on macOS; no application state or process ownership |
 | `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
 | `install` | The installer's `core-install` commands: verify an Agent Interface Core release and put Agent Interface Core in place; no app state |
 | `release` | Vendored from Agent Interface Core. Verifies a Core release's signed manifest, version and archive digest |
@@ -2525,7 +2525,7 @@ notes its inside for its window (`pane_cards` calls `artifact_web::note_card`;
 a window forgets its cards each time it renders, so a closed pane's card is
 never found). A web view whose bottom corners meet a card's handles only those
 corners: on macOS it rounds its own layer to the card's inner radius
-(`gpui_macos::round_bottom_corners`, beside `artifact_configuration`, since
+(`round_bottom_corners` in `webview-host`, beside `artifact_configuration`, since
 the app crate forbids unsafe code), choosing the corner pair from the layer's
 effective flip; on Linux, where the view is a separate X11 child window that
 can only be clipped to aliased steps, it stops one pane radius short of the
@@ -2598,9 +2598,7 @@ build-time advisory exception are described below.
   adapter starts with the window's current key status. A web page that is the
   window's first responder keeps plain Cmd+C and Cmd+A. Dragged images
   (PNG, TIFF or JPEG) are staged to private temporary PNG files via `tempfile`
-  3.27.0, and `src/artifact.rs` exposes `artifact_configuration`,
-  `round_bottom_corners` and `page_picture` (PNG snapshot of a Document's
-  `WKWebView`). Accessibility is primed
+  3.27.0. Accessibility is primed
   on window creation so the first external query sees the rendered text tree.
   This builds accessibility data during rendering even before a client connects;
   it trades some rendering work for reliable first-use dictation detection.
@@ -2696,10 +2694,12 @@ build-time advisory exception are described below.
   takes from it the kernel's reports of changed files (`inotify(7)`) and the
   wait for them, without `unsafe` code of its own. Test fixtures use it to
   check process liveness and probe private Unix sockets.
-- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by the
-  macOS bridge to configure WebKit peer connections and its
-  ephemeral data store before document execution. The app calls a safe bridge
-  function through the existing GPUI macOS package, pinned to 0.3.9.
+- **`objc2-web-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT bindings, pinned exactly, used by
+  `webview-host` on macOS to configure WebKit peer connections and its
+  ephemeral data store before document execution. That crate also rounds a
+  Document's `WKWebView` and takes its picture as a PNG, with the workspace's
+  `objc2` 0.6.5, `block2` 0.6.2 and `objc2-foundation` 0.3.2 (each MIT); the
+  app calls its safe functions.
 - **`sha2` 0.10.9:** existing MIT OR Apache-2.0 workspace dependency, also used directly by
   `app` (document pictures, additions, shell bindings and profile request journals), by
   the document adapter to verify the server-provided HTML digest and by the
@@ -2814,7 +2814,7 @@ build-time advisory exception are described below.
   and for cutting long lines in `code-text`.
 - **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
   GPUI already brings. `code-text` estimates with it where the pieces of a long
-  line stand before they are shaped.
+  line stand before they are shaped, and breaks lines by it.
 - **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
   line ends than a line feed. Holds the text of the file open in `code-text`:
   an edit, a line and a UTF-16 offset are found without walking the file, and
@@ -3521,7 +3521,8 @@ exactly one more. Only another base gives up the read that runs. When a read
 fails and the file was written meanwhile, its text stays and the next read says
 what is there; a second failure in a row is shown. A newer text
 goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line and as far sideways, and all views of a pane
+makes a new view at the same line, or the same screen line of it, and as far
+sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
 of what cannot be shown, and the line is kept until there is a text again. They
 also stand in place of a view without one row (`Surface::is_blank`), as of an
@@ -3539,16 +3540,19 @@ sight. `Code::sync_file` names the file after the open one, so the name follows
 the `WorktreeRead`.
 
 `views/code/surface.rs` draws the text of one working file, whose text, rows and
-reader's place `code-text` keeps. A frame is one element:
-it asks for the first row in sight and paints from there to the lower edge, so
-its cost follows the height of the view and not the length of the file. Row
+reader's place `code-text` keeps. A frame is one element: it paints the screen
+lines in the view, so its cost follows the height of the view and not the length
+of the file. What the pointer is on, which change is read and whether the last
+one was seen go by the same screen lines, and `Open::sight` finds them once. Row
 edges are rounded to whole device pixels, and only the text scrolls sideways,
 beside numbers and marks that stay. Where it can, the rows end above a strip for
 the thumb, where a press selects nothing. A step of the wheel moves the place at
 once and asks for a frame only when something moved.
 
-Shaped text is kept between frames, by line and piece of a line (at most a few
-frames' worth), and under it by what it shows: its text and colours. So an edit
+Shaped text is kept between frames, by the bytes of a screen line and the piece
+of it (at most a few frames' worth), so another width of the view never brings
+back what was drawn for the last one. Under that it is kept by what it shows: its
+text and colours. So an edit
 has the lines in sight read again but shapes only those that look different, and
 a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
@@ -3568,6 +3572,14 @@ the next one waits for it, while colours stop at once. The first frame waits up
 to 30 ms for the changes and the colours of both texts, and for the longest line
 in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
+
+In Markdown and plain text, which `File` tells by the language and the name,
+lines are broken to fit the view (`surface/wrap.rs`). Each frame first says how
+many columns the pane has, and all that is looked for in it goes by the screen
+lines that gives. How wide the characters are that another font draws is
+measured in the background, in place of the longest line, and the first frame
+waits for that in the same way. After it the screen lines are counted, for the
+thumb alone. Such a view has no way sideways.
 
 A selection is in one of the two texts and only what is copied is tinted: with
 any line of the current text in it, folded ones too, it is of that text, and

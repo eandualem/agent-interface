@@ -326,6 +326,54 @@ fn a_text_that_was_saved_and_is_read_again_changes_nothing() {
     assert_eq!(now(&open), "a|\nb\n");
 }
 
+/// The line is among those of one write, and between those of two.
+#[test]
+fn a_line_goes_back_between_two_writes_and_not_into_one() {
+    let two = ["p2();\nq();\n", "p2();\nq2();\n"];
+    let one = ["run(2);\nq2();\n"];
+    for (writes, undone, left) in [
+        (&two[..], Ok(()), "p2();\nrun(1);\nq2();\n"),
+        (&one[..], Err(Unmade::Touched), one[0]),
+    ] {
+        let mut open = open("p();\nrun(1);\nq();\n");
+        let deleted = Typed {
+            edits: vec![(5..13, String::new())],
+            selection: Selection::at(5),
+            kind: Kind::Command,
+        };
+        open.change(HEIGHTS, &deleted);
+        for text in writes {
+            arrive(&mut open, text);
+            // The person looks around in between, so each text counts.
+            open.select(HEIGHTS, Selection::at(0));
+        }
+        let result = open.undo(HEIGHTS);
+        assert_eq!((result, all(&open).as_str()), (undone, left));
+    }
+}
+
+#[test]
+fn a_line_goes_back_between_those_a_step_that_stays_has_changed() {
+    let mut open = open("a();\nx();\nb();\nc();\n");
+    let deleted = Typed {
+        edits: vec![(5..10, String::new())],
+        selection: Selection::at(5),
+        kind: Kind::Command,
+    };
+    open.change(HEIGHTS, &deleted);
+    let further_in = Typed {
+        edits: [0, 5, 10].map(|at| (at..at, "    ".to_owned())).into(),
+        selection: Selection::at(0),
+        kind: Kind::Command,
+    };
+    open.change(HEIGHTS, &further_in);
+    assert_eq!(all(&open), "    a();\n    b();\n    c();\n");
+    arrive(&mut open, "    a();\n    b();\n    c(2);\n");
+    assert_eq!(open.undo(HEIGHTS), Err(Unmade::Touched));
+    open.undo(HEIGHTS).unwrap();
+    assert_eq!(all(&open), "    a();\nx();\n    b();\n    c(2);\n");
+}
+
 struct Dice(u64);
 
 impl Dice {
