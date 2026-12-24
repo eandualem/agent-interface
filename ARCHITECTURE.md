@@ -2595,7 +2595,11 @@ Stored HTML is not rewritten; the script changes the page in memory:
   placed as far from the page as the authored colour was: a pale tint stays a
   tint, a deep badge under light text stays deep. Text, borders and other
   foregrounds reach the full theme colour by halfway to the text colour, where
-  most text colours sit. The mapper keeps authored alpha so the browser
+  most text colours sit. A sheet over the body that holds most of the text, as a
+  white `main` on a grey body, takes the theme's page. The fills and borders near it
+  move up in step, the body behind it at most to a light tint, so that no two
+  become one; no text moves. Without such a sheet a fill beyond the body is a raised
+  card. The mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including
