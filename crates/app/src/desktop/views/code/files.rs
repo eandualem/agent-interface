@@ -8,7 +8,7 @@ use std::ops::Range;
 use agent_interface_code::changes::ChangeStatus;
 use gpui::{AnyElement, Context, SharedString, Window, canvas, div, point, px};
 
-use super::*;
+use super::{saving::holders, *};
 use crate::desktop::{
     components::{self as ui, Scrolling as _},
     design::{colors, tokens},
@@ -80,6 +80,21 @@ const OVERSCAN_ROWS: usize = 6;
 
 /// Indentation per tree nesting level in All files (px).
 const TREE_INDENT: f32 = 14.0;
+
+/// The mark in the row of a file that has something unsaved, and the tip of the
+/// row, which says so too.
+fn unsaved_mark(
+    open: &Opened,
+    path: &str,
+    tip: String,
+    cx: &App,
+) -> (Option<gpui::Div>, SharedString) {
+    if !holders::is_unsaved(&open.top, path, cx) {
+        return (None, tip.into());
+    }
+    let dot = ui::dot(colors().attention).debug_selector(|| "code-unsaved".into());
+    (Some(dot), format!("{tip}\nNot saved").into())
+}
 
 /// Compute `[start..end)` row indices to draw inside a `FILE_ROW_HEIGHT`-tall
 /// scrolling column from its current scroll offset and last measured viewport
@@ -153,19 +168,24 @@ impl Code {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .h_full();
+            .h_full()
+            .flex()
+            .flex_col();
+        let place = div().flex_1().min_h_0().w_full();
         if let Some(surface) = file.surface() {
-            return area.child(surface.clone());
+            let strip = self.strip(cx);
+            return area.child(place.child(surface.clone())).children(strip);
         }
         // The keyboard stays with the file where there is no text to have it.
         let area = area.track_focus(&file.focus_handle(cx));
         let Some(words) = file.message() else {
             return area;
         };
-        area.flex().items_center().justify_center().child(
+        let place = place.flex().items_center().justify_center().child(
             ui::text(div().text_color(c.muted), &t.text.body)
                 .child(super::super::selection::row_text(self, words, cx)),
-        )
+        );
+        area.child(place).children(self.strip(cx))
     }
 
     /// Open the file whose row was clicked, and give it the keyboard.
@@ -416,10 +436,11 @@ impl Code {
             c.text_2
         };
 
-        let tip = SharedString::from(match &row.from {
+        let tip = match &row.from {
             Some(old) => format!("{} (was {old})", row.path),
             None => row.path.clone(),
-        });
+        };
+        let (unsaved, tip) = unsaved_mark(open, &row.path, tip, cx);
         let path = row.path.clone();
         let id = SharedString::from(format!("code-changed-row-{index}"));
 
@@ -490,6 +511,7 @@ impl Code {
                 .child(name_el)
                 .children(folder_el),
         )
+        .children(unsaved)
         .children(counts_el)
         .into_any_element()
     }
@@ -521,10 +543,11 @@ impl Code {
                 .is_some_and(|ch| ch.status == ChangeStatus::Renamed))
         .then(|| open.renamed_from(row.path))
         .flatten();
-        let tip = SharedString::from(match renamed_from {
+        let tip = match renamed_from {
             Some(old) => format!("{} (was {old})", row.path),
             None => row.path.to_owned(),
-        });
+        };
+        let (unsaved, tip) = unsaved_mark(open, row.path, tip, cx);
 
         let leading = if row.is_dir {
             ui::icon(
@@ -625,6 +648,7 @@ impl Code {
         .children(guides)
         .child(leading)
         .child(name_el)
+        .children(unsaved)
         .children(trailing)
         .into_any_element()
     }

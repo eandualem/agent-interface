@@ -51,6 +51,15 @@ fn press(at: gpui::Point<Pixels>, code: &Entity<Code>, visual: &mut VisualTestCo
     settle(code, visual);
 }
 
+fn escape(is_held: bool, code: &Entity<Code>, visual: &mut VisualTestContext) {
+    visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        is_held,
+        prefer_character_input: false,
+    });
+    settle(code, visual);
+}
+
 /// The open file, and whether it has the keyboard.
 fn open(code: &Entity<Code>, visual: &mut VisualTestContext) -> (String, bool) {
     visual.update(|window, cx| {
@@ -209,24 +218,56 @@ fn escape_closes_the_menu_and_then_the_column_but_held_only_one(cx: &mut TestApp
     let both = |visual: &mut VisualTestContext| {
         ["code-more-menu", "code-files-column"].map(|part| visual.debug_bounds(part).is_some())
     };
-    let escape = |is_held: bool, visual: &mut VisualTestContext| {
-        visual.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("escape").unwrap(),
-            is_held,
-            prefer_character_input: false,
-        });
-        settle(&code, visual);
-    };
     // A press in the bar leaves the column open.
     click("code-files-button", &code, &mut visual);
     click("code-more", &code, &mut visual);
     assert_eq!(both(&mut visual), [true, true]);
     for is_held in [false, true, true] {
-        escape(is_held, &mut visual);
+        escape(is_held, &code, &mut visual);
         assert_eq!(both(&mut visual), [false, true]);
     }
-    escape(false, &mut visual);
+    escape(false, &code, &mut visual);
     assert_eq!(both(&mut visual), [false, false]);
+    test_core::close_window(&mut visual, window);
+}
+
+/// What lies over the text goes first, and nothing that belongs to it goes along.
+#[gpui::test]
+fn who_types_goes_on_at_the_caret_once_escape_has_closed_the_menu_or_the_column(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, code, window, mut visual) = changed(600.0, cx);
+    let text = |visual: &mut VisualTestContext| {
+        code.read_with(visual, |code, cx| {
+            let [text, _] = code.file.read(cx).surface().unwrap().read(cx).texts();
+            text.slice(0..text.end()).into_owned()
+        })
+    };
+    visual.update(|window, cx| code.update(cx, |code, cx| code.focus_file(window, cx)));
+    visual.simulate_keystrokes("enter right a");
+    assert!(text(&mut visual).starts_with("naew\nnew\n"));
+
+    for (button, over, letter, begins) in [
+        ("code-more", "code-more-menu", "b", "nabew\nnew\n"),
+        (
+            "code-files-button",
+            "code-files-column",
+            "c",
+            "nabcew\nnew\n",
+        ),
+    ] {
+        click(button, &code, &mut visual);
+        assert!(visual.debug_bounds(over).is_some(), "{over}");
+        for is_held in [false, true] {
+            escape(is_held, &code, &mut visual);
+            assert!(visual.debug_bounds(over).is_none(), "{over}");
+        }
+        visual.simulate_keystrokes(letter);
+        assert!(text(&mut visual).starts_with(begins), "{over}");
+    }
+    escape(false, &code, &mut visual);
+    let has_caret = code.read_with(&visual, |code, cx| code.file.read(cx).has_caret(cx));
+    assert!(!has_caret, "nothing lay over it any more");
     test_core::close_window(&mut visual, window);
 }
 

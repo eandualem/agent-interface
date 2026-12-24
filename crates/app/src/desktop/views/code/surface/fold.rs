@@ -69,9 +69,21 @@ impl Surface {
     }
 
     /// The button of the mouse is no longer held. This is a click if what was
-    /// pressed is still under the pointer, which is None beside the code.
-    pub(super) fn release(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let pressed = self.drag.take().and_then(|drag| drag.button);
+    /// pressed is still under the pointer, which is None beside the code. One in
+    /// the text that has selected nothing brings the caret.
+    pub(super) fn release(
+        &mut self,
+        pointer: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if drag.puts_caret.is_some() && self.open.selection().bytes().is_empty() {
+            self.bring_caret(window, cx);
+        }
+        let pressed = drag.button;
         match pressed.filter(|_| pressed == pointer.and_then(|at| self.button_at(at))) {
             Some(Button::Fold(line)) => {
                 self.change(cx, |open, _| open.unfold(line));

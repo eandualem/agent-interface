@@ -27,7 +27,7 @@ pub(super) struct Wrap {
     widths: Widths,
     /// Whose font they were measured in.
     design: &'static Design,
-    /// The base text, which never changes, was looked through for them.
+    /// The base text there is was looked through for them.
     has_base: bool,
 }
 
@@ -81,6 +81,11 @@ impl Wrap {
             design: tokens(),
             has_base: false,
         }
+    }
+
+    /// The base text is another one, and is to be looked through as well.
+    pub(super) fn rebased(&mut self) {
+        self.has_base = false;
     }
 
     /// Go on with the widths of another view of the same file, unless this one

@@ -231,19 +231,56 @@ impl Lines {
         }
         let (last, mut x) = (line.columns.pieces() - 1, 0.0);
         for piece in 0..last {
-            // They are asked for in every frame, so they are kept with those
-            // in sight, and an edit does not shape them again.
-            let width = if piece < NEAR {
-                self.piece(open, (stretch, piece), line, x, window).width
-            } else {
-                line.widths.borrow()[piece]
-            };
+            let width = self.width_of(open, (stretch, piece), line, x, window);
             if x + width > across {
                 return (piece, x);
             }
             x += width;
         }
         (last, x)
+    }
+
+    /// How wide a piece of a line is that is not plain, which starts at `x` in it.
+    fn width_of(
+        &mut self,
+        open: &Open,
+        (stretch, piece): (Stretch, usize),
+        line: &Line,
+        x: f64,
+        window: &Window,
+    ) -> f64 {
+        // They are asked for in every frame, so they are kept with those in
+        // sight, and an edit does not shape them again.
+        if piece < NEAR {
+            self.piece(open, (stretch, piece), line, x, window).width
+        } else {
+            line.widths.borrow()[piece]
+        }
+    }
+
+    /// Where a byte of a stretch stands, both from its start.
+    pub(super) fn x_of(
+        &mut self,
+        open: &Open,
+        stretch: Stretch,
+        byte: usize,
+        window: &Window,
+    ) -> f64 {
+        let line = self.line(open, stretch);
+        if line.columns.width() == 0 {
+            return 0.0;
+        }
+        let piece = line.columns.at_byte(byte);
+        let mut x = 0.0;
+        if line.columns.is_plain() {
+            x = line.columns.column(piece) as f64 * width(self.advance);
+        } else {
+            for before in 0..piece {
+                x += self.width_of(open, (stretch, before), &line, x, window);
+            }
+        }
+        let shaped = self.piece(open, (stretch, piece), &line, x, window);
+        x + shaped.x_of(byte - line.columns.bytes(piece).start)
     }
 
     /// How wide a line is from a piece on, by the same widths that say where
