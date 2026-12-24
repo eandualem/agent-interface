@@ -10,7 +10,7 @@ use crate::{
             install::{self, home_relative},
             probe,
         },
-        views::{FirstSignIn, SignInEnded, sign_in_blocked},
+        views::{FirstSignIn, SignInEnded, start_blocked},
     },
     profiles::{Client, journal, setup_controller::Controller},
 };
@@ -555,7 +555,8 @@ impl Form {
 
     /// Read which tools of the machine chosen are signed in, once each, so
     /// their cards can say so: from that machine's runtime accounts, the
-    /// one source for this machine and for another.
+    /// one source for this machine and for another. A guide reads them all
+    /// anew each time, since its Start depends on them.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
         let Some(catalog) = self.catalog() else {
             return;
@@ -563,7 +564,9 @@ impl Form {
         let ids: Vec<String> = catalog
             .items()
             .iter()
-            .filter(|r| r.available && r.id != "shell" && !self.accounts.contains_key(&r.id))
+            .filter(|r| {
+                r.available && r.id != "shell" && (self.guide || !self.accounts.contains_key(&r.id))
+            })
             .map(|r| r.id.clone())
             .collect();
         if ids.is_empty() {
@@ -658,22 +661,12 @@ impl Form {
             .runtimes
             .iter()
             .find(|p| p.runtime == id)?;
-        if !pool.without_account() {
-            return None;
+        if pool.cannot_start() {
+            return Some(Needs::Other(start_blocked(pool)));
         }
-        if pool.can_sign_in(true) {
-            return Some(Needs::SignIn);
-        }
-        // A machine that can't sandbox the tool can't keep an account for it
-        // either, yet the agent can start there without a sandbox: Start
-        // stays, and its refusal offers that. A tool Core keeps no accounts
-        // for at all starts with its own sign-in, in its terminal.
-        let reason = pool.capabilities.reason.as_deref();
-        (!matches!(
-            reason,
-            Some("confinement_unavailable" | "runtime_unsupported")
-        ))
-        .then(|| Needs::Other(sign_in_blocked(pool, "", true)))
+        // Without an account the app can add, the agent starts all the same
+        // and is signed in in its terminal.
+        (pool.without_account() && pool.can_sign_in(true)).then_some(Needs::SignIn)
     }
 
     /// [`Self::needs`] of the tool chosen, while a guide has no request open
@@ -713,18 +706,15 @@ impl Form {
         let (Some(connection), Some(held)) = (self.connection.clone(), self.held.as_ref()) else {
             return;
         };
-        let chosen = runtime.clone();
-        let sign_in = cx.new(|cx| FirstSignIn::new(connection, held, chosen, window, cx));
+        let sign_in = cx.new(|cx| FirstSignIn::new(connection, held, runtime, window, cx));
         let ended = cx.subscribe_in(
             &sign_in,
             window,
             move |form, _, ended: &SignInEnded, window, cx| {
                 form.signing_in = None;
                 if let SignInEnded::SignedIn = ended {
-                    // Read this tool again: Start follows once Core says it
-                    // has an account.
+                    // Start follows once Core says the tool has an account.
                     form.picked = true;
-                    form.accounts.remove(&runtime);
                     form.read_accounts(cx);
                 }
                 window.focus(&form.name_focus(cx), cx);
@@ -800,8 +790,6 @@ impl Form {
             let path_env = work.await;
             let _ = this.update(cx, |form, cx| {
                 form.client = form.client.with_path(path_env.into());
-                // One that couldn't be used may have been updated.
-                form.accounts.clear();
                 form.load(true, cx);
             });
         })

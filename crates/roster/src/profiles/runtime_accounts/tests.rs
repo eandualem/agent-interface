@@ -302,6 +302,37 @@ fn remote_enrollment_follows_explicit_remote_sign_in_capability() {
     }
 }
 
+#[test]
+fn only_a_core_that_says_so_has_no_account_or_no_way_to_start() {
+    let pools = |name: &str| -> Vec<(String, bool, bool)> {
+        let snapshot: Snapshot = read(name);
+        let pools = snapshot.runtimes.iter();
+        pools
+            .map(|pool| {
+                let runtime = pool.runtime.clone();
+                (runtime, pool.without_account(), pool.cannot_start())
+            })
+            .collect()
+    };
+    let said = [
+        ("antigravity", true, true),
+        ("claude", false, false),
+        ("codex", false, false),
+        // Without a sandbox, and in its terminal, it can.
+        ("opencode", true, false),
+    ];
+    assert_eq!(
+        pools("runtime-accounts"),
+        said.map(|(runtime, none, cannot)| (runtime.to_owned(), none, cannot))
+    );
+    // An earlier Core doesn't have the field.
+    let mut earlier = fixture("desktop-accounts")["runtimes"][0].take();
+    earlier["items"] = json!([]);
+    earlier["capabilities"]["managed_modes"] = json!([]);
+    let earlier: Pool = serde_json::from_value(earlier).unwrap();
+    assert!(!earlier.without_account() && !earlier.cannot_start());
+}
+
 /// Core's own sign-ins: a new account's and a renewal's each go to their
 /// route, and say what they did once signed in.
 #[test]

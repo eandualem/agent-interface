@@ -101,10 +101,18 @@ impl Pool {
         self.capabilities.sign_in && (local || self.capabilities.remote_sign_in == Some(true))
     }
 
-    /// Whether Core says that this CLI has no account an agent could start
-    /// on. A Core that doesn't say is not taken to mean it.
+    /// Whether Core says that this CLI has no account at all. A Core that
+    /// doesn't say is not taken to mean it.
     pub fn without_account(&self) -> bool {
-        self.effective_default_account_id == Some(None)
+        self.effective_default_account_id == Some(None) && self.items.is_empty()
+    }
+
+    /// Whether Core says that no agent can start in this CLI on the machine,
+    /// sandboxed or not. One without an account can: it signs in in its
+    /// terminal. A Core too old to say which account an agent starts on isn't
+    /// taken at its word.
+    pub fn cannot_start(&self) -> bool {
+        self.effective_default_account_id.is_some() && self.capabilities.managed_modes.is_empty()
     }
 
     /// Whether an existing account of this CLI can be renewed from the app.

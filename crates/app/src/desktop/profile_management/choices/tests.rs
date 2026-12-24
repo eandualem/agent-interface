@@ -299,28 +299,41 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
     let mut missing_ag = by_id("antigravity").clone();
     missing_ag.available = false;
     assert_eq!(
-        guide_card(&missing_claude, false, Some(&None)),
+        guide_card(&missing_claude, false, None, Some(&None)),
         ("Installing…", false, true, None)
     );
     assert_eq!(
-        guide_card(&missing_claude, false, Some(&Some("boom".into()))),
+        guide_card(&missing_claude, false, None, Some(&Some("boom".into()))),
         ("Couldn't install", true, false, Some("Try again"))
     );
     assert_eq!(
-        guide_card(&missing_claude, false, None),
+        guide_card(&missing_claude, false, None, None),
         ("Not installed", false, false, Some("Install"))
     );
     assert_eq!(
-        guide_card(&missing_ag, false, None),
+        guide_card(&missing_ag, false, None, None),
         ("Not installed", false, false, None)
     );
     assert_eq!(
-        guide_card(by_id("claude"), true, None),
+        guide_card(by_id("claude"), true, None, None),
         ("Signed in", false, false, None)
     );
     assert_eq!(
-        guide_card(by_id("codex"), false, None),
+        guide_card(by_id("codex"), false, None, None),
         ("Installed", false, false, None)
+    );
+    assert_eq!(
+        guide_card(by_id("codex"), false, Some(&Needs::SignIn), None),
+        ("Not signed in", false, false, None)
+    );
+    assert_eq!(
+        guide_card(
+            by_id("codex"),
+            false,
+            Some(&Needs::Other("why".into())),
+            None
+        ),
+        ("Can't be used yet", true, false, None)
     );
 
     // Auto-filled name refills only when untouched; Tab cycling skips hidden Place; may_start gates start.
@@ -951,8 +964,9 @@ fn read_accounts_is_unavailable_when_runtime_accounts_is_absent() {
         "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38",
         crate::desktop::tests::FakeReply::json(404, json!({"detail": "Not Found"})),
     );
-    let read = super::super::read_accounts(&connection, vec!["codex".into()]);
+    let (read, held) = super::super::read_accounts(&connection, vec!["codex".into()]);
     assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
+    assert!(held.is_none());
 }
 
 #[test]
@@ -1003,7 +1017,7 @@ fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
             ]
         })),
     );
-    let read = super::super::read_accounts(
+    let (read, _) = super::super::read_accounts(
         &connection,
         vec!["codex".into(), "claude".into(), "opencode".into()],
     );
@@ -1028,8 +1042,232 @@ fn read_accounts_checks_the_configured_default_and_refuses_a_schema_mismatch() {
             "runtimes": []
         })),
     );
-    let read = super::super::read_accounts(&connection, vec!["codex".into()]);
+    let (read, _) = super::super::read_accounts(&connection, vec!["codex".into()]);
     assert_eq!(read, vec![("codex".into(), Authentication::Unavailable)]);
+}
+
+/// The accounts of the guide's machine.
+const ACCOUNTS: &str = "/api/runtime-accounts?machine=5f2c9e0d1b7a4e38";
+const SIGN_INS: &str = "/api/runtime-accounts/sign-ins?machine=5f2c9e0d1b7a4e38";
+const SIGN_IN: &str = "/api/runtime-accounts/sign-ins/s1?machine=5f2c9e0d1b7a4e38";
+
+/// Codex and Claude Code as Core lists them on the guide's machine: for each,
+/// the account an agent would start on and what Core can do for the tool.
+fn pools(codex: (Value, Value), claude: (Value, Value)) -> crate::desktop::tests::FakeReply {
+    let pool = |runtime: &str, (account, capabilities): (Value, Value)| {
+        let items: Vec<Value> = account
+            .as_str()
+            .map(|id| {
+                json!({"id": id, "runtime": runtime, "label": "Work", "is_default": true,
+                       "quota": {"state": "ok"}})
+            })
+            .into_iter()
+            .collect();
+        json!({"runtime": runtime, "default_account_id": account,
+               "effective_default_account_id": account, "capabilities": capabilities,
+               "items": items})
+    };
+    crate::desktop::tests::FakeReply::ok(json!({
+        "schema_version": 1, "machine": "5f2c9e0d1b7a4e38", "revision": 1,
+        "config_revision": 1, "runtimes": [pool("codex", codex), pool("claude", claude)]
+    }))
+}
+
+/// Codex's sign-in on the guide's machine.
+fn codex_sign_in(state: &str, account: Value) -> Value {
+    json!({
+        "id": "s1", "runtime": "codex", "machine": "5f2c9e0d1b7a4e38", "account_id": account,
+        "state": state, "next_action": "none", "url": null, "user_code": null,
+        "expires_at": "2099-01-01T00:00:00Z", "error": null
+    })
+}
+
+/// A guide that isn't the first run's, once it has read its tools.
+fn opened_guide<'a>(
+    root: &Path,
+    (profile, connection, client): (Profile, Connection, Client),
+    cx: &'a mut gpui::TestAppContext,
+) -> (Entity<Form>, &'a mut gpui::VisualTestContext) {
+    let project = root.join("guide-home");
+    std::fs::create_dir(&project).unwrap();
+    let library = root.to_path_buf();
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        let mut form = Form::new(client, library, profile, "Skip", window, cx);
+        form.project = Some(project);
+        form.as_guide(false, Some(connection), window, cx);
+        window.focus(&form.name_focus(cx), cx);
+        form
+    });
+    settle(cx);
+    (form, cx)
+}
+
+fn settle(cx: &mut gpui::VisualTestContext) {
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_guide_signs_in_to_its_tool_before_it_starts_the_first_agent(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let refused = sandbox_refused();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-sign-in-first", &root, Some((3, &refused)), &[]);
+    let can = || json!({"sign_in": true, "managed_modes": ["sandboxed", "unsandboxed"]});
+    let none = || (json!(null), can());
+    server.route("GET", ACCOUNTS, pools(none(), none()));
+    let waiting = crate::desktop::tests::FakeReply::ok(codex_sign_in("waiting", json!(null)));
+    server.route("POST", SIGN_INS, waiting);
+    let gone = crate::desktop::tests::FakeReply::raw(204, "");
+    server.route("DELETE", SIGN_IN, gone);
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    let sent = root.join("setup_reply.json.sent");
+
+    // No tool has an account: the first one listed is signed in to first, and
+    // nothing starts before that.
+    let first = Some(("codex".to_owned(), "Codex".to_owned()));
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.sign_in_first(cx), first);
+        assert!(!view.can_start(cx));
+        let ticket = view.ticket.0.clone();
+        view.submit(&ticket, cx);
+    });
+    settle(cx);
+    assert!(!sent.exists());
+
+    // Enter does what the button says, and Escape comes back to the choices.
+    let since = server.request_cursor();
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let asked = server.wait_for_request(since, "POST", SIGN_INS);
+    assert_eq!(
+        asked.json(),
+        json!({"runtime": "codex", "surface": "usage"})
+    );
+    assert!(form.read_with(cx, |view, _| view.signing_in.is_some()));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    server.wait_for_request(since, "DELETE", SIGN_IN);
+    form.update_in(cx, |view, window, cx| {
+        assert!(view.signing_in.is_none());
+        assert!(view.name_focus(cx).is_focused(window));
+        assert_eq!(view.sign_in_first(cx), first);
+    });
+
+    // Signed in: the choices are back, and Enter starts the agent in it.
+    let done = crate::desktop::tests::FakeReply::ok(codex_sign_in("signed_in", json!("a")));
+    server.route("POST", SIGN_INS, done);
+    let signed_in = (json!("a"), can());
+    server.route("GET", ACCOUNTS, pools(signed_in, none()));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.signing_in.is_none());
+        assert_eq!(view.sign_in_first(cx), None);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert!(view.can_start(cx));
+    });
+    assert!(!sent.exists());
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let sent: Value = serde_json::from_str(std::fs::read_to_string(sent).unwrap().trim()).unwrap();
+    assert_eq!(sent["agent"]["runtime"], "codex");
+}
+
+#[gpui::test]
+fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-tool-too-old", &root, None, &[]);
+    let old = json!({"sign_in": false, "managed_modes": [], "reason": "unsupported_version",
+                     "installed_version": "0.1.0", "minimum_version": "0.2.0"});
+    let sign_in = json!({"sign_in": true, "managed_modes": ["sandboxed"]});
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools((json!(null), old), (json!(null), sign_in.clone())),
+    );
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+
+    let since = server.request_cursor();
+    form.update_in(cx, |view, window, cx| {
+        // Codex is listed first, but Claude Code can be signed in to.
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        let Some(Needs::Other(why)) = view.needed() else {
+            panic!("{:?}", view.needed());
+        };
+        assert!(
+            why.contains("Codex 0.1.0") && why.contains("0.2.0"),
+            "{why}"
+        );
+        assert!(!view.can_start(cx));
+        assert_eq!(view.sign_in_first(cx), None);
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        assert!(view.signing_in.is_none() && view.start.is_none());
+    });
+    settle(cx);
+    assert_eq!(server.request_cursor(), since);
+
+    // Updated in a terminal and signed in there: read again, it can start.
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools((json!("a"), sign_in.clone()), (json!(null), sign_in)),
+    );
+    form.update_in(cx, |view, _, cx| view.load(true, cx));
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert_eq!(view.needed(), None);
+        assert!(view.can_start(cx));
+    });
+}
+
+#[gpui::test]
+fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-no-wall", &root, None, &[]);
+    let without = |reason: &str| {
+        let capabilities =
+            json!({"sign_in": false, "managed_modes": ["unsandboxed"], "reason": reason});
+        (json!(null), capabilities)
+    };
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(
+            without("confinement_unavailable"),
+            without("native_executable_required"),
+        ),
+    );
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.needed(), None, "{:?}", view.runtime);
+            assert!(view.can_start(cx));
+            view.step_tool(1, cx);
+        });
+    }
+
+    // Accounts that can't be read hold nothing back either, once that is known.
+    let failed = crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    server.route("GET", ACCOUNTS, failed);
+    form.update_in(cx, |view, _, cx| {
+        view.read_accounts(cx);
+        assert!(!view.can_start(cx));
+    });
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.held.is_none());
+        assert!(view.can_start(cx));
+    });
 }
 
 /// The refusal of a machine that can't sandbox any agent, as Core words it.

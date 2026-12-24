@@ -962,9 +962,23 @@ pub(super) fn sign_in_reason(pool: &Pool, name: &str, local: bool) -> Option<Str
 /// What the Add dialog says of a CLI it can't sign in to on a machine:
 /// Core's reason, or the CLI and the machine alone when a Core too old to
 /// give one is asked.
-pub(in crate::desktop) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
+pub(super) fn sign_in_blocked(pool: &Pool, name: &str, local: bool) -> String {
     sign_in_reason(pool, name, local)
         .unwrap_or_else(|| no_sign_in(Some(&pool.runtime), name, local))
+}
+
+/// Why no agent can start in a CLI on this machine: Core's reason, or that
+/// the machine hasn't reported the CLI yet, which is all `runtime_unsupported`
+/// says.
+pub(in crate::desktop) fn start_blocked(pool: &Pool) -> String {
+    let on = on_machine("", true);
+    match pool.capabilities.reason.as_deref() {
+        None | Some("runtime_unsupported") => format!(
+            "{} hasn’t been checked on {on} yet. Check again in a minute.",
+            runtime_label(&pool.runtime)
+        ),
+        Some(code) => reason_words(code, pool, &on),
+    }
 }
 
 /// An account of `runtime`, or of any CLI, can't be added on a machine,

@@ -35,7 +35,7 @@ mod words;
 pub(in crate::desktop) use first::{FirstSignIn, SignInEnded};
 pub(in crate::desktop) use render::{AccountTip, pane_choice};
 pub(super) use words::runtime_label;
-pub(in crate::desktop) use words::sign_in_blocked;
+pub(in crate::desktop) use words::start_blocked;
 
 /// How often the pane reads Core again while shown, besides each change
 /// the stream announces.
