@@ -8,7 +8,9 @@
 //! ```
 //!
 //! A warm frame, after a small step or a letter, is to take less than 4 ms in
-//! 99 of 100 cases. A jump to lines that were never shown is cold.
+//! 99 of 100 cases. A jump to lines that were never shown is cold. A letter can take
+//! a second frame, as when the thumb for going sideways comes or goes with it. That
+//! one is in its time, and how many had one is said beside it.
 
 use std::{sync::Arc, time::Instant};
 
@@ -113,8 +115,8 @@ impl Bench {
             .unwrap();
     }
 
-    /// Time what `work` does and the frame that follows from it.
-    fn sample(&mut self, work: impl FnOnce(&mut Self)) -> f64 {
+    /// Time what `work` does and the frames that follow from it, and count these.
+    fn sample(&mut self, work: impl FnOnce(&mut Self)) -> (f64, usize) {
         let (_, before) = self.counts();
         let start = Instant::now();
         work(self);
@@ -125,21 +127,36 @@ impl Bench {
             })
             .unwrap();
         let time = start.elapsed().as_secs_f64() * 1e3;
-        assert_eq!(self.counts().1, before + 1, "one frame a sample");
+        let frames = self.counts().1 - before;
         self.cx.run_until_parked();
-        time
+        (time, frames)
     }
 
-    fn samples(&mut self, what: &str, mut work: impl FnMut(&mut Self, usize)) {
+    /// Each sample is to have one frame, and no more than `most` of them.
+    fn samples(&mut self, what: &str, most: usize, mut work: impl FnMut(&mut Self, usize)) {
         let (before, _) = self.counts();
+        let mut seconds = 0;
         let mut times: Vec<f64> = (0..SAMPLES)
-            .map(|n| self.sample(|bench| work(bench, n)))
+            .map(|n| {
+                let (time, frames) = self.sample(|bench| work(bench, n));
+                assert!(
+                    (1..=most).contains(&frames),
+                    "{what}: {frames} frames for one sample"
+                );
+                seconds += usize::from(frames > 1);
+                time
+            })
             .collect();
+        let seconds = if most > 1 {
+            format!(", {seconds} with a second frame")
+        } else {
+            String::new()
+        };
         let shapes = (self.counts().0 - before) as f64 / SAMPLES as f64;
         times.sort_by(f64::total_cmp);
         let at = |part: usize| times[(SAMPLES * part / 100).min(SAMPLES - 1)];
         println!(
-            "  {what}: {:.2}, 99th {:.2}, slowest {:.2}; {shapes:.1} shaped a frame",
+            "  {what}: {:.2}, 99th {:.2}, slowest {:.2}; {shapes:.1} shaped a sample{seconds}",
             at(50),
             at(99),
             at(100)
@@ -164,7 +181,7 @@ impl Bench {
         let (mut now, most) = self.with(|surface| at(surface));
         assert!(most > 2.0 * long, "{what}: only {most} to scroll");
         let mut way = 1.0;
-        self.samples(what, |bench, _| {
+        self.samples(what, 1, |bench, _| {
             if !(0.0..=most).contains(&(now + way * long)) {
                 way = -way;
             }
@@ -201,7 +218,7 @@ impl Bench {
         let mut places: Vec<(usize, usize)> = places.unwrap();
         // Where changes are shown, each line typed in gets one more above it.
         places.truncate(places.len().div_ceil(2));
-        self.samples("a letter typed at the caret", |bench, n| {
+        self.samples("a letter typed at the caret", 2, |bench, n| {
             bench
                 .window
                 .update(&mut bench.cx, |surface, window, cx| {
