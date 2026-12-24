@@ -15,7 +15,9 @@ imara-diff.workspace = true
 memchr.workspace = true
 ropey.workspace = true
 rustix.workspace = true
+syntect.workspace = true
 thiserror.workspace = true
+two-face.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 

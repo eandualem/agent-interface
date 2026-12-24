@@ -12,7 +12,8 @@ all-features = true
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
-# Unmaintained crates with no known vulnerability, in GPUI's graph.
+# Unmaintained crates with no known vulnerability, in GPUI's graph and
+# syntect's.
 ignore = [
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is an unmaintained build-time dependency of GTK3 bindings required by WebKitGTK; no known vulnerability in this advisory" },
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; used by GPUI through metal and image" },
@@ -22,6 +23,7 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained; used by GPUI's Linux backend through accesskit_unix and zbus 5" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained; used by GPUI's Linux backend through accesskit_unix and zbus 5" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade; used by GPUI and by the app to read and show times; no known vulnerability in this advisory" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1 is unmaintained; syntect reads its bundled syntaxes with it, never a person's files; no known vulnerability" },
 ]
 
 [licenses]
