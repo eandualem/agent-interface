@@ -86,7 +86,9 @@ jobs:
           try reader desktop::views::markdown::bench::frames
           try code desktop::views::code::surface::bench::frames
 
+      # Also when a benchmark stopped: the binary is what another Mac needs.
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        if: ${{ !cancelled() }}
         with:
           name: mac-bench
           path: ${{ runner.temp }}/bench
