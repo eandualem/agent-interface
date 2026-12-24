@@ -4,7 +4,7 @@ use super::{
     *,
 };
 
-const ROW: &str = "access-fold-New swarms";
+const ROW: &str = "access-fold-Swarm access";
 const SWITCH: &str = "access-swarm-development";
 const PUT: &str = "/api/agents/worker/swarm-access";
 
@@ -258,7 +258,7 @@ fn a_setting_changed_elsewhere_is_shown_and_not_overwritten(cx: &mut gpui::TestA
     h.window
         .read_with(&h.visual, |pane, _| {
             let (_, said) = pane.swarm_error.as_ref().unwrap();
-            assert!(said.contains("(what its swarms start with)"), "{said}");
+            assert!(said.contains("(its Swarm access)"), "{said}");
         })
         .unwrap();
     assert_eq!(h.lines("/home/user/work/handbook"), 0);
