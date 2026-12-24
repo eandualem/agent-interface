@@ -964,8 +964,12 @@ ID, decision notes with non-empty text plus pending decision batch replays
 (including option-only siblings), and live connection `Form::Revise` notes. All
 other fields—including setup briefs, secrets, tokens, codes, identities,
 `Form::Connect`, one-line inputs, terminals, and browser views—do not opt in
-and never reach disk. Drafts live beside desktop settings in one owner-only
-(`0600`) atomic file per `profile_id` inside a `0700` directory
+and never reach disk. A discussion about code is keyed by a hash of its worktree's
+Git directory and folder, as text is taken before Core has given it an ID, and its
+drafts lie in a file of their own (`drafts::code_store`), so that an app from before
+them still reads the others. Such a draft also keeps its place: the file's path in the
+worktree, the lines, their side and commit, never what stands there. Drafts live
+beside desktop settings in one owner-only (`0600`) atomic file per `profile_id` inside a `0700` directory
 (`tempfile::NamedTempFile`, `sync_all`, and `persist`), never synced to Core,
 storing only current text and minimal recovery metadata (monotonic per-profile
 `edit_gen`, original revision and anchor metadata, and basename-only
@@ -2176,6 +2180,55 @@ no record, so its conversation finds its identity on the first read: the
 current provider, then the `artifact_id` that `/api/skills` or `/api/policies`
 lists for its source path. Without a maintainer, a message names the agent the
 person chose.
+
+A conversation about code (`roster::conversations::code`) belongs to a worktree. Core
+is told of it, by its machine, Git directory, folder, branch and name, when somebody
+first asks there (`PUT /api/code/worktrees`), and answers with the ID of its
+conversation, always the same one. That the profile's Core keeps such conversations it
+says by `code_conversations_v1`. A joined machine cannot say it, so there the list of
+worktrees is asked for first, and a 404 means that it does not. A message names a file,
+or lines of it with the commit they are counted in, and never has text of a file.
+`conversation/code.rs` is the view's part. The worktree is registered when the panel
+is first open, and again every 5 seconds until Core answers. Until then, and while the
+worktree's folder is gone, nothing is sent, retried or redelivered (`is_held_back`), but
+the message box takes and keeps text. The repository can list a worktree whose folder is
+gone until it is read again, so `Repositories::is_worktree_gone` keeps what the last reads
+of the worktree itself have found. The place is that of the next message only, and
+comes back with one taken back to edit. An agent the person chose is kept by its ID and
+gets the message though another is responsible by then; once it takes part no more, the
+person chooses again.
+
+`views/code/asking.rs` has the conversations of a pane, one for each worktree that
+somebody asked about there, made by the first press of the key or the pill. Until then
+nothing is registered or read. Only the open worktree's reads Core. `File::chosen` says
+what is asked about, by the file on screen and not by the one still to come: its path,
+the lines selected and the commit at `HEAD`, or for lines taken out the base commit and
+the path the file had there. It is taken as somebody asks and does not follow the
+selection. As the agent reads the disk, lines of a text with unsaved changes are only
+offered. `Code::follow_place` takes them back once the file named is typed in, and names
+those selected by then once it is saved. Text written before keeps its place where the
+panel is opened without new lines. The body measures the room that the panel leaves,
+which the files column goes by, and the bar goes by the pane. Nothing is typed into code
+that the panel covers: `Code::focus_file`, through which every control gives the file the
+keys, closes it, and in a pane that becomes too narrow for both the message box takes
+them.
+
+A click on what a sent message points at leads back there (`Code::go_to_place`), with the
+keys left in the conversation unless that lies over the code. For lines taken out, whose
+message has the path before the changes, the file that came from it is opened, and the
+changes alone are shown if they still count from the same commit. `File::point_at` keeps
+the place until the changes of the file are known, as no fold can open before: a text that
+is there sooner is shown from the line on, and goes there once more with its marks, also
+if the reader has scrolled meanwhile. An old line is gone to only in the base text it was
+counted in, or in the current one if the file is as it was in that commit again. In any
+other the file begins at its top.
+
+An open conversation is drawn with every frame of the code beside it. With 200 messages
+in it, a frame after a letter typed in the code takes 1.93 ms, and 0.81 ms without it
+(release build, the median of 200 frames on a GitHub runner). So it costs 1.1 ms, a tenth
+over the 1 ms allowed for it. Holding it with `cached()` saves nothing: its pane is a
+cached view itself, and GPUI draws all that is in one anew when it draws that one. A
+thread that is cheaper to draw would help, beside documents and sheets as well.
 
 `roster::conversations::Client` owns a verified connection and one artifact's
 kind and ID; `roster::feedback::Client` owns a connection and the original
@@ -4023,6 +4076,10 @@ whole file, nor before the first comparison.
 `Surface::first_line` says which one is there, to come back to it in another view
 of the file. This and `Surface::go_to_change` can be asked for right after the
 file was opened: the last of them waits for the changes and the first frame.
+`Surface::point_at` does as `Surface::go_to_line` for a line that somebody asked to see,
+of either text, and opens the fold that hides it. One that is only come back to opens
+none. It puts the line itself at the top, where `Surface::go_to_line` shows what was taken
+out above the first one, and waits also while the text is compared with another base.
 
 `Surface::set_mode` changes between the changes alone and the whole file. The
 change last gone to, or else the line four tenths down the view, stays at its

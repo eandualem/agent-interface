@@ -83,6 +83,12 @@ enum Wanted {
     /// A line of the current text, and the byte of it that the view is to start
     /// at where the line is broken.
     Line(usize, usize),
+    /// A line that somebody asked to see, also if it is folded away.
+    Pointed {
+        line: usize,
+        /// Of the base text.
+        is_old: bool,
+    },
     /// Where somebody has typed last.
     Cursor,
 }
