@@ -212,6 +212,7 @@ pub struct TerminalView {
     /// agent restarts into a new one.
     quiet_end: bool,
     closed_reported: bool,
+    settled_reported: bool,
     first_screen_reported: bool,
     wheel: Option<(PaneId, f32)>,
     program_press: Option<(PaneId, Button, Pointer)>,
@@ -239,6 +240,11 @@ const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
 /// buffer.
 fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
     grid.text_rows = None;
+    // Another session numbers its history anew, so a selection in the last
+    // one's would be on other rows of this.
+    if std::mem::take(&mut grid.last_screen) {
+        grid.selection = None;
+    }
     if grid.layout != update.layout {
         grid.selection = None;
         let size = grid.session_size();
@@ -330,6 +336,11 @@ impl gpui::EventEmitter<Focus> for TerminalView {}
 pub(crate) struct FirstScreen;
 impl gpui::EventEmitter<FirstScreen> for TerminalView {}
 
+/// An embedded view's session has ended, and it says what became of all that
+/// was typed into it: another view can take its place. Follows [`Disconnected`].
+pub(crate) struct Settled;
+impl gpui::EventEmitter<Settled> for TerminalView {}
+
 /// Frame-level parameters that invalidate cached per-row shaped lines and
 /// background runs when changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,6 +403,9 @@ impl GridPaintCache {
 struct Grid {
     layout: Vec<PaneLayout>,
     screens: HashMap<PaneId, Screen>,
+    /// Whether these are still those of the view this one took the place of;
+    /// see [`TerminalView::keep_last_screen`].
+    last_screen: bool,
     appearance: Appearance,
     appearance_gen: u64,
     cell: Size<Pixels>,
@@ -494,10 +508,12 @@ impl TerminalView {
             while let Some(error) = statuses.next().await {
                 if this
                     .update(cx, |view, cx| {
+                        view.input_queue.answered();
                         if view.input_error != error {
                             view.input_error = error;
                             cx.notify();
                         }
+                        view.report_settled(cx);
                     })
                     .is_err()
                 {
@@ -516,7 +532,7 @@ impl TerminalView {
                     if view.embedded {
                         if !view.first_screen_reported {
                             view.take_update();
-                            if !view.grid.borrow().screens.is_empty() {
+                            if view.has_own_screen() {
                                 view.first_screen_reported = true;
                                 cx.emit(FirstScreen);
                             }
@@ -534,6 +550,7 @@ impl TerminalView {
                         }
                         if outcome.emit_disconnected {
                             cx.emit(Disconnected(panes.failure()));
+                            view.report_settled(cx);
                         }
                         if outcome.notify {
                             cx.notify();
@@ -564,6 +581,7 @@ impl TerminalView {
             grid: Rc::new(RefCell::new(Grid {
                 layout,
                 screens: HashMap::new(),
+                last_screen: false,
                 original_font_size: appearance.font_size,
                 appearance,
                 appearance_gen: 1,
@@ -596,6 +614,7 @@ impl TerminalView {
             transferring: false,
             quiet_end: false,
             closed_reported: false,
+            settled_reported: false,
             first_screen_reported: false,
             wheel: None,
             program_press: None,
@@ -621,12 +640,49 @@ impl TerminalView {
         }
     }
 
+    /// The message painted over the terminal, if any.
+    pub(crate) fn message(&self) -> Option<String> {
+        painted(
+            self.input_rejection
+                .as_deref()
+                .or(self.transferring.then_some("Sending files to the agent…")),
+            self.input_error.as_deref(),
+            self.quiet_end,
+            || self.panes().is_finished(),
+            || self.panes().closed(),
+            || self.panes().failure(),
+        )
+    }
+
     /// Take the place of the `lost` view of the same pane: the keys stay in it,
     /// and it goes on saying what the lost one said of input that was not
     /// sent, or only in part, until the terminal is clicked.
     pub(crate) fn replace(&mut self, lost: &Self) {
         self.focus = lost.focus.clone();
         self.input_rejection = lost.unsent().map(until_clicked);
+    }
+
+    /// Show the screen of the `lost` view, at its size, until this session has
+    /// sent its own, as a remote one does some time after it opens. What is
+    /// typed meanwhile waits in the backend for that screen. Only a lone pane
+    /// of the same ID: another's screen would take the keys of this one's.
+    pub(crate) fn keep_last_screen(&mut self, lost: &Self) {
+        let lost = lost.grid.borrow();
+        if let [pane] = lost.layout.as_slice()
+            && pane.id == self.initial_input
+            && let Some(screen) = lost.screens.get(&pane.id)
+        {
+            let mut grid = self.grid.borrow_mut();
+            grid.screens.insert(pane.id, screen.clone());
+            grid.layout = lost.layout.clone();
+            grid.last_screen = true;
+        }
+    }
+
+    /// Whether its session has sent a screen.
+    fn has_own_screen(&self) -> bool {
+        let grid = self.grid.borrow();
+        !grid.screens.is_empty() && !grid.last_screen
     }
 
     /// What it says of typed input that was not sent, or only in part.
@@ -637,9 +693,7 @@ impl TerminalView {
                 .flatten()
                 .any(|shown| shown.starts_with(*said))
         };
-        [remote::SENT_IN_PART, remote::NOT_SENT]
-            .into_iter()
-            .find(shown)
+        UNSENT.into_iter().find(shown)
     }
 
     /// Use another font or colours. A new font size changes the cell size, so
@@ -827,7 +881,17 @@ impl TerminalView {
             if self.embedded && !self.closed_reported {
                 self.closed_reported = true;
                 cx.emit(Disconnected(self.panes().failure()));
+                self.report_settled(cx);
             }
+        }
+    }
+
+    /// Say once that its session's end has been said and no input is still on
+    /// its way.
+    fn report_settled(&mut self, cx: &mut Context<Self>) {
+        if self.closed_reported && !self.settled_reported && self.input_queue.is_idle() {
+            self.settled_reported = true;
+            cx.emit(Settled);
         }
     }
 
@@ -1512,16 +1576,7 @@ impl Render for TerminalView {
         };
         let embedded = self.embedded;
         let panes = self.panes.clone();
-        let message = painted(
-            self.input_rejection
-                .as_deref()
-                .or(self.transferring.then_some("Sending files to the agent…")),
-            self.input_error.as_deref(),
-            self.quiet_end,
-            || self.panes().is_finished(),
-            || self.panes().closed(),
-            || self.panes().failure(),
-        );
+        let message = self.message();
         // Above a card over the last output, as the screen is.
         let foot = self.grid.borrow().clear_foot;
         div()
@@ -1727,6 +1782,9 @@ impl Render for TerminalView {
     }
 }
 
+/// What is said of typed input that was not sent, or only in part.
+const UNSENT: [&str; 2] = [remote::SENT_IN_PART, remote::NOT_SENT];
+
 /// A message that stays until the terminal is clicked.
 fn until_clicked(said: &str) -> String {
     format!("{said} Click the terminal to dismiss.")
@@ -1737,8 +1795,8 @@ fn until_clicked(said: &str) -> String {
 /// client has exited, and `failure` why; each is read only when needed,
 /// so a live terminal's frame reads the session's state once. While
 /// `quiet`, as when its agent restarts, an ended session's failure is no
-/// error, nor is input that failed because of it; a rejection of input is
-/// still shown.
+/// error, nor is input that failed because of it. That typed input was not
+/// sent, or only in part, is still said, and so is a rejection of input.
 fn painted(
     rejection: Option<&str>,
     input_error: Option<&str>,
@@ -1751,7 +1809,8 @@ fn painted(
         return Some(rejection.into());
     }
     if let Some(error) = input_error
-        && !(quiet && (finished() || closed() || failure().is_some()))
+        && (UNSENT.iter().any(|said| error.starts_with(said))
+            || !(quiet && (finished() || closed() || failure().is_some())))
     {
         return Some(error.into());
     }
@@ -1762,6 +1821,8 @@ pub(crate) struct InputQueue {
     sender: Option<std::sync::mpsc::Sender<(PaneId, Input, Arc<InputReservation>)>>,
     drained: Option<std::sync::mpsc::Receiver<()>>,
     budget: Arc<InputBudget>,
+    /// How many inputs were taken whose result has not been [`Self::answered`].
+    unanswered: std::cell::Cell<usize>,
 }
 
 /// The least an ended session's text is scaled to fit a narrower view.
@@ -1852,7 +1913,21 @@ impl InputQueue {
             bytes: if oversized { 0 } else { bytes },
             oversized,
         });
-        sender.send((event.0, event.1, reservation)).map_err(|_| ())
+        sender
+            .send((event.0, event.1, reservation))
+            .map_err(|_| ())?;
+        self.unanswered.set(self.unanswered.get() + 1);
+        Ok(())
+    }
+
+    /// The result of the oldest input has been reported.
+    fn answered(&self) {
+        self.unanswered.set(self.unanswered.get() - 1);
+    }
+
+    /// Whether the result of every input it took has been [`Self::answered`].
+    fn is_idle(&self) -> bool {
+        self.unanswered.get() == 0
     }
 }
 
@@ -1879,6 +1954,7 @@ pub(crate) fn input_queue<B: Backend + ?Sized + 'static>(
         sender: Some(sender),
         drained: Some(drained),
         budget,
+        unanswered: Default::default(),
     }
 }
 
@@ -2686,6 +2762,7 @@ mod tests {
             sender: Some(sender),
             drained: None,
             budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
         };
         let pane = PaneId(1);
         for _ in 0..2 {
@@ -2723,6 +2800,7 @@ mod tests {
             sender: Some(sender),
             drained: None,
             budget: Arc::new(InputBudget::default()),
+            unanswered: Default::default(),
         };
         let pane = PaneId(1);
         let key = |ch: &str| {
@@ -3028,6 +3106,61 @@ mod tests {
             vcx.refresh().unwrap();
             vcx.simulate_keystrokes("up");
             assert_eq!(backend.wait_sent(1)[0].0, pane);
+        }
+
+        #[gpui::test]
+        fn a_view_keeps_the_lost_ones_screen_until_its_own_first_one(cx: &mut TestAppContext) {
+            let pane = PaneId(1);
+            let (lost, vcx) = mount_terminal(TestBackend::with_text(pane, b"old text"), cx);
+            let backend = TestBackend::with_text(pane, b"new text");
+            let own = backend.take_update().unwrap();
+            let (wake, woken) = futures::channel::mpsc::unbounded();
+            let panes = Arc::clone(&backend);
+            // The size a stream opens with is not the last screen's.
+            let opened = vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 80,
+                rows: 24,
+            }];
+            let view = vcx.update(|_, cx| {
+                cx.new(|cx| {
+                    let mut view =
+                        TerminalView::embedded(panes, opened, pane, test_appearance(), woken, cx);
+                    view.keep_last_screen(lost.read(cx));
+                    view
+                })
+            });
+            let arrived = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted = arrived.clone();
+            let _events = vcx.update(|_, cx| {
+                cx.subscribe(&view, move |_, _: &FirstScreen, _| {
+                    counted.set(counted.get() + 1)
+                })
+            });
+            view.update(vcx, |view, _| {
+                let mut grid = view.grid.borrow_mut();
+                assert_eq!((grid.layout[0].cols, grid.layout[0].rows), (40, 10));
+                let selection = Selection::new(pane, &grid.screens[&pane], 0, 0, 2);
+                grid.selection = Some(selection);
+            });
+            wake.unbounded_send(()).unwrap();
+            vcx.run_until_parked();
+            assert_eq!(arrived.get(), 0, "the last screen is not its first");
+            assert!(view.read_with(vcx, |view, _| view.screen_text().contains("old text")));
+
+            *backend.pending.lock().unwrap() = Some(own);
+            for _ in 0..2 {
+                wake.unbounded_send(()).unwrap();
+                vcx.run_until_parked();
+            }
+            assert_eq!(arrived.get(), 1);
+            view.read_with(vcx, |view, _| {
+                assert!(view.screen_text().contains("new text"));
+                // The same rows, by number, now hold another session's text.
+                assert!(view.grid.borrow().selection.is_none());
+            });
         }
 
         #[gpui::test]
@@ -3728,6 +3861,15 @@ mod tests {
                 .as_deref(),
                 Some("terminal queue is busy")
             );
+        }
+
+        #[test]
+        fn unsent_input_is_said_while_the_end_is_quiet() {
+            for said in [remote::NOT_SENT, remote::SENT_IN_PART] {
+                let failure = || Some("connection lost".into());
+                let shown = painted(None, Some(said), true, || true, || true, failure);
+                assert_eq!(shown.as_deref(), Some(said));
+            }
         }
 
         #[gpui::test]

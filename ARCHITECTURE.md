@@ -90,8 +90,9 @@ another client's selected window.
 
 For a remote agent, the roster and new-pane chooser use the agent's machine ID
 and the verified profile's local machine ID to select the transport. The layout
-retains the agent name and profile ID. On restore, the client verifies the selected
-service instance. The profile home resolves the agent's current machine.
+retains the agent name and profile ID. Before each open, the client verifies that
+the service still serves that profile on that machine. The profile home resolves
+the agent's current machine.
 When a roster read places a pane's agent elsewhere than its attachment says,
 each window saves the attachment that reaches it there and points the open
 terminal at it. That terminal keeps its last screen until the next session
@@ -110,13 +111,29 @@ across frame boundaries. A separate worker owns one Ghostty engine and publishes
 screen updates to the same native grid used for local terminals.
 
 Older layout readers retain the agent name with a directory as its socket field,
-so replacing or detaching it clears the stream target. A restarted profile
-instance is resolved again for each workspace that shared its binding.
+so replacing or detaching it clears the stream target. A service that restarted
+since still has the binding: its panes stay, and a remote one opens again.
+Another profile or machine behind the socket makes each workspace that shared
+the binding resolve it again, which closes their panes. So does **Open again**
+after the service refused the check, but not while it is only down.
+A service that comes back on another socket leaves the binding asking the old
+one. Once the roster is reported as not answering, the workspace's menu offers
+**Change profile…**, and choosing the same profile there binds the workspace to
+the connection the picker has just verified. Its panes close only if that is
+another machine or socket than theirs, not because the service restarted.
 Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
 A repaint that does not end within 15 seconds of the pane being shown, or a
 write the host does not take in time, counts as a lost connection. Showing the
 pane again starts that time anew, except while typed input waits for the
 repaint, so that it never arrives long after it was typed.
+A stream that opens again sends its whole screen before anything else, which on
+a slow link takes seconds. The new view shows the last one's screen until then,
+at its size, and the terminal holds what is typed. That screen is not the
+session's own: nothing selected in it is kept, and the first screen is reported
+only once the session has sent one. Once the last session is known to be over
+(its process exited, an open found none, or the agent stopped, restarted, moved
+or gave its name to another), the next one is another program: its view stays
+blank and refuses keys until its own screen is there.
 A watch grant keeps the host's grid dimensions. Only a typing grant permits
 encoded input and resize requests. Closing the pane detaches the socket. A
 refusal or ended stream leaves the reason and an explicit reopen action in the pane.
@@ -129,12 +146,17 @@ and refuses an open with `machine_removed` until it is down. The home is never
 removed, so there it means that the agent's machine is out of reach, and the pane
 goes on trying. Any other machine that hears it from the home ends all its agents
 and leaves the profile. So on those a pane whose access ended waits for **Open
-again**, and `Connection::open_terminal`, the only place that asks for a terminal,
-first reads `GET /api/agents` anew. Only once the home has answered does it ask;
-until then the home counts as out of reach, and the pane tries again later. A home
-that is stopping ends its terminals first and refuses that read soon after, so
-this makes such an open unlikely, not impossible. Whether this machine is the home
-is what `GET /api/profile` says in `home` at the check before the open.
+again**. The app keeps that for the terminal, by its profile's ID and its session
+(`terminal/waiting.rs`), until it quits: another pane, a new window or a profile
+resolved again opens nothing either and says the same, until a person presses
+**Open again** in one of its panes or starts its agent there. An open already on
+its way in another pane or window when the access ended still goes out, and only
+the read of the home stands before it: `Connection::open_terminal`, the only place
+that asks for a terminal, first reads `GET /api/agents` anew. Only once the home
+has answered does it ask; until then the home counts as out of reach, and the pane
+tries again later. A home that is stopping ends its terminals first and refuses
+that read soon after, so this makes such an open unlikely, not impossible. Whether
+this machine is the home is what `GET /api/profile` says in `home` at the check before the open.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
@@ -149,8 +171,9 @@ restore and retry, the roster client rereads `GET /api/runs/{id}` and
 checks that the view still belongs to that run. Core resolves the host and
 checks placement. Desktop accepts only a matching `watch` grant and keeps
 the host's grid size. Connection loss and, at the home, an ended grant use the
-terminal retry timer. An open that Core refuses needs an explicit reopen, and an
-expired view stays ended.
+terminal retry timer. An open that Core refuses needs an explicit reopen, except
+for a `machine_removed` told to the home, which is tried again as for an agent's
+terminal. An expired view stays ended.
 
 ## Crate boundaries
 
@@ -247,7 +270,10 @@ their backend stays open. Reconnection runs in a separate task armed only when
 an attachment fails or disconnects in a retryable state (at most one UI visit
 per tick): at once, then half as often after each failure, up to every 30
 seconds while shown and every two minutes while hidden. Showing the pane, or a
-change in its agent or restart state, resets the backoff. Retries never create
+change in its agent or restart state, resets the backoff. A remote pane whose
+stream was lost makes its first attempt without waiting for a tick, as soon as
+its view has said what became of the input still on its way (`Settled`): the
+next view takes that over, and nothing said later would be seen. Retries never create
 a session, and ended run views or remote opens refused for good do not arm the
 reconnect task. A local run view or sign-in has ended only when tmux says that
 its session is gone: its server lists its sessions without it, or nothing

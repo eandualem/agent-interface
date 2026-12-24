@@ -370,6 +370,8 @@ impl FakeCore {
     /// Upgrade `POST /api/terminals/open` for `agent` to `101 Switching Protocols`
     /// (`agent-interface-terminal-v1`), sending `opened`, `output`, and `repaint_end`, and
     /// returning a shared buffer of every NDJSON client frame received on the stream.
+    /// With no `initial_output` it sends only `opened`, and its screen comes with
+    /// [`Self::repaint_remote_terminal`].
     pub fn enable_remote_terminal(
         &self,
         agent: &str,
@@ -392,6 +394,14 @@ impl FakeCore {
             },
         );
         received
+    }
+
+    /// Send the open terminal its screen, up to the repaint's end.
+    pub fn repaint_remote_terminal(&self, output: &[u8]) {
+        use std::io::Write;
+        let mut streams = self.upgraded_sockets.lock().unwrap();
+        let stream = streams.last_mut().expect("open terminal");
+        stream.write_all(repaint_frames(output).as_bytes()).unwrap();
     }
 
     pub fn end_remote_terminal(&self, reason: &str) {
@@ -703,6 +713,14 @@ fn serve_loop(listener: std::os::unix::net::UnixListener, ctx: ServeContext) {
     }
 }
 
+/// The frames of a remote terminal's whole screen.
+fn repaint_frames(output: &[u8]) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let data = STANDARD.encode(output);
+    let output = serde_json::json!({"type": "output", "data_b64": data});
+    format!("{output}\n{{\"type\":\"repaint_end\"}}\n")
+}
+
 fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeContext) {
     let shared = &ctx.shared;
     let peer_streams = &ctx.peer_streams;
@@ -711,7 +729,6 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     let identity_body = ctx.identity_body.as_str();
     let health_body = ctx.health_body.as_str();
     use agent_interface_test_support::unix_http;
-    use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::{BufRead, BufReader, Write};
 
     let Ok(raw_headers) = unix_http::read_headers(&mut stream) else {
@@ -893,12 +910,13 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                 "cols": cols,
                 "rows": rows,
             });
-            let output = serde_json::json!({
-                "type": "output",
-                "data_b64": STANDARD.encode(&initial_output),
-            });
+            let screen = if initial_output.is_empty() {
+                String::new()
+            } else {
+                repaint_frames(&initial_output)
+            };
             let payload = format!(
-                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{opened}\n{output}\n{{\"type\":\"repaint_end\"}}\n"
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: agent-interface-terminal-v1\r\n\r\n{opened}\n{screen}"
             );
             let _ = stream.write_all(payload.as_bytes());
             let _ = stream.flush();
