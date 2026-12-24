@@ -171,8 +171,11 @@ and reports them all once a minute. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on
-opening the terminal. A home may also list such an agent as `unknown`, by
-`default`, until its machine has reported it: that is read the same way.
+opening the terminal. A home may also list such an agent as `unknown` with `online`
+false until its machine has reported it: that is read the same way. With `online`
+true the machine reported a session and cannot tell its state, so it is only unknown.
+`agent.state` in the stream has no `online`; it comes of a report, so the roster then
+has the agent online unless the state is `offline`.
 Plans, the card of what an agent is on, Team and an agent's menu ask
 `LiveAgents::known`, which gives such an agent the state unknown and the pane's
 words for why (`Silence::words`), so none of them calls it stopped or offers to

@@ -522,6 +522,8 @@ impl Snapshot {
             } => {
                 details.reason.clone_from(reason);
                 details.state_since = *since;
+                // The frame does not say. It comes of a report.
+                details.online = Some(state != "offline");
                 if let Some(issue) = issue {
                     details.current_issue = *issue;
                 }

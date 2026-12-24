@@ -3,7 +3,8 @@
 //! reach. After a restart it lists every such agent as stopped until the agent's
 //! machine has reported it, and one that did stop is listed no other way. Only a
 //! machine heard from since tells the two apart. The home may also list such an
-//! agent as not known, and as stopped only once its machine has reported it.
+//! agent as not known and not online, and as stopped only once its machine has
+//! reported it.
 
 use agent_interface_roster::{MachineState, ProfileMachine, Snapshot, views::epoch_seconds};
 use std::{
@@ -109,22 +110,24 @@ impl Silences {
             let source = details.state_source.as_deref();
             let state = snapshot.states.get(name).map(String::as_str);
             let offline = state == Some("offline");
-            // The home may say so itself, and then lists the agent as stopped
-            // only once its machine has reported it.
-            let unknown = state == Some("unknown") && source == Some("default");
+            // The home says itself that it has no report. One that is online was
+            // reported, by a machine that cannot tell its state.
+            let unreported = state == Some("unknown") && details.online == Some(false);
             let Some((on, machine)) = elsewhere else {
                 // The machines were never read, so nothing says that its own was
                 // heard, or that it is the home. What it reported itself counts.
                 let unread = self.machines.is_empty() && !snapshot.machines_read;
-                let on = details
-                    .machine
-                    .as_ref()
-                    .filter(|on| unread && (offline || unknown) && local != Some(on.id.as_str()));
+                let on = details.machine.as_ref().filter(|on| {
+                    unread && (offline || unreported) && local != Some(on.id.as_str())
+                });
                 if let Some(on) = on {
                     match source {
+                        _ if unreported => {
+                            of.insert(name.clone(), Silence::Unreported);
+                        }
                         // Out of reach, it can have started the agent since.
                         Some("stale") => {}
-                        Some("default") if unknown || self.stopped.get(name) != Some(&on.id) => {
+                        Some("default") if self.stopped.get(name) != Some(&on.id) => {
                             of.insert(name.clone(), Silence::Unreported);
                         }
                         _ => {
@@ -144,7 +147,7 @@ impl Silences {
                 of.insert(name.clone(), away);
                 continue;
             }
-            if unknown {
+            if unreported {
                 of.insert(name.clone(), Silence::Unreported);
                 continue;
             }
