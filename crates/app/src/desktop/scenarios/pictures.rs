@@ -27,7 +27,7 @@ use super::{
 };
 use crate::desktop::{
     Browser,
-    profile_management::flow::tests::title_bar::{waiting_for_pro, waits_for_pro},
+    profile_management::flow::tests::title_bar::{waiting_for_pro, waits_with_the_offer},
     quick::Quick,
     settings,
     tests::{FakeCore, FakeReply},
@@ -448,9 +448,9 @@ fn picture(name: &str, shown: Shown) {
     if let Shown::WaitsForPro = shown {
         let waits = window.update(&mut cx, |browser, _, cx| {
             let flow = browser.profile_flow.as_ref();
-            flow.is_some_and(|(flow, _)| waits_for_pro(flow.read(cx), cx))
+            flow.is_some_and(|(flow, _)| waits_with_the_offer(flow.read(cx), cx))
         });
-        assert!(waits.unwrap(), "{name} does not wait for Pro");
+        assert!(waits.unwrap(), "{name} has no offer of Pro");
     }
     window
         .update(&mut cx, |browser, window, cx| {

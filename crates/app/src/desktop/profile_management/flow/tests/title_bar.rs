@@ -9,6 +9,7 @@ use crate::desktop::{
     tests::{BrowserHarness, FakeCore},
     window_controls::OwnCaption,
 };
+use agent_interface_roster::pro::Feature;
 use serde_json::json;
 
 /// An element's name, and its top and bottom in the window if it is drawn.
@@ -134,16 +135,21 @@ pub(in crate::desktop) fn waiting_for_pro(
     (server, made)
 }
 
-/// Whether `flow` waits for Pro, for the picture of it.
-pub(in crate::desktop) fn waits_for_pro(flow: &Flow, cx: &gpui::App) -> bool {
-    flow.needs_pro(cx)
+/// Whether `flow` waits for Pro and its note has the Founding Member offer,
+/// without which the screen is shorter.
+pub(in crate::desktop) fn waits_with_the_offer(flow: &Flow, cx: &gpui::App) -> bool {
+    let status = pro::read(cx).and_then(pro::Session::status);
+    let offer = status.and_then(|status| status.offer.as_ref());
+    let note = pro::copy::note(Feature::SecondProfile, offer);
+    flow.needs_pro(cx) && note.contains("first month free")
 }
 
-/// New profile's name screen while it waits for Pro.
-fn name_waiting_for_pro(label: &str, cx: &mut gpui::TestAppContext) -> [Place; 10] {
+/// New profile's name screen while it waits for Pro, and whether it does so
+/// with the offer.
+fn name_waiting_for_pro(label: &str, cx: &mut gpui::TestAppContext) -> (bool, [Place; 10]) {
     let dir = tempfile::tempdir().unwrap();
     let (_server, made) = waiting_for_pro(label, dir.path());
-    let (harness, vcx, _flow) = beside_a_workspace(&format!("{label}-by"), false, made, cx);
+    let (harness, vcx, flow) = beside_a_workspace(&format!("{label}-by"), false, made, cx);
     let names = [
         "window-caption",
         "setup-mark",
@@ -156,7 +162,8 @@ fn name_waiting_for_pro(label: &str, cx: &mut gpui::TestAppContext) -> [Place; 1
         "profile-flow-cancel",
         "status-row",
     ];
-    places(names, harness, vcx)
+    let places = places(names, harness, vcx);
+    (flow.read_with(cx, waits_with_the_offer), places)
 }
 
 #[gpui::test]
@@ -165,19 +172,21 @@ fn cancel_stands_above_the_status_row_while_a_profile_waits_for_pro(cx: &mut gpu
     cx.set_global(OwnCaption);
     let with = name_waiting_for_pro("flow-bar-pro-own", cx);
 
-    let in_sight = |places: &[Place]| {
+    let in_sight = |(offered, places): &(bool, [Place; 10])| {
         let at = |name: &str| {
             let place = places.iter().find(|place| place.0 == name);
             place.and_then(|place| place.1)
         };
         let foot = at("status-row").map(|(top, _)| top);
         let above = |name: &str| at(name).is_some_and(|(_, bottom)| Some(bottom) <= foot);
-        at("profile-pro-note").is_some()
+        *offered
+            && at("profile-pro-note").is_some()
             && above("profile-flow-continue")
             && above("profile-flow-cancel")
     };
     assert!(
-        in_sight(&without) && in_sight(&with) && with[0].1.is_some(),
-        "top and bottom of each\nwithout the title bar: {without:?}\nwith it: {with:?}"
+        in_sight(&without) && in_sight(&with) && with.1[0].1.is_some(),
+        "whether the offer is there, top and bottom of each\n\
+         without the title bar: {without:?}\nwith it: {with:?}"
     );
 }
