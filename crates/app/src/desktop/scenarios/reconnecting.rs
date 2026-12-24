@@ -841,11 +841,20 @@ fn no_line_of_a_session_that_is_over_stands_above_the_next_one(cx: &mut TestAppC
 }
 
 /// The columns and rows that `core` was last asked to open a terminal at.
-fn asked_size(core: &FakeCore) -> (Option<u64>, Option<u64>) {
+fn asked_size(core: &FakeCore) -> (u64, u64) {
     let mut requests = core.requests().into_iter();
     let open = requests.rfind(|request| request.path == OPEN);
     let open = open.expect("an open").json();
-    (open["cols"].as_u64(), open["rows"].as_u64())
+    let cells = |side: &str| open[side].as_u64().unwrap();
+    (cells("cols"), cells("rows"))
+}
+
+/// The columns and rows of every resize that a remote session `received`.
+fn resizes(received: &std::sync::Mutex<Vec<serde_json::Value>>) -> Vec<(u64, u64)> {
+    let frames = received.lock().unwrap();
+    let resizes = frames.iter().filter(|frame| frame["type"] == "resize");
+    let size = |frame: &serde_json::Value| Some((frame["cols"].as_u64()?, frame["rows"].as_u64()?));
+    resizes.filter_map(size).collect()
 }
 
 /// The first open asks for the size of its pane, which the browser has drawn by
@@ -859,13 +868,45 @@ fn the_first_open_asks_for_the_size_of_its_pane(cx: &mut TestAppContext) {
     let received = core.enable_remote_terminal("worker", "type", 40, 10, b"FIRST_SCREEN".to_vec());
     let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
     open_worker(window, &mut vcx);
-    let declared = || {
+    wait_until(&mut vcx, window, |_, _| !resizes(&received).is_empty());
+    assert_eq!(asked_size(&core), resizes(&received)[0]);
+    close_browser(window, &mut vcx);
+}
+
+/// A pane that only watches leaves its session the size it has. All of a larger
+/// one is shown, only smaller.
+#[gpui::test]
+fn a_pane_that_only_watches_shows_all_of_a_larger_session(cx: &mut TestAppContext) {
+    let core = FakeCore::start("watched-size");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    let screen = b"FIRST_SCREEN".to_vec();
+    let received = core.enable_remote_terminal("worker", "watch", 240, 70, screen);
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    let view = window
+        .read_with(&vcx, |browser, cx| {
+            browser.terminals[&pane].read(cx).terminal_view().unwrap()
+        })
+        .unwrap();
+    // Drawn as this update ends.
+    view.update(&mut vcx, |_, cx| cx.notify());
+    let (size, area, cell) = view.read_with(&vcx, |view, _| {
+        let (area, cell) = view.grid_bounds_and_cell().unwrap();
+        (view.screen_size(), area.size, cell)
+    });
+    assert_eq!(size, Some((240, 70)));
+    let whole = gpui::size(cell.width * 240.0, cell.height * 70.0);
+    let fits = whole.width <= area.width + px(0.5) && whole.height <= area.height + px(0.5);
+    assert!(fits, "{whole:?} in {area:?}");
+    // A pause comes after all that was sent before it.
+    view.update(&mut vcx, |view, _| view.pause_for_window_hide());
+    wait_until(&mut vcx, window, |_, _| {
         let frames = received.lock().unwrap();
-        let resize = frames.iter().find(|frame| frame["type"] == "resize")?;
-        Some((resize["cols"].as_u64(), resize["rows"].as_u64()))
-    };
-    wait_until(&mut vcx, window, |_, _| declared().is_some());
-    assert_eq!(Some(asked_size(&core)), declared());
+        frames.iter().any(|frame| frame["type"] == "pause")
+    });
+    assert_eq!(resizes(&received), [], "the session keeps its size");
     close_browser(window, &mut vcx);
 }
 
@@ -893,7 +934,7 @@ fn a_pane_that_opens_again_asks_for_the_size_its_last_session_had(cx: &mut TestA
             core.end_remote_terminal(reason);
         });
         wait_for_terminal_text(window, &mut vcx, &pane, next);
-        assert_eq!(asked_size(&core), (Some(100), Some(30)), "after {reason}");
+        assert_eq!(asked_size(&core), (100, 30), "after {reason}");
     }
     close_browser(window, &mut vcx);
 }
