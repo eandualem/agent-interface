@@ -25,7 +25,8 @@ The app is launched four times, each on its own layout:
      height and a long draft entered: 11b field cap case
 
 Some launches run only when they are named, as `share` is: the reader's Share
-menu while a document goes to one of two connected profiles.
+menu while a document goes to one of two connected profiles. `decisions` is a
+decision with pictures: shown, large, gone, failed, never answered, not drawable.
 
 A click target OCR cannot find prints "missing X" and the run moves on.
 """
@@ -131,6 +132,7 @@ DOC3_TITLE = "Menu overlay verification"
 MENUS_MODE = len(sys.argv) > 3 and sys.argv[3] == "menus"
 SHARE_MODE = len(sys.argv) > 3 and sys.argv[3] == "share"
 THEMES_MODE = len(sys.argv) > 3 and sys.argv[3] == "themes"
+DECISIONS_MODE = len(sys.argv) > 3 and sys.argv[3] == "decisions"
 STYLE = """<style>
 body { font: 16px/1.6 sans-serif; max-width: 760px; margin: 40px auto; padding: 0 24px; }
 h1 { font-size: 34px; line-height: 1.2; } h2 { margin-top: 40px; }
@@ -477,8 +479,7 @@ DECISIONS = [
         details=[],
         holds_up=[],
         context=[
-            dict(kind="document", document_id=uid("document first-screens"),
-                 title="The first screen with each install line, side by side", state="found"),
+            dict(kind="document", document_id=DOC1, title=DOC1_TITLE, state="found"),
         ],
         work=[],
         answer=None,
@@ -487,6 +488,53 @@ DECISIONS = [
         superseded_by=None,
     ),
 ]
+
+
+def marked(x, y):
+    """The sketch at 1280 by 720, a red bar at its left edge and a blue one at its right: cut, it shows."""
+    if x < 24 or x >= 1256:
+        return (200, 40, 40) if x < 24 else (40, 80, 200)
+    return sketch(x * 480 // 1280, y * 300 // 720)
+
+
+# The pictures of a decision, by the ID of each: what the provider answers for
+# it, its bytes or a refusal. One is never answered.
+SHOTS = {uid("shot wide"): png(1280, 720, marked) if DECISIONS_MODE else PICTURE,
+         uid("shot small"): PICTURE,
+         uid("shot gone"): 404,
+         uid("shot failed"): 503,
+         uid("shot slow"): None}
+
+
+def shot_block(name, text, media_type="image/png"):
+    return dict(kind="image", document_id=DOC1, revision_id=latest(DOC1), media_id=uid(f"shot {name}"),
+                media_type=media_type, bytes=48213, text=text)
+
+
+STILL = png(640, 360, lambda x, y: sketch(x * 480 // 640, y * 300 // 360))
+
+
+def video_block(name, title, text, still, state="found", width=1920, height=1080):
+    return dict(kind="video", video_id=uid(f"video {name}"), revision_id=57, title=title, state=state,
+                duration_ms=42000, width=width, height=height, text=text,
+                still=still and dict(media_type="image/png", bytes=len(still), sha256=hashlib.sha256(still).hexdigest()))
+
+
+if DECISIONS_MODE:
+    DECISIONS[0]["context"].append(
+        dict(kind="video", video_id=uid("video start"), title="A first start with Homebrew", state="found"))
+    DECISIONS[0]["details"] = [
+        dict(kind="paragraph", text="Both first screens are built. This is the page with Homebrew first."),
+        shot_block("wide", "The four steps on a wide window, the second one marked"),
+        shot_block("small", "The same on a small one"),
+        video_block("start", "A first start with Homebrew", "From the download page to an open agent", STILL),
+        video_block("phone", "The page on a phone", "Without a still, standing", None, width=1080, height=1920),
+        video_block("old", "The page in December", "No longer there", None, state="missing"),
+        shot_block("gone", "The page as it was in December"),
+        shot_block("failed", "The page on Linux"),
+        shot_block("slow", "The page on a slow line"),
+        shot_block("avif", "The page as a print", media_type="image/avif"),
+    ]
 
 DECISION_NOTE = [
     "Lead with Homebrew on macOS, but put the curl install line right below it without hiding it behind another toggle.",
@@ -608,6 +656,27 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                     self.wfile.write(PICTURE)
                     return
                 status, body = 404, dict(detail=dict(code="not_found"))
+            elif len(parts) == 5 and parts[:2] == ["api", "documents"] and parts[3] == "media" and parts[4] in SHOTS:
+                answer = SHOTS[parts[4]]
+                if answer is None:
+                    time.sleep(3600)  # The run ends before; its thread goes with it.
+                    return
+                if isinstance(answer, bytes):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(answer)))
+                    self.end_headers()
+                    self.wfile.write(answer)
+                    return
+                status, body = answer, dict(detail=dict(reason="missing" if answer == 404 else "offline"))
+            elif path == f"/api/videos/{uid('video start')}/revisions/57/still":
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("ETag", f'"{hashlib.sha256(STILL).hexdigest()}"')
+                self.send_header("Content-Length", str(len(STILL)))
+                self.end_headers()
+                self.wfile.write(STILL)
+                return
             elif path.startswith("/api/conversations"):
                 status, body = 404, dict(detail=dict(code="not_found"))
             elif path == "/api/sheets":
@@ -804,6 +873,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 steps(ui)
         except Exception as error:  # Keep the other runs going.
             print(f"missing the rest of run {tag}: {error!r}")
+            if DECISIONS_MODE:
+                raise
 
     # --- Run A: one Documents pane. -------------------------------------------
 
@@ -895,6 +966,44 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 print("missing decision note field")
             ui.click("Decisions", min_y=H - 48, tries=3, last=True)
 
+
+    # --- Run J: a decision with pictures, over an open Document. --------------
+
+    def decisions_run(ui):
+        def shot(name):
+            """Shoot Decisions; closed, the run ends red rather than draw the Document."""
+            ui.shot(name)
+            if not any(ui.find(word, min_x=W // 4, max_y=H - 48) for word in ("History", "Submit", "submit")):
+                raise RuntimeError(f"Decisions is not open in {name}")
+
+        ui.feed("/api/documents?", "Documents")
+        ui.open_record("sandboxed", "/api/documents/3", exact=True)
+        if not ui.find("Decisions", min_y=H - 48):
+            ui.click("you", min_y=H - 48, tries=5)  # A narrow status row folds it under For you.
+        ui.click("Decisions", min_y=H - 48, tries=5, last=True)
+        ui.poll(lambda: ui.requested("/api/documents/3/media/", 0), 15)
+        time.sleep(3)
+        shot("60-decision-pictures")
+        # The wide picture stands right over the words "The four steps": down to them.
+        said = ui.find("four", min_x=W // 4, max_y=H - 48)
+        for _ in range(20):
+            if said:
+                break
+            ui.scroll(W // 2, H // 2, times=1)
+            said = ui.find("four", min_x=W // 4, max_y=H - 48)
+        if not said:
+            raise RuntimeError("the wide picture did not come into sight")
+        shot("60b-wide-picture")
+        ui.click_at(said["left"] + 40, said["top"] - 60, settle=3)
+        ui.shot("61-large-picture")
+        if ui.find("History", min_x=W // 4, max_y=H - 48):
+            raise RuntimeError("the press did not show the picture large")
+        ui.key("Escape", settle=2)
+        shot("62-large-picture-closed")
+        # The rest of the card, each shot about where the one before ended.
+        for at in range(16 if H < 600 else 7):
+            ui.scroll(W // 2, H // 2, times=3 if H < 600 else 6)
+            shot(f"{63 + at}-further-down")
 
     # --- Run B: one Sheets pane. ----------------------------------------------
 
@@ -1157,6 +1266,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 session("narrow", narrow_model, narrow_run)
             if THEMES_MODE:
                 session("themes", layout(leaf("000000000003", "documents"), "000000000003"), themes_run)
+            if DECISIONS_MODE:
+                session("decisions", layout(leaf("000000000003", "documents"), "000000000003"), decisions_run)
             if SHARE_MODE:
                 session("share", layout(leaf("000000000003", "documents"), "000000000003"), share_run)
     finally:

@@ -257,8 +257,9 @@ with tempfile.TemporaryDirectory(prefix="ai-library-") as d:
             return "the document was not found"
         elif not ui.poll((root / "config/agent-interface/pictures.json").exists, 60):
             return "no picture of the document's page was kept"
-        # Read long after the rest, for the number beside Responses, which moves what follows it.
-        wait_for(lambda: "/api/responses" in " ".join(requests), "responses read", 120)
+        # The number beside Responses, which moves what follows it, comes long after the rest. A read
+        # can come to nothing, but the newest is asked for alone only once the app holds a page.
+        wait_for(lambda: "/api/responses?limit=1" in requests, "responses held", 120)
         return None
 
     PANEL = 250
