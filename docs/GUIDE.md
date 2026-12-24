@@ -1187,9 +1187,9 @@ Once this machine has joined, **Open** with the profile's name shows the profile
 workspace, and makes one if there is none yet: choose there which of its agents, or
 which terminal or view, to open first.
 
-The page follows the join and says how it ended: joined, not approved, lapsed,
-cancelled, or why it couldn't join. **Cancel**, or leaving the page with
-**Back**, gives a join in progress up, as closing Settings with its close
+The page follows the join and says how it ended: joined, already joined before,
+not approved, lapsed, cancelled, or why it couldn't join. **Cancel**, or leaving
+the page with **Back**, gives a join in progress up, as closing Settings with its close
 button or closing the window does. Esc or a click outside Settings leaves a
 join in progress alone. Adding a machine needs Pro on the
 profile's home: when the home has none, the page lists the steps to take there

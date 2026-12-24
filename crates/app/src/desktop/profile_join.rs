@@ -52,6 +52,8 @@ enum Stage {
     Joined {
         name: SharedString,
         profile: Option<String>,
+        /// It was one before the join, which changed nothing.
+        already: bool,
     },
     /// The join ended without that, or can't go on.
     Ended {
@@ -926,16 +928,26 @@ impl Render for Pane {
                         "Your join code is kept, so there is nothing to start over.",
                     ));
             }
-            Stage::Joined { name, profile } => {
-                page = page.child(ui::group_title(
-                    format!("Joined {name}"),
-                    match profile {
-                        Some(_) => format!(
-                            "This machine is now a machine of {name}. A workspace shows its agents."
-                        ),
-                        None => format!("This machine is now a machine of {name}."),
-                    },
-                ));
+            Stage::Joined {
+                name,
+                profile,
+                already,
+            } => {
+                let (title, mut note) = if *already {
+                    (
+                        format!("Already joined {name}"),
+                        format!("This machine was a machine of {name} before. Nothing changed."),
+                    )
+                } else {
+                    (
+                        format!("Joined {name}"),
+                        format!("This machine is now a machine of {name}."),
+                    )
+                };
+                if profile.is_some() {
+                    note.push_str(" A workspace shows its agents.");
+                }
+                page = page.child(ui::group_title(title, note));
                 if let Some(profile) = profile {
                     let open = OpenWorkspace(profile.clone(), name.to_string());
                     page = page.child(
@@ -1098,12 +1110,13 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             RootAsk::Here,
         ),
         Some(Outcome::AwaitApproval(pending)) => Ok(Stage::Waiting(pending)),
-        Some(Outcome::Joined { served }) => {
+        Some(Outcome::Joined { served, already }) => {
             // Core's own name for it, where it gives one.
             let (profile, named) = served.unzip();
             Ok(Stage::Joined {
                 name: named.filter(|named| !named.is_empty()).unwrap_or_else(|| name.to_owned()).into(),
                 profile,
+                already,
             })
         }
         Some(Outcome::Denied) => ended(
@@ -1744,9 +1757,14 @@ exit $(/bin/cat "$exit_file")
         cx.run_until_parked();
 
         pane.read_with(cx, |view, _| match &view.stage {
-            Stage::Joined { name, profile } => {
+            Stage::Joined {
+                name,
+                profile,
+                already,
+            } => {
                 assert_eq!(name.as_ref(), "Team");
                 assert_eq!(profile.as_deref(), Some("1a2b3c4d5e6f"));
+                assert!(!already);
             }
             _ => panic!("expected Stage::Joined"),
         });
@@ -1756,6 +1774,36 @@ exit $(/bin/cat "$exit_file")
         assert_eq!(sent[0]["action"], "join_profile");
         assert_eq!(sent[1]["action"], "join_profile");
         assert_eq!(sent[0]["request_id"], sent[1]["request_id"]);
+    }
+
+    /// Core answers `already_joined` where this machine served the profile
+    /// before the request: nothing is left to ask, so the page ends on it.
+    #[gpui::test]
+    fn a_join_to_a_profile_served_here_before_ends_on_the_first_answer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (exit, mut reply) = joined_reply();
+        reply["code"] = json!("already_joined");
+        reply["completed_steps"] = json!(["preflight", "service"]);
+        let (client, capture) = fake_setup_cli(dir.path(), &[(exit, reply.clone()), (exit, reply)]);
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+
+        join_by_code(&pane, cx);
+        cx.executor().advance_clock(ASK_AGAIN);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        let joined = pane.read_with(cx, |view, _| view.joined().map(str::to_owned));
+        assert_eq!(
+            (joined.as_deref(), read_captured(&capture).len()),
+            (Some("Team"), 1),
+            "the page's end, and how often Core was asked"
+        );
+        pane.read_with(cx, |view, _| {
+            assert!(matches!(view.stage, Stage::Joined { already: true, .. }));
+        });
+        assert!(cx.debug_bounds("join-open").is_some(), "Open shows");
     }
 
     #[gpui::test]
