@@ -272,6 +272,9 @@ fn a_click_right_of_a_break_is_not_one_at_the_start_of_the_next_screen_line(
             let head = open.selection().head;
             assert_eq!(open.text().slice(head..head + 4), "w008");
             assert_eq!(open.side(), side, "{words} at {column}");
+            // The caret is drawn there as well.
+            let caret = surface.last.typed_at.unwrap();
+            assert!(caret.top() <= there.y && there.y < caret.bottom());
         });
     }
 }
@@ -447,6 +450,21 @@ fn lines_of_other_fonts_fit_as_they_are_drawn(cx: &mut TestAppContext) {
         assert!(surface.wrap.as_ref().unwrap().is_measured());
         assert!(surface.open.wants_counting().is_none());
     });
+}
+
+/// Only the new one has the characters, in a line that was taken out since.
+#[gpui::test]
+fn lines_of_other_fonts_in_another_base_fit_as_well(cx: &mut TestAppContext) {
+    let text = Text::new("kept\n");
+    let (surface, cx) = shown_wrapped(compared(text.clone(), text, Mode::Whole), cx);
+    let base = Text::new(&("kept\n".to_owned() + &"👩‍💻 ".repeat(300) + "\n"));
+    surface.update(cx, |surface, cx| {
+        surface.rebase(base, Some(Mode::Changed), None, cx);
+    });
+    cx.run_until_parked();
+    let (widest, room) = drawn_columns(&surface, cx);
+    assert!(widest <= room + 1e-3, "{widest} of {room}");
+    assert!(widest > room - 5.0, "{widest} of {room}");
 }
 
 #[gpui::test]

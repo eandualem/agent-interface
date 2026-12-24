@@ -2,19 +2,19 @@
 //! file. A click on the first lists the worktrees, where there are others, and one
 //! on the second the changed files.
 
-use gpui::{Context, Div, SharedString, div, prelude::*, px};
+use gpui::{Context, Div, div, prelude::*, px};
 
 use super::menu::Which;
 use crate::desktop::{
     components as ui,
-    design::{TextStyle, colors, tokens},
+    design::{colors, tokens},
     views::{
         code::{
             Code,
             files::{FILE_ROW_HEIGHT, Words, visible_window},
             open::Opened,
         },
-        reader_bar::{self, Names},
+        reader_bar::{self, Names, name},
     },
 };
 
@@ -23,30 +23,13 @@ use crate::desktop::{
 const WORKTREE: f32 = 240.0;
 const LEAST: f32 = 48.0;
 
+/// The most that the menu of the worktrees has: a name of some 50 letters is whole
+/// there with its counts, and in a pane of 900 px, the narrowest with the whole bar,
+/// nearly half of the code stays in sight beside it.
+const WORKTREE_MENU_MOST: f32 = 480.0;
+
 const WORKTREE_MENU: &str = "code-worktree-menu";
 const FILE_MENU: &str = "code-file-menu";
-
-/// A name that is cut where there is no room for it, all of it in its tip.
-fn name(
-    id: &'static str,
-    words: impl Into<SharedString>,
-    tip: impl Into<SharedString>,
-    style: &TextStyle,
-) -> gpui::Stateful<Div> {
-    let tip = tip.into();
-    ui::text(
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap(),
-        style,
-    )
-    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-    .child(words.into())
-}
 
 impl Code {
     /// The names, unless the column stands beside the code. In a narrow pane the
@@ -138,7 +121,8 @@ impl Code {
                 .iter()
                 .filter_map(|top| self.worktree_row(open, top, Words::Plain, cx))
                 .collect();
-            reader_bar::name_menu(WORKTREE_MENU, t.size.list_side, room)
+            let (least, most) = (t.size.list_side, WORKTREE_MENU_MOST);
+            reader_bar::name_menu(WORKTREE_MENU, least, most, room)
                 .track_scroll(scroll)
                 .children(rows)
         };
@@ -180,7 +164,8 @@ impl Code {
             let shown: Vec<_> = shown
                 .map(|at| self.changed_file_row(open, at, &rows[at], Words::Plain, cx))
                 .collect();
-            reader_bar::name_menu(FILE_MENU, tokens().size.list_side, room)
+            let width = tokens().size.list_side;
+            reader_bar::name_menu(FILE_MENU, width, width, room)
                 .track_scroll(scroll)
                 .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                 .children(above)

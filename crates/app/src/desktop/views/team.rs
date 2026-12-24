@@ -19,12 +19,8 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 
-fn state(member: &Member, pane: &ViewPane) -> AgentState {
-    pane.agents.get(&member.name).state
-}
-
 fn rank(member: &Member, pane: &ViewPane) -> (u8, String) {
-    let status = pane.agents.get(&member.name);
+    let status = pane.agents.known(&member.name);
     (status.rank(), member.name.to_ascii_lowercase())
 }
 
@@ -337,12 +333,17 @@ enum Place {
     Alone,
 }
 
-/// What the row no longer spells out, for its tip: the agent's state and
-/// what it waits on, its tags, its machine when that is another one, and
-/// its folder.
+/// What the row no longer spells out, for its tip: the agent's state, or why
+/// it is not known, and what it waits on, its tags, its machine when that is
+/// another one, and its folder.
 fn about(pane: &ViewPane, member: &Member) -> String {
-    let status = pane.agents.get(&member.name);
-    let mut state = status.label.clone();
+    let status = pane.agents.known(&member.name);
+    let silence = status.silence.clone();
+    // The reason stands in the place of a state, but under a stale one.
+    let (mut state, why) = match silence {
+        Some(silence) if !status.stale => (silence, None),
+        why => (status.label.clone(), why),
+    };
     if status.state == AgentState::Offline {
         let age = since(status.since);
         if !age.is_empty() {
@@ -357,6 +358,7 @@ fn about(pane: &ViewPane, member: &Member) -> String {
         .map(|machine| format!("on {}", pane.agents.machine_display_name(machine)));
     [
         Some(state),
+        why,
         status.line.as_deref().map(line),
         (!member.tags.is_empty()).then(|| member.tags.join(" · ")),
         machine,
@@ -379,8 +381,8 @@ fn agent_row(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let status = pane.agents.get(&member.name);
-    let state = state(member, pane);
+    let status = pane.agents.known(&member.name);
+    let state = status.state;
     let name = member.name.clone();
     let registration = member.registration_id.clone();
     let busy = pane.team_actions_in_flight.contains(&name);
@@ -396,7 +398,9 @@ fn agent_row(
         })
     };
     let resume = (can_act && state == AgentState::Offline).then(|| {
-        ui::button_if(!busy, format!("{id}-resume"), "Resume", ui::Button::Quiet)
+        let id = format!("{id}-resume");
+        ui::button_if(!busy, id.clone(), "Resume", ui::Button::Quiet)
+            .debug_selector(move || id)
             .on_click(act(TeamAgentAction::Start { resume: true }))
     });
     let has_card = row_event(&name, registration.as_deref(), true).is_some();
@@ -821,6 +825,130 @@ mod tests {
         assert_eq!(
             harness.read(|pane, _| pane.team_notice.clone()),
             Some("Stopped coord.".into())
+        );
+        harness.finish();
+    }
+
+    /// The home lists an agent as stopped, or as not known, until its machine has
+    /// reported it. It may run, so nobody is offered to start it.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn an_agent_that_may_run_is_neither_called_offline_nor_offered_to_start(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const UNREPORTED: &str = "No report from its machine yet";
+        let agent = |name: &str, state: &str, source: &str| {
+            json!({
+                "name": name, "runtime": "claude", "dir": "", "tags": [],
+                "state": state, "state_source": source, "online": false,
+                "machine": { "id": "other-machine", "name": "laptop" }
+            })
+        };
+        let list = json!([
+            agent("silent", "offline", "default"),
+            agent("unknown", "unknown", "default"),
+            agent("stopped", "offline", "push"),
+        ]);
+        let mut harness = open_team(
+            "team-silent",
+            move |core| {
+                let payload = json!({ "items": list, "agents": list });
+                core.route("GET", "/api/agents", FakeReply::ok(payload));
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| pane.agents.registered("silent") == Some(true));
+        harness.draw();
+        for (name, [more, resume, start, restart], says) in [
+            (
+                "silent",
+                [
+                    "team--silent-more",
+                    "team--silent-resume",
+                    "team--silent-start",
+                    "team--silent-restart",
+                ],
+                UNREPORTED,
+            ),
+            (
+                "unknown",
+                [
+                    "team--unknown-more",
+                    "team--unknown-resume",
+                    "team--unknown-start",
+                    "team--unknown-restart",
+                ],
+                UNREPORTED,
+            ),
+            (
+                "stopped",
+                [
+                    "team--stopped-more",
+                    "team--stopped-resume",
+                    "team--stopped-start",
+                    "team--stopped-restart",
+                ],
+                "offline",
+            ),
+        ] {
+            let tip = harness.read(|pane, _| {
+                let Some(Data::Team(team)) = &pane.data else {
+                    unreachable!()
+                };
+                let member = team.members.iter().find(|member| member.name == name);
+                about(pane, member.unwrap())
+            });
+            assert_eq!(tip.lines().next(), Some(says), "{name}");
+            harness.click(more);
+            let drawn = [resume, start, restart]
+                .map(|selector| harness.visual.debug_bounds(selector).is_some());
+            let stopped = name == "stopped";
+            assert_eq!(drawn, [stopped, stopped, !stopped], "{name}");
+            harness.update(|pane, _, cx| {
+                pane.team_menu = None;
+                cx.notify();
+            });
+            harness.draw();
+        }
+        harness.finish();
+    }
+
+    /// Its last state stays in the tip, marked as old, with the reason under it.
+    #[gpui::test]
+    fn the_tip_of_an_old_state_says_that_the_machine_is_out_of_reach(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let list = json!([{
+            "name": "worker", "runtime": "claude", "dir": "", "tags": [],
+            "state": "busy", "state_source": "stale", "evidence": ["reported 9m ago"],
+            "machine": { "id": "other-machine", "name": "build-box" }
+        }]);
+        let mut harness = open_team(
+            "team-away",
+            move |core| {
+                let payload = json!({ "items": list, "agents": list });
+                core.route("GET", "/api/agents", FakeReply::ok(payload));
+                let machines = json!({ "machines": [{
+                    "id": "other-machine", "name": "build-box", "home": false, "state": "offline",
+                }] });
+                core.route("GET", "/api/status/services", FakeReply::ok(machines));
+            },
+            cx,
+        );
+        harness.wait_until(|pane, _| pane.agents.silence("worker").is_some());
+        let tip = harness.read(|pane, _| {
+            let Some(Data::Team(team)) = &pane.data else {
+                unreachable!()
+            };
+            about(pane, &team.members[0])
+        });
+        assert_eq!(
+            tip.lines().take(3).collect::<Vec<_>>(),
+            [
+                "working · stale",
+                "build-box is out of reach",
+                "reported 9m ago"
+            ]
         );
         harness.finish();
     }

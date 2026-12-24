@@ -13,7 +13,7 @@ use super::{
     APP_ID, Browser, ClosePane, CloseTab, CloseWindow, Copy, DetachSession, NewProfile, NewWindow,
     OpenLibrary, OpenSettings, PrivacyPolicy, Quit, SelectAll, TermsOfService, design, drafts,
     earlier_folders, icons, layout_edit, notes, onboarding, pro, settings, settings_window,
-    shortcuts, terms, workspace_profiles, zoom,
+    shortcuts, terms, views::code, workspace_profiles, zoom,
 };
 
 /// Open the native workspace window and connect its saved, existing sessions.
@@ -76,6 +76,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 layout_edit::finish_saves(std::time::Duration::from_secs(10));
                 settings::finish_saves(std::time::Duration::from_secs(2));
                 super::views::seen::finish_saves(std::time::Duration::from_secs(2));
+                code::finish_saves(std::time::Duration::from_secs(2), cx);
                 notes::flush();
                 let _ = drafts::flush_all();
                 // AppKit termination does not unwind the run() stack. Drain
@@ -670,8 +671,33 @@ fn should_close_window(
     true
 }
 
-/// Flush unsent drafts and pending Notes edits off the UI thread before
-/// quitting or closing the last window. If saving fails, prompt to Retry, Discard, or Cancel; then
+/// What the person is told when unsent drafts or unsaved code could not be stored,
+/// and why. `None` if both were.
+fn not_stored(
+    drafts: std::io::Result<()>,
+    code: std::io::Result<()>,
+) -> Option<(&'static str, String)> {
+    const CODE: &str = "Your unsaved code could not be stored";
+    let (title, why, text) = match (drafts, code) {
+        (Ok(()), Ok(())) => return None,
+        (Err(error), Ok(())) => (
+            "Unsent drafts could not be saved",
+            error.to_string(),
+            "your unsent text",
+        ),
+        (Ok(()), Err(error)) => (CODE, error.to_string(), "your text"),
+        (Err(error), Err(code)) => (
+            "Unsent drafts could not be saved",
+            format!("{error}\n\n{CODE}: {code}"),
+            "your text",
+        ),
+    };
+    let detail = format!("{why}\n\nRetry saving, or cancel to copy {text} before you leave.");
+    Some((title, detail))
+}
+
+/// Flush unsent drafts, unsaved code and pending Notes edits off the UI thread
+/// before quitting or closing the last window. If saving fails, prompt to Retry, Discard, or Cancel; then
 /// check Settings once before committing discard and exit so a cancelled Notes
 /// prompt never tears down open Settings state and a Settings veto never
 /// discards dirty Notes.
@@ -699,19 +725,21 @@ fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
         let _guard = NotesExitGuard;
         // Typing goes on while these save or ask, so a change made after its own
         // save starts them again. Leaving without saving covers only what failed.
+        let typed = |cx: &mut App| (drafts::edit_generation(), code::edit_generation(cx));
         loop {
-            let mut drafted = cx.update(|_| drafts::edit_generation());
+            let mut drafted = cx.update(typed);
             while !another_window_open(cx) {
-                drafted = cx.update(|_| drafts::edit_generation());
-                let saved = cx
-                    .background_executor()
-                    .spawn(async { drafts::flush_all() });
-                let Err(error) = saved.await else {
+                drafted = cx.update(typed);
+                let storing = cx.update(code::store_unsaved);
+                // Both, or an answer about the one would leave the other without a
+                // word.
+                let saved = cx.background_executor().spawn(async move {
+                    let drafts = drafts::flush_all();
+                    not_stored(drafts, storing.wait(std::time::Duration::from_secs(2)))
+                });
+                let Some((title, detail)) = saved.await else {
                     break;
                 };
-                let detail = format!(
-                    "{error}\n\nRetry saving, or cancel to copy your unsent text before you leave."
-                );
                 let leave_label = match action {
                     NotesExit::Quit => "Quit without saving",
                     NotesExit::CloseWindow(_) => "Close without saving",
@@ -722,7 +750,7 @@ fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
                             window.activate_window();
                             window.prompt(
                                 gpui::PromptLevel::Warning,
-                                "Unsent drafts could not be saved",
+                                title,
                                 Some(&detail),
                                 &[
                                     gpui::PromptButton::ok("Retry save"),
@@ -804,8 +832,7 @@ fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
                 let another_open =
                     matches!(action, NotesExit::CloseWindow(_)) && cx.windows().len() > 1;
                 if !another_open
-                    && (notes::edit_generation(cx) != generation
-                        || drafts::edit_generation() != drafted)
+                    && (notes::edit_generation(cx) != generation || typed(cx) != drafted)
                 {
                     return false;
                 }
@@ -837,6 +864,50 @@ fn confirm_notes_exit(action: NotesExit, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unsaved code is asked about as an unsent draft is, before the window closes.
+    #[gpui::test]
+    fn closing_asks_about_code_that_cannot_be_stored(cx: &mut gpui::TestAppContext) {
+        // A thread of its own stores it.
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        // Below a file nothing can be stored.
+        let above = folder.path().join("above");
+        std::fs::write(&above, "").unwrap();
+        cx.update(|cx| code::leave_unsaved_for_test(above.join("drafts"), cx));
+        cx.add_empty_window();
+        let close = |cx: &mut gpui::TestAppContext| {
+            let window = cx.windows()[0];
+            cx.update(|cx| confirm_notes_exit(NotesExit::CloseWindow(window), cx));
+            cx.run_until_parked();
+        };
+        close(cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+
+        std::fs::remove_file(&above).unwrap();
+        std::fs::create_dir(&above).unwrap();
+        close(cx);
+        assert!(!cx.has_pending_prompt() && cx.windows().is_empty());
+        let stored = std::fs::read_dir(above.join("drafts")).unwrap();
+        assert_eq!(stored.count(), 1, "nothing was lost by the first answer");
+    }
+
+    /// There is one question, and its answer is about both.
+    #[test]
+    fn the_question_names_all_that_could_not_be_stored() {
+        let fails = |why: &str| Err(std::io::Error::other(why.to_owned()));
+        assert_eq!(not_stored(Ok(()), Ok(())), None);
+        let (title, detail) = not_stored(Ok(()), fails("full")).unwrap();
+        assert_eq!(title, "Your unsaved code could not be stored");
+        assert!(detail.starts_with("full\n\n"), "{detail}");
+        let (title, detail) = not_stored(fails("denied"), fails("full")).unwrap();
+        assert_eq!(title, "Unsent drafts could not be saved");
+        let both = "denied\n\nYour unsaved code could not be stored: full\n\n";
+        assert!(detail.starts_with(both), "{detail}");
+    }
 
     /// Wherever a draft is typed while the last window closes, closing asks
     /// when that draft cannot be saved.

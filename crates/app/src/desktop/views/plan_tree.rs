@@ -345,7 +345,7 @@ fn status(plan: &Plan, agents: &LiveAgents) -> Option<std::rc::Rc<Status>> {
     agents
         .registration_id(name)
         .is_none_or(|id| id == plan.author_id)
-        .then(|| agents.get(name))
+        .then(|| agents.known(name))
 }
 
 /// The plans in the groups they are drawn in, each in the fleet's order. A
@@ -569,19 +569,22 @@ fn agent_row(
         let width = tree.pane.split.get();
         width > 0. && width < t.size.quick_split
     };
-    let since = (group == Group::Stopped)
-        .then(|| plan_words::stopped(status.as_deref()))
-        .flatten()
-        .map(|since| {
-            ui::text(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(c.muted),
-                &t.text.status,
-            )
-            .child(row_text(tree.pane, &since, cx))
-        });
+    let since = match group {
+        Group::Stopped => plan_words::stopped(status.as_deref()),
+        Group::Unknown => status.as_ref().and_then(|status| status.silence.clone()),
+        _ => None,
+    };
+    let since = since.map(|since| {
+        ui::text(
+            // A machine's name can be long: the words wrap beside the work.
+            div()
+                .flex_shrink_0()
+                .max_w(px(t.size.plan_name))
+                .text_color(c.muted),
+            &t.text.status,
+        )
+        .child(row_text(tree.pane, &since, cx))
+    });
     let chevron = if opened {
         "chevron-down"
     } else {
@@ -1501,6 +1504,36 @@ mod tests {
         assert_eq!(shown(failed), ["keeper"]);
         // Kept by a person since, it has its plan here again.
         assert_eq!(shown(roster("main")), ["keeper", "helper"]);
+    }
+
+    #[test]
+    fn a_plan_whose_agent_may_run_is_not_among_the_stopped() {
+        let mut fleet = Fleet {
+            plans: vec![plan("keeper", vec![], vec![])],
+        };
+        let shown = |fleet: &Fleet, state: &str, source: &str| -> Vec<Group> {
+            let identity = Identity {
+                profile_id: "profile".into(),
+                installation_id: "installation".into(),
+                lifecycle_id: "lifecycle".into(),
+            };
+            let mut snapshot = Snapshot::default();
+            let items = json!({ "items": [{
+                "name": "keeper", "registration_id": "keeper",
+                "state": state, "state_source": source, "online": false,
+                "machine": { "id": "other-machine", "name": "laptop" },
+            }] });
+            snapshot.update(items.to_string().as_bytes());
+            let agents = LiveAgents::for_identity(identity, snapshot);
+            let groups = groups(fleet, &agents).into_iter();
+            groups.map(|(group, _)| group).collect()
+        };
+        assert_eq!(shown(&fleet, "offline", "default"), [Group::Unknown]);
+        assert_eq!(shown(&fleet, "unknown", "default"), [Group::Unknown]);
+        assert_eq!(shown(&fleet, "offline", "push"), [Group::Stopped]);
+        // What is not known is how the agent is that has the name now.
+        fleet.plans[0].author_id = "earlier".into();
+        assert_eq!(shown(&fleet, "offline", "default"), [Group::Stopped]);
     }
 
     #[test]

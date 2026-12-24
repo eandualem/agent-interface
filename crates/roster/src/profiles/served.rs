@@ -249,11 +249,16 @@ pub(super) struct LocalMachine {
     pub preview_browsers_listed: bool,
     /// Whether it listed `browser_handover_v1` there.
     pub browser_handovers_listed: bool,
+    /// Whether it listed `browser_release_expected_holder_v1` there.
+    pub browser_release_holders_listed: bool,
     /// Whether it listed `swarm_preflight_v1` there.
     pub swarm_preflight_listed: bool,
     pub runtime_skills_listed: bool,
     /// Whether it listed `setup_agent_mode_v1` there.
     pub setup_agent_mode_listed: bool,
+    /// Whether it listed `terminal_registration_v1` there, as a joined machine
+    /// does for itself.
+    pub terminal_registration_listed: bool,
 }
 
 /// The reply must come from the expected profile and machine and, when
@@ -304,9 +309,11 @@ pub(super) fn verify(
         swarm_access_running_listed: listed("swarm_access_running_v1"),
         preview_browsers_listed: listed("preview_browsers_v1"),
         browser_handovers_listed: listed("browser_handover_v1"),
+        browser_release_holders_listed: listed("browser_release_expected_holder_v1"),
         swarm_preflight_listed: listed("swarm_preflight_v1"),
         runtime_skills_listed: listed("runtime_skills_v1"),
         setup_agent_mode_listed: listed("setup_agent_mode_v1"),
+        terminal_registration_listed: listed("terminal_registration_v1"),
     })
 }
 

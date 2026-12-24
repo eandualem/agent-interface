@@ -1,11 +1,12 @@
 //! The row that stands for lines folded away, and what a click does: on such a
 //! row it shows the lines.
 
-use agent_interface_code_text::rows::Row;
+use agent_interface_code_text::{rows::Row, walk::sight::Shown};
 use gpui::{App, Bounds, Context, Pixels, Point, TransformationMatrix, Window, point, px, size};
 
 use super::{
     Surface, SurfaceEvent,
+    back::Named,
     element::{baseline, paint},
     lines::{Lines, width},
 };
@@ -24,6 +25,8 @@ pub(super) enum Button {
     Fold(usize),
     /// The row that leads to the next file.
     Next,
+    /// The words that put this change back.
+    Back(Named),
 }
 
 /// Whether the pointer moved so far that this is no click.
@@ -33,45 +36,71 @@ pub(super) fn is_drag(from: Point<Pixels>, to: Point<Pixels>) -> bool {
 }
 
 impl Surface {
-    /// What is there to be clicked at a height of the view.
+    /// What is there to be clicked: at a height of the view, but for the words that
+    /// put a change back.
     pub(super) fn button_at(&self, at: Point<Pixels>) -> Option<Button> {
-        let (heights, y) = (self.heights(), width(at.y - self.last.text.top()));
-        if !(0.0..heights.view).contains(&y) {
+        let y = width(at.y - self.last.text.top());
+        if !(0.0..self.heights().view).contains(&y) {
             return None;
+        }
+        if let Some(named) = self.back_at(at) {
+            return Some(Button::Back(named));
         }
         if self.next_row().is_some_and(|row| row.contains(&y)) {
             return Some(Button::Next);
         }
-        let sight = self.sight();
-        let under = sight
-            .at(y)
-            .filter(|line| y < line.bottom() && line.top <= y);
-        match &under?.on {
+        match self.line_at(y)?.on {
             Row::Fold(hidden) => Some(Button::Fold(hidden.start)),
             _ => None,
         }
     }
 
+    /// The screen line at a height of the view.
+    pub(super) fn line_at(&self, y: f64) -> Option<Shown> {
+        let sight = self.sight();
+        let line = sight
+            .at(y)
+            .filter(|line| (line.top..line.bottom()).contains(&y));
+        line.filter(|_| (0.0..self.heights().view).contains(&y))
+            .cloned()
+    }
+
+    /// Whether the pointer is making a selection.
+    pub(super) fn selects(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.button.is_none())
+    }
+
     /// What a click would be on. Nothing while the pointer selects.
     pub(super) fn pointed(&self, pointer: Option<Point<Pixels>>) -> Option<Button> {
-        let selects = self.drag.as_ref().is_some_and(|drag| drag.button.is_none());
         pointer
-            .filter(|_| !selects)
+            .filter(|_| !self.selects())
             .and_then(|at| self.button_at(at))
     }
 
     /// Draw again if something else to click is under the pointer than in the
-    /// last frame.
+    /// last frame, or if it is over another change, which shows its button.
     pub(super) fn point(&self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        if self.pointed(pointer) != self.last.pointed {
+        if self.pointed(pointer) != self.last.pointed || self.over(pointer) != self.last.over {
             cx.notify();
         }
     }
 
     /// The button of the mouse is no longer held. This is a click if what was
-    /// pressed is still under the pointer, which is None beside the code.
-    pub(super) fn release(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let pressed = self.drag.take().and_then(|drag| drag.button);
+    /// pressed is still under the pointer, which is None beside the code. One in
+    /// the text that has selected nothing brings the caret.
+    pub(super) fn release(
+        &mut self,
+        pointer: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if drag.puts_caret.is_some() && self.open.selection().bytes().is_empty() {
+            self.bring_caret(window, cx);
+        }
+        let pressed = drag.button;
         match pressed.filter(|_| pressed == pointer.and_then(|at| self.button_at(at))) {
             Some(Button::Fold(line)) => {
                 self.change(cx, |open, _| open.unfold(line));
@@ -79,6 +108,7 @@ impl Surface {
                 self.switched = None;
             }
             Some(Button::Next) => cx.emit(SurfaceEvent::NextFile),
+            Some(Button::Back(named)) => self.put_back(named, cx),
             None => {}
         }
     }

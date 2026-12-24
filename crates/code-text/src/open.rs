@@ -41,8 +41,8 @@ pub struct Open {
     /// What lines are broken for. This is the only one there is, for the place
     /// as for the drawing. `None` where no line is broken.
     room: Option<Room>,
-    /// The text and the room that the screen lines were counted for last.
-    counted: Option<(u64, Room)>,
+    /// Both texts and the room that the screen lines were counted for last.
+    counted: Option<([u64; 2], Room)>,
     end: End,
     sight: Kept,
     place: Place,
@@ -110,14 +110,15 @@ pub struct Counting {
     base: Text,
     text: Text,
     room: Room,
-    /// Those of the base text, which stays as it is, if they are counted.
+    /// Those of the base text, if they are counted.
     of_base: Option<Arc<Wraps>>,
 }
 
 /// The screen lines, for [`Open::counted`].
 #[derive(Debug)]
 pub struct Counted {
-    text: u64,
+    /// The versions of the base and the text.
+    texts: [u64; 2],
     room: Room,
     screen_lines: Wrapped,
 }
@@ -125,11 +126,12 @@ pub struct Counted {
 impl Counting {
     /// Count them. This looks at all of both texts.
     pub fn count(self) -> Counted {
+        let texts = [self.base.version(), self.text.version()];
         let count = |text: &Text| Arc::new(Wraps::new(text, &self.room));
         let base = self.of_base.unwrap_or_else(|| count(&self.base));
         let current = count(&self.text);
         Counted {
-            text: self.text.version(),
+            texts,
             screen_lines: Wrapped { base, current },
             room: self.room,
         }
@@ -274,11 +276,11 @@ impl Open {
     /// [`Open::wants_comparison`], never more than once at a time.
     pub fn wants_counting(&self) -> Option<Counting> {
         let room = self.room.as_ref()?;
-        let (version, same_room) = match &self.counted {
-            Some((version, counted)) => (Some(*version), counted.is(room)),
+        let (texts, same_room) = match &self.counted {
+            Some((texts, counted)) => (Some(*texts), counted.is(room)),
             None => (None, false),
         };
-        (!same_room || version != Some(self.text.version())).then(|| Counting {
+        (!same_room || texts != Some(self.versions())).then(|| Counting {
             base: self.base.clone(),
             text: self.text.clone(),
             room: room.clone(),
@@ -286,20 +288,25 @@ impl Open {
         })
     }
 
+    /// The versions of the base and the text.
+    fn versions(&self) -> [u64; 2] {
+        [self.base.version(), self.text.version()]
+    }
+
     /// Take the screen lines that were counted. Returns `false` if they are of
-    /// another text or room by now.
+    /// another text, base or room by now.
     pub fn counted(&mut self, counted: Counted) -> bool {
         let Counted {
-            text,
+            texts,
             room,
             screen_lines,
         } = counted;
         let is_room = self.room.as_ref().is_some_and(|now| now.is(&room));
-        if text != self.text.version() || !is_room {
+        if texts != self.versions() || !is_room {
             return false;
         }
         self.rows.wrap(Some(screen_lines));
-        self.counted = Some((text, room));
+        self.counted = Some((texts, room));
         true
     }
 
@@ -332,17 +339,77 @@ impl Open {
     /// The first ones can put many lines taken out above a cursor that is in
     /// the view, which then goes along with it. No later ones scroll.
     pub fn compared(&mut self, heights: Heights, version: u64, changes: Vec<Hunk>) -> bool {
+        self.count_changes(heights, version, None, changes)
+    }
+
+    /// Count the changes from another base, as after a commit. They are those of
+    /// the text of this version, compared in the background. Returns `false` if
+    /// the text is another one by now.
+    ///
+    /// The text stays as it is, with its colours, its steps, what is selected and
+    /// the line at the top. Folds that were opened close, but for the one the
+    /// cursor is seen in.
+    pub fn rebase(
+        &mut self,
+        heights: Heights,
+        version: u64,
+        base: Text,
+        changes: Vec<Hunk>,
+    ) -> bool {
+        self.count_changes(heights, version, Some(base), changes)
+    }
+
+    fn count_changes(
+        &mut self,
+        heights: Heights,
+        version: u64,
+        base: Option<Text>,
+        changes: Vec<Hunk>,
+    ) -> bool {
         if version != self.text.version() {
             return false;
         }
         let keep = !self.compared && self.placed && self.cursor_in_view(heights);
         let in_sight = self.cursor_in_sight();
+        let below = base.and_then(|base| self.take_base(heights, base));
         self.take_changes(changes, 0, in_sight);
+        if let Some((line, top)) = below {
+            self.scroll_to(heights, self.rows.row_of(line), 0, top);
+        }
         if keep && !self.cursor_in_view(heights) {
             let cursor = self.cursor_part(heights);
             self.move_place(heights, |place, walk| place.show_part(walk, cursor));
         }
         true
+    }
+
+    /// Put another text in the place of the base. Its changes are to come next.
+    ///
+    /// A line taken out that is at the top was one of the base there was. For
+    /// that this gives the next line of the text and how far below the edge it
+    /// starts, or at most the height of the view: what is there stays there.
+    fn take_base(&mut self, heights: Heights, base: Text) -> Option<(usize, f64)> {
+        if self.compared {
+            self.hold_place(heights);
+        }
+        let walk = self.walk(heights);
+        let (top, _) = self.place.at(&walk);
+        let below = match self.rows.row(top) {
+            Some(Row::Removed { change, .. }) => {
+                let line = self.rows.changes()[change].current.start;
+                let row = self.rows.row_of(line);
+                let mut sight = self.place.in_sight(&walk);
+                let found = sight.find(|(part, ..)| part.row >= row);
+                Some((line, found.map_or(heights.view, |(.., top)| top)))
+            }
+            _ => None,
+        };
+        self.base_colours = self.language.map(|language| Coloured::new(language, &base));
+        self.base = base;
+        self.rows.forget_base();
+        // The place in the text of before can be a line taken out as well.
+        (self.counted, self.left) = (None, None);
+        below
     }
 
     /// Make a change of the person, as a step they can take back.
@@ -499,6 +566,62 @@ impl Open {
         }
     }
 
+    /// Bring the cursor into sight: from less than a view away by no more than
+    /// that takes, as an arrow goes from line to line, and from further away as
+    /// [`Open::show`] does.
+    pub fn show_cursor(&mut self, heights: Heights) {
+        let cursor = self.cursor_part(heights);
+        let Some(top) = self.top_of_part(heights, &cursor) else {
+            return;
+        };
+        if heights.shows_all(top, cursor.height) {
+            return;
+        }
+        let way = if top < 0.0 {
+            top
+        } else {
+            // In a view lower than the line, its upper edge counts.
+            top.min(top + cursor.height - heights.view)
+        };
+        let moves = self.move_place(heights, |place, walk| {
+            if way.abs() <= heights.view {
+                place.scroll(walk, way);
+            } else {
+                place.show_part(walk, cursor);
+            }
+        });
+        if moves {
+            self.left = None;
+        }
+    }
+
+    /// How far below the edge of the view a screen line starts. Of one that is
+    /// further than a view away it is only said that it is. `None` in a file
+    /// without a row.
+    fn top_of_part(&self, heights: Heights, wanted: &Part) -> Option<f64> {
+        let walk = self.walk(heights);
+        let spot = self.place.spot(&walk)?;
+        let order = |part: &Part| (part.row, part.bytes.start);
+        let mut top = -spot.above;
+        if order(wanted) < order(&spot.part) {
+            for part in walk.up(spot.part) {
+                top -= part.height;
+                if part == *wanted || top < -heights.view {
+                    break;
+                }
+            }
+        } else {
+            // Past the last one is the place below the last line feed.
+            for part in walk.down(spot.part) {
+                if part == *wanted || top > 2.0 * heights.view {
+                    break;
+                }
+                top += part.height;
+            }
+        }
+        Some(top)
+    }
+
     /// Select something, or put the cursor somewhere.
     pub fn select(&mut self, heights: Heights, selection: Selection) {
         self.move_place(heights, Place::settle);
@@ -593,8 +716,15 @@ impl Open {
         self.place.sees_part(&self.walk(heights), &cursor)
     }
 
+    /// The line the cursor is in. Below the last line feed it is in none, and the
+    /// one above it is what they see there.
+    fn cursor_line(&self) -> usize {
+        let line = self.text.line_of(self.selection.head);
+        line.min(self.text.lines().saturating_sub(1))
+    }
+
     fn cursor_in_sight(&self) -> bool {
-        let row = self.rows.row(self.cursor_row());
+        let row = self.rows.row(self.rows.row_of(self.cursor_line()));
         self.placed && self.mode == Mode::Changed && !matches!(row, Some(Row::Fold(_)))
     }
 
@@ -602,13 +732,15 @@ impl Open {
     /// when its change is taken back.
     fn keep_in_sight(&mut self, in_sight: bool) {
         if in_sight {
-            self.rows.open(self.text.line_of(self.selection.head));
+            self.rows.open(self.cursor_line());
         }
     }
 }
 
 #[cfg(test)]
 mod broken;
+#[cfg(test)]
+mod rebased;
 
 #[cfg(test)]
 mod tests {
@@ -885,6 +1017,28 @@ mod tests {
         arrive(&mut open, "");
         arrive(&mut open, &text);
         assert_eq!(open.rows().row(0), Some(Row::Fold(0..100)));
+    }
+
+    /// As when a line put in at the end of the file is taken out again.
+    #[test]
+    fn the_last_line_never_goes_into_a_fold_above_the_cursor() {
+        let text = numbered(0..100);
+        let hides_last = |open: &Open| {
+            let row = open.rows().row(open.rows().row_of(99));
+            matches!(row, Some(Row::Fold(_)))
+        };
+        let end = Selection::at(text.len());
+        let mut open = open(&text, &(text.clone() + "ferry\n"), Mode::Changed);
+        assert!(!hides_last(&open));
+        let put_in = text.len()..open.text().end();
+        open.edit(HEIGHTS, &[(put_in, "")], end);
+        assert!(open.rows().changes().is_empty());
+        assert!(!hides_last(&open));
+        // One that was folded away before opens for no program.
+        let mut open = self::open(&text, &text.replace("line 10;", "ferry"), Mode::Changed);
+        open.select(HEIGHTS, Selection::at(open.text().end()));
+        arrive(&mut open, &text.replace("line 10;", "quay"));
+        assert!(hides_last(&open));
     }
 
     #[test]

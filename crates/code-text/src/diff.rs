@@ -4,8 +4,11 @@
 //! around it are, up to the unchanged ones on both sides, so what a person
 //! types shows at once in a file of any length.
 
+mod back;
+
 use std::{borrow::Cow, ops::Range};
 
+pub use back::put_back;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -122,6 +125,9 @@ fn in_line(old: &str, new: &str) -> Vec<Change> {
 /// until the whole text has been compared again.
 #[must_use]
 pub fn follow(rows: &mut Rows, base: &Text, edited: &Edited) -> bool {
+    if back::follow(rows, base, edited) {
+        return true;
+    }
     let edits = edited.lines();
     let (Some((top, _)), Some((bottom, _))) = (edits.first(), edits.last()) else {
         return true;
