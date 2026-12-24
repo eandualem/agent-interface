@@ -876,7 +876,7 @@ pub fn badge(label: impl Into<SharedString>) -> Div {
 
 /// The machine a thing is on: a server icon and its name in a small mono
 /// badge.
-pub fn machine_chip(name: impl Into<SharedString>) -> Div {
+pub fn machine_chip(name: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -895,7 +895,7 @@ pub fn machine_chip(name: impl Into<SharedString>) -> Div {
         &t.text.key,
     )
     .child(icon("server", t.size.icon - 4.0, c.muted))
-    .child(name.into())
+    .child(name)
 }
 
 /// An agent's mark: the first letter of its name, upper case, on a round

@@ -207,7 +207,7 @@ impl Pane {
                 card = card.child(self.add_line(false, slot, cx));
             }
         }
-        card
+        card.children(self.swarm_check(agent, cx))
     }
 
     /// The line that takes every grant away at once. Core checks them all on

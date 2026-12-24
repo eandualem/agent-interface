@@ -9,6 +9,10 @@ use crate::profiles::{
 const MISSING: Standing = Standing::Missing {
     with_development_access: None,
 };
+/// Core's words for a tool that Development Access would bring, and for one
+/// that is nowhere.
+const SHUT: &str = "it is installed on the machine, and the members' sandbox does not open it";
+const NOT_FOUND: &str = "it was not found on the members' search path";
 
 fn read(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -66,12 +70,15 @@ fn a_read_asks_for_the_agent_and_keeps_what_core_sent() {
     );
     let read = c.swarm_preflight("lead", &|| true).unwrap();
     assert_eq!(read, answer(&fixture()));
-    assert_eq!(read.machine.id.as_deref(), Some("5f2c9e0d1b7a4e38"));
+    assert_eq!(
+        read.machine.id.as_deref(),
+        Some("3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29")
+    );
     assert_eq!(read.machine.name.as_deref(), Some("laptop"));
     assert_eq!(read.runtime.as_deref(), Some("claude"));
     assert_eq!(read.clean_browser.localhost, Answer::No);
     let tools = read.tools.unwrap();
-    assert_eq!(tools[0].version.as_deref(), Some("git version 2.50.1"));
+    assert_eq!(tools[1].version.as_deref(), Some("2.51.0"));
     let repository = &read.repositories.unwrap()[0];
     assert_eq!(repository.access.as_deref(), Some("write"));
     assert_eq!(repository.from.as_deref(), Some("swarm"));
@@ -100,23 +107,35 @@ fn a_core_that_does_not_list_it_is_not_asked() {
 
 #[test]
 fn rows_go_from_what_is_missing_to_what_a_member_has() {
-    let with_development_access = Standing::Missing {
-        with_development_access: Some(Answer::Yes),
+    let older = "the machine has an older version of Core";
+    let mut value = fixture();
+    // Beside Core's example: a tool that stands as uv does, and one not known.
+    value["tools"].as_array_mut().unwrap().extend([
+        json!({"name": "node", "label": "Node", "runs": "no", "why": SHUT,
+               "with_development_access": "yes"}),
+        json!({"name": "python", "label": "Python", "runs": "unknown", "why": older,
+               "with_development_access": "unknown"}),
+    ]);
+    let tool = |answer| Standing::Missing {
+        with_development_access: Some(answer),
     };
-    let not_found = "not found on a member's PATH";
     assert_eq!(
-        shown(&fixture()),
+        shown(&value),
         [
-            row(with_development_access, "uv, Node", not_found),
-            row(MISSING, "/work/handbook", "it is not there"),
-            row(
-                Standing::Unknown,
-                "Python",
-                "the machine has an older version of Core"
-            ),
+            row(tool(Answer::Yes), "uv, Node", SHUT),
+            row(tool(Answer::No), "FFmpeg", NOT_FOUND),
+            row(MISSING, "/Users/alice/work/docs", "it is not there"),
+            row(Standing::Unknown, "Python", older),
             row(Standing::Has, "Git", ""),
             row(Standing::Has, "CleanBrowser", ""),
+            row(
+                Standing::Has,
+                "/Users/alice/work/app/.agent-interface/swarms/<swarm>",
+                ""
+            ),
+            row(Standing::Has, "~/.cache/builds", ""),
             row(Standing::Has, "example/app", ""),
+            row(Standing::Has, "example/tracker", ""),
             row(Standing::Has, "Internet, LocalServers(Machine)", ""),
         ]
     );
@@ -165,8 +184,8 @@ fn a_machine_that_is_away_is_not_known_and_lacks_nothing() {
     let away = read(include_str!(
         "../swarm_preflight/fixtures/swarm-preflight-away.json"
     ));
-    let all = "Start, DevelopmentAccess, Git, uv, CleanBrowser, /work/handbook, Internet, \
-               LocalServers(Unknown)";
+    let all = "Start, DevelopmentAccess, Git, uv, CleanBrowser, /Users/alice/work/docs, \
+               Internet, LocalServers(Unknown)";
     assert_eq!(
         shown(&away),
         [
@@ -191,15 +210,14 @@ fn what_no_command_turns_on_is_still_said() {
     let value = read(include_str!(
         "../swarm_preflight/fixtures/swarm-preflight-no-command.json"
     ));
-    let not_found = "not found on a member's PATH";
     let tool = |answer| Standing::Missing {
         with_development_access: Some(answer),
     };
     assert_eq!(
         shown(&value)[..3],
         [
-            row(tool(Answer::Yes), "uv", not_found),
-            row(tool(Answer::No), "Go", not_found),
+            row(tool(Answer::Yes), "uv", SHUT),
+            row(tool(Answer::No), "Go", NOT_FOUND),
             // Development Access has a switch in the app, so no row.
             row(MISSING, "something_newer: ?", ""),
         ]
