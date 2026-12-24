@@ -55,7 +55,12 @@ pub(in crate::desktop) fn note_plans(list: &gpui::ScrollHandle) {
     PLANS.set(Some(list.clone()));
 }
 
-/// How many plans the list last drawn in this test shows, whole or in part.
+/// Forget the list noted: it may be gone from the window by now.
+pub(in crate::desktop) fn forget_plans() {
+    PLANS.set(None);
+}
+
+/// How many plans the list last noted in this test shows, whole or in part.
 /// Pictures ask it: their context can't say where an element was drawn.
 pub(in crate::desktop) fn plans_in_sight() -> usize {
     PLANS.with_borrow(|list| {

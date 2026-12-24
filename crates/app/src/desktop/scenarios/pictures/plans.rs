@@ -2,7 +2,9 @@
 //! what they need of Core, the way to the question, and that its plans are in
 //! them. Tests go the same way on every platform, without drawing.
 
-use gpui::{AppContext as _, Context, TestAppContext, VisualTestContext, Window, px, size};
+use gpui::{
+    AppContext, Context, TestAppContext, VisualTestContext, Window, WindowHandle, px, size,
+};
 use serde_json::{Value, json};
 
 use super::{bound, sample_core};
@@ -15,7 +17,7 @@ use crate::desktop::{
     },
     quick::Quick,
     scenarios::{close_browser, open_browser, seed_library, wait_for_browser_loaded},
-    tests::{FakeCore, FakeReply, plans_in_sight},
+    tests::{FakeCore, FakeReply, forget_plans, plans_in_sight},
 };
 
 const EXAMPLE: &str = include_str!(
@@ -80,7 +82,8 @@ impl Plans {
         }
     }
 
-    /// Fail the picture `name` unless its plans are in it.
+    /// Fail the picture `name` unless its plans are in it: in the frame of
+    /// [`draw_anew`].
     pub(super) fn check(self, name: &str) {
         let least = match self {
             Self::Usage => 2,
@@ -119,6 +122,13 @@ impl Question {
         browser.profile_flow = Some((flow, events));
         true
     }
+}
+
+/// Draw all of `window` once more, also the views it would reuse, so that only
+/// plans in this frame count.
+pub(super) fn draw_anew(window: WindowHandle<Browser>, cx: &mut impl AppContext) {
+    forget_plans();
+    window.update(cx, |_, window, _| window.refresh()).unwrap();
 }
 
 /// Let a sign-in to Antigravity for the agent `guide` ask at once which plan to
@@ -175,10 +185,18 @@ fn is_in_the_picture(plans: Plans, cx: &mut TestAppContext) {
         frame(&mut vcx);
     }
     frame(&mut vcx);
+    draw_anew(window, &mut vcx);
     plans.check("the window");
+
+    // Gone from the window, they count no more.
     window
-        .update(&mut vcx, |browser, _, cx| browser.close_quick(cx))
+        .update(&mut vcx, |browser, _, cx| {
+            browser.close_quick(cx);
+            browser.profile_flow = None;
+        })
         .unwrap();
+    draw_anew(window, &mut vcx);
+    assert_eq!(plans_in_sight(), 0);
     close_browser(window, &mut vcx);
 }
 

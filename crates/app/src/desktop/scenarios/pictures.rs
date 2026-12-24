@@ -20,7 +20,7 @@ use agent_interface_model::{Attachment, Direction, Feed, View, ViewKind};
 use gpui::{AppContext as _, HeadlessAppContext, Keystroke, WindowHandle, px, size};
 use serde_json::{Value, json};
 
-use self::plans::Plans;
+use self::plans::{Plans, draw_anew};
 use super::{
     core_terminals::drop_file, register_app_actions, route_default_core, seed_library,
     test_shell_environment,
@@ -340,7 +340,6 @@ fn picture(name: &str, shown: Shown) {
             .unwrap();
             settle(window, &mut cx, |_, _, _| {});
         }
-        plans.check(name);
     }
     if let Shown::Remote(Remote::Unreported) = shown {
         list_unreported(&core);
@@ -426,12 +425,17 @@ fn picture(name: &str, shown: Shown) {
         cx.advance_clock(Duration::from_secs(2));
         settle(window, &mut cx, |_, _, _| {});
     }
+    draw_anew(window, &mut cx);
     let file = out.join(format!("{name}.png"));
     cx.capture_screenshot(window.into())
         .unwrap()
         .save(&file)
         .unwrap();
     println!("{}", file.display());
+    // Saved first: a picture that fails can be looked at.
+    if let Shown::Plans(plans) = shown {
+        plans.check(name);
+    }
     window
         .update(&mut cx, |browser, window, cx| {
             browser.stop_reader(cx);
