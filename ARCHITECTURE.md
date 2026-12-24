@@ -153,7 +153,8 @@ the source, until its machine has reported it, and of a machine out of reach it
 lists what it last heard. `silence.rs` decides for `LiveAgents` what such a read is
 worth. Said by any other source, the agent has stopped. By `default`, it has only
 once its machine's `last_seen` differs from the one in the first read that listed
-it so, and five seconds have passed for the machine's report. A failed read begins
+it so, and 65 seconds have passed: the machine is also heard from when it connects
+or has news of one agent, and reports them all once a minute. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on

@@ -13,8 +13,9 @@ use std::{
 use super::agent_groups::{machine_display_name, relative_seen};
 
 /// How long a machine's report of its agents may take once the home has heard
-/// from it. Tests wait less, because the time itself is not the claim.
-const REPORT: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
+/// from it: it connects, or has news of one of them, before it reports them all,
+/// which it does every minute.
+const REPORT: Duration = Duration::from_secs(65);
 
 /// Why nothing is known of an agent, whatever state the home lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
