@@ -2695,8 +2695,8 @@ Stored HTML is not rewritten; the script changes the page in memory:
   move up in step, the body behind it at most to a light tint, so that no two
   become one; no text moves. Without such a sheet a fill beyond the body is a raised
   card. Where the body's own text colour could not be read on the body, as on a dark
-  one that names none, the text in the middle of the document and the fill it is read
-  against are the scale instead. The mapper keeps authored alpha so the browser
+  one that names none, the fill behind most of the text and the text that can be read
+  on it are the scale instead. The mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including
