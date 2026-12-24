@@ -36,6 +36,10 @@ use crate::desktop::{
 /// What the choice is called.
 pub(in super::super) const NAME: &str = "Not saved";
 
+/// By how much sooner what is said of a text gives way in a slim row than the name of its
+/// file, by which one looks for it, and the worktree than that.
+const SOONER: f32 = 1000.0;
+
 /// What one pane shows of it.
 #[derive(Default)]
 pub(in super::super) struct NotSaved {
@@ -337,9 +341,13 @@ impl Code {
                     .child(words(&row.file_name())),
             )
             .child(place.flex_1())
-            .children(since.map(|since| cut().text_color(c.muted).child(words(&since))))
+            .children(since.map(|since| {
+                let since = words(&since);
+                cut().flex_shrink(SOONER).text_color(c.muted).child(since)
+            }))
             .child(
                 cut()
+                    .flex_shrink(SOONER * SOONER)
                     .max_w(px(t.size.list_who))
                     .text_color(c.text_2)
                     .child(words(&folder_fallback(worktree))),
@@ -369,6 +377,7 @@ impl Code {
         }
         let copy = match &bytes {
             Some(file) => cut()
+                .flex_shrink(SOONER)
                 .max_w(relative(0.4))
                 .text_color(c.muted)
                 .child(words(file))
