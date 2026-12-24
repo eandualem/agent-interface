@@ -690,3 +690,134 @@ fn a_watched_terminal_refuses_input_at_once_during_a_repaint() {
     remote.shutdown();
     server.join().unwrap();
 }
+
+/// A screen as Core draws it after its reset. The family is one character.
+const LIVE: &str = "\x1b[H\x1b[2Jlive 👩\u{200d}👦";
+
+fn write_frame(stream: &mut BufReader<UnixStream>, frame: Value) {
+    writeln!(stream.get_mut(), "{frame}").unwrap();
+}
+
+fn output(stream: &mut BufReader<UnixStream>, text: &str) {
+    let data = STANDARD.encode(text);
+    write_frame(stream, json!({"type": "output", "data_b64": data}));
+}
+
+/// Send a repaint in `pieces`, and its end.
+fn repaint(stream: &mut BufReader<UnixStream>, pieces: &[&str]) {
+    for piece in pieces {
+        output(stream, piece);
+    }
+    write_frame(stream, json!({"type": "repaint_end"}));
+}
+
+/// More lines than the fixture's screen of 24 holds: 36 are above it.
+fn numbered() -> Vec<String> {
+    (0..60).map(|line| format!("line {line}")).collect()
+}
+
+fn rows(screen: &Screen) -> Vec<String> {
+    (0..screen.rows())
+        .map(|row| {
+            let line: String = (0..screen.cols())
+                .filter_map(|col| screen.cell(row, col).map(|(text, _)| text))
+                .collect();
+            line.trim_end().to_owned()
+        })
+        .collect()
+}
+
+fn next_screen(remote: &Remote, woken: &Receiver<()>) -> Screen {
+    loop {
+        if let Some(mut update) = remote.take_update() {
+            return update.screens.remove(0).1;
+        }
+        woken.recv_timeout(WAIT).unwrap();
+    }
+}
+
+/// Open a terminal of [`numbered`] lines, and scroll up until every line shown
+/// is from above the screen.
+fn open_scrolled_up(profile: &Profile) -> (Arc<Remote>, Receiver<()>) {
+    let (remote, woken) = open(profile);
+    assert_eq!(rows(&next_screen(&remote, &woken)), numbered()[36..]);
+    let up = Input::Scroll(Scroll::Lines(-30));
+    remote.send_reserved_input(PANE, up, None).unwrap();
+    assert_eq!(rows(&next_screen(&remote, &woken)), numbered()[6..30]);
+    (remote, woken)
+}
+
+#[test]
+fn a_person_scrolled_up_reads_on_when_output_was_lost() {
+    // Core resets the terminal first. The reset can come in two frames, and
+    // whatever else a repaint begins with has to arrive.
+    let (reset, half) = (format!("\x1bc{LIVE}"), format!("c{LIVE}"));
+    let starts: [Vec<String>; 4] = [
+        vec![reset],
+        vec!["\x1b".into(), half],
+        vec![LIVE.into()],
+        vec!["\x1b".into(), LIVE[1..].to_owned()],
+    ];
+    let repaints = starts.clone();
+    let (go_tx, go) = mpsc::channel::<()>();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        repaint(&mut stream, &["\x1bc", &numbered().join("\r\n")]);
+        for pieces in &repaints {
+            go.recv_timeout(WAIT).unwrap();
+            write_frame(&mut stream, json!({"type": "dropped"}));
+            let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+            repaint(&mut stream, &pieces);
+        }
+        // This one is the program's own.
+        go.recv_timeout(WAIT).unwrap();
+        output(&mut stream, "\x1bcreset");
+    });
+    let (remote, woken) = open_scrolled_up(&profile);
+    for start in &starts {
+        go_tx.send(()).unwrap();
+        let shown = next_screen(&remote, &woken);
+        assert_eq!(rows(&shown), numbered()[6..30], "after {start:?}");
+        let all = remote.read_rows(PANE, 0..37).unwrap();
+        assert_eq!(rows(&all)[..36], numbered()[..36], "after {start:?}");
+        let (family, _) = all.cell(36, 5).unwrap();
+        assert_eq!(family, "👩\u{200d}👦", "after {start:?}");
+    }
+    go_tx.send(()).unwrap();
+    assert_eq!(rows(&next_screen(&remote, &woken))[0], "reset");
+    server.join().unwrap();
+}
+
+#[test]
+fn a_place_among_older_lines_outlives_a_second_loss_but_not_another_width() {
+    let (go_tx, go) = mpsc::channel::<()>();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        repaint(&mut stream, &["\x1bc", &numbered().join("\r\n")]);
+        go.recv_timeout(WAIT).unwrap();
+        write_frame(&mut stream, json!({"type": "dropped"}));
+        output(&mut stream, "\x1bc\x1b[H\x1b[2Jhalf");
+        write_frame(&mut stream, json!({"type": "dropped"}));
+        repaint(&mut stream, &["\x1bc", LIVE]);
+
+        go.recv_timeout(WAIT).unwrap();
+        write_frame(&mut stream, json!({"type": "dropped"}));
+        write_frame(
+            &mut stream,
+            json!({"type": "resized", "cols": 70, "rows": 24}),
+        );
+        repaint(&mut stream, &["\x1bc", LIVE]);
+        // Open until everything was read.
+        go.recv_timeout(WAIT).unwrap();
+    });
+    let (remote, woken) = open_scrolled_up(&profile);
+    go_tx.send(()).unwrap();
+    assert_eq!(rows(&next_screen(&remote, &woken)), numbered()[6..30]);
+
+    go_tx.send(()).unwrap();
+    let shown = next_screen(&remote, &woken);
+    assert_eq!(shown.cols(), 70);
+    assert!(rows(&shown)[0].starts_with("live"), "{:?}", rows(&shown));
+    let above = remote.read_rows(PANE, 0..36).unwrap();
+    assert_eq!(rows(&above), numbered()[..36]);
+    go_tx.send(()).unwrap();
+    server.join().unwrap();
+}
