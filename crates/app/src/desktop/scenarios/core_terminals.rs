@@ -884,11 +884,15 @@ fn a_key_refused_while_a_file_is_on_its_way_is_said_beside_it(cx: &mut TestAppCo
     }
 }
 
-/// A key that waited in vain for a slow screen is said until the next input
-/// arrives. That is so for a file too, which would else seem to have failed.
-#[gpui::test]
-fn a_file_that_was_pasted_ends_what_is_said_of_the_key_before_it(cx: &mut TestAppContext) {
-    let core = FakeCore::start("key-then-file");
+/// Let the session of a pane refuse "a", which waited in vain for a slow screen,
+/// then drop a file, which Core answers with `answer`, and then type "c". What
+/// reached the session, and what the pane said after the file and after "c".
+fn a_file_between_two_keys(
+    name: &str,
+    answer: FakeReply,
+    cx: &mut TestAppContext,
+) -> (Vec<String>, [Option<String>; 2]) {
+    let core = FakeCore::start(name);
     let (dir, window, mut vcx, pane) = worker_on_another_machine(&core, cx);
     focus_terminal_pane(window, &mut vcx, &pane);
     let received = core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
@@ -912,21 +916,50 @@ fn a_file_that_was_pasted_ends_what_is_said_of_the_key_before_it(cx: &mut TestAp
 
     let file = dir.path().join("a.txt");
     std::fs::write(&file, b"abc").unwrap();
-    let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
-    let path = "/api/agents/worker/files?name=a.txt";
-    core.route("POST", path, FakeReply::json(201, copy));
+    core.route("POST", "/api/agents/worker/files?name=a.txt", answer);
     let bounds = view.read_with(&vcx, |view, _| view.grid_bounds_and_cell().unwrap().0);
     let position = bounds.center();
     vcx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::none());
     vcx.update(|window, cx| assert!(drop_file(window, cx, position, &file)));
     wait_until(&mut vcx, window, |_, cx| {
         let view = view.read(cx);
-        !view.transferring() && view.input_answered() && !typed(&received).is_empty()
+        !view.transferring() && view.input_answered()
     });
-    assert_eq!(typed(&received), ["'/copy/a.txt'"]);
-    let said = view.read_with(&vcx, |view, _| view.message());
-    assert_eq!(said, None, "beside the pasted file");
+    let after_file = view.read_with(&vcx, |view, _| view.message());
+
+    type_terminal_text(&mut vcx, "c");
+    wait_until(&mut vcx, window, |_, cx| {
+        let arrived = typed(&received).last().is_some_and(|last| last == "c");
+        arrived && view.read(cx).input_answered()
+    });
+    let after_key = view.read_with(&vcx, |view, _| view.message());
     close_browser(window, &mut vcx);
+    (typed(&received), [after_file, after_key])
+}
+
+/// A key that waited in vain for a slow screen is said until the next input
+/// arrives. That is so for a file too, which would else seem to have failed.
+#[gpui::test]
+fn a_file_that_was_pasted_ends_what_is_said_of_the_key_before_it(cx: &mut TestAppContext) {
+    let copy = json!({"path": "/copy/a.txt", "bytes": 3, "media_type": "text/plain"});
+    let copy = FakeReply::json(201, copy);
+    let (arrived, said) = a_file_between_two_keys("key-then-file", copy, cx);
+    assert_eq!(arrived, ["'/copy/a.txt'", "c"]);
+    assert_eq!(said, [None, None], "beside the pasted file, then the key");
+}
+
+/// A file that failed is no such input: the key is still said, beside the file,
+/// and no longer than until the next one arrives.
+#[gpui::test]
+fn a_file_that_failed_keeps_nothing_of_the_key_before_it(cx: &mut TestAppContext) {
+    let refused = FakeReply::refused(409, "conflict", "Machine unreachable.");
+    let (arrived, said) = a_file_between_two_keys("key-then-no-file", refused, cx);
+    assert_eq!(arrived, ["c"]);
+    let file = "a.txt: Machine unreachable. Click the terminal to dismiss.";
+    let both = format!("{} {file}", crate::view::remote::NOT_SENT);
+    let [after_file, after_key] = said;
+    assert_eq!(after_file, Some(both), "after the file");
+    assert_eq!(after_key.as_deref(), Some(file), "after the next key");
 }
 
 /// A connected terminal takes the keys when Jump goes to it, and when closing
