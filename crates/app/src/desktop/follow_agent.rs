@@ -139,9 +139,9 @@ impl Browser {
         moved
     }
 
-    /// Whether every window with a terminal for the pane `leaf` lets it go where
-    /// the roster places its agent `name`: they all share what one saves. A pane
-    /// that none has drawn yet knows its agent by name alone.
+    /// Whether every window with a terminal for the pane `leaf`, or a note of the
+    /// agent it is to open, lets it go where the roster places its agent `name`: they
+    /// all share what one saves. Without either, a pane knows its agent by name alone.
     fn may_follow(
         &self,
         space: &Workspace,
@@ -151,13 +151,17 @@ impl Browser {
         cx: &Context<Self>,
     ) -> bool {
         let allows = |browser: &Self| {
-            browser.terminals.get(&leaf.id).is_none_or(|terminal| {
-                let terminal = terminal.read(cx);
-                let target = &terminal.target;
-                // One not drawn since an earlier move still names the old place.
-                let shows = target.matches_leaf(leaf) || target.moved_to(space, leaf);
-                !shows || terminal.may_move(agents, name, cx)
-            })
+            let Some(terminal) = browser.terminals.get(&leaf.id) else {
+                let noted = browser.expected_agents.get(&leaf.id);
+                return noted.is_none_or(|(attachment, agent)| {
+                    leaf.attachment.as_ref() != Some(attachment) || agent.may_move(agents, name)
+                });
+            };
+            let terminal = terminal.read(cx);
+            let target = &terminal.target;
+            // One not drawn since an earlier move still names the old place.
+            let shows = target.matches_leaf(leaf) || target.moved_to(space, leaf);
+            !shows || terminal.may_move(agents, name, cx)
         };
         allows(self)
             && cx

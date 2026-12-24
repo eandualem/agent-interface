@@ -99,10 +99,12 @@ terminal at it. That terminal keeps its last screen until the next session
 opens. The move is no new input, so whichever window saved it, the keys stay
 where they are in the tab. A session that still runs is never taken away: the
 first read after its end decides. An open terminal follows only the
-registration it was attached to; one not attached since the app started knows
-its agent by name alone, as the layout saves no registration. All windows share
+registration it was attached to, or was opened for; a saved pane that has had no
+terminal since the app started knows its agent by name alone, as the layout saves
+no registration. All windows share
 the saved attachment, so a pane moves only if every window with a terminal for
-it allows it by these rules, and by name alone only if none has one. Shells,
+it, or a note of the agent that it is to open (`expected_agents`), allows it by these
+rules, and by name alone only if none has either. Shells,
 sign-ins, run views and sessions on another tmux server stay where they are.
 The roster crate authenticates the Unix peer and upgrades a profile-scoped
 HTTP request to `agent-interface-terminal-v1`. The service grants watch or type access.
@@ -205,7 +207,42 @@ registration once per attached session. While the roster lists another one under
 the name, no pane, local or remote, opens by itself: it says so, and only a
 person's **Open again** goes to the agent that has the name now. While it lists
 nobody under the name, a session found under it may be that of an agent not listed
-yet, so a pane that knows its registration leaves that one to a person too.
+yet, so a pane that knows its registration leaves that one to a person too, unless
+Core has checked whose it is.
+A person opens the agent whose row they pressed, or none. The row's registration
+goes with the press: in `AgentTarget` from the sidebar, an agent's menu and Jump, in
+`NewPaneEvent::Remote` from the finder, whose rows are chosen by it too, and for a
+swarm's tab as the roster gives it at the press. A pane gets its terminal only once
+its save has landed, or its tab is shown, so `Browser::expected_agents` holds the
+registration until then, by pane and for the attachment it was chosen with. The
+terminals that a profile resolved again drops leave there what they go by, for the
+next ones: their registration, or that a person opened whoever has the name, or that
+only a person opens the next session, which a new terminal says at once and asks for
+nothing. A swarm's tab that is there already is given only what the press named, so
+a pane beside the swarm keeps its agent.
+A row without a registration, a run's view and a pane of the saved layout that no row
+led to name none, and local panes attach over tmux by the name.
+The roster may be older than the open. So a remote open also carries the
+registration that its pane knows (`expected_registration_id`), if the service listed
+`terminal_registration_v1` in the read of the profile right before it. Core then
+opens nothing for another agent, nor when nobody has the name, and answers 409
+`registration_changed`. The pane says that its agent is no longer registered under
+the name, and names another agent only while a roster lists one. It opens by itself
+only once a roster lists its own agent under the name again, as after a rename and
+back, whatever state that gives the agent: Core checks the open and says the rest. A
+roster read before the refusal still lists that agent, so the pane remembers the
+registration refused (`LiveTerminal::refused`) until a roster lists someone else or
+nobody, or a read begun after the refusal lists the agent. Until then no card offers
+to start a stopped agent, as the roster that lists it is the older one and a start
+goes by the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
+itself, whatever Core refused. If it loses a session that a person opened so before
+a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
+person opens the next one. `blocks_an_open` is the one answer that the retry, the
+roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
+is shown whatever the roster lists, as that is older: an agent just registered may
+not be in it yet. An older service is not told the registration.
+There only the check after the open stands between the pane and the other agent, and
+what it drops is left to a person in the same way.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
