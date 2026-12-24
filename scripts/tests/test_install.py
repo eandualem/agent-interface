@@ -862,7 +862,7 @@ if '--write-out' in args:
     def test_core_off_the_path_is_named_with_its_whole_path(self):
         self.core_releases()
         self.publish_core("0.2.0")
-        command = f'this works at once: "{self.core_cli}" doctor'
+        command = f"this works at once: '{self.core_cli}' doctor"
         self.assertIn(command, self.install(None).stdout)
         self.env["PATH"] += os.pathsep + str(self.core_cli.parent)
         self.assertNotIn(command, self.install(None).stdout)
