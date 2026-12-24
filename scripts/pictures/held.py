@@ -57,6 +57,7 @@ def ago(seconds):
 
 
 SINCE, ASKED = ago(600), ago(240)
+SENT = []  # the steps of a handover the service was sent, by path
 
 
 def agent(hold):
@@ -165,50 +166,65 @@ def rows(ui):
 
 
 def handover(ui):
-    """A handover in the open view and in Waiting on You, step by step."""
-    view, status = dict(min_x=USUAL, max_y=H - 48), dict(min_y=H - 48, last=True)
+    """A handover in the open view and in Waiting on You, step by step. Each
+    step needs the one before it: a press that is not made ends the run."""
+    # Each word is looked for in the part that shows it: over the whole view,
+    # with the page in it, words are missed and one reading takes long.
+    middle = (USUAL + W) // 2
+    header, notice = dict(min_x=USUAL, min_y=50, max_y=82), dict(min_x=USUAL, min_y=84, max_y=224)
+    resting = dict(min_x=middle - 400, max_x=middle + 400, min_y=H // 2 - 140, max_y=H // 2 + 160)
+    cards = dict(min_x=middle - 500, max_x=middle + 500, min_y=H - 750, max_y=H - 420)
+    status = dict(min_y=H - 48, last=True)
 
-    def waiting_on_you(name):
+    def shot(name):
+        ui.still()
+        ui.shot(name)
+
+    def need(made, name):
+        if not made:
+            sys.exit(f"stopped before {name}: the press it shows was not made")
+
+    def press(name, x, path, **part):
+        """Press the button at `x` that sends `path`, for the picture `name`.
+        It is one row under what the step costs, words that are read in every
+        theme, as a button's own are not."""
+        costs = ui.wait("anything", tries=60, **part)
+        if costs:
+            ui.click_at(x, ui.middle(costs)[1] + ROW)
+        need(costs and ui.poll(lambda: path in SENT, 30), name)
+
+    def waiting_on_you(name, word):
         if ui.click("Decisions", tries=30, **status):
-            ui.wait("scout", tries=30, **view)
-            ui.still()
-            ui.shot(name)
+            ui.wait(word, tries=30, **cards)
+            shot(name)
             for _ in range(2):  # a second Escape only if the first did not close it
                 ui.key("Escape")
-                if not ui.find("Decisions", **view):
+                if not ui.find("Decisions", **cards):
                     break
 
     # A browser whose agent has not asked: what it costs is read first. Its
     # machine refuses, and the page goes on under the reason.
     ui.click("Timetable", tries=60, max_x=USUAL)
-    if ui.click("Take", tries=60, **view):
-        ui.still()
-        ui.shot("1-not-asked")
-        ui.click("Open", **view)
-        ui.wait("screen", tries=30, **view)
-        ui.still()
-        ui.shot("2-refused")
-        ui.click("Not", **view)
+    need(ui.click("Take", tries=60, **header), "1-not-asked")
+    shot("1-not-asked")
+    press("2-refused", USUAL + 100, "/api/browsers/browser-1/handover", **notice)
+    ui.wait("screen", tries=30, **notice)
+    shot("2-refused")
     # One whose agent asks, in a tab of its own.
     ui.click("Changelog", tries=60, max_x=USUAL)
-    ui.wait("Open", tries=60, **view)
-    ui.still()
-    ui.shot("3-asked")
+    ui.wait("asks", tries=60, **notice)
+    shot("3-asked")
     ui.resize(900, 480)
-    ui.still()
-    ui.shot("4-asked-low")
+    shot("4-asked-low")
     ui.resize(W, H)
-    waiting_on_you("5-waiting-on-you")
-    ui.click("Open", **view)
-    ui.wait("Done", tries=30, **view)
-    ui.still()
-    ui.shot("6-with-you")
-    waiting_on_you("7-waiting-on-you-done")
-    # The words above the button name it too.
-    ui.click("Done", last=True, **view)
-    ui.wait("Waiting", tries=30, **view)
-    ui.still()
-    ui.shot("8-given-back")
+    waiting_on_you("5-waiting-on-you", "scout")
+    press("6-with-you", USUAL + 100, "/api/browsers/browser-0/handover", **notice)
+    ui.wait("finished", tries=30, **resting)
+    shot("6-with-you")
+    waiting_on_you("7-waiting-on-you-done", "finished")
+    press("8-given-back", middle, "/api/browsers/browser-0/handover/done", **resting)
+    ui.wait("Waiting", tries=30, **resting)
+    shot("8-given-back")
 
 
 with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
@@ -233,6 +249,7 @@ with tempfile.TemporaryDirectory(prefix="ai-held-") as d:
             sent = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
             answer = hand_over(self.path) if self.command == "POST" else None
             if answer:
+                SENT.append(self.path)
                 print("sent", self.path, sent, flush=True)
             send_json(self, *(answer or (404, {})))
 
