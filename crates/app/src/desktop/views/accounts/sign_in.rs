@@ -2990,7 +2990,11 @@ impl Dialog {
                     "Can't reach Agent Interface Core to follow the sign-in. Trying again.".into(),
                 )
             }))
-            .children(self.note.clone().map(|text| warning(self, cx, text)))
+            .children(
+                self.note
+                    .clone()
+                    .map(|text| warning(self, cx, text).debug_selector(|| "sign-in-note".into())),
+            )
             .when(ended, |el| {
                 el.child(
                     buttons().child(

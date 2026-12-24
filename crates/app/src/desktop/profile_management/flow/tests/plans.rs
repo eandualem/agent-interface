@@ -65,35 +65,45 @@ fn fifty_long_plans_leave_continue_and_cancel_in_reach_in_new_profile(
     cx.simulate_keystrokes("enter");
     settle(cx);
 
-    // The keys choose the last one, which is scrolled into sight; Enter sends
-    // it, and Continue and Cancel take a press where they stand.
-    let list = cx.debug_bounds("sign-in-plans").expect("the plans");
+    // Up chooses the last one, which is scrolled into sight from its start,
+    // since it is taller than the list.
     let since = server.request_cursor();
-    let foot = px(t.size.window_height);
-    for by_key in [true, false] {
+    let choose_last = |cx: &mut gpui::VisualTestContext| {
         cx.simulate_keystrokes("up");
         settle(cx);
+        let list = cx.debug_bounds("sign-in-plans").expect("the plans");
         let last = cx.debug_bounds("sign-in-plan-50").expect("the last");
-        assert!(
-            last.top() >= list.top() && last.bottom() <= list.bottom(),
-            "{last:?} in {list:?}"
-        );
-        if by_key {
-            cx.simulate_keystrokes("enter");
-        } else {
-            let at = cx.debug_bounds("sign-in-plan-continue").unwrap();
-            assert!(at.bottom() <= foot, "Continue at {at:?}");
-            cx.simulate_click(at.center(), gpui::Modifiers::none());
-        }
-        settle(cx);
+        let off = (last.top() - list.top()).abs();
+        assert!(off < px(1.0), "{last:?} in {list:?}");
+    };
+    let chosen = || {
         let sent = server.requests().split_off(since);
-        let sent: Vec<_> = sent.iter().filter(|r| r.method == "POST").collect();
-        assert_eq!(sent.len(), if by_key { 1 } else { 2 });
-        assert!(sent.iter().all(|r| r.path == path("/s1/plan")));
-        assert!(sent.iter().all(|r| r.json() == json!({"number": 50})));
+        let sent = sent.iter().filter(|r| r.method == "POST");
+        sent.map(|r| (r.path.clone(), r.json())).collect::<Vec<_>>()
+    };
+    let last = (path("/s1/plan"), json!({"number": 50}));
+    choose_last(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(chosen(), [last.clone()]);
+
+    // Core refuses it. What the dialog says of that, Continue and Cancel stand
+    // above the status row, and both take a press where they stand.
+    let foot = cx.debug_bounds("status-row").expect("the row").top();
+    for shown in [
+        "sign-in-plan-continue",
+        "sign-in-cancel-running",
+        "sign-in-note",
+    ] {
+        let at = cx.debug_bounds(shown).expect(shown);
+        assert!(at.bottom() <= foot, "{shown} at {at:?} over {foot:?}");
     }
+    choose_last(cx);
+    let at = cx.debug_bounds("sign-in-plan-continue").unwrap();
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    settle(cx);
+    assert_eq!(chosen(), [last.clone(), last]);
     let at = cx.debug_bounds("sign-in-cancel-running").unwrap();
-    assert!(at.bottom() <= foot, "Cancel at {at:?}");
     cx.simulate_click(at.center(), gpui::Modifiers::none());
     settle(cx);
     server.wait_for_request(since, "DELETE", &path("/s1"));

@@ -118,9 +118,11 @@ fn shown(harness: &mut BoundViewHarness, login: &Entity<super::super::Dialog>) -
 /// Returns whether the view took each of them.
 fn press(harness: &mut BoundViewHarness, keys: &str) -> bool {
     harness.update(|pane, window, cx| {
-        keys.split(' ').fold(true, |all, key| {
-            pane.key(&gpui::Keystroke::parse(key).unwrap(), window, cx) && all
-        })
+        let mut all = true;
+        for key in keys.split(' ') {
+            all &= pane.key(&gpui::Keystroke::parse(key).unwrap(), window, cx);
+        }
+        all
     })
 }
 
@@ -181,12 +183,7 @@ fn the_plans_are_listed_after_the_code_and_the_one_chosen_is_sent_once(
     beat(&mut harness);
     assert!(choices(&harness).is_empty());
 
-    // Sent once, also with a read under way that still has the question.
-    harness
-        .visual
-        .executor()
-        .advance_clock(Duration::from_secs(1));
-    asks_again(&harness, "GET", &one());
+    // Sent once.
     let after = FakeReply::ok(reply("signing_in", "none"));
     harness.core.route("POST", &path(PLAN), after.clone());
     harness.core.route("GET", &one(), after);
@@ -202,6 +199,26 @@ fn the_plans_are_listed_after_the_code_and_the_one_chosen_is_sent_once(
     harness.core.route("GET", &one(), FakeReply::ok(done));
     beat(&mut harness);
     harness.wait_until(|_, cx| matches!(login.read(cx).stage, super::super::Stage::Users(_)));
+    harness.finish();
+}
+
+/// A read from before the choice can come back after Core has answered it,
+/// still with the question. Each run takes the answers in an order of its own.
+#[gpui::test(iterations = 20)]
+fn a_read_from_before_the_choice_does_not_bring_the_question_back(cx: &mut gpui::TestAppContext) {
+    let (mut harness, _accounts, login) = asked(cx);
+    let after = FakeReply::ok(reply("signing_in", "none"));
+    harness.core.route("POST", &path(PLAN), after);
+    press(&mut harness, "down");
+    let reads = sent(&harness, "GET", &one()).len();
+    harness.update(|_, _, cx| login.update(cx, |dialog, cx| assert!(dialog.tick(cx))));
+    press(&mut harness, "enter");
+    harness.visual.run_until_parked();
+    assert_eq!(sent(&harness, "GET", &one()).len(), reads + 1);
+    let text = shown(&mut harness, &login);
+    assert_eq!(choices(&harness), [number(1)]);
+    assert!(text.contains("Signing in…"), "{text}");
+    assert!(!text.contains(BUSINESS), "{text}");
     harness.finish();
 }
 
@@ -554,25 +571,24 @@ fn fifty_long_plans_leave_continue_and_cancel_in_reach_over_usage(cx: &mut gpui:
         assert!(texts.contains(&label(n)), "{texts:?}");
     }
 
-    // The last one, by its key, is scrolled into sight, and Continue and
-    // Cancel take a press where they stand.
+    // The last one, by its key, is scrolled into sight from its start, since
+    // it is taller than the list. Continue and Cancel take a press where they
+    // stand.
     app.vcx.simulate_keystrokes("up");
     app.vcx.refresh().unwrap();
     app.vcx.run_until_parked();
     let list = app.vcx.debug_bounds("sign-in-plans").expect("the list");
     let last = app.vcx.debug_bounds("sign-in-plan-50").expect("the last");
-    assert!(
-        last.top() >= list.top() && last.bottom() <= list.bottom(),
-        "{last:?} in {list:?}"
-    );
+    let off = (last.top() - list.top()).abs();
+    assert!(off < gpui::px(1.0), "{last:?} in {list:?}");
+    let foot = app.vcx.debug_bounds("status-row").expect("the row").top();
     let since = app.core_a.request_cursor();
     for (control, method, path) in [
         ("sign-in-plan-continue", "POST", on(PLAN)),
         ("sign-in-cancel-running", "DELETE", on("/sign-ins/s1")),
     ] {
         let at = app.vcx.debug_bounds(control).expect(control);
-        let foot = gpui::px(t.size.window_height);
-        assert!(at.bottom() <= foot, "{control} at {at:?}");
+        assert!(at.bottom() <= foot, "{control} at {at:?} over {foot:?}");
         app.vcx.simulate_click(at.center(), gpui::Modifiers::none());
         wait_for_request(&app.core_a, &mut app.vcx, since, method, &path);
     }
