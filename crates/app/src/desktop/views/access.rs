@@ -42,6 +42,7 @@ mod preflight;
 mod restart;
 mod scope;
 mod ssh;
+mod state_row;
 mod swarms;
 #[cfg(test)]
 mod tests;
