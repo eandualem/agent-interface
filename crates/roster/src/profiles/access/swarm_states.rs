@@ -92,12 +92,19 @@ pub(super) fn read<'de, D: Deserializer<'de>>(json: D) -> Result<SwarmStates, D:
     Ok(
         entries.map_or_else(SwarmStates::default, |entries| SwarmStates {
             known: Known::Read,
-            swarms: entries
-                .iter()
-                .map(|entry| crate::object(entry.get()).unwrap_or_default())
-                .collect(),
+            swarms: entries.iter().map(|sent| entry(sent.get())).collect(),
         }),
     )
+}
+
+/// One entry of the list. Without the swarm it is of, it makes nothing known,
+/// unless something is still there.
+fn entry(sent: &str) -> SwarmState {
+    let mut swarm: SwarmState = crate::object(sent).unwrap_or_default();
+    if swarm.swarm.is_none() && swarm.state != State::Ending {
+        swarm.state = State::Unknown;
+    }
+    swarm
 }
 
 impl SwarmStates {
@@ -106,19 +113,16 @@ impl SwarmStates {
     ///
     /// A swarm that still had something taken away goes on doing so until
     /// something certain is read of it: another state it is in, or a whole list
-    /// that doesn't name it. Without a list, that all is well with a swarm, or
-    /// will be, isn't known any more either.
+    /// that doesn't name it. Without a list, nothing else is known of a swarm.
     pub fn after(self, read: Self) -> Self {
         let last = self.swarms;
         if read.known != Known::Read {
-            let doubted = |mut swarm: SwarmState| {
-                if matches!(swarm.state, State::HasIt | State::Waiting) {
-                    swarm = SwarmState {
-                        swarm: swarm.swarm,
-                        ..SwarmState::default()
-                    };
-                }
-                swarm
+            let doubted = |swarm: SwarmState| match swarm.state {
+                State::Ending => swarm,
+                _ => SwarmState {
+                    swarm: swarm.swarm,
+                    ..SwarmState::default()
+                },
             };
             return Self {
                 known: Known::InDoubt,

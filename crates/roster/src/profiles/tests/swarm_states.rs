@@ -82,7 +82,7 @@ fn an_entry_that_cannot_be_read_stays_and_costs_the_others_nothing() {
         [
             ("?", State::Unknown),
             ("a", State::Unknown),
-            ("?", State::HasIt),
+            ("?", State::Unknown),
             ("c", State::Ending),
             ("d", State::HasIt),
         ]
@@ -93,6 +93,18 @@ fn an_entry_that_cannot_be_read_stays_and_costs_the_others_nothing() {
     );
     // What it still has can't be told, but that it does can.
     assert_eq!(read.swarms[3].still_have, None);
+    // One grant this version can't read hides neither itself nor the others.
+    let grants = json!([
+        {"kind": "calendar", "calendar": "team"},
+        {"kind": "folder", "entry": "folder", "path": "/work/docs", "access": "read",
+         "external_read_only": false},
+    ]);
+    let ending = states(Some(json!([{
+        "swarm": "c", "state": "ending",
+        "still_have": {"development_access": false, "grants": grants}
+    }])));
+    let still = ending.swarms[0].still_have.as_ref().unwrap();
+    assert!(!still.grants[0].grant().readable() && still.grants[1].grant().readable());
 
     // No list at all is not an empty one.
     for list in [None, Some(Value::Null), Some(json!({"swarm": "a"}))] {
@@ -144,6 +156,13 @@ fn what_a_swarm_still_has_goes_only_once_something_certain_is_read() {
     assert_eq!(now.reason.as_deref(), Some("Core's words"));
     assert_eq!((now.still_have, now.members), (kept.still_have, Some(5)));
 
+    // Which swarm it is needn't be told for that.
+    let nameless = |state: &str| states(Some(json!([{"state": state}])));
+    assert_eq!(
+        shown(&nameless("ending").after(nameless("has_it"))),
+        [("?", State::Ending)]
+    );
+
     // It stays one line however often nothing certain is read.
     let mut states_now = before;
     for _ in 0..3 {
@@ -156,7 +175,7 @@ fn what_a_swarm_still_has_goes_only_once_something_certain_is_read() {
 }
 
 #[test]
-fn without_a_list_no_swarm_is_known_to_have_it_until_one_is_read() {
+fn without_a_list_only_what_a_swarm_still_has_stays_known_until_one_is_read() {
     let list: Value =
         serde_json::from_str(include_str!("../access/fixtures/swarm-states.json")).unwrap();
     let read = states(Some(list));
@@ -168,11 +187,18 @@ fn without_a_list_no_swarm_is_known_to_have_it_until_one_is_read() {
             ("web", State::Unknown),
             ("app", State::Unknown),
             ("docs", State::Ending),
-            ("site", State::Refused),
+            ("site", State::Unknown),
             ("lab", State::Unknown),
-            ("tools", State::Partly),
+            ("tools", State::Unknown),
         ]
     );
+    // With its counts and what it is; of the others only the name is left.
+    assert_eq!(doubted.swarms[2], read.swarms[2]);
+    let site = SwarmState {
+        swarm: Some("site".into()),
+        ..Default::default()
+    };
+    assert_eq!(doubted.swarms[3], site);
     assert_eq!(doubted.after(read.clone()), read);
     // That none runs is in doubt too.
     let none = states(Some(json!([]))).after(SwarmStates::default());
