@@ -1,10 +1,15 @@
 //! Terminal file input. The live terminal identifies the destination. The
 //! background worker never chooses another pane or follows a new connection.
 
-use super::{Input, PaneId, TerminalView, clipboard};
+use super::{Input, PaneId, TerminalView, backend::Backend, clipboard};
 use agent_interface_roster::profiles::{AddError, Connection, Error, files::LIMIT};
 use gpui::{App, ClipboardEntry, ClipboardItem, Context, ExternalPaths};
-use std::{io::Read, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::Arc};
+use std::{
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    sync::{Arc, Weak},
+};
 
 pub(super) type Destination = Box<dyn Fn(&App) -> Route>;
 
@@ -112,6 +117,11 @@ fn refusal(error: AddError) -> String {
     }
 }
 
+/// Whether the session the files were dropped on is still there.
+fn live(backend: &Weak<dyn Backend>) -> bool {
+    backend.upgrade().is_some_and(|backend| !backend.closed())
+}
+
 impl TerminalView {
     pub(crate) fn route_files(&mut self, route: impl Fn(&App) -> Route + 'static) {
         self.file_route = Some(Box::new(route));
@@ -212,12 +222,18 @@ impl TerminalView {
         self.input_rejection = None;
         let (connection, agent) = (connection.clone(), agent.clone());
         let backend = Arc::downgrade(self.panes.as_ref().unwrap());
-        let work = cx.background_executor().spawn(async move {
-            let live = || backend.upgrade().is_some_and(|b| !b.closed());
+        cx.spawn(async move |this, cx| {
             let mut paths = ExternalPaths(Default::default());
             let mut errors = Vec::new();
+            // Each goes by the agent's name, which can change hands meanwhile.
+            let same = |cx: &mut gpui::AsyncApp| {
+                live(&backend)
+                    && this
+                        .update(cx, |view, cx| route.same_upload(&view.destination(cx)))
+                        .unwrap_or(false)
+            };
             for file in files {
-                if !live() {
+                if !same(cx) {
                     break;
                 }
                 let name = file.name();
@@ -225,27 +241,34 @@ impl TerminalView {
                     Source::Image(image) => image.format.mime_type(),
                     Source::Path(_) => media_type(&name),
                 };
-                let answer = file.read().and_then(|bytes| {
-                    connection
-                        .drop_file(
-                            &agent,
-                            &name,
-                            bytes,
-                            mime,
-                            &uuid::Uuid::now_v7().simple().to_string(),
-                            live,
-                        )
-                        .map_err(refusal)
+                let read = cx.background_executor().spawn(async move { file.read() });
+                let read = read.await;
+                // To read it can take long.
+                if !same(cx) {
+                    break;
+                }
+                let (connection, agent, backend) =
+                    (connection.clone(), agent.clone(), backend.clone());
+                let sent = name.clone();
+                let answer = cx.background_executor().spawn(async move {
+                    read.and_then(|bytes| {
+                        connection
+                            .drop_file(
+                                &agent,
+                                &sent,
+                                bytes,
+                                mime,
+                                &uuid::Uuid::now_v7().simple().to_string(),
+                                || live(&backend),
+                            )
+                            .map_err(refusal)
+                    })
                 });
-                match answer {
+                match answer.await {
                     Ok(path) => paths.0.push(path.into()),
                     Err(reason) => errors.push(format!("{name}: {reason}")),
                 }
             }
-            (paths, errors)
-        });
-        cx.spawn(async move |this, cx| {
-            let (paths, mut errors) = work.await;
             let _ = this.update(cx, |view, cx| {
                 view.transferring = false;
                 view.take_update();

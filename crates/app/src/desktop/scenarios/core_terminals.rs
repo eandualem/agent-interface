@@ -1781,14 +1781,24 @@ fn core_5xx_mid_session_surfaces_unavailable_while_local_terminal_works(cx: &mut
     drop(dir);
 }
 
-fn drop_file(
+pub(super) fn drop_file(
     w: &mut gpui::Window,
     cx: &mut gpui::App,
     position: gpui::Point<gpui::Pixels>,
     file: &std::path::Path,
 ) -> bool {
+    drop_files(w, cx, position, &[file.to_owned()])
+}
+
+/// Let go of `files` over `position`. Whether a terminal took them.
+pub(super) fn drop_files(
+    w: &mut gpui::Window,
+    cx: &mut gpui::App,
+    position: gpui::Point<gpui::Pixels>,
+    files: &[std::path::PathBuf],
+) -> bool {
     use gpui::{FileDropEvent, InputEvent};
-    let paths = gpui::ExternalPaths([file.to_owned()].into_iter().collect());
+    let paths = gpui::ExternalPaths(files.iter().cloned().collect());
     w.dispatch_event(
         FileDropEvent::Entered { position, paths }.to_platform_input(),
         cx,
@@ -1932,8 +1942,8 @@ fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut Test
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }));
 
-    // Submit a staged screenshot, then invalidate the roster in the same
-    // foreground turn, before the successful reply can paste its path.
+    // Submit a staged screenshot, then invalidate the roster once it was sent,
+    // before the successful reply can paste its path.
     let (view, roster) = window
         .read_with(&vcx, |b, cx| {
             (
@@ -1965,6 +1975,15 @@ fn remote_paste_sends_file_bytes_and_quotes_only_successful_copies(cx: &mut Test
                 .unwrap()
                 .contains("already in progress")
         );
+    });
+    let sent = || {
+        let requests = service.requests();
+        requests.iter().any(|r| r.path.ends_with("name=Shot.png"))
+    };
+    while !sent() {
+        assert!(vcx.executor().tick(), "the screenshot is never sent");
+    }
+    vcx.update(|w, cx| {
         roster.stop_updates();
         roster.update(agent_interface_roster::Snapshot::default());
         assert!(!drop_file(w, cx, position, &shot));

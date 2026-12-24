@@ -1333,26 +1333,27 @@ impl Store {
     /// Explicitly clear an outgoing submission (user clicked Discard, Dismiss,
     /// or Change answers). For any key in `mark_prior_keys` that still retains
     /// a draft, records `prior_may_have_arrived = true` so the warning persists
-    /// across restart and edits until explicitly cleared or accepted.
+    /// across restart and edits until explicitly cleared or accepted. Whether
+    /// it was there to clear.
     fn clear_outgoing(
         &mut self,
         profile_id: &str,
         key: &DraftKey,
         request_id: Option<&str>,
         mark_prior_keys: &[DraftKey],
-    ) {
+    ) -> bool {
         if profile_id.is_empty() {
-            return;
+            return false;
         }
         let state = self.ensure_loaded(profile_id);
         let storage_key = key.storage_key();
         let Some(record) = state.entries.get_mut(&storage_key) else {
-            return;
+            return false;
         };
         let matches = request_id
             .is_none_or(|id| record.outgoing.as_ref().is_some_and(|o| o.request_id == id));
         if !matches || record.outgoing.take().is_none() {
-            return;
+            return false;
         }
         if record.is_empty() {
             state.entries.remove(&storage_key);
@@ -1365,6 +1366,7 @@ impl Store {
             }
         }
         state.touch();
+        true
     }
 
     /// Prepare a write snapshot for `profile_id` if dirty (or if `force` is
@@ -1750,6 +1752,23 @@ fn flush_profile_under_write_lock(
     force: bool,
     verify_outgoing: Option<(&DraftKey, &str, &OutgoingPayload)>,
 ) -> std::io::Result<()> {
+    if merge_profile_under_write_lock(store, profile_id, clear_timer, force, verify_outgoing)? {
+        return Ok(());
+    }
+    Err(std::io::Error::other(
+        "another copy of the app has an unfinished message for the same item",
+    ))
+}
+
+/// Join `profile_id`'s file and what is held here, in both. Whether all of it
+/// could be written: a submission is not where another copy has its own.
+fn merge_profile_under_write_lock(
+    store: &Mutex<Store>,
+    profile_id: &str,
+    clear_timer: bool,
+    force: bool,
+    verify_outgoing: Option<(&DraftKey, &str, &OutgoingPayload)>,
+) -> std::io::Result<bool> {
     let snapshot = store
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -1761,7 +1780,7 @@ fn flush_profile_under_write_lock(
         next_gen,
     }) = snapshot
     else {
-        return Ok(());
+        return Ok(true);
     };
     let result = (|| -> std::io::Result<Merged> {
         let directory = path
@@ -1801,14 +1820,9 @@ fn flush_profile_under_write_lock(
     let mut guard = store.lock().unwrap_or_else(|poison| poison.into_inner());
     match result {
         Ok(merged) => {
-            let held = !merged.held.is_empty();
+            let whole = merged.held.is_empty();
             guard.finish_write(profile_id, &ours, merged);
-            if held {
-                return Err(std::io::Error::other(
-                    "another copy of the app has an unfinished message for the same item",
-                ));
-            }
-            Ok(())
+            Ok(whole)
         }
         Err(error) => {
             tracing::warn!(event = "drafts_save_failed", %error, "Could not save local drafts");
@@ -1829,6 +1843,22 @@ fn flush_profile_with(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     flush_profile_under_write_lock(store, profile_id, clear_timer, force, verify_outgoing)
+}
+
+/// Take over what another copy of the app has written of `profile_id` since,
+/// before something it may have settled is changed here. After an error that is
+/// not known. Waits for the disk and for the other copy: never call it on the UI
+/// thread, which then announces the change.
+pub(in crate::desktop) fn take_other_copies(profile_id: &str) -> std::io::Result<()> {
+    let _write = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    // Kept in no file, it is known to this copy alone.
+    let kept = lock_store().file_path(profile_id).is_some();
+    if kept {
+        merge_profile_under_write_lock(&STORE, profile_id, false, true, None)?;
+    }
+    Ok(())
 }
 
 /// Atomically promote a waiting discussion entry (`waiting_id`) into `key`'s
@@ -2358,8 +2388,8 @@ pub(in crate::desktop) fn clear_outgoing_keeping_warning(
     request_id: Option<&str>,
     mark_prior_keys: &[DraftKey],
     cx: &mut gpui::App,
-) {
-    lock_store().clear_outgoing(profile_id, key, request_id, mark_prior_keys);
+) -> bool {
+    let cleared = lock_store().clear_outgoing(profile_id, key, request_id, mark_prior_keys);
     notify_changed(cx);
     let profile_id = profile_id.to_owned();
     cx.background_executor()
@@ -2367,16 +2397,37 @@ pub(in crate::desktop) fn clear_outgoing_keeping_warning(
             let _ = flush_profile_with(&STORE, &profile_id, false, false, None);
         })
         .detach();
+    cleared
 }
 
 /// Explicitly clear an outgoing submission without marking any draft warning.
+/// Whether it was there to clear.
 pub(in crate::desktop) fn clear_outgoing(
     profile_id: &str,
     key: &DraftKey,
     request_id: Option<&str>,
     cx: &mut gpui::App,
-) {
-    clear_outgoing_keeping_warning(profile_id, key, request_id, &[], cx);
+) -> bool {
+    clear_outgoing_keeping_warning(profile_id, key, request_id, &[], cx)
+}
+
+/// Clear a submission that was refused, and still is: the same request can have
+/// been sent again since. Whether it was there to clear.
+pub(in crate::desktop) fn clear_refused(
+    profile_id: &str,
+    key: &DraftKey,
+    request_id: &str,
+    cx: &mut gpui::App,
+) -> bool {
+    let cleared = {
+        let mut store = lock_store();
+        let outgoing = store.get(profile_id, key).and_then(|r| r.outgoing);
+        outgoing.is_some_and(|o| o.refused_reason.is_some())
+            && store.clear_outgoing(profile_id, key, Some(request_id), &[])
+    };
+    notify_changed(cx);
+    flush_profile_in_background(profile_id, cx);
+    cleared
 }
 
 /// Schedule a background flush of all dirty profiles (for pane/tab/window close).
@@ -3200,6 +3251,40 @@ mod tests {
         // discard_waiting removes the remaining waiting entry.
         assert!(reopened.discard_waiting("p1", &key, &newer));
         assert!(reopened.unowned_waiting("p1", &key).is_empty());
+    }
+
+    /// Edit looks at what another copy of the app did with a refused message
+    /// first, or both would send it.
+    #[test]
+    fn a_refusal_that_another_copy_settled_is_not_there_to_clear() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key = doc_key("doc-refused");
+        let origin = identity("p1", "inst-1", "life-1");
+        let req = make_v7(1_800_000_040_000);
+        let out = doc_outgoing(&req, &origin, "doc-refused", "A");
+        let [a, b] = two_copies(dir.path());
+        let look = |store: &Mutex<Store>| {
+            flush_profile_with(store, "p1", false, true, None).expect("read again");
+        };
+        {
+            let mut a = a.lock().unwrap();
+            a.mark_outgoing("p1", &key, out, None).unwrap();
+            a.settle_refused("p1", &key, &req, None, Some("Too long."));
+        }
+        look(&a);
+        look(&b);
+        assert!(
+            b.lock()
+                .unwrap()
+                .clear_outgoing("p1", &key, Some(&req), &[])
+        );
+        look(&b);
+        look(&a);
+        assert!(
+            !a.lock()
+                .unwrap()
+                .clear_outgoing("p1", &key, Some(&req), &[])
+        );
     }
 
     #[test]

@@ -55,9 +55,29 @@ fn pane(top: &Path, cx: &mut TestAppContext) -> (WindowHandle<Code>, VisualTestC
 fn settle(window: &WindowHandle<Code>, visual: &mut VisualTestContext, cx: &mut TestAppContext) {
     wait_code_cx(cx, window, |code, cx| {
         let open = code.open.as_ref().unwrap();
-        open.is_idle() && open.tree.is_some() && code.file.read(cx).is_idle()
+        let has_tree = open.tree.is_some() && !open.watched.tree_turn.is_behind();
+        open.is_idle() && has_tree && code.file.read(cx).is_idle()
     });
     test_core::draw_window(visual);
+}
+
+/// Look again at what has changed on disk.
+fn look_again(
+    window: &WindowHandle<Code>,
+    visual: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+) {
+    window
+        .update(visual, |code, _, cx| {
+            let common = code.open.as_ref().unwrap().common.clone();
+            code.repos.update(cx, |repos, _| {
+                let state = repos.repos.get_mut(&common).unwrap();
+                state.worktree_read_at.clear();
+            });
+            code.wake(cx);
+        })
+        .unwrap();
+    settle(window, visual, cx);
 }
 
 #[gpui::test]
@@ -95,6 +115,45 @@ fn steps_lead_through_the_changed_files_and_back(cx: &mut TestAppContext) {
                 assert_eq!(code.is_in_file(window, cx), number > 0, "step {number}");
             })
             .unwrap();
+    }
+    test_core::close_window(&mut visual, window);
+}
+
+/// A step from it leads on from where it was, among the files that Git tracks or
+/// after them, among the new ones.
+#[gpui::test]
+fn a_file_that_is_not_changed_any_more_still_leads_on(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("reverted-repo");
+    repository(&top, &["b", "d", "f"]);
+    for name in ["b", "d", "f", "a", "c", "e"] {
+        fs::write(top.join(name), lines(&[0])).unwrap();
+    }
+
+    let (window, mut visual) = pane(&top, cx);
+    let open = |visual: &VisualTestContext| {
+        let open = window.read_with(visual, |code, _| code.open.as_ref().unwrap().file.clone());
+        open.unwrap().unwrap()
+    };
+    // The order is b, d, f and then a, c, e.
+    for (gone, before, after) in [("d", "b", "f"), ("c", "a", "e")] {
+        for (keys, to) in [("f7", after), ("shift-f7", before)] {
+            fs::write(top.join(gone), lines(&[0])).unwrap();
+            look_again(&window, &mut visual, cx);
+            window
+                .update(&mut visual, |code, _, cx| code.select_file(gone.into(), cx))
+                .unwrap();
+            settle(&window, &mut visual, cx);
+            match gone {
+                "d" => fs::write(top.join(gone), lines(&[])).unwrap(),
+                _ => fs::remove_file(top.join(gone)).unwrap(),
+            }
+            look_again(&window, &mut visual, cx);
+            assert_eq!(open(&visual), gone);
+            visual.simulate_keystrokes(keys);
+            settle(&window, &mut visual, cx);
+            assert_eq!(open(&visual), to, "{keys} from {gone}");
+        }
     }
     test_core::close_window(&mut visual, window);
 }
@@ -158,17 +217,7 @@ fn the_next_file_is_named_and_follows_what_changes(cx: &mut TestAppContext) {
     assert_eq!(next(cx), Some(("c".to_owned(), Some(2), Some(2))));
 
     fs::write(top.join("b"), b"\0").unwrap();
-    window
-        .update(&mut visual, |code, _, cx| {
-            let common = code.open.as_ref().unwrap().common.clone();
-            code.repos.update(cx, |repos, _| {
-                let state = repos.repos.get_mut(&common).unwrap();
-                state.worktree_read_at.clear();
-            });
-            code.wake(cx);
-        })
-        .unwrap();
-    settle(&window, &mut visual, cx);
+    look_again(&window, &mut visual, cx);
     assert_eq!(next(cx), Some(("b".to_owned(), None, None)));
 
     window
