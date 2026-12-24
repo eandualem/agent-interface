@@ -910,6 +910,45 @@ fn a_pane_that_only_watches_shows_all_of_a_larger_session(cx: &mut TestAppContex
     close_browser(window, &mut vcx);
 }
 
+/// A pane made narrower while its session is gone still asks for the size that
+/// one had, at which the lines above its screen fit. Then it declares its own.
+#[gpui::test]
+fn a_pane_made_narrower_while_its_session_is_gone_keeps_its_older_lines(cx: &mut TestAppContext) {
+    let core = FakeCore::start("narrower");
+    route_default_core(&core);
+    place_worker(&core, "other-machine", "busy");
+    let before = core.enable_remote_terminal("worker", "type", 80, 20, b"FIRST_SCREEN".to_vec());
+    let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+    let pane = open_worker(window, &mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    wait_until(&mut vcx, window, |_, _| !resizes(&before).is_empty());
+    print_older_lines(&core, window, &mut vcx, &pane);
+
+    let away = FakeReply::refused(503, "machine_unreachable", "The machine is away.");
+    let away = (away, "The machine is away.");
+    lose_the_session(&core, window, &mut vcx, &pane, "connection_lost", away);
+    vcx.simulate_resize(gpui::size(px(938.0), px(800.0)));
+    let after = core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
+    pass_a_minute(&mut vcx);
+    wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert_eq!(asked_size(&core), (80, 20));
+    wait_until(&mut vcx, window, |_, _| !resizes(&after).is_empty());
+    let (cols, rows) = resizes(&after)[0];
+    assert!(cols < resizes(&before)[0].0, "{cols} columns now");
+
+    core.resize_remote_terminal(cols, rows);
+    wait_until(&mut vcx, window, |browser, cx| {
+        let view = browser.terminals[&pane].read(cx).terminal_view().unwrap();
+        let size = view.read(cx).screen_size();
+        size.is_some_and(|(at, _)| u64::from(at) == cols)
+    });
+    focus_terminal_pane(window, &mut vcx, &pane);
+    vcx.simulate_keystrokes("shift-home");
+    wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
+    assert_eq!(resizes(&after), [(cols, rows)], "once");
+    close_browser(window, &mut vcx);
+}
+
 /// Core opens a terminal at the size it is asked for, has the program draw at
 /// it and sends that screen. A pane that opens again asks for the size its last
 /// session had: at another one the program is drawn anew twice, and the lines
