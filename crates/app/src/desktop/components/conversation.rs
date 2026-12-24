@@ -557,14 +557,12 @@ pub fn changed_chip(
             .px(px(t.space.s10))
             .rounded_full()
             .border(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(c.line_strong)
             .text_color(c.text_2)
             .cursor_pointer()
             .hover(|chip| {
                 let c = colors();
-                chip.bg(c.selected)
-                    .border_color(c.line_strong)
-                    .text_color(c.text)
+                chip.bg(c.selected).border_color(c.muted).text_color(c.text)
             }),
         &t.text.body,
     )
