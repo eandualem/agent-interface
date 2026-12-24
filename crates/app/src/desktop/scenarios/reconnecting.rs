@@ -367,14 +367,15 @@ fn a_pane_outlasts_opens_that_core_does_not_manage(cx: &mut TestAppContext) {
     close_browser(window, &mut vcx);
 }
 
-/// A Core that fails at every open will not mend by itself. After five in a row
-/// the pane says what Core said, and leaves the next one to a person.
+/// A Core that fails at every open may do so for long, as while its database is
+/// away. After five in a row the pane says what Core said, and goes on trying, so
+/// it comes back without a person.
 #[gpui::test]
 #[cfg_attr(
     not(debug_assertions),
     ignore = "debug_bounds is recorded only with debug assertions"
 )]
-fn a_pane_whose_opens_fail_five_times_in_a_row_says_why(cx: &mut TestAppContext) {
+fn a_pane_whose_opens_fail_says_why_and_comes_back_by_itself(cx: &mut TestAppContext) {
     let core = FakeCore::start("failing-opens");
     route_default_core(&core);
     place_worker(&core, "other-machine", "busy");
@@ -383,9 +384,25 @@ fn a_pane_whose_opens_fail_five_times_in_a_row_says_why(cx: &mut TestAppContext)
     let pane = open_worker(window, &mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "FIRST_SCREEN");
     let before = terminal_opens(&core);
+    let pass_until = |vcx: &mut VisualTestContext, opens: usize| {
+        for _ in 0..200 {
+            if terminal_opens(&core) - before >= opens {
+                break;
+            }
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            vcx.run_until_parked();
+        }
+        assert_eq!(terminal_opens(&core) - before, opens);
+    };
+    // Its reason and the way in, in place of the last screen that only waits.
+    let says_why = |vcx: &mut VisualTestContext| {
+        vcx.refresh().unwrap();
+        vcx.debug_bounds("reopen-remote").is_some()
+    };
 
     core.withdraw_remote_terminal("worker");
-    let failed = FakeReply::refused(500, "internal", "The terminal could not be opened.");
+    let failed = FakeReply::refused(500, "internal", "The database is away.");
     for _ in 0..4 {
         core.enqueue("POST", OPEN, failed.clone());
     }
@@ -395,22 +412,38 @@ fn a_pane_whose_opens_fail_five_times_in_a_row_says_why(cx: &mut TestAppContext)
     end_session(window, &mut vcx, &pane, || {
         core.end_remote_terminal("connection_lost");
     });
-    for _ in 0..5 {
+    pass_until(&mut vcx, 9);
+    assert!(
+        !says_why(&mut vcx),
+        "four, one that found the machine away, four"
+    );
+    pass_until(&mut vcx, 10);
+    assert!(says_why(&mut vcx), "five in a row");
+
+    for _ in 0..10 {
         pass_a_minute(&mut vcx);
     }
-    assert_eq!(
-        terminal_opens(&core) - before,
-        10,
-        "four, one that found the machine away, and five in a row"
-    );
+    assert!(terminal_opens(&core) - before > 20, "it goes on trying");
+    assert!(says_why(&mut vcx), "and saying why");
     assert_eq!(
         pane_error(window, &vcx, &pane).as_deref(),
-        Some("The terminal could not be opened.")
+        Some("The database is away.")
     );
+    // Pressed, it tries at once, and begins anew.
+    let tried = terminal_opens(&core);
+    press_open_again(&mut vcx);
+    vcx.run_until_parked();
+    assert_eq!(terminal_opens(&core) - tried, 1, "pressed");
+    assert!(!says_why(&mut vcx), "it only reconnects again");
+    for _ in 0..10 {
+        pass_a_minute(&mut vcx);
+    }
+    assert!(says_why(&mut vcx), "five in a row again");
 
     core.enable_remote_terminal("worker", "type", 80, 20, b"SECOND_SCREEN".to_vec());
-    press_open_again(&mut vcx);
+    pass_a_minute(&mut vcx);
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    assert!(!says_why(&mut vcx));
     close_browser(window, &mut vcx);
 }
 
@@ -462,7 +495,7 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
     for _ in 0..3 {
         pass_a_minute(&mut vcx);
     }
-    assert_eq!(terminal_opens(&core) - before, 5, "open before");
+    assert!(terminal_opens(&core) - before > 5, "open before");
     assert_eq!(pane_error(window, &vcx, &pane).as_deref(), unavailable);
 
     // The same when Core fails at saying whose view it is.
@@ -474,12 +507,12 @@ fn a_runs_view_is_opened_again_only_where_it_was_open_before(cx: &mut TestAppCon
     end_session(window, &mut vcx, &pane, || {
         core.end_remote_terminal("connection_lost");
     });
-    for _ in 0..4 {
+    for _ in 0..3 {
         pass_a_minute(&mut vcx);
     }
     let asked = core.requests().split_off(before);
     let lookups = asked.iter().filter(|request| request.path == lookup);
-    assert_eq!(lookups.count(), 5, "of its run");
+    assert!(lookups.count() > 5, "of its run");
     assert_eq!(
         pane_error(window, &vcx, &pane).as_deref(),
         Some("Run service returned 500")

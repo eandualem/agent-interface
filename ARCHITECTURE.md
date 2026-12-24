@@ -213,8 +213,9 @@ known and differ was it the agent's machine that is stopping, and the pane goes 
 trying as at the home. Otherwise, and for every run view, the refusal is final.
 An open answered with 502, 503 or 504 found the home or the agent's machine out of
 reach or too slow, and is tried again. One answered with 500 failed in the service
-itself: it is tried again too, but after five in a row the pane says what the
-service said and waits for a person. Any other outcome starts that count anew.
+itself, as while its database is away: it is tried again too, with the same growing
+wait, and after five in a row the pane also says what the service said, with
+**Open again**, until one opens. Any other outcome starts that count anew.
 Once a roster read after the agent's process exited, or after an open found no
 session, lists the same registration running, the pane opens again by itself, and
 goes on trying while the agent has no session yet. A pane takes its agent's
