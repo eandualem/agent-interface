@@ -229,7 +229,7 @@ fn the_grid_gets_a_see_through_theme_as_it_is_seen_on_the_pane() {
     let palette = format!("{:?}", ["#ff000080"; 16]);
     let theme = format!(
         r##"{{ "extends": "light", "terminal": {{ "background": "#00000000",
-            "text": "#2f3033", "cursor": "#00000080", "selection": "#0000ff40",
+            "text": "#2f3033cc", "cursor": "#00000080", "selection": "#0000ff40",
             "palette": {palette} }} }}"##
     );
     let theme = terminal_appearance(&resolve_text("mine", &theme).unwrap());
@@ -239,6 +239,8 @@ fn the_grid_gets_a_see_through_theme_as_it_is_seen_on_the_pane() {
     assert_eq!(now, Hsla::from(chosen));
     for (colour, written) in [
         (theme.background, 0x0000_0000),
+        // The ground of an inverse cell.
+        (theme.foreground, 0x2f30_33cc),
         (theme.cursor, 0x0000_0080),
         (theme.selection, 0x0000_ff40),
         (theme.palette[1], 0xff00_0080),
