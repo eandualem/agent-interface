@@ -24,7 +24,7 @@ pub(super) mod copy;
 #[cfg(test)]
 mod tests;
 
-pub use banner::band;
+pub use banner::{asks_for_code, band};
 pub(super) use card::{
     Actions, Gate, Hook, Tone, card, failed, frame, head, keep, line, offer, sign_in, tag,
 };

@@ -26,6 +26,7 @@ mod components;
 mod connections;
 mod design;
 mod earlier_folders;
+mod ended_code;
 mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
@@ -803,6 +804,8 @@ struct Browser {
     status_measure: status::MeasureCache,
     /// The one-time code field of the Pro banner, once a sign-in waits.
     pro_code: Option<gpui::Entity<name::NameField>>,
+    /// What has the keys after that field is gone, once it was needed.
+    ended_code: Option<gpui::FocusHandle>,
     /// The quick views the status row opens over the panes.
     quick: quick::QuickViews,
 }

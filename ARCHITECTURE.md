@@ -5067,6 +5067,13 @@ missing one counts as false, and then Pro that is on has no such button and Pro
 that ended has **Sign in** (`renew_label` in `pro.rs`). An Agent Interface Core without the `pro` commands, or none, shows no banner
 and a Pro page that says so.
 
+The banner's field for a one-time code goes as its sign-in ends, often while
+the rest of a code is still being typed. `desktop/ended_code.rs` then holds the
+keys on a focus of its own, drawn in the window's body wherever the banner is:
+shortcuts work, and what is typed goes to no terminal that connects, no finder
+and no field. It is not given up unasked. A shortcut acts from it as from the
+panel, and a press gives the keys to what it lands on.
+
 ### Joining a profile from this machine
 
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
@@ -5790,8 +5797,15 @@ handshake. Fresh first-agent setup choices remain separate from saved-request
 recovery.
 
 New profile runs as two screens across its workspace's content area: name, then
-its orchestrator.
-While that workspace is shown, the screen has the keyboard as a pane would:
+its orchestrator. It shows in one workspace only: the one it was opened from,
+and once it has connected to its profile the one made for that, which it knows
+by its ID from the save that made it (`Flow::shows_in`), for as long as that is
+on this profile: Change profile keeps the ID. Another workspace on the same
+profile shows its own content. If the workspace it was opened from is
+deleted before that, in this window or another, it goes on in the one shown
+then, with what was typed. Once the profile's own workspace is gone, it is not
+shown over another one.
+While its workspace is shown, the screen has the keyboard as a pane would:
 `Flow::focus_handle` names what takes it, the screen's field or, where a sign-in
 or a wait shows none, the screen itself. It is given when the workspace is shown
 again, however it was chosen, and never taken from another field of the screen.
