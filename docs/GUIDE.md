@@ -1772,7 +1772,11 @@ open **Swarm access**. A swarm and its members have no setting of their own here
 
 This works for an unsandboxed agent too. **Development Access** in its own list
 is then unavailable, as that switch is for the agent alone, but the members of
-its swarms start sandboxed and get what you set here.
+its swarms start sandboxed and can have what you set here.
+
+A swarm still starts when Core can't give its members all of it, such as a
+folder that is gone or tools that its machine doesn't have. The answer to
+whoever starts the swarm then warns of each part that was left out.
 
 A change reaches only the swarms the agent starts after it. The agent itself
 gets nothing by it, and swarms already running keep what they have. Only the
