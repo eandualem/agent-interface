@@ -589,6 +589,34 @@ fn a_look_hands_out_the_first_16_mib_and_no_more() {
     assert_eq!(found.bytes().len() as u64, MOST);
 }
 
+#[test]
+fn a_look_says_whether_a_file_goes_on_behind_what_it_hands_out() {
+    let (folder, mut file) = opened("a\n");
+    let agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.save_letter(&folder, "b");
+    agent.set_len(MOST).unwrap();
+    assert!(!file.look().remove(0).is_cut());
+    agent.set_len(MOST + 1).unwrap();
+    assert!(file.look().remove(0).is_cut());
+}
+
+/// But once more if it was whole before: the person has not heard yet that the
+/// rest is not kept.
+#[test]
+fn a_file_that_was_cut_and_stored_is_not_found_again_as_it_grows() {
+    let (folder, mut file) = opened("a\n");
+    let agent = OpenOptions::new().write(true).open(folder.file()).unwrap();
+    file.save_letter(&folder, "b");
+    for size in [MOST, MOST + 1] {
+        agent.set_len(size).unwrap();
+        let found = file.look();
+        assert_eq!(found.len(), 1, "{size}");
+        found.into_iter().for_each(Found::stored);
+    }
+    agent.set_len(MOST + 2).unwrap();
+    assert!(file.look().is_empty());
+}
+
 /// The agent has the file open since the first save, so it writes into the one
 /// that gives way to the second.
 #[test]

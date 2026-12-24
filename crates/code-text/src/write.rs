@@ -32,8 +32,8 @@ use rustix::{
 
 #[cfg(target_os = "macos")]
 use agent_interface_native_fs::access_list as list;
-pub use late::Late;
 use late::holds;
+pub use late::{Late, Start};
 use like::{Traits, is_unsupported};
 use list::List;
 

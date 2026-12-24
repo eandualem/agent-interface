@@ -383,7 +383,7 @@ fn a_program_that_still_writes_into_the_file_that_gave_way_is_found() {
         assert_eq!(late.look().unwrap(), None);
         open.unwrap().write_all(b"late").unwrap();
         let gave_way = if first.is_none() { SHOWN } else { TYPED };
-        let found = String::from_utf8(late.look().unwrap().unwrap()).unwrap();
+        let found = String::from_utf8(late.look().unwrap().unwrap().bytes).unwrap();
         assert_eq!(found, format!("{gave_way}late"));
     }
     // A look that fails does not say that nothing was written.

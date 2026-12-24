@@ -8,9 +8,13 @@ use std::{
 
 use crate::text::Text;
 
+/// The most bytes of such a file that are handed out. A program can write into
+/// it without an end.
+const MOST: u64 = 16 << 20;
+
 /// A file that stood at the path of a saved one and has no name any more. A
 /// program that had opened it can still write into it, and only this finds
-/// what it wrote.
+/// what it wrote, up to 16 MiB from the start of the file.
 ///
 /// Look through it shortly after the save, and then when something happens
 /// anyway: a change on the disk, the next save, closing the file. It may go
@@ -19,6 +23,17 @@ use crate::text::Text;
 pub struct Late {
     file: File,
     held: Text,
+    /// What was found in it and stored last.
+    stored: Option<Start>,
+}
+
+/// What a file holds, up to 16 MiB.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Start {
+    /// They need not be text.
+    pub bytes: Vec<u8>,
+    /// Whether the file goes on behind them.
+    pub is_cut: bool,
 }
 
 impl Late {
@@ -26,21 +41,39 @@ impl Late {
         Self {
             file,
             held: held.clone(),
+            stored: None,
         }
     }
 
-    /// Every byte of the file, if another program has written into it since.
-    /// It may still be writing then, so another look can find more. Only one at
-    /// a time: two would share the place in the file and each miss a part.
-    pub fn look(&mut self) -> io::Result<Option<Vec<u8>>> {
+    /// What the file holds, if another program has written into it since and
+    /// this was not [stored](Self::stored) last. It may still be writing then,
+    /// so another look can find more. Only one at a time: two would share the
+    /// place in the file and each miss a part.
+    ///
+    /// Behind a start that is cut and stored nothing is found any more, or a log
+    /// would be found again at each look.
+    pub fn look(&mut self) -> io::Result<Option<Start>> {
         if holds(&self.file, &self.held)? {
             return Ok(None);
         }
         let mut file = &self.file;
         file.rewind()?;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok((!is_same(bytes.as_slice(), &self.held)?).then_some(bytes))
+        // One more, to see whether the file goes on.
+        file.take(MOST + 1).read_to_end(&mut bytes)?;
+        let is_cut = bytes.len() as u64 > MOST;
+        if is_cut {
+            bytes.pop();
+        } else if is_same(bytes.as_slice(), &self.held)? {
+            return Ok(None);
+        }
+        let start = Start { bytes, is_cut };
+        Ok((self.stored.as_ref() != Some(&start)).then_some(start))
+    }
+
+    /// Say that this is in a file of its own by now.
+    pub fn stored(&mut self, start: Start) {
+        self.stored = Some(start);
     }
 }
 
