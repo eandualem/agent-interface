@@ -5,10 +5,16 @@
 //! `browser_release_expected_holder_v1` is told which hold was meant and ends
 //! no other. One before that ends whatever hold the browser has by then.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
-use super::{ONE_ORDER, browser_path};
+use super::browser_path;
 use crate::profiles::{Connection, access::Failure};
+
+/// Outlasts the 125 s Core itself may take, so that a slow success is not read
+/// as a failure.
+const TAKE_BACK: Duration = Duration::from_secs(130);
 
 impl Connection {
     /// Whether the connected Core listed `browser_release_expected_holder_v1`.
@@ -31,7 +37,7 @@ impl Connection {
             .browser_release_holders_listed()
             .then(|| json!({ "expected_holder_since": holder_since }));
         let response =
-            self.send_change_within("DELETE", &browser_path(id, "/hold")?, expected, ONE_ORDER)?;
+            self.send_change_within("DELETE", &browser_path(id, "/hold")?, expected, TAKE_BACK)?;
         // A service before the answer replied 204 with no body.
         if response.status == 204 {
             return Ok(true);
