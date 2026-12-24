@@ -10,6 +10,7 @@ use crate::desktop::views::{
     test_core,
 };
 
+mod names;
 mod narrow;
 
 const ARROWS: [&str; 2] = ["code-previous-change", "code-next-change"];
@@ -357,22 +358,9 @@ fn the_menu_goes_with_what_it_was_opened_for(cx: &mut TestAppContext) {
     test_core::close_window(&mut visual, window);
 }
 
-/// The bar, the name of the open file in it, the first arrow and the last
-/// button, with the column away, in a pane of each of these widths. In the
-/// first one there has to be room for all of them with the column there, or
-/// its button is out of reach.
-fn parts_with_the_column_away<const N: usize>(
-    [repository, branch, file]: [&str; 3],
-    widths: [f32; N],
-    cx: &mut TestAppContext,
-) -> [[Bounds<Pixels>; 4]; N] {
-    let dir = tempfile::tempdir().unwrap();
-    let top = dir.path().join(repository);
-    init_repo(&top, "initial");
-    fixtures::git(&top, &["checkout", "-q", "-B", branch]);
-    fs::write(top.join(file), "new\n").unwrap();
-
-    let (repos, common, top) = scanned(&top, cx);
+/// A pane that has the worktree open, with the whole bar over it.
+fn with_bar(top: &Path, cx: &mut TestAppContext) -> (test_core::BoundViewHarness, Entity<Code>) {
+    let (repos, common, top) = scanned(top, cx);
     let folder = top.clone();
     let mut harness = test_core::BoundViewHarness::open_configured(
         "code-bar",
@@ -389,6 +377,25 @@ fn parts_with_the_column_away<const N: usize>(
     code.update(&mut harness.visual, |code, cx| {
         code.open_worktree(common, top, cx);
     });
+    (harness, code)
+}
+
+/// The bar, the name of the open file in it, the first arrow and the last
+/// button, with the column away, in a pane of each of these widths. In the
+/// first one there has to be room for all of them with the column there, or
+/// its button is out of reach.
+fn parts_with_the_column_away<const N: usize>(
+    [repository, branch, file]: [&str; 3],
+    widths: [f32; N],
+    cx: &mut TestAppContext,
+) -> [[Bounds<Pixels>; 4]; N] {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join(repository);
+    init_repo(&top, "initial");
+    fixtures::git(&top, &["checkout", "-q", "-B", branch]);
+    fs::write(top.join(file), "new\n").unwrap();
+
+    let (mut harness, code) = with_bar(&top, cx);
     let visual = &mut harness.visual;
     visual.simulate_resize(size(px(widths[0]), px(320.0)));
     settle(&code, visual);
@@ -407,7 +414,12 @@ fn parts_with_the_column_away<const N: usize>(
         ]
         .map(|part| visual.debug_bounds(part).expect(part));
         let [bar, name, arrow, button] = parts;
-        assert!(name.right() <= arrow.left(), "{width}: {name:?}, {arrow:?}");
+        // An ellipsis past the room of the names would be cut off.
+        let room = arrow.left() - px(tokens().size.reader_gap);
+        assert!(
+            name.right() <= room + px(0.5),
+            "{width}: {name:?}, {arrow:?}"
+        );
         let end = bar.right() - px(tokens().space.s10);
         if button.right() > end + px(0.5) {
             past.push((width, button.right() - end));
@@ -448,15 +460,6 @@ fn a_long_repository_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAp
     }
 }
 
-#[gpui::test]
-fn a_long_worktree_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAppContext) {
-    let branch = "a-branch-name-".repeat(11);
-    let names = ["sample", branch.as_str(), "bar.rs"];
-    let [[_, whole, ..], [_, name, ..]] = parts_with_the_column_away(names, [1800.0, 1000.0], cx);
-    let short = whole.size.width - name.size.width;
-    assert!(short < px(1.0), "{name:?}, whole {whole:?}");
-}
-
 /// Both names are long, and there is hardly room for the buttons alone.
 #[gpui::test]
 fn the_buttons_stay_in_the_bar_however_narrow_the_pane_is(cx: &mut TestAppContext) {
@@ -468,4 +471,14 @@ fn the_buttons_stay_in_the_bar_however_narrow_the_pane_is(cx: &mut TestAppContex
     let [_, [_, name, ..], _] = parts_with_the_column_away(names, [1000.0, 300.0, 188.0], cx);
     // The other name has given way to it, with what stands before it.
     assert!(name.size.width > px(110.0), "{name:?}");
+}
+
+/// The repository's name is gone in this wide pane, and the worktree's is cut.
+#[gpui::test]
+fn a_very_long_file_name_ends_where_the_buttons_begin(cx: &mut TestAppContext) {
+    let file = "a_long_name_".repeat(12) + ".rs";
+    let branch = "a-branch-name-".repeat(11);
+    let names = ["sample", branch.as_str(), file.as_str()];
+    let [_, [_, name, ..]] = parts_with_the_column_away(names, [2600.0, 900.0], cx);
+    assert!(name.size.width > px(300.0), "{name:?}");
 }

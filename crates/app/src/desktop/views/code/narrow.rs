@@ -41,6 +41,7 @@ impl Code {
             &mut self.files_away
         };
         *choice = !*choice;
+        self.close_menu(cx);
         cx.notify();
     }
 
@@ -63,9 +64,13 @@ impl Code {
         self.close_menu(cx) || self.close_files_over(cx)
     }
 
-    /// In a wide pane nothing is left of what was open in a narrow one.
+    /// In a wide pane nothing is left of what was open in a narrow one, nor the
+    /// menu of a name that is no longer in the bar.
     pub(super) fn follow_width(&mut self) {
         self.files_over &= self.width.slim();
+        if self.shows_files() {
+            self.menu.leave_names();
+        }
     }
 
     /// The column over the code and, under it, what takes the press beside it, so

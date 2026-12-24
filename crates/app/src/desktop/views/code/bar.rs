@@ -1,6 +1,7 @@
-//! What the bar over an open repository has at its end: the arrows that lead
-//! from one change to the next, the button that puts the files column away, and
-//! the menu.
+//! What the bar over an open repository has beside the way back: the names, while
+//! the files column does not say them (`names`), and at its end the arrows that
+//! lead from one change to the next, the button that puts the files column away,
+//! and the menu (`more`).
 
 use gpui::{Context, Focusable, Window, div, prelude::*, px};
 
@@ -11,9 +12,11 @@ use crate::desktop::{
     views::reader_bar,
 };
 
+mod menu;
 mod more;
+mod names;
 
-pub(super) use more::Menu;
+pub(super) use menu::Menu;
 
 impl Opened {
     /// Whether a step can lead to a change. It cannot where the same words stand
@@ -40,7 +43,7 @@ impl Code {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let controls = reader_bar::controls();
-        let menu = self.menu_control(room, cx);
+        let more = self.more_control(room, cx);
         let Some(open) = self.open.as_ref() else {
             return controls;
         };
@@ -52,14 +55,7 @@ impl Code {
             .when(!open.needs_a_file(), |el| {
                 el.child(files_button(!self.shows_files(), cx))
             })
-            .children(menu)
-    }
-
-    /// The path of the open file, for the bar to name while the files column
-    /// does not.
-    pub(in crate::desktop::views) fn unlisted_file(&self) -> Option<String> {
-        let open = self.open.as_ref().filter(|_| !self.shows_files())?;
-        open.file.clone()
+            .children(more)
     }
 
     /// Give the file the keyboard, as after a click in the bar.

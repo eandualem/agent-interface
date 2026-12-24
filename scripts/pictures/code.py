@@ -725,6 +725,8 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
             ROOT, env, library, OUT, (W, H)
         ) as ui:
             PANEL = 260
+            # The middle of the bar over an opened repository, in any window.
+            BAR_Y = 75
             missed = []
 
             def require_click(word, shot_name, **kwargs):
@@ -823,25 +825,26 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                 """Picture the open file with the files column put away or, in a
                 narrow pane, laid over it, by the button before the last one of
                 the bar. No word is on it."""
-                title = ui.wait("harbor-router", min_x=PANEL, max_y=110)
-                if not title:
-                    missed.append(f"{shot_name}: could not find the bar")
-                    return
-                button = (ui.size[0] - 64, ui.middle(title)[1])
+                button = (ui.size[0] - 64, BAR_Y)
                 ui.click_at(*button)
                 ui.still()
                 ui.shot(shot_name)
                 ui.click_at(*button)
                 ui.still()
 
+            def worktrees_menu(shot_name, x):
+                """Picture the menu of the worktree's name in the bar, which is
+                at `x` while the files column is away."""
+                ui.click_at(x, BAR_Y)
+                ui.still()
+                ui.shot(shot_name)
+                ui.key("Escape")
+                ui.still()
+
             def wrap_lines(menu_shot, shot_name):
                 """Picture the menu at the end of the bar, and the open file with
                 its lines wrapped by it, or no longer."""
-                title = ui.wait("harbor-router", min_x=PANEL, max_y=110)
-                if not title:
-                    missed.append(f"{menu_shot}: could not find the bar")
-                    return
-                button = (ui.size[0] - 33, ui.middle(title)[1])
+                button = (ui.size[0] - 33, BAR_Y)
                 for shot in (shot_name, None):
                     ui.click_at(*button)
                     ui.still()
@@ -882,6 +885,11 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
                     ui.shot("09-code-open-changed")
                     turn_files("09f-code-files-away")
+                    # 09i: The worktrees from the bar, with the column away.
+                    ui.click_at(ui.size[0] - 64, BAR_Y)
+                    worktrees_menu("09i-code-worktrees-menu", PANEL + 260)
+                    ui.click_at(ui.size[0] - 64, BAR_Y)
+                    ui.still()
                     wrap_lines("09g-code-menu", "09h-code-lines-wrapped")
 
                     # 09b: Same file scrolled sideways to the right stop so the
@@ -987,13 +995,10 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
                     ui.shot("14-code-prose-changed")
                     # 14h: The menu, ticked, as these lines wrap by themselves.
-                    if title := ui.wait("harbor-router", min_x=PANEL, max_y=110):
-                        ui.click_at(ui.size[0] - 33, ui.middle(title)[1])
-                        ui.still()
-                        ui.shot("14h-code-prose-menu")
-                        ui.key("Escape")
-                    else:
-                        missed.append("14h-code-prose-menu: could not find the bar")
+                    ui.click_at(ui.size[0] - 33, BAR_Y)
+                    ui.still()
+                    ui.shot("14h-code-prose-menu")
+                    ui.key("Escape")
                     ui.resize(1196, 900)
                     ui.still()
                     ui.shot("14c-code-prose-900")
@@ -1001,6 +1006,7 @@ with tempfile.TemporaryDirectory(prefix="ai-code-") as d:
                     ui.still()
                     ui.shot("14d-code-prose-slim")
                     turn_files("14g-code-prose-files-over-slim")
+                    worktrees_menu("14i-code-worktrees-menu-slim", PANEL + 72)
                     ui.key("End")
                     ui.still()
                     ui.shot("14b-code-prose-changed-end")

@@ -379,6 +379,7 @@ impl Code {
             return;
         }
 
+        self.close_menu(cx);
         self.save_open_memory(cx);
         let prev = self.open.take();
         let same_repo = prev.as_ref().is_some_and(|p| p.common == common);
@@ -624,6 +625,7 @@ impl Code {
     /// or tree job. Clicking the already-open file quietly rereads it in place, or
     /// the changes if they say that it is deleted, as it can be back.
     pub(super) fn select_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.close_menu(cx);
         let Some(open) = self.open.as_mut() else {
             return;
         };

@@ -3478,8 +3478,12 @@ says whether the column is drawn: with no file open there would be nothing to ch
 one from, so then it is there all the same, beside the code. Escape closes the menu of
 the bar, else the column (`Code::close_top`), and one of them only while it is held.
 How far down the column is belongs to `Opened`, so it comes back where it was, and
-steps to another file scroll it also while it is away. The bar names the open file
-meanwhile (`reader_bar::Reader::file`).
+steps to another file scroll it also while it is away. The bar names the worktree and
+the open file meanwhile (`reader_bar::Reader::names`, made in `code::bar::names`), and
+lists the worktrees under the first (`code::bar::menu`, one menu of the bar at a time).
+The row is that of the column (`code::worktrees`), but its words are plain: the pane
+draws the bar before `Code` begins to count its selectable texts, and one more there
+would clear what is selected in the file.
 
 What is written in the open worktree is followed by `desktop::views::code::watch`.
 A thread finds the worktree and has it watched (`watch::Watch`). If another

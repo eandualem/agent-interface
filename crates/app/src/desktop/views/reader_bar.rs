@@ -18,11 +18,26 @@ use crate::desktop::{
 pub(super) struct Reader {
     pub title: String,
     pub writer: String,
-    /// The path of the file open in a repository, while no list names it.
-    pub file: Option<String>,
+    /// What stands in place of the writer in a repository, while no list beside it
+    /// names the worktree and the open file.
+    pub names: Option<Names>,
     /// Its controls, at the bar's end.
     pub controls: gpui::Div,
 }
+
+/// The names in the bar over a repository. They have what the buttons leave them,
+/// so that these stay in the bar at any width.
+pub(super) struct Names {
+    /// The title comes before them.
+    pub with_title: bool,
+    pub worktree: Option<gpui::Div>,
+    pub file: Option<gpui::Stateful<gpui::Div>>,
+}
+
+/// How much more readily each of the names shrinks than the next: the title down to
+/// nothing, then the worktree, then the file. So much that the next loses less than
+/// an `f32` can tell, as a name a hair too narrow for its letters is cut.
+const GIVES_WAY: f32 = 1e12;
 
 /// The room under the bar, as last drawn, so that a menu from the bar ends
 /// above the pane's foot and stays between its sides.
@@ -65,6 +80,30 @@ impl Room {
         (width, shift)
     }
 
+    /// The same for a menu that hangs from the left edge of its button, and how far
+    /// left of that it moves: only as far as the pane's right side asks for.
+    fn fit_left(&self, id: &'static str, width: f32) -> (f32, f32) {
+        let margin = tokens().space.s8;
+        let (left, right) = self.0.across.get();
+        if right <= left {
+            return (width, 0.0);
+        }
+        let width = width.min(right - left - 2.0 * margin).max(0.0);
+        let Some((_, start)) = self.0.button.get().filter(|(open, _)| *open == id) else {
+            return (width, 0.0);
+        };
+        let shift = (start + width - (right - margin))
+            .max(0.0)
+            .min((start - left - margin).max(0.0));
+        (width, shift)
+    }
+
+    /// Whether the menu `id` was opened last and it is known where its button is, so
+    /// that it is kept in the pane.
+    pub(super) fn knows(&self, id: &'static str) -> bool {
+        self.0.button.get().is_some_and(|(open, _)| open == id)
+    }
+
     /// The pane's width as last drawn; nothing before its first draw.
     pub(super) fn across(&self) -> Option<f32> {
         let (left, right) = self.0.across.get();
@@ -91,8 +130,8 @@ impl Room {
             .inset_0()
     }
 
-    /// A point at the top right of the menu `id`, `shift` right of its
-    /// button's end: records where that button ends, and draws again when
+    /// A point at the top of the menu `id`, `shift` right of the edge of its
+    /// button that it hangs from: records where that is, and draws again when
     /// it moved. It has no size, so among the menu's rows it never makes
     /// the menu scroll.
     pub(super) fn watch(&self, id: &'static str, shift: f32) -> impl IntoElement + use<> {
@@ -144,6 +183,10 @@ impl Room {
                     || (sides.1 - across.1).abs() >= 1.0
                 {
                     measured.height.set(height);
+                    if sides != across {
+                        // The buttons are elsewhere now.
+                        measured.button.set(None);
+                    }
                     measured.across.set(across);
                     let owner = owner.clone();
                     window.on_next_frame(move |_, cx| {
@@ -179,6 +222,7 @@ pub(super) fn frame(
     let title = ui::text(
         div()
             .id("reader-title")
+            .debug_selector(|| "reader-title".into())
             .min_w_0()
             .overflow_hidden()
             .text_ellipsis()
@@ -189,48 +233,15 @@ pub(super) fn frame(
     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
     .child(reader.title);
     let writer = (!narrow).then(|| {
-        let tip = SharedString::from(reader.writer.clone());
         ui::text(
             div()
-                .id("reader-writer")
+                .flex_shrink_0()
                 .ml(px(t.space.s4))
                 .whitespace_nowrap()
                 .text_color(c.muted),
             &t.text.status,
         )
-        .map(|el| match reader.file {
-            // It and the title share what the file's name leaves.
-            Some(_) => el
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
-            None => el.flex_shrink_0(),
-        })
         .child(reader.writer)
-    });
-    let file = reader.file.map(|path| {
-        let name = path.rsplit('/').next().unwrap_or_default().to_owned();
-        let tip = SharedString::from(path);
-        ui::text(
-            div()
-                .id("reader-file")
-                // Nothing else says which file it is, so the other names give
-                // way to this one first. By a weight it would lose a little as
-                // well, and a name that fits would be cut for that.
-                .flex_shrink_0()
-                .max_w_full()
-                // Not a margin, which would come on top of the full width.
-                .pl(px(t.size.reader_gap + t.space.s4))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(c.text)
-                .debug_selector(|| "reader-file".into()),
-            &t.text.status,
-        )
-        .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-        .child(name)
     });
     let bar = div()
         .debug_selector(|| "reader-bar".into())
@@ -244,18 +255,20 @@ pub(super) fn frame(
         .border_color(ui::rule())
         .whitespace_nowrap()
         .child(ui::keep_double_click(back(pane, narrow, cx)))
-        .map(|bar| match file {
-            // The names have what the buttons leave them, and are cut to that.
-            Some(file) => bar.child(
+        .map(|bar| match reader.names {
+            Some(names) => bar.child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .items_center()
-                    .child(title)
-                    .children(writer.map(|writer| writer.pl(px(t.size.reader_gap))))
-                    .child(file),
+                    .gap(px(t.size.reader_gap))
+                    .when(names.with_title, |el| {
+                        el.child(title.flex_shrink(GIVES_WAY * GIVES_WAY))
+                    })
+                    .children(names.worktree.map(|name| name.flex_shrink(GIVES_WAY)))
+                    .children(names.file),
             ),
             None => bar.child(title).children(writer).child(div().flex_1()),
         })
@@ -515,31 +528,49 @@ pub(super) fn menu_row(
 /// The frame of a menu opened from the bar, under its button and at its
 /// right edge, `width` wide and at most as tall as the `room` allows,
 /// scrolling beyond; in a narrow pane narrower and moved right to stay in it.
-pub(super) fn bar_menu(
+pub(super) fn bar_menu(id: &'static str, width: f32, room: &Room) -> ui::Scrolls {
+    let (width, shift) = room.fit(id, width);
+    let corner = tokens().size.hairline + tokens().size.menu_padding;
+    let mark = room.watch(id, shift - corner);
+    menu_frame(id, width, room, |menu, mark_at| {
+        let mark = mark_at.right(px(tokens().size.menu_padding)).child(mark);
+        menu.right(px(-shift)).child(mark)
+    })
+}
+
+/// [`bar_menu`] for a button at the start of the bar, at its left edge; in a
+/// narrow pane moved left to stay in it. As long as it is not known where the
+/// button is it can be past the pane's edge, and does not show yet.
+pub(super) fn name_menu(id: &'static str, width: f32, room: &Room) -> ui::Scrolls {
+    let (width, shift) = room.fit_left(id, width);
+    let corner = tokens().size.hairline + tokens().size.menu_padding;
+    let mark = room.watch(id, corner - shift);
+    let menu = menu_frame(id, width, room, |menu, mark_at| {
+        let mark = mark_at.left(px(tokens().size.menu_padding)).child(mark);
+        menu.left(px(-shift)).child(mark)
+    });
+    menu.when(!room.knows(id), |menu| menu.opacity(0.0))
+}
+
+/// What both have in common. `hang` gives it its side, and a place for the mark at
+/// the corner of its rows: what lies in its padding would count as something to
+/// scroll to.
+fn menu_frame(
     id: &'static str,
     width: f32,
     room: &Room,
-) -> crate::desktop::components::Scrolls {
+    hang: impl FnOnce(gpui::Div, gpui::Div) -> gpui::Div,
+) -> ui::Scrolls {
     let t = tokens();
-    let (width, shift) = room.fit(id, width);
-    let inset = t.size.menu_padding;
     // The width fitted, not the popovers' least.
-    ui::menu()
+    let menu = ui::menu()
         .min_w_0()
         .absolute()
         .top(px(t.size.reader_control + t.space.s8))
-        .right(px(-shift))
         .w(px(width))
-        .max_h(px(room.menu_height()))
-        // At the corner of its rows: what lies in its padding would count as
-        // something to scroll to.
-        .child(
-            div()
-                .absolute()
-                .top(px(inset))
-                .right(px(inset))
-                .child(room.watch(id, shift - t.size.hairline - inset)),
-        )
+        .max_h(px(room.menu_height()));
+    let mark_at = div().absolute().top(px(t.size.menu_padding));
+    hang(menu, mark_at)
         .id(id)
         .debug_selector(move || id.into())
         .scrolls_y()

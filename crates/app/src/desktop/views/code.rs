@@ -38,6 +38,7 @@ mod surface;
 mod test_support;
 mod watch;
 mod workers;
+mod worktrees;
 
 use file::{File, Step};
 use list::format_count;
@@ -214,6 +215,7 @@ impl Code {
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         self.save_open_memory(cx);
         self.files_over = false;
+        self.close_menu(cx);
         if self.open.take().is_some() {
             self.file.update(cx, File::clear);
             self.text_selection.borrow_mut().forget();

@@ -2922,7 +2922,9 @@ swarm's worktree opens this way only if it was the last one open or the
 repository has no other. Click a worktree tag to open that worktree directly.
 Repositories with no readable worktrees stay plain. Inside an open repository,
 the top bar shows **Code** to return to the list (along with **Escape**), the
-repository name, and the active worktree. The files column switches between
+repository name, and the active worktree. In a pane narrower than 900 points it
+shows only the active worktree, or only the repository name if there is no other
+worktree. The files column switches between
 **Changed** (flat list of modified, added, deleted and renamed files with `+`
 and `−` counts; dimmed when a worktree has no changes) and **All files** (folder
 tree with change dots and `M`/`A`/`D`/`R` badges). When a repository has more
@@ -2933,8 +2935,9 @@ remembers its mode, file, line, and open folders.
 **Hide the files**, a button at the end of the top bar, puts the files column away, so
 that the code has the whole pane, and **Show the files** brings it back where it was.
 While it is away the bar names the open file; rest the pointer on the name for its
-whole path. It stays away for every repository you open in that pane, but is there as
-long as no file is open, so that you can choose one.
+whole path. If the repository has other worktrees, the name of the open one is a menu
+then: click it to go to another. The column stays away for every repository you open in
+that pane, but is there as long as no file is open, so that you can choose one.
 
 In a pane narrower than 900 points the files column is away from the start. **Show the
 files** lays it over the code, which stays where it is, and it goes again when you

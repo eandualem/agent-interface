@@ -3162,12 +3162,15 @@ impl ViewPane {
             let opened = code.read(cx).opened(cx);
             let frame = match opened {
                 Some((title, writer)) => {
+                    let room = &self.documents.room;
+                    let (names, controls) = code.update(cx, |code, cx| {
+                        (code.bar_names(room, cx), code.bar_controls(room, cx))
+                    });
                     let reader = reader_bar::Reader {
                         title,
                         writer,
-                        file: code.read(cx).unlisted_file(),
-                        controls: code
-                            .update(cx, |code, cx| code.bar_controls(&self.documents.room, cx)),
+                        names,
+                        controls,
                     };
                     reader_bar::frame(self, reader, code, cx)
                 }
@@ -3191,7 +3194,7 @@ impl ViewPane {
                         let reader = reader_bar::Reader {
                             title,
                             writer,
-                            file: None,
+                            names: None,
                             controls,
                         };
                         reader_bar::frame(self, reader, sheets, cx)
