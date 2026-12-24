@@ -5025,7 +5025,9 @@ its Pro card. The workspace banner (`pro/banner.rs`) shows in Pro's last 7
 days, when Pro ended while the app ran or ended today, and for a few seconds
 after Pro was kept or came back; closing it lasts until the phase or the day
 count moves. Its **Keep Pro** or **Renew Pro** signs in in place through the
-session. An Agent Interface Core without the `pro` commands, or none, shows no banner
+session. Both are offered only while `billing_open` in the status is true; a
+missing one counts as false, and then Pro that is on has no such button and Pro
+that ended has **Sign in** (`renew_label` in `pro.rs`). An Agent Interface Core without the `pro` commands, or none, shows no banner
 and a Pro page that says so.
 
 ### Joining a profile from this machine

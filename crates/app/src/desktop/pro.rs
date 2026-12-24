@@ -743,16 +743,26 @@ pub(super) fn phase(status: &Status) -> Phase {
     }
 }
 
+/// The button beside Pro that is on or has ended; `None` where there is
+/// nothing to press. Pro that is on is offered to keep only while it can be
+/// bought; after its end a sign-in stays, for an account that has Pro again.
+pub(super) fn renew_label(status: &Status) -> Option<&'static str> {
+    let sold = status.billing_open == Some(true);
+    match (phase(status), status.plan) {
+        (Phase::Ended, _) => Some(if sold { "Renew Pro" } else { "Sign in" }),
+        (Phase::Ending, _) | (Phase::On, Plan::ProTrial) => sold.then_some("Keep Pro"),
+        _ => None,
+    }
+}
+
 /// The one label that starts Pro, as Agent Interface Core's status and offer say.
 pub(super) fn start_label(status: Option<&Status>) -> &'static str {
     let Some(status) = status else {
         return "Start free trial";
     };
-    match phase(status) {
-        // A trial in force offers to keep Pro, as in its last days.
-        Phase::Ending | Phase::On => "Keep Pro",
-        Phase::Ended => "Renew Pro",
-        _ if status
+    match renew_label(status) {
+        Some(label) => label,
+        None if status
             .offer
             .as_ref()
             .is_some_and(|o| o.kind == OfferKind::Founding) =>

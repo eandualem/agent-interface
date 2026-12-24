@@ -99,6 +99,10 @@ pub struct Status {
     /// `None` when Agent Interface Core does not say. For display only.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub founding_member: Option<bool>,
+    /// Whether Pro can be bought now; `None` from an Agent Interface Core that
+    /// doesn't say, which counts as no.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub billing_open: Option<bool>,
     /// What stopped when Pro ended; `None` unless it has.
     #[serde(default, deserialize_with = "crate::lenient_object")]
     pub lapsed: Option<Lapsed>,

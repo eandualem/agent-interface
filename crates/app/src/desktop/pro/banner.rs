@@ -1,8 +1,9 @@
 //! The strip at the top of workspace windows around the end of Pro: in its
-//! last days, with Keep Pro, then waiting in place for the browser sign-in;
-//! once, when Pro has just ended; and for a few seconds when Pro goes on or
-//! is back. Closing it lasts until the day count or the phase moves.
-use super::{Flash, Phase, Session, Step, card::with_session, copy, phase, session, start_label};
+//! last days, with Keep Pro while it is sold, then waiting in place for the
+//! browser sign-in; once, when Pro has just ended; and for a few seconds when
+//! Pro goes on or is back. Closing it lasts until the day count or the phase
+//! moves.
+use super::{Flash, Phase, Session, Step, card::with_session, copy, phase, renew_label, session};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -12,15 +13,15 @@ use agent_interface_roster::pro::Status;
 use gpui::{Context, Div, Entity, SharedString, Window, div, prelude::*, px};
 
 /// Below this width the sentence keeps its two essentials, and the quiet
-/// link goes: the whole sentence is on Settings › Pro.
+/// link goes where a button stands: the whole sentence is on Settings › Pro.
 const COMPACT: f32 = 760.0;
 
 /// What the strip is about.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// Pro's last days: Keep Pro.
+    /// Pro's last days: Keep Pro, while it is sold.
     Ending,
-    /// Pro has just ended: Renew Pro.
+    /// Pro has just ended: Renew Pro, or Sign in.
     Ended,
     /// Pro went on or is back, for a few seconds.
     Flash,
@@ -219,15 +220,12 @@ pub fn band<V: 'static>(
                     );
             }
             _ => {
-                buttons = buttons.child(
-                    ui::button(
-                        "pro-banner-start",
-                        start_label(status),
-                        ui::Button::Secondary,
-                    )
-                    .on_click(with_session(Session::start)),
-                );
-                if !compact {
+                let label = status.and_then(renew_label);
+                buttons = buttons.children(label.map(|label| {
+                    ui::button("pro-banner-start", label, ui::Button::Secondary)
+                        .on_click(with_session(Session::start))
+                }));
+                if !compact || label.is_none() {
                     buttons = buttons.child(match shown.kind {
                         Kind::Ended => ui::text_action("pro-banner-locked", "See what's locked")
                             .on_click(|_, _, cx| {
