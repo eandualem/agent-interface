@@ -297,3 +297,39 @@ fn a_request_refused_for_want_of_pro_says_which_feature() {
         Err(AddError::NeedsPro(crate::pro::Feature::Connections))
     ));
 }
+
+#[test]
+fn the_stream_goes_on_after_the_last_change_that_was_read() {
+    let watch = |from: Option<&str>, body: &str| {
+        let (_directory, connection, listener) = crate::transport::tests::served_connection();
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{body}");
+        let server = crate::transport::tests::serve_on(listener, None, reply, Duration::ZERO);
+        let (mut cursor, mut reads) = (from.map(str::to_owned), 0);
+        let ended = connection.watch_peers_with_cancel(
+            &mut cursor,
+            &crate::StreamCancel::new(),
+            &mut || reads += 1,
+        );
+        assert_eq!(ended, Err(Error::Unavailable));
+        let request = server.join().unwrap().to_lowercase();
+        let asked = request
+            .lines()
+            .find_map(|line| line.strip_prefix("last-event-id: "));
+        (asked.map(str::to_owned), cursor, reads)
+    };
+    let hello = "event: hello\ndata: {\"cursor\":\"first\"}\n\n";
+    let change = "id: second\nevent: peer.connections.changed\ndata: {}\n\n";
+    let second = || Some("second".to_owned());
+    assert_eq!(
+        watch(None, &format!("{hello}{change}")),
+        (None, second(), 2)
+    );
+    // The hello of a stream opened again doesn't pass over what came meanwhile.
+    assert_eq!(watch(Some("second"), hello), (second(), second(), 1));
+    // A change that doesn't say where it stands starts the next stream anew.
+    let resync = "event: resync\ndata: {}\n\n";
+    assert_eq!(watch(Some("second"), resync), (second(), None, 1));
+    // Nothing is read after a hello that can't be.
+    let broken = format!("event: hello\ndata: {{}}\n\n{change}");
+    assert_eq!(watch(None, &broken), (None, None, 0));
+}
