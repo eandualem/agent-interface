@@ -2949,6 +2949,12 @@ than one worktree, **Worktrees** appears at the foot of the column (up to five
 rows visible before scrolling) so you can switch between worktrees while each
 remembers its mode, file, line, and open folders.
 
+**Hide the files**, the last button of the top bar, puts the files column away, so
+that the code has the whole pane, and **Show the files** brings it back where it was.
+While it is away the bar names the open file; rest the pointer on the name for its
+whole path. It stays away for every repository you open in that pane, but is there as
+long as no file is open, so that you can choose one.
+
 Beside the files column, Code shows the chosen file, read-only and in colour,
 with its changes marked. Under **Changed** you see only what changed and a few
 lines around it, with the lines taken out. Click a row that stands for hidden
@@ -2956,9 +2962,9 @@ lines to open it. **All files** shows the whole file. The lines of Markdown and
 plain text wrap to the width of the pane; long lines of code go on past its
 edge.
 
-The two arrows at the end of the top bar go to the change before and the next
-one, as **Shift+F7** and **F7** do, and past the first or the last one to the
-changed file before or the next. They also lead on from a file that has not
+The two arrows in the top bar go to the change before and the next one, as
+**Shift+F7** and **F7** do, and past the first or the last one to the changed file
+before or the next. They also lead on from a file that has not
 changed, or whose changes were taken back while you read it, and with no file open
 to the last or the first changed file. The arrows are there while the worktree has
 changes. Under **Changed** a row below the last change names the next file; click
