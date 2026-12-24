@@ -30,11 +30,12 @@ OTHER = {"dark": "light", "light": "dark"}[KIND]
 NOTHING = dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
 
 
-def play(program, name):
+def play(program, name, least):
     """Save the picture `name` of `program`'s screen. Returns whether it was there."""
     with tempfile.TemporaryDirectory(prefix="ai-terminal-") as d:
         root = Path(d)
         env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
+        env["READABLE"] = least
         shells = str(root / "tmux/shells.sock")
 
         def tmux(*args, check=True):
@@ -70,7 +71,9 @@ def play(program, name):
             tmux("kill-server", check=False)
 
 
-MISSED = [name for name in ("claude", "codex") if not play(name, name)]
+LEAST = {"before": "1,1", "after": "4.5,3.0"} | ({"dim-4.5": "4.5,4.5"} if THEME.startswith("solarized") else {})
+MISSED = [f"{program} {name}" for program in ("claude", "codex") for name, least in LEAST.items()
+          if not play(program, f"terminal-{program}-{name}", least)]
 print("done")
 if MISSED:
     sys.exit("missing the screen of " + ", ".join(MISSED))
