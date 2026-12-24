@@ -3500,15 +3500,30 @@ the watch is not complete until a new stream runs and all was gone through again
 which ends with one `all`; if the worktree is gone, `all` is told once and the
 next activation tries again. The same holds where no stream can start, and
 `refused()` says why. At most 16 worktrees are watched at a time. A paused watch
-goes on listening and keeps up to 4,096 names, past which it tells `all`. By
-Apple's kernel source a file that a program writes and keeps open is told when it
-is closed, so on a Mac the app also reads an old worktree again when it is shown.
-Not noticed, as on Linux, are another machine's writes on a network folder and a
-changed `core.excludesFile`. A pull request runs no tests on a Mac, so
-`python3 scripts/watch_on_mac.py` runs those that need one, and measures the
-watch in a process of its own (`watch_bench --mac-run`): the time from each kind
-of change to its call, what an ignored build costs, and what Apple's
-documentation leaves open. It ends by itself within five minutes after the build.
+goes on listening and keeps up to 4,096 names, past which it tells `all`. What a
+program writes to a file it keeps open is told only once the file is closed: seen
+on a Mac (macOS 27.3), 53 ms after it was closed, and so it stands in Apple's
+kernel source. So on a Mac the app also reads an old worktree again when it is
+shown. A name with `é` is told as the disk has it, with the `é` as one character
+or as two. Git, as it is set up on a Mac, names it with one either way, so an open
+file whose name has two on the disk follows only after the next read of the
+changes; this last is read in the code, not seen. Not noticed, as on Linux, are
+another machine's writes on a network folder and a changed `core.excludesFile`. A
+pull request runs no tests on a Mac, so `python3 scripts/watch_on_mac.py` runs
+those that need one, and measures the watch in a process of its own (`watch_bench
+--mac-run`): the time from each kind of change to its call, what an ignored build
+costs, and what Apple's documentation leaves open. It ends by itself within five
+minutes after the build.
+
+It gave these numbers on one Mac (Apple silicon, macOS 27.3), in a worktree of
+10,000 tracked files in 200 folders. Times are medians of 3 to 10 turns, from the
+end of a change to the watch's call; reading and drawing come on top. With the
+Mac quiet an edit took 49 ms if Git was asked about the file before, else 74 ms;
+`git add` 44 ms and `git commit` 39 ms, each with one run of Git and no `all`; a
+file in a folder just deleted and made again 58 to 65 ms, and with every core
+busy 85 to 110 ms. While a build wrote into `target/` an edit took 66 ms. 5,000
+files written into `target/`, and two idle seconds, cost 0.0 ms of processor time
+and no run of Git. The process, which does nothing but watch, held 3 MB.
 
 The library `notify` 9.0.1 (CC0-1.0) was tried beside it
 and not taken. Neither missed a change, and neither was steadily told sooner. On
