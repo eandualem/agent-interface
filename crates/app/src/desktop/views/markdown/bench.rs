@@ -114,20 +114,20 @@ struct Page {
     selection: RefCell<Selection>,
     scroll: ScrollHandle,
     frames: Rc<Cell<usize>>,
-    /// Whether the next frame gathers the words, as that of a chat does.
+    /// Whether the next frame gathers the words of the texts, before it draws.
     gather: Cell<bool>,
-    /// What gathering them took, in ms.
-    gathered: Cell<f64>,
+    /// Texts that the next frame parses for their words only.
+    learn: Cell<Vec<String>>,
+    /// The ms that took.
+    learned: Cell<f64>,
 }
 
 impl Page {
-    /// Build each text once more, to learn its words.
-    fn gather_words(&self, cx: &mut Context<Self>) {
-        let start = Instant::now();
-        for blocks in &self.texts {
-            black_box(selection::words(self, || render(blocks, self, cx)));
-        }
-        self.gathered.set(start.elapsed().as_secs_f64() * 1e3);
+    /// Build a text once more to learn its words. Only within a frame, as in a
+    /// chat: GPUI never frees what is built outside one, and while that piled up
+    /// a few coloured frames took 4 to 16 ms longer than plain ones.
+    fn gather_words(&self, blocks: &[Block], cx: &mut Context<Self>) {
+        black_box(selection::words(self, || render(blocks, self, cx)));
     }
 }
 
@@ -141,7 +141,17 @@ impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = &*self;
         if page.gather.take() {
-            page.gather_words(cx);
+            for blocks in &page.texts {
+                page.gather_words(blocks, cx);
+            }
+        }
+        let learn = page.learn.take();
+        if !learn.is_empty() {
+            let start = Instant::now();
+            for text in &learn {
+                page.gather_words(&parse_with(text, false, page.left), cx);
+            }
+            page.learned.set(start.elapsed().as_secs_f64() * 1e3);
         }
         let texts = selection::blocks(page, cx, |cx| {
             let texts = page.texts.iter().map(|blocks| render(blocks, page, cx));
@@ -196,7 +206,8 @@ impl Bench {
             scroll: scroll.clone(),
             frames: frames.clone(),
             gather: Cell::default(),
-            gathered: Cell::default(),
+            learn: Cell::default(),
+            learned: Cell::default(),
         });
         let root = page.clone();
         let window = cx
@@ -230,13 +241,6 @@ impl Bench {
 
     /// Time what `work` does and the frame that follows from it.
     fn sample(&mut self, work: impl FnOnce(&Entity<Page>, &mut Window, &mut App)) -> f64 {
-        let time = self.timed(work);
-        self.cx.run_until_parked();
-        time
-    }
-
-    /// [`Bench::sample`] without what the app does after the frame.
-    fn timed(&mut self, work: impl FnOnce(&Entity<Page>, &mut Window, &mut App)) -> f64 {
         let before = self.frames.get();
         let start = Instant::now();
         let page = &self.page;
@@ -247,6 +251,7 @@ impl Bench {
         let drawn = self.frames.get() - before;
         assert!(drawn > 0, "nothing was drawn");
         self.more += drawn - 1;
+        self.cx.run_until_parked();
         time
     }
 
@@ -271,10 +276,7 @@ impl Bench {
         let time = self.sample(|page, _, cx| {
             page.update(cx, |page, cx| {
                 page.texts = parsed(texts, page.left);
-                let page = &*page;
-                for blocks in &page.texts {
-                    black_box(selection::words(page, || render(blocks, page, cx)));
-                }
+                page.gather.set(true);
                 cx.notify();
             });
         });
@@ -283,53 +285,18 @@ impl Bench {
         time
     }
 
-    /// [`Bench::show`] in parts, with the words gathered within the frame or,
-    /// as there, before it: the whole time, parsing, the words and the rest, in
-    /// ms. Where [`linux`] tells more, also the page faults, the ms of waiting
-    /// and the MiB before and after.
-    fn first(&mut self, texts: &[String], within: bool) -> Vec<f64> {
-        let mut parsing = 0.0;
-        let before = linux();
-        let time = self.timed(|page, _, cx| {
+    /// Time what a chat does once for every message of a page, also those out
+    /// of sight, before it draws the first. The rest of that frame does not count.
+    fn learn(&mut self, texts: &[String]) -> f64 {
+        self.sample(|page, _, cx| {
             page.update(cx, |page, cx| {
-                let start = Instant::now();
-                page.texts = parsed(texts, page.left);
-                parsing = start.elapsed().as_secs_f64() * 1e3;
-                if within {
-                    page.gather.set(true);
-                } else {
-                    page.gather_words(cx);
-                }
+                page.learn.set(texts.to_vec());
                 cx.notify();
             });
         });
-        let after = linux();
-        self.cx.run_until_parked();
-        let (coloured, words) = self
-            .page
-            .read_with(&self.cx, |page, _| (page.left > 0, page.gathered.take()));
-        assert!(words > 0.0, "no words were gathered");
-        assert_eq!(self.code()[2] > 0, coloured, "over the limit");
-        let mut frame = vec![time, parsing, words, time - parsing - words];
-        if let Some((before, after)) = before.zip(after) {
-            let [faults, waited, held] = before;
-            frame.extend([after[0] - faults, after[1] - waited, held, after[2]]);
-        }
-        frame
-    }
-
-    /// Time what a chat does once for every message of a page, also those out
-    /// of sight, before it draws the first.
-    fn learn(&mut self, texts: &[String]) -> f64 {
-        self.page.update(&mut self.cx, |page, cx| {
-            let page = &*page;
-            let start = Instant::now();
-            for text in texts {
-                let blocks = parse_with(text, false, page.left);
-                black_box(selection::words(page, || render(&blocks, page, cx)));
-            }
-            start.elapsed().as_secs_f64() * 1e3
-        })
+        let time = self.page.read_with(&self.cx, |page, _| page.learned.take());
+        assert!(time > 0.0, "nothing was learned");
+        time
     }
 }
 
@@ -487,8 +454,9 @@ fn frames() {
                 bench.show(&[text(fence, line, n..n + lines - 1)]);
                 bench.show(&[text(fence, line, n..n + lines)])
             });
+            // No line of those above comes again, or it would be shaped already.
             compare("the first frame", samples, &mut pages, |bench, n| {
-                let first = (n + 1) * lines;
+                let first = samples + (n + 1) * lines;
                 bench.show(&[text(fence, line, first..first + lines)])
             });
             println!("  at last {}", holds(&pages));
@@ -515,145 +483,5 @@ fn frames() {
 
     let mut pages = both(&fonts, "one line of JSON", &[json()], COLOURED);
     drag(500, &mut pages);
-    println!("all of it took {:.0} s", start.elapsed().as_secs_f64());
-}
-
-/// The page faults of this thread so far, the ms it was ready but had to wait
-/// for a processor, and the MiB the process holds, in pages of 4 KiB.
-fn linux() -> Option<[f64; 3]> {
-    let read = |file: &str| std::fs::read_to_string(format!("/proc/{file}")).ok();
-    let field =
-        |text: &str, n: usize| -> Option<f64> { text.split_whitespace().nth(n)?.parse().ok() };
-    let stat = read("thread-self/stat")?;
-    // Behind the name of the thread, which may hold blanks.
-    let stat = stat.rsplit_once(')')?.1;
-    let faults = field(stat, 7)? + field(stat, 9)?;
-    let waited = field(&read("thread-self/schedstat")?, 1)? / 1e6;
-    let held = field(&read("self/statm")?, 1)? / 256.0;
-    Some([faults, waited, held])
-}
-
-/// What [`Bench::first`] measured, in words.
-fn told(frame: &[f64]) -> String {
-    let [whole, parsing, words, rest] = [0, 1, 2, 3].map(|part| frame[part]);
-    let times =
-        format!("{whole:.2} whole, {parsing:.2} parsing, {words:.2} words, {rest:.2} the rest");
-    let &[faults, waited, before, after] = &frame[4..] else {
-        return times;
-    };
-    format!("{times}; {faults} faults, {waited:.2} waiting, {before:.1} to {after:.1} MiB")
-}
-
-/// Frames of both pages in turns, as in [`compare`], but in parts.
-fn in_parts(
-    samples: usize,
-    pages: &mut [Bench; 2],
-    mut frame: impl FnMut(&mut Bench, usize) -> Vec<f64>,
-) -> [Vec<Vec<f64>>; 2] {
-    let mut frames = [Vec::new(), Vec::new()];
-    for n in 0..samples {
-        for side in [n % 2, 1 - n % 2] {
-            frames[side].push(frame(&mut pages[side], n));
-        }
-    }
-    frames
-}
-
-/// What the colours added to each of these frames and its number, the least
-/// first.
-fn increases(what: &str, frames: &[Vec<Vec<f64>>; 2]) -> Vec<(f64, usize)> {
-    let pairs = frames[0].iter().zip(&frames[1]);
-    let increases = pairs.map(|(plain, coloured)| coloured[0] - plain[0]);
-    let mut added: Vec<(f64, usize)> = increases.zip(0..).collect();
-    added.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let samples = added.len();
-    let [middle, most, least] = [50, 99, 1].map(|part| added[samples * part / 100 - 1].0);
-    let over = added.iter().filter(|(added, _)| *added > 4.0).count();
-    println!(
-        "  {what}: added {middle:+.2}, {most:+.2}, {least:+.2}; {over} of {samples} over 4 ms"
-    );
-    added
-}
-
-/// Why a few first frames take much longer with colours. [`Bench::show`]
-/// gathers the words before the frame, where GPUI never frees what is built. A
-/// chat does so within it. That way comes first and again last, when all that
-/// was not freed is still there.
-///
-/// The slow frames came late in [`frames`], so its steps from the scrolling on
-/// come before the first frames here too, on the same pages. They gather the
-/// words where their round does. What gathers them before the frame in every
-/// round, [`Bench::learn`], is left out.
-#[test]
-#[ignore = "a --release timing benchmark with the fonts of the system"]
-fn first_frames() {
-    #[cfg(target_os = "linux")]
-    let platform = gpui_linux::linux_platform(gpui::WindowingModes::HEADLESS);
-    #[cfg(target_os = "linux")]
-    let fonts = platform.text_system();
-    #[cfg(target_os = "macos")]
-    let fonts: Arc<dyn PlatformTextSystem> = Arc::new(gpui_apple::AppleTextSystem::new());
-    let start = Instant::now();
-    let held = |when: &str| {
-        if let Some([.., held]) = linux() {
-            println!("  the process holds {held:.1} MiB {when}");
-        }
-    };
-
-    let samples = 500;
-    let sides = ["plain", "coloured"];
-    let languages: [(&str, Line); 2] = [("rust", rust), ("ts", typescript)];
-    println!("milliseconds a frame; added by the colours: the middle one, 99th of 100, the 1st");
-    for (round, within) in [(1, true), (2, false), (3, true)] {
-        let place = if within { "within" } else { "before" };
-        println!("round {round}, the words gathered {place} the frame");
-        for (fence, line) in languages {
-            let lines = fit(line, COLOURED) / 10 * 10;
-            let mut pages = both(&fonts, fence, &[text(fence, line, 0..lines)], COLOURED);
-            held("at the start");
-            scroll(samples, &mut pages);
-            drag(samples, &mut pages);
-            let more = in_parts(samples, &mut pages, |bench, n| {
-                bench.first(&[text(fence, line, n..n + lines - 1)], within);
-                bench.first(&[text(fence, line, n..n + lines)], within)
-            });
-            increases("a line more", &more);
-
-            held("before the first frames");
-            let frames = in_parts(samples, &mut pages, |bench, n| {
-                let first = (n + 1) * lines;
-                bench.first(&[text(fence, line, first..first + lines)], within)
-            });
-            held("after them");
-            let added = increases("the first frame", &frames);
-
-            println!("  the largest increases");
-            for (added, n) in added.iter().rev().take(10) {
-                println!("    sample {n}: {added:+.2}");
-                for (side, frames) in sides.iter().zip(&frames) {
-                    println!("      {side}: {}", told(&frames[*n]));
-                }
-            }
-            for (side, frames) in sides.iter().zip(&frames) {
-                let middle = |part: usize| {
-                    let mut all: Vec<f64> = frames.iter().map(|frame| frame[part]).collect();
-                    all.sort_by(f64::total_cmp);
-                    all[samples / 2 - 1]
-                };
-                let middle: Vec<f64> = (0..frames[0].len()).map(middle).collect();
-                println!("  {side}, the middle of each: {}", told(&middle));
-                let mut slowest: Vec<usize> = (0..samples).collect();
-                slowest.sort_by(|a, b| frames[*b][0].total_cmp(&frames[*a][0]));
-                for n in &slowest[..10] {
-                    println!("    sample {n}: {}", told(&frames[*n]));
-                }
-            }
-            let more = pages.each_ref().map(|bench| bench.more);
-            println!(
-                "  at last {}; frames beyond one a sample: {more:?}",
-                holds(&pages)
-            );
-        }
-    }
     println!("all of it took {:.0} s", start.elapsed().as_secs_f64());
 }
