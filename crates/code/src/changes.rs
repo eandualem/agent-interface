@@ -1332,7 +1332,7 @@ mod tests {
             run_git(top, &["config", key, value]);
         };
         // The files as they are on disk, then the setting that says what this means.
-        let cases: [(&str, Change, &[(&str, &str)]); 6] = [
+        let cases: [(&str, Change, &[(&str, &str)]); 7] = [
             (
                 "line ends",
                 |top| fs::write(top.join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap(),
@@ -1353,6 +1353,18 @@ mod tests {
                     fs::write(top.join("link"), "a.txt").unwrap();
                 },
                 &[("core.symlinks", "false")],
+            ),
+            (
+                "a file that was only written anew",
+                |top| {
+                    let (file, copy) = (top.join("a.txt"), top.join("copy"));
+                    fs::copy(&file, &copy).unwrap();
+                    let time = fs::metadata(&file).unwrap().modified().unwrap();
+                    let written = fs::File::options().write(true).open(&copy).unwrap();
+                    written.set_modified(time).unwrap();
+                    fs::rename(copy, file).unwrap();
+                },
+                &[("core.checkStat", "minimal")],
             ),
             (
                 "a driver's kind of file",

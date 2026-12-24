@@ -593,7 +593,7 @@ pub struct WorktreeConfig {
 /// The settings [`worktree_config`] asks for, as Git spells their names.
 const ASKED: &str = concat!(
     r"^(core\.(repositoryformatversion|excludesfile|autocrlf|eol|filemode|symlinks",
-    r"|ignorecase|precomposeunicode|sparsecheckout|sparsecheckoutcone)",
+    r"|ignorecase|precomposeunicode|trustctime|checkstat|sparsecheckout|sparsecheckoutcone)",
     r"|extensions\..*|index\.sparse|diff\.(algorithm|renamelimit)",
     r"|diff\..*\.(algorithm|binary))$"
 );

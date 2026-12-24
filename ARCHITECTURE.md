@@ -3296,13 +3296,13 @@ own), no network (`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=`,
 A diff of the working tree runs the repository's filters, which are commands, if
 its configuration names any. So Git never sees that configuration there.
 `worktree_config` first reads the few settings that change the answer
-(`ASKED` in `git.rs`: line ends, file modes, links, sparse checkouts, renames,
-drivers that count as binary). `OwnConfig` then makes a private folder for this one
-diff, with the version of the repository's format and a link to
-`info/attributes`, and hands it to Git as `GIT_COMMON_DIR`, with the repository's
-objects as `GIT_OBJECT_DIRECTORY`. The settings go along in the environment. Git
-finds the worktree's own folder and its index by itself and still checks whose
-they are. What somebody writes into the configuration meanwhile, there or in
+(`ASKED` in `git.rs`: line ends, file modes, links, which signs of a change count,
+sparse checkouts, renames, drivers that count as binary). `OwnConfig` then makes a
+private folder for this one diff, with the version of the repository's format and a
+link to `info/attributes`, and hands it to Git as `GIT_COMMON_DIR`, with the
+repository's objects as `GIT_OBJECT_DIRECTORY`. The settings go along in the
+environment. Git finds the worktree's own folder and its index by itself and still
+checks whose they are. What somebody writes into the configuration meanwhile, there or in
 `config.worktree`, is not read. The app keeps these folders in `git/` beside its
 settings; each is deleted after its diff. If a setting cannot be read, there is no
 diff. `diff.orderFile` is left out: it changes only the order of the list.
