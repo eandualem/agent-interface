@@ -3399,17 +3399,18 @@ letters, the best first. What is typed is parted at every space and `/`, and
 each part has to be in the text, capital or small, so a folder between two
 others can be left out. A part counts most at the start of the file's name,
 then at the start of a word in it, then elsewhere in it, and after that in the
-same three steps for the whole path. The steps of all parts are added up. Of
-equally good ones those come first whose whole name was typed, with or without
-its ending, then those in fewer folders, since the tree lists a folder's files
-after its folders, and then it is the order given. `desktop::jump` gives it each
-of its groups alone, in the order the group has with nothing typed. An agent is
-`machine/name` there and Access is `Browsers/Access`, so both words find it and
-the name counts first. No view goes to a file with it yet. `cargo run --release
--p agent-interface-code --example finder_bench` compares it with what Jump did
-before and with the library `frizbee` 0.13.0 (MIT, pinned exactly, a
-dev-dependency for this alone): by twenty searches, by every file of this
-repository typed in three ways, and among up to 200,000 paths.
+same three steps for the whole path. The steps of all parts are added up, and a
+text typed in full comes before all others. Of equally good ones those come
+first whose whole name was typed, with or without its ending, then those in
+fewer folders, since the tree lists a folder's files after its folders, and then
+it is the order given. `desktop::jump` gives it each of its groups alone, in the
+order the group has with nothing typed. An agent is `machine/name` there and
+Access is `Browsers/Access`, so both words find it and the name counts first. No
+view goes to a file with it yet. `cargo run --release -p agent-interface-code
+--example finder_bench` compares it with what Jump did before and with the
+library `frizbee` 0.13.0 (MIT, pinned exactly, a dev-dependency for this alone):
+by twenty searches, by every file of this repository typed in three ways, and
+among up to 200,000 paths.
 
 `desktop::views::code` builds the Code section beside Documents and Sheets in
 the workspace pane bar using the shared `desktop::views::listing` chrome. One

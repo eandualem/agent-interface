@@ -14,10 +14,10 @@ mod tests;
 /// gives them.
 ///
 /// Gives the places in `texts` of those found, counted from 0, the best first.
-/// Of equally good ones those come first whose whole name was typed, with or
-/// without its ending, then those in fewer folders, and then it is the order
-/// given. Nothing typed finds them all, just as they were given. It looks at
-/// every text before it gives an answer.
+/// A text typed in full comes before all others. Of equally good ones those come
+/// first whose whole name was typed, with or without its ending, then those in
+/// fewer folders, and then it is the order given. Nothing typed finds them all,
+/// just as they were given. It looks at every text before it gives an answer.
 pub fn rank<'a>(typed: &str, texts: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
     let (mut wanted, mut text) = (String::new(), String::new());
     lower(typed, &mut wanted);
@@ -33,7 +33,7 @@ pub fn rank<'a>(typed: &str, texts: impl IntoIterator<Item = &'a str>) -> Vec<us
         .enumerate()
         .filter_map(|(at, given)| {
             lower(given, &mut text);
-            Some((order(&text, &parts)?, at))
+            Some(((text != wanted.trim(), order(&text, &parts)?), at))
         })
         .collect();
     found.sort_by_key(|&(order, _)| order);
