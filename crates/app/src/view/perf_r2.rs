@@ -17,6 +17,8 @@ use gpui::{Rgba, TestAppContext, accesskit::Rect};
 use super::{Appearance, Backend, InputReservation, TerminalView, accessibility};
 use crate::panes::{PaneLayout, Update};
 
+mod missing;
+
 struct BenchBackend {
     pending: Mutex<Option<Update>>,
 }

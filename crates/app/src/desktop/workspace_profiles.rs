@@ -552,13 +552,17 @@ impl Browser {
         }
     }
 
-    pub(super) fn retire_profile_panes(&mut self) {
+    /// Drop what belongs to a connection that its workspace no longer has. The
+    /// terminals dropped, by pane ID: only they know which agent they showed.
+    pub(super) fn retire_profile_panes(
+        &mut self,
+    ) -> Vec<(String, gpui::Entity<super::LiveTerminal>)> {
         let key = (
             self.layout.as_ref().map(|l| l.structure_revision()),
             self.workspace_profiles.revision(),
         );
         if self.reconcile.retire_key == Some(key) {
-            return;
+            return Vec::new();
         }
         let mut owners = HashMap::new();
         let mut changed = Vec::new();
@@ -601,8 +605,9 @@ impl Browser {
             // A browser shown for its old owner is not its new owner's.
             self.browser_panes.remove(id);
         }
-        self.terminals
-            .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
+        let kept =
+            |id: &String| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id);
+        let retired = self.terminals.extract_if(|id, _| !kept(id)).collect();
         self.window_choices
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
         self.views
@@ -628,6 +633,7 @@ impl Browser {
                 None => closed.into(),
             });
         }
+        retired
     }
 
     pub(super) fn invalidate_profile_pane(&mut self, pane: &str) {

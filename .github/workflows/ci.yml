@@ -116,6 +116,8 @@ jobs:
     uses: ./.github/workflows/ci-test.yml
     with:
       os: macos-15
+      # What goes to main, and a run started by hand: see ci-test.yml.
+      tests: ${{ github.ref == 'refs/heads/main' || github.base_ref == 'main' || github.event_name == 'workflow_dispatch' }}
 
   test:
     name: Test (${{ matrix.os }})

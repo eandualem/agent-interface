@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::{
-    Frame, Surface,
+    Frame, Surface, back,
     fold::{self, Button},
     lines::{Label, Lines, Piece, Side, Stretch, text as text_of, width},
     next,
@@ -84,13 +84,16 @@ impl Surface {
             bounds.size.height -= strip;
             text.size.height -= strip;
         }
+        let before = self.last;
         self.last = Frame {
             text,
             numbers: gutter,
             across: furthest(lines.longest),
-            pointed: None,
+            ..Frame::default()
         };
         self.go_to_wanted();
+        self.follow_caret(&mut lines, window);
+        self.place_back(&before, pointer, &lines, window);
         self.last.pointed = self.pointed(pointer);
         let (heights, across) = (self.heights(), self.across.min(self.last.across));
 
@@ -105,6 +108,12 @@ impl Surface {
         let whole = rows.mode() == Mode::Whole;
         let (removed, selected) = (self.selected(Side::Base), self.selected(Side::Current));
         let tint = look().selection;
+        // The screen line and the byte that the caret is at.
+        let caret = self.has_caret().then(|| self.caret_part());
+        let (head, composing) = (open.selection().head, self.marked());
+        let has_keys = self.focus.is_focused(window) && window.is_window_active();
+        let thin = px(t.size.caret);
+        let mut typed_at = None;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for screen_line in &open.sight(heights).lines {
                 let (top, bottom) = (edge(screen_line.top), edge(screen_line.bottom()));
@@ -223,6 +232,20 @@ impl Surface {
                 let part = (!selected.is_empty())
                     .then(|| part_of(&screen_line.line, selected))
                     .flatten();
+                let caret = caret.as_ref().filter(|part| **part == screen_line.part);
+                let caret = caret.and_then(|_| match count {
+                    0 => Some(0.0),
+                    _ => x_at(&pieces, head - screen_line.line.start),
+                });
+                let composed = composing.as_ref().filter(|_| side == Side::Current);
+                let composed = composed.and_then(|composed| {
+                    let (part, _) = part_of(&screen_line.line, composed)?;
+                    tinted(&pieces, &part, None)
+                });
+                if let Some(x) = composed.map(|(from, _)| from).or(caret) {
+                    let place = Bounds::new(point(at(x), top), size(thin, bottom - top));
+                    typed_at.get_or_insert(place);
+                }
                 window.with_content_mask(Some(ContentMask { bounds: text }), |window| {
                     let inset = px(t.space.s2);
                     for (from, to) in marks {
@@ -244,8 +267,31 @@ impl Surface {
                             paint(part, at(*x) + *within, letters, window, cx);
                         }
                     }
+                    if let Some((from, to)) = composed {
+                        let corners = (point(at(from), bottom - thin), point(at(to), bottom));
+                        let line = Bounds::from_corners(corners.0, corners.1);
+                        window.paint_quad(fill(line, c.accent));
+                    }
+                    if let Some(x) = caret.filter(|_| has_keys) {
+                        let place = Bounds::new(point(at(x), top), size(thin, bottom - top));
+                        window.paint_quad(fill(place, c.accent));
+                    }
                 });
                 ends = ends.max(x + lines.rest(&words, piece));
+            }
+            // Below the last line feed, and in an empty text, it is on no row.
+            if caret.is_some_and(|part| part.row >= rows.count_rows())
+                && let Some(end) = open.sight(heights).end
+            {
+                let height = edge(end + heights.row) - edge(end);
+                let place = Bounds::new(point(at(0.0), edge(end)), size(thin, height));
+                typed_at = Some(place);
+                if has_keys {
+                    let mask = Some(ContentMask { bounds: text });
+                    window.with_content_mask(mask, |window| {
+                        window.paint_quad(fill(place, c.accent));
+                    });
+                }
             }
             if let Some((next, row)) = self.leads_on().zip(self.next_row())
                 && row.start < heights.view
@@ -257,6 +303,10 @@ impl Surface {
                 let pointed = self.last.pointed == Some(Button::Next);
                 next::draw(ground, next, pointed, &lines, window, cx);
             }
+            if let Some(place) = self.last.back {
+                let pointed = matches!(self.last.pointed, Some(Button::Back(_)));
+                back::draw(place, pointed, &lines, window, cx);
+            }
         });
 
         // Lines in sight count as they are drawn, which can be more than their
@@ -267,6 +317,7 @@ impl Surface {
             lines.longest.max(ends)
         };
         self.last.across = furthest(lines.longest);
+        self.last.typed_at = typed_at;
         let needs_strip = has_thumb(px(self.last.across as f32));
         if across != self.across.min(self.last.across) || has_strip != needs_strip {
             // Now that the end is known, the text belongs elsewhere. A frame
@@ -310,6 +361,15 @@ fn tinted(
         })
         .chain(end)
         .reduce(|(from, to), (one, other)| (from.min(one), to.max(other)))
+}
+
+/// Where a byte of a line stands, if one of the pieces in sight holds it or ends
+/// there.
+fn x_at(pieces: &[(f64, usize, Rc<Piece>)], byte: usize) -> Option<f64> {
+    pieces.iter().find_map(|(x, start, piece)| {
+        let within = byte.checked_sub(*start)?;
+        (within <= piece.length).then(|| x + piece.x_of(within))
+    })
 }
 
 /// From where to where the changed words of a stretch reach, of the pieces in

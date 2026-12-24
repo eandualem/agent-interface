@@ -24,6 +24,7 @@ use gpui::{App, Context, ScrollHandle, point, px};
 use super::{
     file::{Begin, Target},
     reading::Base,
+    saving::holders,
     watch::Watched,
     *,
 };
@@ -152,6 +153,8 @@ pub(super) struct Opened {
     user_touched: bool,
     /// Current changes/rows/renamed snapshot taken from the store.
     pub(super) read: Option<Arc<WorktreeRead>>,
+    /// When that read began, if it is known.
+    read_began: Option<Instant>,
     /// Standing file tree and the `WorktreeRead` whose marks it has.
     pub(super) tree: Option<TreeStanding>,
     /// Changes snapshot for which the last tree job failed, shown or not
@@ -431,7 +434,7 @@ impl Code {
             .worktree_memory
             .get(&(common.clone(), top.clone()))
             .cloned();
-        let (store_read, store_error, known_clean) = {
+        let (store_read, read_began, store_error, known_clean) = {
             let repos = self.repos.read(cx);
             let known_clean = repos
                 .repo_state(&common)
@@ -439,6 +442,7 @@ impl Code {
                 .is_some_and(|wt| wt.counts_known && wt.changed_files == 0);
             (
                 repos.worktree_read(&common, &top),
+                repos.worktree_read_at(&common, &top),
                 repos.open_worktree_error(&common, &top).map(str::to_owned),
                 known_clean,
             )
@@ -497,6 +501,7 @@ impl Code {
             user_picked_file: false,
             user_touched: false,
             read: store_read,
+            read_began,
             tree: None,
             failed_tree_of: None,
             read_job: None,
@@ -571,27 +576,48 @@ impl Code {
         );
     }
 
+    /// Whether somebody types in the open file here, or has. Their steps, or the
+    /// caret, would go with the view.
+    fn is_typed_in(&self, cx: &App) -> bool {
+        let file = self.file.read(cx);
+        self.open.as_ref().is_some_and(|open| {
+            let path = open.file.as_deref();
+            path.is_some_and(|path| file.is_showing(&open.top, path)) && file.stays(cx)
+        })
+    }
+
     /// Synchronize [`File`] with the currently opened worktree, file, and
     /// error/empty states without disturbing unrelated worktree reads. A file
-    /// that is open already is only read again if it may have `changed`.
+    /// that is open already is only read again if it may have `changed`. What
+    /// somebody typed and has not saved stays, whatever is said of the file, and
+    /// for an error, which says nothing of it, so does the view they typed in.
     pub(super) fn sync_file(&mut self, changed: Option<Instant>, cx: &mut Context<Self>) {
         self.capture_open_line(cx);
         let Some(open) = self.open.as_ref() else {
             self.file.update(cx, File::clear);
             return;
         };
-        if open.worktree_gone {
+        let path = open.file.as_deref();
+        let is_unsaved = path.is_some_and(|path| holders::is_unsaved(&open.top, path, cx));
+        if open.worktree_gone && !is_unsaved {
             self.file.update(cx, |file, cx| {
                 file.show_message("This worktree is no longer there", cx);
             });
             return;
         }
-        if let Some(err) = open.store_error.as_deref().or(open.error.as_deref()) {
+        let error = open.store_error.as_deref().or(open.error.as_deref());
+        if let Some(err) = error.filter(|_| !is_unsaved && !self.is_typed_in(cx)) {
             self.file.update(cx, |file, cx| file.show_message(err, cx));
             return;
         }
-        if let Some(path) = open.file.as_deref() {
-            if open.is_deleted() {
+        if let Some(path) = path {
+            let target = Target {
+                worktree: open.top.clone(),
+                path: path.to_owned(),
+            };
+            // Git can have been asked before the file was saved here.
+            let is_known = holders::knows_last_save(&target, open.read_began, cx);
+            if open.is_deleted() && !is_unsaved && is_known {
                 self.file.update(cx, |file, cx| {
                     file.show_message("Deleted in this worktree", cx);
                 });
@@ -604,16 +630,13 @@ impl Code {
             };
             let next = open.next_file();
             self.file.update(cx, |file, cx| {
+                file.set_git_asked(open.read_began);
                 if file.is_showing(&open.top, path) {
                     file.set_mode(mode, cx);
                     if let Some(changed) = changed {
                         file.refresh(base, changed, cx);
                     }
                 } else {
-                    let target = Target {
-                        worktree: open.top.clone(),
-                        path: path.to_owned(),
-                    };
                     file.open(target, base, mode, Begin::Line(open.first_line), cx);
                 }
                 file.set_next(next, cx);
@@ -923,10 +946,11 @@ impl Code {
             open.worktree_order = order;
         }
 
-        let (store_read, store_error, store_fresh, listed) = {
+        let (store_read, read_began, store_error, store_fresh, listed) = {
             let repos = self.repos.read(cx);
             (
                 repos.worktree_read(&common, &top),
+                repos.worktree_read_at(&common, &top),
                 repos.open_worktree_error(&common, &top).map(str::to_owned),
                 repos.worktree_is_fresh(&common, &top),
                 repos.has_worktree(&common, &top),
@@ -948,6 +972,8 @@ impl Code {
             open.read = store_read.clone();
             if read_advanced {
                 open.watched.read_failed = false;
+                // Not asked later, as the store forgets it before the read.
+                open.read_began = read_began;
             }
             open.store_error = store_error.clone();
             open.worktree_gone = !listed;
@@ -1049,6 +1075,8 @@ impl Code {
             let newest = repos.worktree_read(&open.common, &open.top);
             (newest.unwrap_or_else(|| Arc::clone(&job.of)), has_error)
         };
+        // Who types in a file has picked it.
+        let is_typed_in = self.is_typed_in(cx);
 
         match answer {
             TreeAnswer::Ready { mut tree, .. } => {
@@ -1084,7 +1112,7 @@ impl Code {
                         if !open.user_picked_mode {
                             open.mode = mode;
                         }
-                        if !open.user_picked_file {
+                        if !open.user_picked_file && !is_typed_in {
                             open.file = file;
                             open.first_line = first_line;
                         }

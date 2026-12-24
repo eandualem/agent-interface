@@ -147,6 +147,16 @@ mod linux {
     }
 
     #[test]
+    fn a_file_made_anew_takes_no_list_from_its_folder() {
+        let disk = Disk::gone();
+        let folder = disk.at("worktree/src");
+        set(&folder, c"system.posix_acl_default", &list([7, 0, 7, 7, 7]));
+        assert!(disk.save_anew(true, &mut |_| Ok(())).is_saved());
+        assert_eq!(list_at(&disk.file()), None);
+        assert_eq!(fs::metadata(disk.file()).unwrap().mode() & 0o777, 0o700);
+    }
+
+    #[test]
     fn a_list_from_another_moment_than_the_mode_is_never_given() {
         let disk = Disk::new();
         let file = disk.file();
@@ -308,5 +318,16 @@ mod mac {
             assert!(is_so, "{:?}", written.result);
             assert_eq!(disk.texts(), [("file".to_owned(), SHOWN.to_owned())]);
         }
+
+        // Nobody knows what one had that is gone.
+        let disk = Disk::gone();
+        share(&disk);
+        let written = disk.save_anew(false, &mut |step| {
+            assert!(step != Step::Fill, "nothing may be written into it");
+            Ok(())
+        });
+        let is_so = matches!(written.result, Err(Unwritten::Refused(Refused::Shared)));
+        assert!(is_so, "{:?}", written.result);
+        assert!(disk.texts().is_empty());
     }
 }

@@ -99,10 +99,12 @@ terminal at it. That terminal keeps its last screen until the next session
 opens. The move is no new input, so whichever window saved it, the keys stay
 where they are in the tab. A session that still runs is never taken away: the
 first read after its end decides. An open terminal follows only the
-registration it was attached to; one not attached since the app started knows
-its agent by name alone, as the layout saves no registration. All windows share
+registration it was attached to, or was opened for; a saved pane that has had no
+terminal since the app started knows its agent by name alone, as the layout saves
+no registration. All windows share
 the saved attachment, so a pane moves only if every window with a terminal for
-it allows it by these rules, and by name alone only if none has one. Shells,
+it, or a note of the agent that it is to open (`expected_agents`), allows it by these
+rules, and by name alone only if none has either. Shells,
 sign-ins, run views and sessions on another tmux server stay where they are.
 The roster crate authenticates the Unix peer and upgrades a profile-scoped
 HTTP request to `agent-interface-terminal-v1`. The service grants watch or type access.
@@ -169,7 +171,22 @@ and reports them all once a minute. A failed read begins
 that wait anew. What is proven stays until the agent runs or is on another
 machine, its own is out of reach, or the roster is reported unavailable. Until
 then a pane shows no stopped card, says why nothing is known, and goes on
-opening the terminal.
+opening the terminal. A home may also list such an agent as `unknown` with `online`
+false until its machine has reported it: that is read the same way. With `online`
+true the machine reported a session and cannot tell its state, so it is only unknown.
+`agent.state` in the stream has no `online`; it comes of a report, so the roster then
+has the agent online unless the state is `offline`.
+Plans, the card of what an agent is on, Team and an agent's menu ask
+`LiveAgents::known`, which gives such an agent the state unknown and the pane's
+words for why (`Silence::words`), so none of them calls it stopped or offers to
+start it. A state that Core marks as stale stays as it is, with those words beside it
+only while the home lists the agent's machine as offline: an old report can also be
+the agent's own. An agent's card reads one registration itself; `LiveAgents::judged`
+gives its state the same reading, but only while the roster has that registration under
+the name, and a change of the roster alone draws the card anew. Core starts and
+restarts an agent by its name alone, so a card offers no Resume, Start, Restart or Stop
+while the roster has another registration under it. The agents panel lists each agent
+as the home does.
 At the profile's home, a stream that ends with `access_ended` is opened again by
 itself, like a lost connection: Core sends that reason when the right was taken
 away, but also when a grant's renewal came too late. Core decides afresh at each
@@ -205,7 +222,42 @@ registration once per attached session. While the roster lists another one under
 the name, no pane, local or remote, opens by itself: it says so, and only a
 person's **Open again** goes to the agent that has the name now. While it lists
 nobody under the name, a session found under it may be that of an agent not listed
-yet, so a pane that knows its registration leaves that one to a person too.
+yet, so a pane that knows its registration leaves that one to a person too, unless
+Core has checked whose it is.
+A person opens the agent whose row they pressed, or none. The row's registration
+goes with the press: in `AgentTarget` from the sidebar, an agent's menu and Jump, in
+`NewPaneEvent::Remote` from the finder, whose rows are chosen by it too, and for a
+swarm's tab as the roster gives it at the press. A pane gets its terminal only once
+its save has landed, or its tab is shown, so `Browser::expected_agents` holds the
+registration until then, by pane and for the attachment it was chosen with. The
+terminals that a profile resolved again drops leave there what they go by, for the
+next ones: their registration, or that a person opened whoever has the name, or that
+only a person opens the next session, which a new terminal says at once and asks for
+nothing. A swarm's tab that is there already is given only what the press named, so
+a pane beside the swarm keeps its agent.
+A row without a registration, a run's view and a pane of the saved layout that no row
+led to name none, and local panes attach over tmux by the name.
+The roster may be older than the open. So a remote open also carries the
+registration that its pane knows (`expected_registration_id`), if the service listed
+`terminal_registration_v1` in the read of the profile right before it. Core then
+opens nothing for another agent, nor when nobody has the name, and answers 409
+`registration_changed`. The pane says that its agent is no longer registered under
+the name, and names another agent only while a roster lists one. It opens by itself
+only once a roster lists its own agent under the name again, as after a rename and
+back, whatever state that gives the agent: Core checks the open and says the rest. A
+roster read before the refusal still lists that agent, so the pane remembers the
+registration refused (`LiveTerminal::refused`) until a roster lists someone else or
+nobody, or a read begun after the refusal lists the agent. Until then no card offers
+to start a stopped agent, as the roster that lists it is the older one and a start
+goes by the name. A person's **Open again** meanwhile goes by the name alone. The pane never does so by
+itself, whatever Core refused. If it loses a session that a person opened so before
+a roster named its agent (`Unnamed`), the name can be a third agent's, and only a
+person opens the next one. `blocks_an_open` is the one answer that the retry, the
+roster reads and a move ask for. A session that Core has checked (`Stream::checked`)
+is shown whatever the roster lists, as that is older: an agent just registered may
+not be in it yet. An older service is not told the registration.
+There only the check after the open stands between the pane and the other agent, and
+what it drops is left to a person in the same way.
 
 Run views use the same saved attachment fields. Local views stay on the
 profile's tmux socket. A remote view stores the profile ID and the exact
@@ -1268,9 +1320,36 @@ top card until it is saved or discarded. A browser's limits are sent whole,
 only from a freshly read detail, with the `policies_revision` that detail was
 drawn from as `expected_revision`. Agent Interface Core refuses a change to limits that
 changed elsewhere since with `409 stale_revision` and the limits it holds now,
-which the card shows (unless a newer read is already shown) with a notice,
-naming the browser, that the switch was not made. A stale refusal it can't read
-leaves those limits waiting for a fresh read. Each machine's default
+which the card shows (unless a newer read is already shown) with a line that
+the switch was not made. A stale refusal it can't read
+leaves those limits waiting for a fresh read. Orders to the browsers, their
+sign-ins and the site requests (`views/access/browsers/orders.rs`) don't share
+the lock of the changes to agents. Agent Interface Core gives the browsers of
+one machine one order at a time, and can take minutes for one, so the pane keeps
+at most one for each machine, by the key that `Pane::machine_of` alone works out.
+Orders to two machines, and a change to an agent, run side by side. Declining a
+request doesn't take its machine's turn (`DELETE /api/browser-requests/{id}`
+changes only Agent Interface Core's own record), so it goes by the request: it
+waits for an order about that request alone, such as its **Sign in**, and nothing
+else waits for it. The machine's other browsers rest meanwhile and say **Waits
+for** the one it is about. An order carries what its answer settles: the change
+and the draft it was sent from. Its answer opens a card only if the person opened
+none since the press, and never touches the notice on top, which belongs to the
+agents' changes. A refusal, or a take-back that the machine has not confirmed,
+stands in the form it was sent from while that is drawn, else on the browser's
+card or the request's line, until the next order there. That a machine is busy
+with another client's order is a refusal like any other: Core's words are shown
+and nothing is sent again. Without an answer in time, or with `outcome_unknown`,
+the order may still have been carried out: the same place then says that this is
+not known, but for a site added always the browser's card, as its line is not
+drawn while a sign-in is under way.
+**Take it back** ends the hold it
+was pressed on (`DELETE /api/browsers/{id}/hold`), which has to be listed still.
+With `browser_release_expected_holder_v1` in the profile's capabilities it
+carries that hold's start as Core gave it (`expected_holder_since`), so Core
+answers `409 conflict` and ends nothing once another hold stands: the view says
+why, and the read that follows shows that hold with a button of its own. A
+service without the capability ends whatever hold it finds. Each machine's default
 signed-in browser (`is_default`), and a named browser once it has a
 `sites_revision`, is given site by site, never whole: its card lists its
 sites with the agents of each, sent per host with the `sites_revision` the
@@ -2537,7 +2616,11 @@ Stored HTML is not rewritten; the script changes the page in memory:
   placed as far from the page as the authored colour was: a pale tint stays a
   tint, a deep badge under light text stays deep. Text, borders and other
   foregrounds reach the full theme colour by halfway to the text colour, where
-  most text colours sit. The mapper keeps authored alpha so the browser
+  most text colours sit. A sheet over the body that holds most of the text, as a
+  white `main` on a grey body, takes the theme's page. The fills and borders near it
+  move up in step, the body behind it at most to a light tint, so that no two
+  become one; no text moves. Without such a sheet a fill beyond the body is a raised
+  card. The mapper keeps authored alpha so the browser
   composites each overlay over its actual backdrop. Cards, status colours and chips keep their meaning,
   and a document written for a light page reads correctly in a dark theme
   whatever the system appearance. Any CSS colour syntax is read, including
@@ -2758,6 +2841,13 @@ build-time advisory exception are described below.
   The [local patches](native/wry/PATCH.md) enable the Linux process sandbox
   before view construction and adapt native embedding, focus and input.
   Wry does not render terminals or supply a bundled browser engine.
+- **`cosmic-text` 0.19.0:** lays out text on Linux for GPUI. MIT OR Apache-2.0.
+  The release shapes a character that no font has with every face of the system,
+  each time it comes, and neither it nor GPUI has a way to change that from
+  outside. The [local copy](native/cosmic-text/PATCH.md) passes over the faces
+  that have none of the missing characters. What it reads of each face is kept
+  until the fonts change. The copy goes when upstream first asks a font which
+  characters it has. The app's tests also use it directly.
 - **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
   exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
   and GTK event dispatch. Their MIT `glib` 0.18.5 dependency uses the local
@@ -3636,8 +3726,9 @@ its tree is shown also when the store has moved on, or steady writes would keep
 every tree from the screen. It has the marks of its own changes: with newer ones a
 path that was put back as deleted could stand there as a file. What is decided
 beside it goes by the newest changes. The first tree applied settles which file is
-chosen. Whether the open file is still there is said by the disk
-(`desktop::views::code::reading`), never by a tree.
+chosen, unless the person has chosen one or types in the one shown. Whether the
+open file is still there is said by the disk (`desktop::views::code::reading`),
+never by a tree.
 Both file-column lists draw only the rows in sight, inside `scrolls_y`
 rather than `uniform_list`, so that `row_text` registers before
 `Selection::finish`; a selection goes when its rows scroll away.
@@ -3655,7 +3746,8 @@ anew. It is off at the start, and goes with a chosen file, Escape, a press besid
 column, the list, another section and a pane that gets wide. `Code::shows_files` alone
 says whether the column is drawn: with no file open there would be nothing to choose
 one from, so then it is there all the same, beside the code. Escape closes the menu of
-the bar, else the column (`Code::close_top`), and one of them only while it is held.
+the bar, else the column (`Code::close_top`), and one of them only while it is held. It
+does so before the text hears the key, so a caret stays where it is.
 How far down the column is belongs to `Opened`, so it comes back where it was, and
 steps to another file scroll it also while it is away. The bar names the worktree and
 the open file meanwhile (`reader_bar::Reader::names`, made in `code::bar::names`), and
@@ -3710,8 +3802,9 @@ comes from is told by the `WorktreeRead` the pane has (`Base::of`): the file as
 it was in the base commit (`agent_interface_code::blob::text_at`), under the
 name it had there, nothing for a new file, and the text itself for one that has
 not changed. Before there is a `WorktreeRead` nobody knows, and the text comes
-alone. Of texts with the same bytes only the one already shown is kept, so
-versions tell what changed.
+alone. Of texts with the same bytes only the one already known is kept, so
+versions tell what changed. Words in place of a text come with the reason, for
+somebody who has typed in it.
 
 Where most lines of the file end in CRLF and Git keeps LF for it, the base is given
 CRLF once, as it is read (`agent_interface_code::endings`), and nothing after that
@@ -3743,10 +3836,12 @@ is read once at a time (`turn::Turn`, without a pause), so steady writes keep no
 text from the screen: a read goes to its end, and what changed meanwhile asks for
 exactly one more. Only another base gives up the read that runs. When a read
 fails and the file was written meanwhile, its text stays and the next read says
-what is there; a second failure in a row is shown. A newer text
-goes into the same view (`Surface::arrived`), a newer base or the first one
-makes a new view at the same line, or the same screen line of it, and as far
-sideways, and all views of a pane
+what is there; a second failure in a row is shown. The view that is there is asked
+for a number before each read, and what the file holds goes to it with that
+number (`Surface::news`), also if it is the text of the read before: one that
+came while a save ran did not count. So a newer text goes into the same view. A
+newer base or the first one makes a new view at the same line, or the same screen
+line of it, and as far sideways, and all views of a pane
 share one focus handle, so the keyboard stays in the code. Words stand in place
 of what cannot be shown, and the line is kept until there is a text again. They
 also stand in place of a view without one row (`Surface::is_blank`), as of an
@@ -3788,15 +3883,26 @@ changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts, and `surface/pictures.rs` draws pictures to look at
 on macOS.
 
-The background takes the newest text from the disk (`Surface::arrived`), compares
-the text with its base and then looks for its longest line, and beside that
-reads the colours, of the text before those of the base.
+What a read has found goes to `code-text`'s `unsaved`, which the view keeps in
+`views/code/saving.rs`, and only a text that may be shown is prepared for that.
+If something is typed until it is ready, it does not go in. The background
+compares the text with another base, if one has come, prepares the newest text,
+compares the text with its base and then looks for its longest line, and beside
+that reads the colours, of the text before those of the base.
 Each of the two does one job at a time. An answer carries the version of its
 text and is dropped when that has changed: a comparison cannot be stopped, so
 the next one waits for it, while colours stop at once. The first frame waits up
 to 30 ms for the changes and the colours of both texts, and for the longest line
 in a view that begins sideways, so most files come up once and as they stay, and
 a long one shows its text first.
+
+After an edit only the lines around it are compared, up to the unchanged ones on
+both sides and before the next frame (`diff::follow`). More than 1,000 lines, or
+64 KiB, stand as one change until the background has compared all.
+`diff::put_back` gives the edit that puts the lines of the base back in the
+place of one change, whole and with their endings. `follow` knows such an edit
+by its bytes, and then compares nothing: this change goes and the others only
+move, however long they are.
 
 In Markdown and plain text, which `File` tells by the language and the name,
 lines are broken to fit the view (`surface/wrap.rs`), unless the person has said
@@ -3817,10 +3923,61 @@ followed on the window, so a release anywhere ends a drag. Held past an edge, it
 scrolls with the next frame, which is asked for only while something still
 moves, the view is drawn and its window is the active one.
 
+Who only reads has no caret, so Space and the arrows scroll and a letter does
+nothing, also right after some lines were selected to be copied. A caret
+(`surface/caret.rs`) comes with a click that selects nothing, when the button is
+released, or with Enter, and goes with Escape. Every press in a pane takes the
+focus from the text, also one on a button that gives it back with the click, so
+without the focus the caret stays where it is: it is not drawn, no key goes to
+it, and what was composed is no longer marked. Once another file is opened, the
+view that stays on screen until that one can be drawn has none any more. With a
+caret the text takes its keys first (`surface/typing.rs`), and `Code` uses none
+of those it leaves, which are for the input method. The letters of that come
+through `surface/input.rs`, which finds a place counted in UTF-16 units without
+reading what is before it. What is composed is put in as it changes, and all of
+it is one step of Undo, which passes over what was given up again. Every change
+of the person goes through `Surface::type_with`. The next frame has the caret in
+sight: down by `Open::show_cursor`, by no more than that takes from less than a
+view away, and sideways by the shaped text.
+
+The commands for whole lines are `code-text`'s (`lines`), and one that has
+nothing to do gives no edits: no step comes of it, and the file is not claimed.
+A line that was cut as a whole is put in above another one, and not into it.
+That it is one stands beside the text in the clipboard (`surface/typing.rs`), so
+for other programs it is a text, and one from them goes in where the caret is.
+
+A file without a letter has no view, as nothing is drawn of it. `File` keeps the
+text that was read, and makes the view when somebody clicks on the words or
+presses Enter (`File::type_in_empty`), but not on the words of the file before,
+which stay until the next one is read. The view then has the file read once
+more, as it was not there to be told of it. Without a caret, and with nothing
+typed, it is blank, and the words are there again.
+
 A row that stands for hidden lines says how many, and the innermost name that
 goes on in the line after them. A click opens it. It is a click until the
 pointer has moved 4 pixels, and from then on a drag that selects, also if it
 comes back.
+
+While the pointer is over a line of a change, `surface/back.rs` draws **Undo
+change** at the first of its screen lines in sight. Two things are asked of the
+pointer: over which change it is, by its height alone, which shows the button,
+and whether it is on the button. On the button it is over the change that has
+it, whatever line lies below, so that one of which hardly a pixel is in sight
+keeps its button on the way there. A frame finds this in `Open::sight` like all
+else, and only looks once for a change whether its lines in the base are text:
+signs for broken bytes would not be the bytes there were. The button names its
+change by the lines and by the versions of both texts, and a release where
+either is another one does nothing. Whether it can be put back now is asked in
+one place by the frame that draws the button and by the click
+(`Surface::to_put_back`): not in the whole file, not in a new one, and not while
+the text or another base waits to be compared. The pointer only goes by where
+the button was drawn last. So a press on one that can do nothing any more is
+still a press on it, and none on the text below. The click goes the way of a
+letter, but for the caret: it claims the file, is one step of Undo
+(`diff::put_back`) and settles. The line that was put back then stands where the
+change stood. The next step, by F7 or the arrows, goes by the cursor, which
+stands there and is moved along by what an agent writes, until the reader
+scrolls or puts it elsewhere (`Stepped::Back`).
 
 F7 and Shift-F7 put the next change, or the one before, three tenths down the
 view, and past the last or first one ask for another file (`NextFile`,
@@ -3851,14 +4008,15 @@ file was opened: the last of them waits for the changes and the first frame.
 change last gone to, or else the line four tenths down the view, stays at its
 height, and changing back at once leads to where the reader was.
 
-`code-text`'s `write` saves the person's text. No view calls it yet. An agent can
-write the same file at any moment and its tools would honour no lock, so the
-file is replaced only if it still holds the text that was shown, from which the
-person's was made, and whether it did is found out from the file that gave way:
+`code-text`'s `write` saves the person's text. An agent can write the same file
+at any moment and its tools would honour no lock, so the file is replaced only
+if it still holds the text that was shown, from which the person's was made, and
+whether it did is found out from the file that gave way:
 
 1. The folder is opened below the worktree and the file in it, as for reading.
    Other bytes than those shown: nothing is written, and the new text comes back.
-2. A file with more than one name, or one that is read-only for us, is refused.
+2. Refused are a text larger than what `reading` gives back, as the file could not be
+   opened again, and a file with more than one name or one that is read-only for us.
 3. A new file is made in the same folder, for nobody but us. A folder can hand
    an access list on to the files in it. On Linux that one is taken off and lets
    in nobody before. On macOS it counts at once, so if the old file has another
@@ -3895,6 +4053,19 @@ the file system cannot exchange two names, saving is refused. `Written` also say
 when the folder could not be synced, so that the old text can be back after a
 power failure, and which name could not be removed.
 
+A file that is gone is made anew only when the person says so (`write/anew.rs`). The
+text goes into a new file in the folder here too, which nobody else can open, and is
+synced. Then a rename that replaces nothing gives it the name. If something has that
+name by then it stays, and the answer says what it is, as with any change by another
+program. If the rename is said to have failed, what counts is the name our file has. No
+folder is made: that it is missing is an error and not news of the file, or nobody would
+hear why nothing was saved. Of the old file one thing is known, whether its owner could
+run it when it was read last. So the new one has the mode `0700` or `0600` and the group
+of any new file, and one that held secrets does not come back open to others. Where the
+folder of a Mac hands on an access list it is refused. Once our file has its name it is
+not taken away again: if the folder was moved just then, the text counts as not saved,
+and the file is where the folder went.
+
 What stays open: a program that writes into the old file during or after the last
 look at it loses that. The name of our new file, `.saving-` and two numbers, is
 taken to be ours; after a crash such a file can lie beside the live one, and Git
@@ -3908,11 +4079,12 @@ list then, the two change back, but until they have, our file stands at the path
 with the old ones, and whom these let in can read the new text.
 
 `code-text`'s `unsaved` says what becomes of the person's text when another
-program writes the file. No view calls it yet, and but for a save nothing in it
-reads the disk: the view hands over what came of each read, and a read that began
-before the one taken last does not count. `Disk` keeps the text that was shown, from which the
-person's was made, and the newest news that nobody has dealt with. From these two
-and the person's text `Disk::weigh` gives the one answer there is:
+program writes the file, and the code view does nothing but by it. But for a
+save nothing in it reads the disk: the view hands over what came of each read,
+and a read that began before the one taken last does not count. `Disk` keeps the
+text that was shown, from which the person's was made, and the newest news that
+nobody has dealt with. From these two and the person's text `Disk::weigh` gives
+the one answer there is:
 
 - The file reads like the person's text: nothing is unsaved.
 - It reads like the text that was shown: whatever was asked before has an end.
@@ -3920,10 +4092,17 @@ and the person's text `Disk::weigh` gives the one answer there is:
 - It has another text and something is unsaved: the person is asked. They type on
   meanwhile, and answer with `Disk::keep_mine` or `Disk::use_new`.
 - It is gone or cannot be read: with nothing unsaved there is no text to show,
-  else the person is told, and has no choice but to wait for another text or to
+  else the person is told. One that is gone they can have made anew with their text
+  (`Disk::save_anew`). Else there is no choice but to wait for another text or to
   copy theirs. A file that is not UTF-8 is shown, but asks like one that cannot
   be read: the signs in the place of its broken bytes are never compared with
   what the person typed.
+
+Another base, as after a commit, can take the place of the one there is under a
+text that is open (`Open::rebase`). The text, its colours and steps, the
+selection and the line at the top stay. What was kept in lines of the old base
+goes: the folds that were opened, but for the one the cursor is in, and the
+count of its screen lines.
 
 A text is prepared in the background, and `Disk::put_in` shows it if nothing is
 unsaved by then and neither this news nor a newer one was dealt with. It counts
@@ -3961,6 +4140,12 @@ text is read, written or compared.
   being written. If the file then has the person's text or the one shown, that is
   settled, and any other text asks.
 
+`Disk::save_anew` begins a save like any other but for its first write, which makes the
+file. It begins only if the file is still gone as far as is known. A text that is to be
+saved meanwhile is written into the new file by an exchange. Nothing is stored of the
+person's answer: after a crash the draft finds the new file with their text, or finds
+that it is still gone.
+
 While a save runs no news counts, and after each one, however it ended, the file
 is to be read once more (`Disk::wants_read`). Nor does a read count that began
 before that end. A save that is taken back has our file at the path for a moment:
@@ -3970,21 +4155,25 @@ have, `Save::run` hands back: names that could not be removed, and whether the
 folder was synced after each text that was saved. Without that a power failure can
 bring back the text of before.
 
-A program that had the file open before a save writes into the one that gave way.
-What it wrote stands nowhere else, and it is never taken for what is at the path.
-`Disk::look` finds it, and is to be asked for with the read after each save, with
-all news and when the file is left or closed. A look finds what is there when it
-runs, and nothing while another look, or what that one found, has the files. So
-the last one is asked for before `Unsaved::new` and run if that gives nothing,
-once the look before it is through and what it found is stored: a save can end
-between the two calls, and nobody else has the file that gave way to it. A look
-hands out bytes, which need not be text. Once they are stored in a file of their
-own they are known, and no look finds them again as long as the file holds just
-these. But the old file does not go with that: the program may only have paused,
-and what it writes next is found with all that stood before it. Only looks let a
-file go. The last one is kept as long as the file is open. One before it goes
-once two looks have found nothing in it. Which one is the last is told by the
-number that the end of its save took, as looks can come back in any order.
+A program that had the file open before a save writes into the one that gave
+way. What it wrote stands nowhere else, and it is never taken for what is at the
+path. `Disk::look` finds it, and is to be asked for with the read after each
+save, with all news and when the file is left or closed. A look finds what is
+there when it runs, and nothing while another look, or what that one found, has
+the files. So the last one runs once the look before it is through and what it
+found is stored, and not before the last save has ended: nobody else has the
+file that gave way to it. When that is nobody has to work out. `Disk::accompany`
+has something go along with what is known of the file, into `Unsaved` and back
+and with each save until that has run, and it is dropped after the last of them.
+A look hands out bytes, which need not be text. Once they are stored in a file
+of their own they are known, and no look finds them again as long as the file
+holds just these. But the old file does not go with that: the program may only
+have paused, and what it writes next is found with all that stood before it.
+`Found::of` tells which file it was, and `Found::goes_on` whether all that was
+stored of it last is in there. Only looks let a file go. The last one is kept as
+long as the file is open. One before it goes once two looks have found nothing
+in it. Which one is the last is told by the number that the end of its save
+took, as looks can come back in any order.
 
 A program can write into such a file without an end, a log for one. So a look
 reads the first 16 MiB and says whether the file goes on behind them. What stands
@@ -4009,6 +4198,119 @@ until the file was read, as after a save that failed: the app can have died in a
 save, with either text in the file. The stored form starts with a name and a
 number. One with a higher number, and one that is cut short or broken, are two
 errors, and the app keeps the file in both cases.
+
+The app's place for them is `views/code/saving/store.rs`: a folder `code-drafts`
+beside the settings, `0700` with files of `0600`, as these texts can hold secrets.
+There is one draft for each path, and a path is the worktree and the path in it. The
+name of the file is a hash of both, and the file says them itself, as bytes, so that
+all of them are found after a restart. `Store::put` never waits. One thread writes,
+for each path only the newest draft, beside the old one and renamed, with file and
+folder synced. What could not be written stays in memory, and `Store::read` answers
+from that and not with the older draft on the disk. `Store::retry` puts it once
+more, but not where something newer waits or is being written. A file that cannot be
+read is never written over or deleted, so the thread looks at the one there before
+each `put`. The store is also told which one the person could not be shown: that one
+can be read again a moment later, but nobody has seen it, so it is neither written
+over nor deleted before somebody goes on with it. The line that names it goes in the
+same call. A new draft moves it aside first, and what comes of the `put` says where
+to. `Store::keep` gives a text a file of its own for 30 days: what the person gave
+up for the text of the disk, and what another program wrote into a file that had
+given way. Once it stands under its name it is kept: that the folder could not be
+synced after it is only for the log, as after a save. Two copies of the app share
+the folder without a lock, and for one path the last one that writes wins.
+
+In the app the first change in a view claims the file, in the same call
+(`views/code/saving/holders.rs`). While the claim stands no other view of it takes
+a letter, so there is never more than one unsaved text of a file, and that view
+alone stores or deletes its draft. After each change, each news of the disk and
+each end of a save `Surface::settle` asks `Disk::weigh`, and with nothing unsaved
+the claim ends. A draft is stored a second after the last letter and at most five
+after the first one that is not stored, by one timer for each view. What was stored
+is known by the versions of its two texts, so nothing is written twice, and a new
+draft follows where only the text of the disk is another one.
+
+What is unsaved in a file has one holder there: a view, or what a view has left, or
+the store, for a draft of an earlier run whose file nobody has opened since. A view
+hands on what it has when it goes, or when another pane asks for it, as the one in a
+hidden tab stays. `Surface::give_up` is the only way to that: it takes the text, its
+steps and the `Disk` out, and leaves the view empty. The first pane that shows the
+file and was not typed in takes them at once, and else the next one that opens it
+(`saving/left.rs`, `file/stays.rs`). If a save ends while nobody shows the file, what
+follows from it is settled there, with one read of the file if only that can tell.
+Such a view claims the file in the call that makes it, so it hands on what it has
+also if nobody types in it. Until its base is known it shows the whole text without
+marks. The thread that reads a file first asks the store for a draft, until it has
+one answer. Each claim and each release of a file is counted, and a draft that was
+read before the last of them is not used: the text can have been saved since.
+
+At the end of the app `saving/closing.rs` stores all that is unsaved, and nobody is
+asked what is to become of it. Closing the last window and quitting do so before
+that, and ask only if it could not be stored, in the same question as for unsent
+drafts. Where the app is ended from outside, it waits for the saves that run,
+then for one more look for each file that was saved, also of a view that is
+open, and then for the store: two seconds at most for the first two together,
+and two for the store. It waits on the thread of the interface, so the
+background says when a save has run, and what follows is settled by the one who
+waits.
+
+`Save::run` runs in the background and belongs to no view. When it has ended, the
+view that holds the file then settles, and each pane with this worktree reads its
+changes and the file again, as not every system tells of a write. Why a save failed
+is kept for each file and not in the view, which can go before anybody has read
+it. A name under which a text was left stays there until the person closes the
+line, and all else until the next save begins or nothing is unsaved.
+
+What another program wrote into a file that a save had just replaced is looked for
+in `saving/looks.rs`, on a thread of its own, one look after the other. It keeps
+what one has found as a text for 30 days before the next look begins, and nothing
+breaks that off. If that begins with all that was kept of the same file before, the
+program has only written on, and it takes the place of that: the new one is written
+first and the old one deleted then, and the person is not told again. Else the
+program can have begun anew, and both stay. A read of a file asks for a look by its
+path. The last look needs no way out to be named: the first save of a view has a
+ticket go along (`Disk::accompany`), and its drop notes one more look, after which
+nothing is known of the file there any more. The lock is held only to note that, as
+the drop is mostly on the thread of the interface. That thread is only told what
+came of a look. What could not be kept is found again by the next one, and is said
+once.
+
+`saving/strip.rs` says one thing at a time below the text. To use the new text or to
+discard theirs, `Store::keep` writes theirs first. If they have typed on by then, it
+is written anew before the new text goes in, and nothing is discarded. Where the file is
+gone the reason why the last save failed stands below the question, as the question is
+there again after the next read.
+
+`saving/shelf.rs` is the choice **Not saved** in the list of repositories, so that no
+text is on the disk to which nothing leads: of a file that was deleted, of a worktree
+that is gone, or one that was given up. It lists every file that has a holder, and the
+texts that are kept. Those are looked for in the background at the start and each time
+something was kept or deleted (`shelf::look`), by a task of the app and not of a view,
+which can go before that. They stand in the one registry for all panes, so nothing is
+read to draw a row. A look that ends after a later one has begun says nothing. Each
+`File` hears of a change there, and by that its `Code`, also where only the list is
+open. An unsaved file opens as any other, by `Code::open_worktree` and
+`Code::select_file`, and stands where it was typed in (`File::go_to_cursor`). Where
+`Repositories` knows no such worktree its text can be copied and deleted instead. Such a
+deletion goes through the queue of the store (`Store::delete`), also for a draft that
+cannot be read: a view that has it is over first, without a draft of its text
+(`left::end_view`), and the pane that then opens the file again waits for the queue and
+finds none. If it fails, the draft that was stored is there as before, and the row says
+why; what was typed in the last second is in no draft, and goes with the view. Which row
+is asked about, and which one failed, is state of the pane. Whether a kept file is a
+text is told by its first 64 KiB, which are read for its head anyway, and by all of it
+once it is to be copied. One that is none has no button for that and says where it is.
+
+`File` puts no other view in the place of one that has a caret or was typed in, as
+its steps would go with it: a new text goes in by `Disk`, a new base by
+`Surface::rebase`, and the changes alone or the whole file are shown as the person
+chose last. Words take its place only where the disk has no text and nothing is
+unsaved. Where Git says that the file has not changed, the text that was read is the
+base. Right after a save that answer can be older than the save, and the marks of
+what was just saved would go. So the text that was saved here is the base only once
+Git was asked after the end of that save (`holders::knows_last_save`). What Git says
+of a worktree or a file, as that it is deleted, does not stand in the place of
+something unsaved, nor that of a file which was saved since Git was asked. An error of Git or of the tree says nothing of the file, so it
+takes the place of no such view.
 
 Two texts of one version are the same, and two of different length are not. Only
 two others of the same length are read, up to where they differ, and after a save
@@ -4778,9 +5080,12 @@ moves with the button held, and the wheel at the pointer go as
 `Input.dispatchMouseEvent`. A right or middle press, a Ctrl-click, which is
 a right click on macOS, or a Cmd-click could open Chrome's own menu or a
 link in a new tab in a browser window the view never shows, so those
-presses are not sent to the page. A right or middle press changes nothing
-else; a Ctrl- or Cmd-click, like any left click on a pane, selects it and
-gives the keyboard back to the app. Presses and releases carry no
+presses are not sent to the page. Nor is the second or a later of quick
+presses when the page did not get the one before (`browser_view::pointing`):
+the first press on **Not now** takes the notice away and the page moves up
+under the pointer, so the next one would click there. A right or middle press
+changes nothing else; a Ctrl- or Cmd-click, like any left click on a pane,
+selects it and gives the keyboard back to the app. Presses and releases carry no
 modifiers at all, since a Shift-click opens a link in a new window and an
 Option-click downloads it; moves carry Shift and Option, and the wheel
 Shift, which scrolls across;
@@ -4794,7 +5099,7 @@ the window, with no button held moves once just outside the page, so its
 hover ends.
 
 Hover and the wheel reach the page whenever the pointer is over the frame in
-the active window. A press in the frame gives the view the keyboard and a
+the active window. A press the page gets gives the view the keyboard and a
 1-point focus ring; a press anywhere else, or a shortcut that moves to
 another pane, takes it back; without a page shown, a press in the view does
 not take it. In an expanded pane, Escape first restores the layout, as for a

@@ -214,6 +214,11 @@ impl Stack {
                     since = edited.then(&since);
                     continue;
                 }
+                // Something that was composed and given up again.
+                Entry::Step(step) if step.edited.is_nothing() => {
+                    since = step.edited.inverse().then(&since);
+                    continue;
+                }
                 Entry::Step(step) => step,
             };
             if let Some((edited, rest)) = step.edited.across(&since) {

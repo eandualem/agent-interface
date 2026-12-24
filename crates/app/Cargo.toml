@@ -91,6 +91,11 @@ rusqlite.workspace = true
 agent-interface-test-support = { path = "../test-support" }
 agent-interface-code = { path = "../code", features = ["fixtures"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The local copy GPUI lays out text with, to test our change to it (MIT OR
+# Apache-2.0). It adds no package.
+cosmic-text = "=0.19.0"
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The text system and renderer without a window that the pictures test draws
 # with; the app already uses both through gpui_platform (Apache-2.0).
