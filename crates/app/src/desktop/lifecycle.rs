@@ -610,12 +610,13 @@ impl Browser {
                             browser.library.as_ref().and_then(Library::take_update)
                         {
                             browser.apply(update);
-                            browser.end_closed_videos(cx);
                             // A hidden window draws it when it shows.
                             if !browser.window_hidden {
                                 cx.notify();
                             }
                         }
+                        // Also when another handler took the update before.
+                        browser.end_closed_videos(cx);
                     })
                     .is_err()
                 {
