@@ -2757,10 +2757,8 @@ impl PaintStyle<'_> {
         if style.attributes.contains(Attributes::INVISIBLE) {
             color.a = 0.0;
         } else if !readable::is_drawing(text) {
-            let least = readable::trial(dim);
-            if least > 1.0 {
-                color = readable::readable(color, ground, least);
-            }
+            let least = if dim { readable::DIM } else { readable::TEXT };
+            color = readable::readable(color, ground, least);
         }
         let color = Hsla::from(color);
         let underline = (style.underline != Underline::None).then_some(UnderlineStyle {

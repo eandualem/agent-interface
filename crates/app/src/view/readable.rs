@@ -124,17 +124,5 @@ fn seen(text: Rgba, ground: Rgba) -> [u8; 3] {
         .map(|(text_part, part)| ((part + (text_part - part) * text.a) * 255.0 + 0.5) as u8)
 }
 
-/// For a trial only: the constant for plain or `dim` text, as the run sets it.
-pub fn trial(dim: bool) -> f32 {
-    static LEAST: LazyLock<[f32; 2]> = LazyLock::new(|| {
-        let set = std::env::var("READABLE").ok();
-        let set = set.as_deref().and_then(|set| set.split_once(','));
-        set.map_or([TEXT, DIM], |(text, dim)| {
-            [text, dim].map(|least| least.parse::<f32>().expect(least))
-        })
-    });
-    LEAST[usize::from(dim)]
-}
-
 #[cfg(test)]
 mod tests;
