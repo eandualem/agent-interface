@@ -965,6 +965,36 @@ fn a_pane_knows_the_machine_of_its_last_screen_over_a_session_without_one(cx: &m
     close_browser(away.window, &mut away.vcx);
 }
 
+/// A session can open on the machine that its agent moved to before a roster says
+/// so. Once one has, the pane takes files for it as for any other.
+#[gpui::test]
+fn a_pane_takes_files_for_a_session_that_opened_before_the_move_was_read(cx: &mut TestAppContext) {
+    let mut away = Away::open("moved-ahead", cx);
+    focus_terminal_pane(away.window, &mut away.vcx, &away.pane);
+    let listed = worker_listed(&away.core, "second-machine", "busy", None);
+    let read = away.core.enqueue_held("GET", "/api/agents", listed);
+    place_worker(&away.core, "second-machine", "busy");
+    read.wait_arrived();
+    away.vcx.run_until_parked();
+    let core = &away.core;
+    core.enable_remote_terminal("worker", "type", 80, 20, Vec::new());
+    end_session(away.window, &mut away.vcx, &away.pane, || {
+        core.end_remote_terminal("connection_lost");
+    });
+    wait_until(&mut away.vcx, away.window, |browser, cx| {
+        let terminal = browser.terminals[&away.pane].read(cx);
+        terminal.error().is_none() && !terminal.is_connecting()
+    });
+    core.repaint_remote_terminal(b"ON_THE_SECOND");
+    wait_for_terminal_text(away.window, &mut away.vcx, &away.pane, "ON_THE_SECOND");
+    read.release();
+    away.wait_for_next_read();
+    away.wait_for_next_read();
+    let (taken, _, sent) = away.drop_note();
+    assert!(taken && sent);
+    close_browser(away.window, &mut away.vcx);
+}
+
 /// Nor does the pane forget over such a session which agent is its own.
 #[gpui::test]
 fn a_pane_knows_its_agent_over_a_session_that_ended_before_a_roster_was_read(

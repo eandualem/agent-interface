@@ -87,14 +87,20 @@ impl Silences {
                 .is_some_and(|state| state == "offline");
             let Some((on, machine)) = elsewhere else {
                 // The machines were never read, so nothing says that its own was
-                // heard, or that it is the home.
+                // heard, or that it is the home. What it reported itself counts.
                 let unread = self.machines.is_empty() && !snapshot.machines_read;
-                let on = details.machine.as_ref().filter(|_| unread);
-                if offline
-                    && source == Some("default")
-                    && on.is_some_and(|on| local != Some(on.id.as_str()))
-                {
-                    of.insert(name.clone(), Silence::Unreported);
+                let on = details
+                    .machine
+                    .as_ref()
+                    .filter(|on| unread && offline && local != Some(on.id.as_str()));
+                if let Some(on) = on {
+                    if !matches!(source, Some("default" | "stale"))
+                        || self.stopped.get(name) == Some(&on.id)
+                    {
+                        stopped.insert(name.clone(), on.id.clone());
+                    } else if source == Some("default") {
+                        of.insert(name.clone(), Silence::Unreported);
+                    }
                 }
                 continue;
             };

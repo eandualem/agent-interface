@@ -373,8 +373,11 @@ pub(super) struct LiveTerminal {
     /// The registration of the agent it was last attached to, once the roster
     /// has given one.
     registration: Option<String>,
-    /// The machine that agent's session ran on, noted at the same time.
+    /// The machine that the session on the screen runs on, or ran.
     machine: Option<String>,
+    /// When the session opened, until a roster read since then has said on which
+    /// machine it runs: the one before can be from before a move.
+    opened: Option<Instant>,
     /// Whether the roster last listed another agent under its agent's name,
     /// which changes what the pane says and holds while no read succeeds.
     renamed: bool,
@@ -926,6 +929,7 @@ impl LiveTerminal {
             gone: None,
             registration: None,
             machine: None,
+            opened: None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,
@@ -1193,11 +1197,12 @@ impl LiveTerminal {
         if let Some(lost) = &self.view {
             view.update(cx, |view, cx| view.replace(lost.read(cx)));
         }
-        // The next roster read says where a new session runs. Until it has sent
-        // its own screen, the last one on it is of the machine before. Another
-        // window of a session still shown is no new session.
-        if !self.attached(cx) && !view.read(cx).shows_last_screen() {
-            self.machine = None;
+        // Another window of a session still shown is no new session.
+        if !self.attached(cx) {
+            self.opened = Some(Instant::now());
+            if !view.read(cx).shows_last_screen() {
+                self.machine = None;
+            }
         }
         self.view = Some(view);
         self.sync_reconnect_task(cx);
@@ -1656,6 +1661,7 @@ impl LiveTerminal {
             gone: None,
             registration: None,
             machine: None,
+            opened: None,
             renamed: false,
             doubt: calm::Doubt::default(),
             unlisted: false,

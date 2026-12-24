@@ -262,8 +262,14 @@ impl TerminalView {
                 let send = || {
                     let (connection, agent) = (connection.clone(), agent.clone());
                     let (name, bytes, id) = (name.clone(), bytes.clone(), id.clone());
-                    executor
-                        .spawn(async move { connection.drop_file(&agent, &name, bytes, mime, &id) })
+                    let backend = backend.clone();
+                    executor.spawn(async move {
+                        // It may start some time after it was asked for.
+                        if !live(&backend) {
+                            return Err(Error::Unavailable.into());
+                        }
+                        connection.drop_file(&agent, &name, bytes, mime, &id)
+                    })
                 };
                 let mut answer = send().await;
                 if answer.as_ref().is_err_and(|failed| failed.again) {

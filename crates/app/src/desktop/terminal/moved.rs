@@ -6,9 +6,12 @@ use gpui::Context;
 use std::time::Instant;
 
 use super::{LiveTerminal, Observation, Retry, Target};
-use crate::desktop::{
-    agent_status::LiveAgents,
-    follow_agent::{moved, placed},
+use crate::{
+    desktop::{
+        agent_status::LiveAgents,
+        follow_agent::{moved, placed},
+    },
+    view::TerminalView,
 };
 
 impl Target {
@@ -42,9 +45,10 @@ impl LiveTerminal {
     }
 
     /// Note whose session it shows, and on which machine, whatever state the
-    /// roster gives the agent. The machine once a session, the agent only once:
-    /// a name that changes hands is not its agent's, and a person says when the
-    /// pane goes on with the other.
+    /// roster gives the agent. The agent only once: a name that changes hands is
+    /// not its agent's, and a person says when the pane goes on with the other.
+    /// The machine once more with the first read since the session opened, but
+    /// not while the screen is still the last session's.
     pub(super) fn note_session(&mut self, agents: &LiveAgents, name: &str, cx: &gpui::App) {
         if !self.attached(cx) || self.placed_here(agents, name) != Some(true) {
             return;
@@ -52,7 +56,16 @@ impl LiveTerminal {
         if self.registration.is_none() {
             self.registration = agents.registration_id(name);
         }
-        if self.machine.is_none() {
+        let own = |view: &gpui::Entity<TerminalView>| !view.read(cx).shows_last_screen();
+        let read_since = self.view.as_ref().is_some_and(own)
+            && self
+                .opened
+                .zip(agents.observed_at())
+                .is_some_and(|(opened, read)| read > opened);
+        if read_since {
+            self.opened = None;
+        }
+        if read_since || self.machine.is_none() {
             self.machine = agents.machine(name).map(|machine| machine.id);
         }
     }

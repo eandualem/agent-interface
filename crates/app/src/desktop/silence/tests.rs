@@ -103,9 +103,12 @@ fn an_agent_listed_by_default_has_not_stopped_while_no_machines_were_read() {
 
     // What a machine reported itself needs no list of them.
     let mut home = Home::new();
-    let unread = home.roster(("offline", "push"), None);
-    assert_eq!(home.take(&unread), None);
+    for listed in [("offline", "push"), DEFAULT] {
+        let unread = home.roster(listed, None);
+        assert_eq!(home.take(&unread), None, "{listed:?}");
+    }
     // Nor does an agent of this machine.
+    let mut home = Home::new();
     home.machine = "this-machine";
     let unread = home.roster(DEFAULT, None);
     assert_eq!(home.take(&unread), None);
@@ -167,9 +170,6 @@ fn a_roster_reported_unavailable_begins_all_anew() {
 #[test]
 fn a_read_without_the_machines_changes_nothing() {
     let mut home = Home::new();
-    let snapshot = home.roster(DEFAULT, None);
-    assert_eq!(home.take(&snapshot), None, "never read");
-
     assert_eq!(home.read(("busy", "push"), ("offline", 5)), away("5m ago"));
     let snapshot = home.roster(("busy", "push"), None);
     assert_eq!(home.take(&snapshot), away("5m ago"));
