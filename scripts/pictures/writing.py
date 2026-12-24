@@ -880,6 +880,8 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                 print("missing New note")
             ui.click("Notes", min_y=H - 48, tries=3, last=True)
         # 24/25: Decisions queue + a long note being typed (growing field + frame).
+        if ui.hover("Decisions", min_y=H - 48, tries=5, last=True):
+            ui.shot("24-decisions-pointed", rest=False)
         if ui.click("Decisions", min_y=H - 48, tries=5, last=True):
             ui.poll(lambda: ui.find("download", min_x=quick_min_x, max_y=H - 48), 15)
             time.sleep(1.5)
