@@ -7,6 +7,7 @@
 
 pub(super) mod install;
 pub(super) mod probe;
+mod resume;
 pub(super) mod scene;
 
 use std::{
@@ -20,7 +21,10 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*, px,
 };
 
-use self::probe::{Core, Probe};
+use self::{
+    probe::{Core, Probe},
+    resume::{Resume, resume_profile},
+};
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -1467,47 +1471,6 @@ fn forget_profile(settings: &mut Settings, id: &str) {
     if settings.setup_profile.as_deref() == Some(id) {
         settings.setup_profile = None;
         settings.setup_identity = None;
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Resume {
-    Ready,
-    Gone,
-}
-
-/// Resume this ID, even when another profile answers first. Discovery starts
-/// the login service without creating a profile. Its LAN list is never used.
-fn resume_profile(probe: &Probe, request: &mut Option<String>, id: &str) -> Result<Resume, String> {
-    let client = probe
-        .client()
-        .ok_or("Agent Interface Core couldn't be reached.")?;
-    let mut state = probe::answers(Some(client.clone()), Some(id));
-    if state == Core::ListUnavailable {
-        let key = request.get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string());
-        let result = client
-            .discover_result(key, &|| true)
-            .map_err(|error| super::profile_picker::message(&error).to_string())?;
-        // A loopback-only service can be running without LAN discovery.
-        if !matches!(
-            result.code.as_deref(),
-            Some("discovered" | "discovery_unavailable")
-        ) {
-            if result.retry.as_deref() != Some("same_request") {
-                *request = None;
-            }
-            let reason = result.message.or(result.code).unwrap_or_default();
-            return Err(probe::saved_failure(Some(client), Some(id))
-                .unwrap_or_else(|| format!("Agent Interface Core's setup stopped: {reason}")));
-        }
-        *request = None;
-        state = probe::answers(Some(client), Some(id));
-    }
-    match wait_for_profile(probe, id, state, true) {
-        Core::Running => Ok(Resume::Ready),
-        Core::Gone => Ok(Resume::Gone),
-        Core::Failed(reason) | Core::Outdated(reason) => Err(reason),
-        _ => Err(wait_failure(probe, id, None)),
     }
 }
 
