@@ -42,10 +42,9 @@ impl Join {
         live: &dyn Fn() -> bool,
         emit: &mut dyn FnMut(Event),
     ) -> Result<Event, Error> {
-        let bytes = self.request.bytes(action).ok_or(Error::Invalid)?;
         execute(
             &self.client,
-            bytes,
+            self.request.bytes(action),
             self.request.stream(action),
             live,
             emit,

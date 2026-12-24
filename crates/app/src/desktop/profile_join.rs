@@ -15,7 +15,7 @@ use agent_interface_roster::{
     pro::Feature,
     profiles::{
         operations,
-        setup::join::{Action, Event, Outcome, Pending, Request, RootRefusal, Start, named_in},
+        setup::join::{Action, Event, Outcome, Pending, Request, RootRefusal, named_in},
     },
 };
 use futures::{StreamExt, channel::mpsc};
@@ -124,9 +124,9 @@ pub(super) struct Pane {
     _released: gpui::Subscription,
     /// The field a join code is typed in, made when the page asks for one.
     code: Option<(gpui::Entity<NameField>, gpui::Subscription)>,
-    /// How the last join named its profile, and the profile's name: Check
-    /// again, or Pro coming on, starts it anew.
-    started: Option<(Start, SharedString)>,
+    /// The last join's code, and its profile's name: Check again, or Pro
+    /// coming on, starts it anew.
+    started: Option<(String, SharedString)>,
     /// The Pro card's code field and its word that Pro is on, made the
     /// first time the card shows.
     pro: Option<(Entity<NameField>, Subscription)>,
@@ -247,17 +247,17 @@ impl Pane {
         if self.join_live() || self.busy {
             return;
         }
-        let Some((start, name)) = self.started.clone() else {
+        let Some((code, name)) = self.started.clone() else {
             return;
         };
-        if let Some(request) = self.request(&start, cx) {
+        if let Some(request) = self.request(&code, cx) {
             self.begin(request, name, cx);
         }
     }
 
-    /// The join `start` names, with the folder typed for the profile's work,
-    /// or a note about the folder.
-    fn request(&mut self, start: &Start, cx: &mut Context<Self>) -> Option<Request> {
+    /// The join by `code`, with the folder typed for the profile's work, or a
+    /// note about the folder.
+    fn request(&mut self, code: &str, cx: &mut Context<Self>) -> Option<Request> {
         let root = self
             .root
             .as_ref()
@@ -267,7 +267,7 @@ impl Pane {
         let made = if root.is_empty() {
             Err("Type or choose a folder for this profile\u{2019}s work.".into())
         } else {
-            Request::join_in(&id, start, Some(&root)).map_err(|_| root_error(&root))
+            Request::join_in(&id, code, Some(&root)).map_err(|_| root_error(&root))
         };
         made.inspect_err(|note: &SharedString| self.note = Some(note.clone()))
             .inspect_err(|_| cx.notify())
@@ -456,16 +456,15 @@ impl Pane {
             return;
         }
         let name: SharedString = named_in(&code).map_or("the profile".into(), Into::into);
-        let start = Start::Code { code };
         // Any request ID of the form setup takes.
         let id = uuid::Uuid::now_v7().simple().to_string();
-        if Request::join(&id, &start).is_err() {
+        if Request::join(&id, &code).is_err() {
             self.note = Some("That isn\u{2019}t a join code.".into());
             cx.notify();
             return;
         }
-        if let Some(request) = self.request(&start, cx) {
-            self.started = Some((start, name.clone()));
+        if let Some(request) = self.request(&code, cx) {
+            self.started = Some((code, name.clone()));
             self.begin(request, name, cx);
         }
     }
