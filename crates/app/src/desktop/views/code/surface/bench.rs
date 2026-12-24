@@ -40,6 +40,8 @@ use super::{
 };
 use crate::desktop::components::has_thumb;
 
+mod missing;
+
 const SAMPLES: usize = 1000;
 
 /// Fewer where the background has to come to its end after each one.

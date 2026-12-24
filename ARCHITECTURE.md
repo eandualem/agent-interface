@@ -2815,6 +2815,13 @@ build-time advisory exception are described below.
   The [local patches](native/wry/PATCH.md) enable the Linux process sandbox
   before view construction and adapt native embedding, focus and input.
   Wry does not render terminals or supply a bundled browser engine.
+- **`cosmic-text` 0.19.0:** lays out text on Linux for GPUI. MIT OR Apache-2.0.
+  The release shapes a character that no font has with every face of the system,
+  each time it comes, and neither it nor GPUI has a way to change that from
+  outside. The [local copy](native/cosmic-text/PATCH.md) passes over the faces
+  that have none of the missing characters. What it reads of each face is kept
+  until the fonts change. The copy goes when upstream first asks a font which
+  characters it has. The app's tests also use it directly.
 - **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
   exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
   and GTK event dispatch. Their MIT `glib` 0.18.5 dependency uses the local
