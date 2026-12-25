@@ -504,7 +504,7 @@ impl Form {
                         .any(|r| r.id == id && eligible(r, false))
                     {
                         choose_tool(&mut form.runtime, &mut form.model, &id);
-                        form.picked = true;
+                        form.pick();
                         cx.notify();
                     }
                 })),
@@ -707,7 +707,7 @@ impl Form {
                                 if choose_tool(&mut form.runtime, &mut form.model, &id) {
                                     form.change();
                                 }
-                                form.picked = true;
+                                form.pick();
                                 cx.notify();
                             } else {
                                 form.install(id.clone(), cx);
@@ -728,7 +728,7 @@ impl Form {
         };
         let needed = self.needed();
         let why = match &needed {
-            Some(Needs::Missed(why) | Needs::Other(why)) => {
+            Some(Needs::Missed(why) | Needs::Update(why) | Needs::Other(why)) => {
                 let words = why.clone();
                 Some(
                     note(why.clone().into(), true)
@@ -798,7 +798,7 @@ impl Form {
                 if runtime.available {
                     matches!(
                         self.needs(&runtime.id),
-                        Some(Needs::Missed(_) | Needs::Other(_))
+                        Some(Needs::Missed(_) | Needs::Update(_) | Needs::Other(_))
                     )
                 } else {
                     probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id)
@@ -877,10 +877,16 @@ impl Form {
         }
         // Start, and what it is doing.
         let tool = self.runtime().is_some();
+        let updating = self.updating();
+        let update = self.update_first(cx);
         let sign_in = self.sign_in_first(cx);
         let looking = self.waits_for(Needs::Look, cx);
         let ready = if let Some((_, working)) = sandbox {
             !working
+        } else if updating.is_some() {
+            false
+        } else if update.is_some() {
+            !self.accounts_due
         } else if sign_in.is_some() {
             self.connection.is_some() && !self.accounts_due
         } else {
@@ -897,6 +903,10 @@ impl Form {
         };
         let start = if let Some((label, _)) = sandbox {
             Some(label.to_owned())
+        } else if let Some(tool) = &updating {
+            Some(format!("Updating {tool}…"))
+        } else if let Some((_, tool)) = &update {
+            Some(format!("Update {tool}"))
         } else if let Some((_, tool)) = &sign_in {
             Some(format!("Sign in to {tool}"))
         } else if let Some((_, tool)) = &looking {
@@ -925,7 +935,8 @@ impl Form {
             })
             .or(install_failed)
             .or(self.error.map(str::to_owned));
-        let working = busy || sandbox.map_or(looking.is_some(), |(_, working)| working);
+        let waiting = updating.is_some() || looking.is_some();
+        let working = busy || sandbox.map_or(waiting, |(_, working)| working);
         let expected = ticket.clone();
         let tail = div()
             .w_full()

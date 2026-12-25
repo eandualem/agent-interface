@@ -4,8 +4,8 @@ agent yet: three things missing with one long command for all, before and after 
 is copied, one that Core knows no command for, the restart offered once nothing is
 missing, and an older Core, which can't say what is missing, only its service's
 reason. Then a profile the service doesn't serve, and on a computer that can, a
-tool that Core hasn't seen yet, the same once its service is known to miss it, and a
-start refused for want of an account. Last the workspace that a skipped first run
+tool that Core hasn't seen yet, the same once its service is known to miss it, a
+start refused for want of an account, and a tool that is too old. Last the workspace that a skipped first run
 leaves, once its tab is closed, and its profile's page in Settings.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
@@ -46,6 +46,7 @@ def accounts(signed_in=True, **capabilities):
 
 
 UNSEEN = accounts(False, sign_in=False, managed_modes=[], reason="not_installed")
+TOO_OLD = accounts(sign_in=False, managed_modes=[], reason="unsupported_version", installed_version="0.1.0", minimum_version="0.2.0")
 # How the service lists a profile it could not open, and how setup refuses a start.
 NOT_SERVED = dict(state="failed", profile_id=DEFAULT_PROFILE, display_name=None, accounts=None, code="settings_unreadable",
                   reason="The profile's settings could not be read: example.toml, line 12, isn't a setting this version knows.")
@@ -132,6 +133,11 @@ def refused(ui, core):
     core.replies["/api/runtime-accounts"] = accounts(False)
     ui.key("Return")
     step(ui, "9-account-required", "first")
+
+
+def too_old(ui, _):
+    # Its button is never pressed: it runs the real installer.
+    step(ui, "13-tool-too-old", "later")
 
 
 def without_tabs(ui, _):
@@ -227,5 +233,6 @@ with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
         first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
         first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
         first_run(refused, READY, [], cannot=None, word="Start")
+        first_run(too_old, READY, [], cannot=None, held=TOO_OLD, word="Runs")
         first_run(without_tabs, READY, [])
         print("done")
