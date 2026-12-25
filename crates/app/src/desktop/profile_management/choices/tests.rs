@@ -433,6 +433,7 @@ if [ "$*" = "service restart" ]; then
     [ ! -f restart_fails ] || exit 1
     # The service looks at the machine again as it starts.
     [ -f still_cannot_confine ] || : > cannot_confine
+    [ ! -f tools_after.json ] || /bin/mv tools_after.json tools.json
     # It is another one from then on.
     [ ! -f restarted.json ] || /bin/cat restarted.json > profile.json
     exit 0
