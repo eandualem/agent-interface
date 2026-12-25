@@ -166,17 +166,22 @@ they no longer read on the fill the theme sets. A theme counts as light here
 when its `surface` is lighter than its `text`, whatever its `type`.
 
 A colour set by a theme of the other kind, dark for a light theme or light for
-a dark one, wherever that stands in the chain, is also made again if it can no
-longer be read here. That is a word with less than the contrast named below on
-something it is drawn on, or a ground (`ground`, `chrome`, `panel`,
-`outgoing_surface`, `field`, `raised`, `raised_hover`, `hover`, `selected`,
-`menu`) on which `text` has less than 4.5:1. A word stays where the one made
-would be harder to read than the word itself, and than it needs to be, on
-something it is drawn on, the window too. Every theme further along the chain
-decides this anew, so the next one of the kind that set the colour gets it
-back. No colour reads on a light pane and a dark window at once, so a theme
-that has both sets `text_2`, `muted`, `accent_text` and `attention_text`
-itself.
+a dark one, wherever that stands in the chain, is also made again where it does
+not do here:
+
+- the lines and edges `line`, `line_strong`, `menu_line` and
+  `outgoing_border`, always;
+- `well`, unless `text_2` would be harder to read on the one made;
+- a ground, or a wash on changed lines, that `text` does not read on;
+- a word that does not read on something it is drawn on, unless the one made
+  would be harder to read somewhere, on the window too;
+- in a terminal of the other kind than the one they were set for,
+  `terminal.palette`, and `terminal.cursor` where it does not show.
+
+To keep one of these as it is, set it in your theme. The next theme of the kind
+that set the colour gets it back. No colour reads on a light pane and a dark
+window at once, so a theme that has both sets `text_2`, `muted`, `accent_text`
+and `attention_text` itself.
 
 | Left out | Made from | How, in a dark theme (in a light one) |
 | --- | --- | --- |
