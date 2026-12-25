@@ -3237,8 +3237,8 @@ The tmux inside the macOS package is C code outside Cargo's graph, so
 - **utf8proc 2.12.0:** the width of wide characters and emoji. MIT, with data
   under the Unicode licence.
 - **jemalloc 5.4.0:** memory for the whole process. BSD-2-Clause. On macOS 26
-  tmux crashed on entering copy mode, as the system's allocator returned memory
-  that was not zero (tmux issue 5385), and tmux recommends jemalloc there.
+  tmux could crash, as the system's allocator returned memory that was not zero
+  (tmux issue 5385), and tmux recommends jemalloc there.
   jemalloc takes the system allocator's place in `zone.o`, which nothing refers
   to, so the build has the linker take in the whole archive and stops if that
   part is missing.
