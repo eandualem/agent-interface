@@ -2322,6 +2322,15 @@ left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
 says so first; leave again to discard it. Authored records cannot be edited.
 
+Text written in Markdown, such as a message, an answer, a review, a skill or a
+policy, shows its code in the same colours as **Code** does when the fence names
+the language, as in ```` ```rust ````. Known are Rust, Python, JavaScript,
+TypeScript, JSON, TOML, YAML, shell and Markdown. Other code stays in one
+colour, and so does the code of an answer that an agent sent as separate blocks
+instead of Markdown. At most 16 KB of the code in one text is coloured: a block
+that would go past that stays in one colour from its first line to its last. In
+a text over 2 MB, all code stays in one colour.
+
 ### Responses
 
 **Responses** holds the answers agents gave to your questions: a list on the

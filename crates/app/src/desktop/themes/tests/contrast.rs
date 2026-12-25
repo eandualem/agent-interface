@@ -15,6 +15,7 @@ use crate::desktop::{
     reads::{contrast, distance},
     settings_pro::ok_pill,
     themes::{BUNDLED, resolve},
+    views::reading::well,
 };
 
 // Each row: the colours, what they are drawn on (see `seen`), the contrast
@@ -69,6 +70,8 @@ const WORDS: &str = "
     code, muted | added word, removed word | 3.0 | pane
     code | inline code | 4.5 | pane, lifted, quick
     code | panel | 4.5 | lifted
+    text_2, muted, violet, info, code | code block | 4.5 | pane, quick
+    code_string, code_number | code block | 4.5 | pane, quick
     code_string | field | 4.5 | lifted
     terminal text | terminal ground | 4.5 | pane
     selected text | selection | 4.5 | pane
@@ -238,6 +241,7 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "ok pill" => over(ok_pill(c).0, c.panel),
         "ok pill words" => ok_pill(c).1,
         "inline code" => mix(c.surface, c.text, 0.05),
+        "code block" => well(c.surface, c.ground),
         "added line" => over(c.added_wash, c.surface),
         "added word" => over(c.added_strong, over(c.added_wash, c.surface)),
         "removed line" => over(c.removed_wash, c.surface),

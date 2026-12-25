@@ -342,7 +342,9 @@ its pane toward its text, and nearer, down to 5 %, where its words would not
 read on it. With soft words it is then darker than the window and Settings'
 page, and its edge and shadow set it off.
 
-The code view colours what a word is, with these tokens and no others:
+Code is coloured by what a word is, with these tokens and no others, in the
+code view and in a fenced block of Markdown that names its language. Changed
+lines are only in the code view:
 
 | In the code | Token |
 | --- | --- |
@@ -366,7 +368,7 @@ Every shipped theme is held to these contrasts by one test
 | Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too, `info` on its panel | 4.5:1 |
 | The same | The window and its wells; the accent's tint on the window (the workspace's tile, and its slot at the foot) and on a menu, where it holds the chosen icon and no word; a card or a list's row under the pointer, for `accent_text`, `ok` and `info` a chosen row too; labels also in a page's wells, on cards and rows and on a quiet button | 3.5:1 |
 | The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
-| Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
+| Code, every colour of it | The pane, both washes of changed lines, and a block of code on a pane or in a quick view | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
 | `+` and `−` beside a changed line | Their line's wash | 3:1 |
 | Dots, bars and icons | A page, the window and a menu | 3:1 |
