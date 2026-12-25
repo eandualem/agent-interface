@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use gpui::Rgba;
 
 use crate::desktop::{
-    components::{mix, over},
-    design::{self, Colors, Terminal},
+    components::{card_edge, mix, over},
+    design::{self, Colors, Design},
     reads::{contrast, distance},
     settings_pro::ok_pill,
     themes::{BUNDLED, resolve},
@@ -134,11 +134,13 @@ const STATES: &str = "
 ";
 
 /// The edge of a button that is off, which has no fill, on a page, on a card
-/// and on a menu.
+/// and on a menu; and that of a pinned document's or sheet's card, on the page and
+/// on its own fill.
 const EDGES: &str = "
     line_strong | surface | 1.2 | pane, lifted, quick
     line_strong | panel | 1.1 | pane, lifted, quick
     menu_line | menu | 1.2 | pane
+    card edge | surface, raised | 1.1 | pane
 ";
 
 /// Colours told from each other with no word beside them: what a word of code
@@ -173,13 +175,14 @@ const KEPT: &str = "
 ";
 
 /// A token's colour, or a ground made of several, as it is seen.
-fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
+fn seen(c: &Colors, design: &Design, name: &str) -> Rgba {
+    let terminal = &design.terminal;
     let foot = mix(c.chrome, c.accent, c.chrome_fade);
     // The pinned tabs' block at the window's top, the status row at its foot.
     let (tabs, status) = (over(c.well, c.chrome), over(c.well, foot));
     let wash = |a: f32, under: Rgba| over(Rgba { a, ..c.text }, under);
     if let Some(name) = name.strip_prefix("dim ") {
-        let whole = seen(c, terminal, name);
+        let whole = seen(c, design, name);
         return Rgba {
             a: whole.a * c.pane_dim,
             ..whole
@@ -198,6 +201,7 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "menu" => c.menu,
         "menu_line" => c.menu_line,
         "line_strong" => c.line_strong,
+        "card edge" => over(card_edge(c, design.light), c.raised),
         "text" => c.text,
         "text_2" => c.text_2,
         "muted" => c.muted,
@@ -270,7 +274,6 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
         ("lifted", design::lift(&design)),
         ("quick", design::quick_colors(&design)),
     ];
-    let terminal = &design.terminal;
     let mut misses = Vec::new();
     let tables = [WORDS, SHAPES, DIMMED, STATES, EDGES];
     for row in tables.iter().flat_map(|table| table.trim().lines()) {
@@ -283,8 +286,8 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
                 let mut drawn = Vec::new();
                 for (page, c) in pages.iter().filter(|(page, _)| on.contains(page)) {
                     // The dimmed ones are see-through, all others are not.
-                    let under = over(seen(c, terminal, ground), c.surface);
-                    let pair = (over(seen(c, terminal, colour), under), under);
+                    let under = over(seen(c, &design, ground), c.surface);
+                    let pair = (over(seen(c, &design, colour), under), under);
                     // A light theme's views keep most of the pane's colours.
                     if drawn.contains(&pair) {
                         continue;
@@ -307,7 +310,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
         let colours: Vec<&str> = colours.split(", ").collect();
         for (at, one) in colours.iter().enumerate() {
             for other in &colours[at + 1..] {
-                let now = distance(seen(c, terminal, one), seen(c, terminal, other));
+                let now = distance(seen(c, &design, one), seen(c, &design, other));
                 if now < APART_LEAST {
                     misses.push((format!("{theme} {one}: apart from {other}"), now));
                 }
