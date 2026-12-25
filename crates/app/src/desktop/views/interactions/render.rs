@@ -346,8 +346,11 @@ fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
         })
         .child(div().flex_1())
         .child(
+            // Wider than a slim view: its choices then stand on two lines.
             ranges(view, cx)
-                .flex_shrink_0()
+                .flex_shrink()
+                .min_w_0()
+                .flex_wrap()
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(span.clone())).into()),
         )
         // Narrower, refresh is on the toolbar under it.
