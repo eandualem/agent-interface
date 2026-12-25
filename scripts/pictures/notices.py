@@ -49,10 +49,10 @@ ANSWERS = {
     "carpet": "The account of this agent is signed out.",
     "market": "The folder of this agent is gone.",
     "marble": "The agent exited before reaching its prompt.",
-    "barn": None,
+    "barge": None,
 }
 WORK = {
-    "barn": "Check the links in the guide",  # first, so that Plans lists it first
+    "barge": "Check the links in the guide",
     "harbor": "Run the whole suite on the release branch",
     "parcel": "Collect what changed since the last release",
     "market": "Compare the two layouts of the start page",
@@ -100,25 +100,23 @@ def drag_edge(ui, before, width):
 
 
 def resume(ui, name):
-    """Press Resume in the row of `name`, which stands below the lines that name it,
-    or the first one there is."""
+    """Press Resume in the row of `name`, which stands below the lines that name it."""
     view = dict(min_x=PANEL + 10, max_y=ui.size[1] - 40)
-    if name:
-        row = ui.wait(name, tries=30, last=True, **view)
-        view = row and dict(view, min_y=row["top"] - 14, max_y=row["top"] + row["height"] + 14)
-    if not view or not ui.click("Resume", tries=30, **view):
-        MISSED.append(f"Resume for {name or 'the first'}")
+    row = ui.wait(name, tries=30, last=True, **view)
+    line = row and dict(view, min_y=row["top"] - 14, max_y=row["top"] + row["height"] + 14)
+    if not row or not ui.click("Resume", tries=30, **line):
+        MISSED.append(f"Resume for {name}")
 
 
-def small(ui, picture, before, last, word):
-    """Start the agents `before`, then the one `last` in the smallest window. The
-    `picture` there has to show `word` of its line, however many lines there are,
-    and a row of the list."""
+def small(ui, picture, before, last, *words):
+    """Start the agents `before`, then those of `last` in the smallest window. The
+    `picture` there has to show `words`: of the line in sight, and of the list."""
     for name in before:
         resume(ui, name)
     ui.resize(*SMALLEST)
-    resume(ui, last)
-    shot(ui, picture, [(word, {}), ("Resume", {})])
+    for name in last:
+        resume(ui, name)
+    shot(ui, picture, [(word, {}) for word in words])
     ui.resize(W, H)
 
 
@@ -130,21 +128,22 @@ def draw(ui):
 
     ui.key("ctrl+shift+k")
     ui.command("xdotool", "type", "--delay", "40", TYPED)
-    shot(ui, "2-jump", [("barn", {}), ("harvest", {}), ("reach", {})])
+    shot(ui, "2-jump", [("barge", {}), ("harvest", {}), ("reach", {})])
     ui.key("Escape")
     ui.key("ctrl+shift+d")
     ui.command("xdotool", "type", "--delay", "40", TYPED)
-    shot(ui, "3-new-pane", [("AGENTS", dict(min_x=PANEL)), ("barn", dict(min_x=PANEL))])
+    shot(ui, "3-new-pane", [("AGENTS", dict(min_x=PANEL)), ("barge", dict(min_x=PANEL))])
     ui.key("Escape", "Escape")  # the words typed, then the pane
 
     ui.click("Team", **status)
-    small(ui, "4-team-one", [], "harbor", "conversation")
-    small(ui, "5-team-three", ["parcel"], "carpet", "signed")
-    small(ui, "6-team-six", ["market", "marble"], "barn", "Resuming")
+    small(ui, "4-team-one", [], ["harbor"], "conversation", "Resume")
+    small(ui, "5-team-three", ["parcel"], ["carpet"], "signed", "Resume")
+    small(ui, "6-team-six", ["market", "marble"], ["barge"], "Resuming", "Resume")
     ui.key("Escape")
     ui.click("Plans", **status)
-    # A row of Plans cuts the name short there, so the first one that has Resume.
-    small(ui, "7-plans-three", ["harbor", "parcel"], None, "Resuming")
+    # A row of Plans is higher than the list there, with its Resume out of sight. So
+    # all three are started before, and the box stands at its first line.
+    small(ui, "7-plans-three", ["harbor", "parcel", "barge"], [], "conversation", "STOPPED")
     ui.key("Escape")
 
     drag_edge(ui, PANEL, NARROWEST - 40)  # it stops at its least
