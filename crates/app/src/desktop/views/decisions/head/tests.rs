@@ -21,7 +21,8 @@ fn shown(h: &mut BoundViewHarness, width: f32, open: bool) {
     // The width is measured in one frame and laid out for in the next.
     for _ in 0..2 {
         h.draw();
-        h.update(|_, window, cx| window.simulate_next_frame(cx));
+        // Not through the pane, which the frame itself updates.
+        h.visual.update(|window, cx| window.simulate_next_frame(cx));
     }
     h.draw();
 }
