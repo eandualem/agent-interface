@@ -1444,7 +1444,7 @@ impl Browser {
         }
         // Discarding the binding's own save drops it; saving it again could
         // fail the same way and leave nothing else to do.
-        self.pending_profile = None;
+        let proposed = self.pending_profile.take();
         self.binding_report = None;
         let bind = self.bind_after_save.take();
         self.pending_save = None;
@@ -1473,6 +1473,10 @@ impl Browser {
             self.reset_focus |= layout.discard_edits();
             if let Some(drag) = &drag {
                 self.reset_focus |= return_unplaced_drag(layout, drag);
+            }
+            if let (Some((id, ..)), Some((flow, _))) = (proposed, &self.profile_flow) {
+                let model = layout.model();
+                flow.update(cx, |flow, _| flow.workspace_discarded(&id, model));
             }
         }
         self.start_reader(cx);

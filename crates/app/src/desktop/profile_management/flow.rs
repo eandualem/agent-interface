@@ -136,8 +136,8 @@ pub(in crate::desktop) struct Flow {
     directory: Option<PathBuf>,
     /// The name the person gave the workspace, empty for the profile's own.
     pub workspace: String,
-    /// The workspace it was opened from, where it shows until it has connected
-    /// to its profile.
+    /// The workspace it was opened from, where it shows until its profile has
+    /// one.
     pub home: Option<String>,
     /// The workspace made for its profile, where it shows from then on.
     own: Option<String>,
@@ -486,16 +486,20 @@ impl Flow {
         self.connection.as_ref().and_then(|_| self.profile_id())
     }
 
-    /// Whether it shows in `space`: where it was opened from until it has
-    /// connected, then in its profile's own workspace, for as long as that is
-    /// on this profile.
+    /// Whether it shows where it was opened from: until its profile, once
+    /// connected to, has a workspace of its own.
+    pub fn at_home(&self) -> bool {
+        self.connected_profile().is_none() || self.own.is_none()
+    }
+
+    /// Whether it shows in `space`: at home, or else in its profile's own
+    /// workspace, for as long as that is on this profile.
     pub fn shows_in(&self, space: &agent_interface_model::Workspace) -> bool {
-        match self.connected_profile() {
-            Some(profile) => {
-                space.profile_id.as_deref() == Some(profile) && self.own.as_ref() == Some(&space.id)
-            }
-            None => self.home.as_ref() == Some(&space.id),
+        if self.at_home() {
+            return self.home.as_ref() == Some(&space.id);
         }
+        space.profile_id.as_deref() == self.connected_profile()
+            && self.own.as_ref() == Some(&space.id)
     }
 
     /// `workspace` is about to be saved with `profile`, beside those in
@@ -511,6 +515,15 @@ impl Flow {
         let there = |own: &String| layout.workspaces.iter().any(|space| space.id == *own);
         if self.connected_profile() == Some(profile) && !self.own.as_ref().is_some_and(there) {
             self.own = Some(workspace.to_owned());
+        }
+    }
+
+    /// The save of `workspace` was discarded, which leaves `layout`: one that
+    /// isn't there now never will be.
+    pub fn workspace_discarded(&mut self, workspace: &str, layout: &agent_interface_model::Layout) {
+        let there = layout.workspaces.iter().any(|space| space.id == workspace);
+        if self.own.as_deref() == Some(workspace) && !there {
+            self.own = None;
         }
     }
 
