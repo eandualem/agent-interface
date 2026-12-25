@@ -230,7 +230,8 @@ def draw(ui, env):
     ui.wait("tmux", tries=30, **panel)
     ui.click("harbor", tries=30, **panel)
     ui.wait("suite", tries=30, **over)
-    ui.click("willow", button=3, tries=30, **panel)
+    # Its row, not the tab that its pane has by now: that one stands higher.
+    ui.click("willow", button=3, tries=30, last=True, **panel)
     shot(ui, "9-menu-tmux", [("known", menu), ("Stop", menu)], [("Resume", menu), ("Start", menu)])
     ui.key("Escape")
     ui.click("willow", tries=30, **panel)
