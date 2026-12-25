@@ -349,9 +349,29 @@ impl SandboxHelp {
         Some(help.children(button))
     }
 
-    /// The same for a start that was refused with `reason`, as `said`.
+    /// The same for a start that was refused with `reason`, as `said`. The
+    /// reason stands in the open, as Core says in it what to do.
     pub fn refused(&self, said: SharedString, reason: String, cx: &mut Context<Self>) -> gpui::Div {
-        shown(self.unexplained(said, reason, cx))
+        let words = reason.clone();
+        let why = (!reason.trim().is_empty()).then(|| {
+            panel()
+                .debug_selector(|| "sandbox-refusal".into())
+                .child(div().debug_selector(move || words).child(reason))
+        });
+        shown(
+            div()
+                .flex()
+                .flex_col()
+                .child(sentence(said, self.left))
+                .children(why)
+                .child(self.actions().child(self.toggle(
+                    "sandbox-fix",
+                    "How to fix it",
+                    Help::Fix,
+                    cx,
+                )))
+                .children((self.help == Some(Help::Fix)).then(|| self.fix(cx))),
+        )
     }
 
     /// That the service runs without this profile, and its reason, which Core
@@ -473,52 +493,19 @@ impl SandboxHelp {
     /// What holds the start in `said`, with Core's `reason` and how to look for
     /// the cause, where Core doesn't say what is missing.
     fn unexplained(&self, said: SharedString, reason: String, cx: &mut Context<Self>) -> gpui::Div {
-        let (t, c) = (tokens(), colors());
-        let toggle = |id: &'static str, label: &'static str, help: Help, cx: &mut Context<Self>| {
-            let open = self.help == Some(help);
-            ui::text_action(id, label)
-                .debug_selector(move || id.into())
-                .child(ui::icon(
-                    if open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    t.size.icon - t.space.s2,
-                    c.muted,
-                ))
-                .on_click(cx.listener(move |sandbox, _, _, cx| {
-                    sandbox.forget_help();
-                    sandbox.help = (!open).then_some(help);
-                    cx.notify();
-                }))
-        };
-        let actions = div()
-            .pt(px(t.space.s6))
-            .flex()
-            .when(!self.left, |row| row.justify_center())
-            .gap(px(t.space.s12))
-            .child(toggle("sandbox-fix", "How to fix it", Help::Fix, cx))
+        let t = tokens();
+        let actions = self
+            .actions()
+            .child(self.toggle("sandbox-fix", "How to fix it", Help::Fix, cx))
             .when(!reason.is_empty(), |el| {
-                el.child(toggle("sandbox-details", "Details", Help::Details, cx))
+                el.child(self.toggle("sandbox-details", "Details", Help::Details, cx))
             });
         let opened = self.help.map(|help| match help {
             Help::Details => panel()
                 .debug_selector(|| "sandbox-reason".into())
                 .font_family(t.font.mono.clone())
                 .child(reason),
-            Help::Fix => panel()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s10))
-                .children(self.rows(
-                    For::Sandbox,
-                    [
-                        ("See what blocks it", "{} doctor"),
-                        ("Once it is fixed", "{} service restart"),
-                    ],
-                    cx,
-                )),
+            Help::Fix => self.fix(cx),
         });
         div()
             .flex()
@@ -526,6 +513,60 @@ impl SandboxHelp {
             .child(sentence(said, self.left))
             .child(actions)
             .children(opened)
+    }
+
+    /// The row under the sentence for what opens there.
+    fn actions(&self) -> gpui::Div {
+        let t = tokens();
+        div()
+            .pt(px(t.space.s6))
+            .flex()
+            .when(!self.left, |row| row.justify_center())
+            .gap(px(t.space.s12))
+    }
+
+    /// Opens `help`, and closes what is open.
+    fn toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        help: Help,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let open = self.help == Some(help);
+        ui::text_action(id, label)
+            .debug_selector(move || id.into())
+            .child(ui::icon(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                t.size.icon - t.space.s2,
+                c.muted,
+            ))
+            .on_click(cx.listener(move |sandbox, _, _, cx| {
+                sandbox.forget_help();
+                sandbox.help = (!open).then_some(help);
+                cx.notify();
+            }))
+    }
+
+    /// The commands that find and lift what stops the sandbox.
+    fn fix(&self, cx: &mut Context<Self>) -> gpui::Div {
+        panel()
+            .flex()
+            .flex_col()
+            .gap(px(tokens().space.s10))
+            .children(self.rows(
+                For::Sandbox,
+                [
+                    ("See what blocks it", "{} doctor"),
+                    ("Once it is fixed", "{} service restart"),
+                ],
+                cx,
+            ))
     }
 
     /// How the service comes to find `tool`, which works in a terminal: it looks

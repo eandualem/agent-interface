@@ -82,8 +82,11 @@ Interface again.
 An older Agent Interface Core can't say what is missing, only that it can't
 sandbox agents. **How to fix it** then lists the commands to run in a terminal,
 and **Details** shows Agent Interface Core's reason. The step shows the same when
-restarting the service didn't help. Fix it, then choose **Check again**, or **Try
-again** if a start was refused: no agent was added.
+restarting the service didn't help. Fix it, then choose **Check again**.
+
+If a start was refused because the agent can't be sandboxed, no agent was added,
+and Agent Interface Core's reason stands on the step. Do what it says, then
+choose **Try again**.
 
 With an Agent Interface Core that supports it, the step then also offers
 **Run without a sandbox**. Such an agent runs as you: it can reach every file

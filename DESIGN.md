@@ -890,10 +890,13 @@ Until the answer is there it is Checking this computer…. When only the service
 has to restart, the button is Restart the service; where agents run, the sentence says so first and
 the button is Restart now, with Not now as a text action. Where Agent Interface
 Core can't sandbox an agent and doesn't say what is missing, or a restart didn't
-help, it is one sentence with Check again as the button, or Try again after a
-refused start, and How to fix it and Details as text actions under the sentence.
+help, it is one sentence with Check again as the button, and How to fix it and
+Details as text actions under the sentence.
 One of them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
-or the reason in the mono font. Where Agent Interface Core isn't running the
+or the reason in the mono font. After a refused start the button is Try again, and
+Agent Interface Core's reason stands on `field` right under the sentence, in its own
+words, as they say what to do; only How to fix it opens under it. Without a reason
+there is no `field`. Where Agent Interface Core isn't running the
 profile, one sentence says that and its reason stands on `field` in its own words,
 in place of all of these, with Check again as the button. Where Agent Interface Core
 takes that choice, the switch Run without a sandbox comes last in all but that
