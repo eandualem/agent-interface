@@ -238,20 +238,24 @@ impl Browser {
                         continue;
                     };
                     let known = agents.known(name);
-                    let silence = known.silence.as_deref();
-                    // Why nothing is known of it stands for its state, or behind a
+                    // Why nothing is known of it stands for its state, also for a
                     // stale one, and names a machine that is out of reach itself.
-                    let told = known.stale || silence.is_some();
-                    let state =
-                        (!told || known.state != AgentState::Unknown).then(|| known.state.word());
-                    let away = silence.is_some()
+                    let word = match &known.silence {
+                        Some(silence) => silence.clone(),
+                        None if !known.stale => known.state.word().to_owned(),
+                        None if known.state == AgentState::Unknown => "stale".to_owned(),
+                        None => format!("{} · stale", known.state.word()),
+                    };
+                    let away = known.silence.is_some()
                         && matches!(agents.silence(name), Some(Silence::Away { .. }));
-                    let machine = machines[at].as_deref().filter(|_| !away);
-                    let words = [state, known.stale.then_some("stale"), silence, machine];
+                    let meta = match machines[at].as_ref().filter(|_| !away) {
+                        Some(machine) => format!("{word} · {machine}"),
+                        None => word,
+                    };
                     hits.push(Hit {
                         group: "AGENTS",
                         label: name.clone(),
-                        meta: words.into_iter().flatten().collect::<Vec<_>>().join(" · "),
+                        meta,
                         agent: Some(ui::shown_state(known.state, known.stale)),
                         target: Target::Agent(target),
                     });

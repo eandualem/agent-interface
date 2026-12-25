@@ -195,8 +195,8 @@ fn an_agent_says_why_its_state_is_not_known() {
             ("away", "studio is out of reach"),
             ("quiet", "No report from its machine yet · build-box"),
             ("runs", "idle · build-box"),
-            // An old state stays, with the reason behind it, as in Team.
-            ("stale", "working · stale · studio is out of reach"),
+            // The reason alone, or its name would have no room.
+            ("stale", "studio is out of reach"),
         ]
     );
 }
