@@ -2147,7 +2147,22 @@ fn an_earlier_start_left_open_says_what_holds_the_next_one(cx: &mut gpui::TestAp
             Some(true)
         );
         assert!(view.can_start(cx));
-        // To a step opened anew it is an earlier one.
+    });
+    assert!(cx.debug_bounds(ONE).is_some());
+    // While it is sent again, it is no earlier one to finish or forget.
+    form.update_in(cx, |view, window, cx| {
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+    });
+    cx.update(|window, _| window.refresh());
+    let shown = cx.debug_bounds(ONE).is_some();
+    form.update_in(cx, |view, _, cx| assert!(view.busy(cx), "it ended"));
+    assert!(!shown, "said of the start under way");
+    settle(cx);
+
+    // To a step opened anew it is an earlier one.
+    form.update_in(cx, |view, _, cx| {
+        assert!(!view.busy(cx));
         view.returned(cx);
     });
     settle(cx);
