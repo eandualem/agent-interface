@@ -68,7 +68,8 @@ pub fn show(
         // where each frame is costly.
         super::onboarding::note_renderer(window, cx);
         cx.new(|cx| {
-            let focus = cx.focus_handle();
+            // Before the group its buttons are in, so Tab begins with the first.
+            let focus = cx.focus_handle().tab_index(-2);
             window.focus(&focus, cx);
             // A button that goes while it has the keys leaves them to nothing,
             // and Enter would no longer accept.
