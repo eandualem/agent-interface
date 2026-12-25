@@ -730,6 +730,11 @@ impl Form {
             }
         };
         let needed = self.needed();
+        let quiet = |words: String| {
+            note(words.clone().into(), false)
+                .pt(px(t.space.s6))
+                .debug_selector(move || words)
+        };
         let why = match &needed {
             Some(Needs::Missed(why) | Needs::Update(why) | Needs::Other(why)) => {
                 let words = why.clone();
@@ -742,7 +747,14 @@ impl Form {
             Some(Needs::Look) => {
                 Some(note("This can take a minute.".into(), false).pt(px(t.space.s6)))
             }
-            _ => None,
+            // Whether the person is signed in there isn't known.
+            Some(Needs::SignIn) => Some(quiet(
+                "Agents use their own sign-in, not the one from your terminal.".into(),
+            )),
+            None => self
+                .signed_in_as()
+                .filter(|_| self.updating().is_none())
+                .map(|name| quiet(format!("Signed in as {name}."))),
         };
         let missed = match (&needed, self.runtime(), &self.sandbox) {
             (Some(Needs::Missed(_)), Some(tool), Some((help, _))) => {
