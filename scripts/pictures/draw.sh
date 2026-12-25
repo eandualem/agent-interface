@@ -4,7 +4,7 @@
 #   scripts/pictures/draw.sh OUT [PART...]
 #
 # A part is a script beside this file, or one of its views: shell, held,
-# held:handover, held:waits, silent, terms, first, join, joined, adds, unused, terminal, library,
+# held:handover, held:waits, silent, notices, terms, first, join, joined, adds, unused, terminal, library,
 # code, code:typing, code:undo, code:asking, views:usage, writing:sheets. Without any, all are drawn.
 # Only when named: change:library, change:document, change:terminal, change:code and
 # change:panel, that view over a change of theme in Settings, from each of THEMES to the
@@ -42,7 +42,7 @@ for theme in ${THEMES:=dark light}; do
 done
 mkdir -p "$1" && out=$(cd "$1" && pwd) && shift
 if [ $# = 0 ]; then
-  set -- shell held held:handover held:waits silent terms first join joined adds unused terminal library code code:typing code:undo code:asking
+  set -- shell held held:handover held:waits silent notices terms first join joined adds unused terminal library code code:typing code:undo code:asking
   for view in activity interactions access skills policies plans usage team reviews connections github; do set -- "$@" "views:$view"; done
   for view in documents sheets beside short empty menus narrow share decisions; do set -- "$@" "writing:$view"; done
   for view in 1x 2x; do set -- "$@" "browser:$view"; done
