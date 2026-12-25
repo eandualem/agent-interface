@@ -165,13 +165,6 @@ impl Fixture {
         );
     }
 
-    /// Puts the entry of Core's login service on macOS in place.
-    fn define_login_service(&self) {
-        let agents = self.places.home.join("Library/LaunchAgents");
-        make_dir(&agents).unwrap();
-        fs::write(agents.join("dev.agent-interface-core.plist"), b"<plist/>").unwrap();
-    }
-
     /// The names in `~/.local/bin`.
     fn bin(&self) -> Vec<String> {
         names(&self.places.bin)
@@ -313,13 +306,13 @@ fn launcher_entries(program: &[u8]) -> Vec<Entry<'_>> {
     ]
 }
 
-/// A program that reports `version` and that the login service runs and, asked
-/// to install that, says so, and with the launcher and the link already in
-/// place, notes it in `service-installed` beside itself and exits with
-/// `status`. It lies in the fixture's `data/agent-interface-core/bin`.
+/// A program that reports `version` and, asked to restart the service with the
+/// launcher and the link already in place, exits with `status`. It notes what it
+/// is asked of the service in `service-asked` beside itself, and would say that
+/// the login service runs. It lies in the fixture's `data/agent-interface-core/bin`.
 fn service_program(version: &str, status: u8) -> Vec<u8> {
     format!(
-        "#!/bin/sh\n[ \"$1 $2\" != 'service status' ] || {{ echo 'service: running'; exit; }}\nif [ \"$1 $2\" = 'service install' ]; then\n  echo 'service installed'\n  h=\"${{0%/*}}/../../../home\"\n  [ -x \"$h/Applications/{BUNDLE}/{LAUNCHER}\" ] && [ \"$(readlink \"$h/.local/bin/{PROGRAM}\")\" = \"$0\" ] || exit 9\n  echo {version} >> \"${{0%/*}}/service-installed\"\n  [ {status} = 0 ] || echo 'agent-interface: launchd said no' >&2\n  exit {status}\nfi\necho 'agent-interface {version}'\n"
+        "#!/bin/sh\nif [ \"$1\" = service ]; then\n  echo \"$*\" >> \"${{0%/*}}/service-asked\"\n  [ \"$2\" != status ] || {{ echo 'service: running'; exit; }}\n  h=\"${{0%/*}}/../../../home\"\n  [ -x \"$h/Applications/{BUNDLE}/{LAUNCHER}\" ] && [ \"$(readlink \"$h/.local/bin/{PROGRAM}\")\" = \"$0\" ] || exit 9\n  [ {status} = 0 ] || echo 'agent-interface: launchd said no' >&2\n  exit {status}\nfi\necho 'agent-interface {version}'\n"
     )
     .into_bytes()
 }
@@ -659,7 +652,7 @@ fn a_release_older_than_the_app_s_minimum_is_refused() {
 }
 
 #[test]
-fn a_launcher_bundle_is_put_in_place_linked_and_reinstalls_service() {
+fn a_launcher_bundle_is_put_in_place_linked_and_restarts_service() {
     let fixture = Fixture::new();
     assert_eq!(fixture.run(&check(APPLE)), Ok(String::new()));
     let first = fixture.launcher_release("0.2.0", &program("0.2.0"));
@@ -691,16 +684,12 @@ fn a_launcher_bundle_is_put_in_place_linked_and_reinstalls_service() {
 
     // An open binary keeps its bytes across an update.
     let mut open = File::open(fixture.places.launcher_program()).unwrap();
-    fixture.define_login_service();
 
     // Core is installed, whatever becomes of its service.
     let failing = fixture.launcher_release("0.2.1", &service_program("0.2.1", 1));
     assert_eq!(
         fixture.run_noted(&failing),
-        Ok(noted(
-            "0.2.1\n",
-            "launchd said no. Run `agent-interface service install` next."
-        ))
+        Ok(noted("0.2.1\n", "launchd said no."))
     );
     fixture.assert_launcher("0.2.1");
     let mut before = Vec::new();
@@ -711,8 +700,8 @@ fn a_launcher_bundle_is_put_in_place_linked_and_reinstalls_service() {
     assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
     fixture.assert_launcher("0.2.1");
     assert_eq!(
-        fs::read_to_string(fixture.places.programs.join("service-installed")).unwrap(),
-        "0.2.1\n0.2.1\n"
+        fs::read_to_string(fixture.places.programs.join("service-asked")).unwrap(),
+        "service restart --if-running\n".repeat(2)
     );
 }
 
@@ -727,53 +716,16 @@ fn noted(output: &str, why: &str) -> Done {
     }
 }
 
-/// On Linux only a running service is restarted, through the program now in
-/// place; one that fails, here without a word, leaves the new version installed.
-#[test]
-fn an_update_restarts_only_a_running_service() {
-    let program = |version: &str, state: &str, status: u8| {
-        format!(
-            "#!/bin/sh\nif [ \"$*\" = 'service restart --if-running' ]; then\n  [ '{state}' = running ] || exit 0\n  echo restarted; echo {version} >> \"${{0%/*}}/../../restarts\"; exit {status}\nfi\necho 'agent-interface {version}'\n"
-        )
-        .into_bytes()
-    };
-    let fixture = Fixture::new();
-    let restarts = || fs::read_to_string(fixture.places.home.join("restarts")).unwrap_or_default();
-    fixture.installed("0.2.0");
-    for state in ["not installed", "installed", "unknown"] {
-        let release = fixture.release("0.2.1", &good(&program("0.2.1", state, 0)));
-        assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
-        assert_eq!(restarts(), "", "{state}");
-    }
-    let release = fixture.release("0.2.2", &good(&program("0.2.2", "running", 0)));
-    assert_eq!(fixture.run(&release), Ok("0.2.2\n".into()));
-    assert_eq!(restarts(), "0.2.2\n");
-
-    let release = fixture.release("0.2.3", &good(&program("0.2.3", "running", 1)));
-    assert_eq!(
-        fixture.run_noted(&release),
-        Ok(noted("0.2.3\n", "Core said nothing (exit status: 1)."))
-    );
-    assert_eq!(
-        installed(&fixture.places, Layout::Program),
-        Ok(Some(Version::parse("0.2.3").unwrap()))
-    );
-}
-
 /// Why Core doesn't restart a service that runs in a terminal.
 const IN_A_TERMINAL: &str = "the service runs in a terminal (process 4321): stop it there first";
 
-/// Updates 0.2.0 to 0.2.1 in the layout of `target`, where Core says that the
-/// login service is `login_service` while a service is `started` in another way,
-/// or none is. Gives what the installer says and the version that serves then.
+/// Updates 0.2.0 to 0.2.1 in the layout of `target` while a service is
+/// `started` in some way, or none is. Gives what the installer says and the
+/// version that serves then.
 ///
 /// The program answers `service restart --if-running` as Core has described it;
 /// it was not tried against Core.
-fn update_beside(
-    target: &str,
-    login_service: &str,
-    started: Option<&str>,
-) -> (Result<Done, Failure>, String) {
+fn update_beside(target: &str, started: Option<&str>) -> (Result<Done, Failure>, String) {
     let fixture = Fixture::new();
     // The version that serves, while one does.
     let serves = fixture.places.home.join("serves");
@@ -782,12 +734,13 @@ fn update_beside(
         let restart = match started {
             Some("detached") => format!("echo {version} > '{serves}'; exit 0"),
             Some("in a terminal") => format!("echo '{IN_A_TERMINAL}' >&2; exit 1"),
+            Some("without a word") => "exit 1".to_owned(),
             // Over two lines, with a control character and more below.
             _ => "printf 'agent-interface: it did\\n  not \\001answer\\n\\nmore\\n' >&2; exit 7"
                 .to_owned(),
         };
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n'service status') echo 'service: {login_service}'; exit 0;;\n'service restart --if-running') [ -s '{serves}' ] || {{ echo 'No service runs.'; exit 0; }}\n  {restart};;\n'service install') [ ! -s '{serves}' ] || exit 1\n  echo {version} > '{serves}'; exit 0;;\nesac\necho 'agent-interface {version}'\n"
+            "#!/bin/sh\nif [ \"$*\" = 'service restart --if-running' ]; then\n  [ -s '{serves}' ] || {{ echo 'No service runs.'; exit 0; }}\n  {restart}\nfi\necho 'agent-interface {version}'\n"
         )
         .into_bytes()
     };
@@ -799,33 +752,25 @@ fn update_beside(
     if started.is_some() {
         fs::write(&serves, "0.2.0\n").unwrap();
     }
-    if target == APPLE && login_service == "installed" {
-        fixture.define_login_service();
-    }
     let done = fixture.run_noted(&release("0.2.1"));
+    // Whatever becomes of the service.
+    assert_eq!(
+        installed(&fixture.places, Layout::of(target)),
+        Ok(Some(Version::parse("0.2.1").unwrap()))
+    );
     (done, fs::read_to_string(&serves).unwrap_or_default())
 }
-
-/// How the login service stands where it doesn't run. `unsupported` is a
-/// machine without a systemd user manager.
-const LOGIN_SERVICES: [(&str, &str); 5] = [
-    (TARGET, "not installed"),
-    (TARGET, "installed"),
-    (TARGET, "unsupported"),
-    (APPLE, "not installed"),
-    (APPLE, "installed"),
-];
 
 /// A service started with `up --detach` runs the program it was started with
 /// until something starts it again: an update has to, or the app goes on
 /// finding the old version.
 #[test]
 fn an_update_reaches_a_service_started_by_hand() {
-    for (target, login) in LOGIN_SERVICES {
+    for target in [TARGET, APPLE] {
         assert_eq!(
-            update_beside(target, login, Some("detached")),
+            update_beside(target, Some("detached")),
             (Ok(Done::from("0.2.1\n".to_owned())), "0.2.1\n".to_owned()),
-            "{target}, {login}"
+            "{target}"
         );
     }
 }
@@ -834,28 +779,33 @@ fn an_update_reaches_a_service_started_by_hand() {
 /// line. No command is named that Core has just refused.
 #[test]
 fn an_update_says_why_core_did_not_restart_its_service() {
-    for (target, login) in LOGIN_SERVICES {
+    for target in [TARGET, APPLE] {
         for (started, why) in [
             ("in a terminal", format!("{IN_A_TERMINAL}.")),
             ("another way", "it did not answer.".to_owned()),
+            (
+                "without a word",
+                "Core said nothing (exit status: 1).".to_owned(),
+            ),
         ] {
             assert_eq!(
-                update_beside(target, login, Some(started)),
+                update_beside(target, Some(started)),
                 (Ok(noted("0.2.1\n", &why)), "0.2.0\n".to_owned()),
-                "{target}, {login}, {started}"
+                "{target}, {started}"
             );
         }
     }
 }
 
-/// Also where a login service is defined: somebody stopped it.
+/// Also where a login service is defined: somebody stopped it, and Core says
+/// that none runs.
 #[test]
 fn an_update_starts_nothing_where_no_service_runs() {
-    for (target, login) in LOGIN_SERVICES {
+    for target in [TARGET, APPLE] {
         assert_eq!(
-            update_beside(target, login, None),
+            update_beside(target, None),
             (Ok(Done::from("0.2.1\n".to_owned())), String::new()),
-            "{target}, {login}"
+            "{target}"
         );
     }
 }
