@@ -1110,6 +1110,7 @@ impl Browser {
                 match result {
                     Ok(_) if browser.saving || browser.save_failed => {
                         browser.save_notice = Some(CHANGED.into());
+                        browser.first_bind_dropped("Its workspace changed meanwhile.", cx);
                     }
                     Ok((base, proposed, shells)) => {
                         browser.pending_save = Some((base, proposed));
@@ -1119,7 +1120,10 @@ impl Browser {
                         browser.binding_report =
                             shells_left(&shells).map(|report| (workspace.clone(), report));
                     }
-                    Err(error) => browser.save_notice = Some(error),
+                    Err(error) => {
+                        browser.first_bind_dropped(&error, cx);
+                        browser.save_notice = Some(error);
+                    }
                 }
                 cx.notify();
             });

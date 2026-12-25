@@ -73,7 +73,7 @@ def listed():
 
 def answer(path):
     if path == "/health":
-        return dict(status="ok", version="0.5.5")
+        return dict(status="ok", version="0.5.6")
     if path == "/api/agents":
         return dict(items=[listed()])
     if path == LEAD + "/access":

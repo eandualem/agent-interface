@@ -85,12 +85,12 @@ impl<'a> Guide<'a> {
             if silent.exists() {
                 return crate::desktop::tests::FakeReply::json(503, json!({}));
             }
-            // As Core 0.5.5 answers.
+            // As Core answers.
             let mut health = json!({
                 "healthy": true,
                 "components": {"home": {"healthy": true}, "journal": {"healthy": true},
                                "service": {"healthy": true}},
-                "version": "0.5.5",
+                "version": agent_interface_roster::profiles::MINIMUM_CORE.to_string(),
                 "started": "2026-12-24T23:36:30.917857248Z"
             });
             let reason = std::fs::read_to_string(&found).unwrap();

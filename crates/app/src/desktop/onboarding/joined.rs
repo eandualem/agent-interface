@@ -12,7 +12,7 @@ use crate::{
     desktop::{Browser, components as ui, design::tokens, profile_join, profile_picker::message},
     profiles::{Client, Error},
 };
-use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 use std::time::Instant;
 
 const NOT_SERVED: &str = "Agent Interface Core doesn\u{2019}t serve it on this computer yet.";
@@ -26,8 +26,8 @@ pub(super) struct Joined {
     name: Option<SharedString>,
     /// Its ID, while it waits for a workspace to be saved with it.
     waits: Option<String>,
-    /// Counts those waits, so the end of an earlier one changes nothing.
-    wait: u64,
+    /// Ends that wait with a reason; dropping it stops that.
+    late: Option<Task<()>>,
 }
 
 /// What became of the profile first run carries on with.
@@ -173,29 +173,21 @@ impl Onboarding {
             self.service = Service::Checking;
             return;
         }
+        let late = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(SERVICE_WAIT).await;
+            let _ = view.update(cx, |view, cx| {
+                view.not_bound(
+                    "This window\u{2019}s library didn\u{2019}t open in time.",
+                    cx,
+                );
+            });
+        });
         let joined = self.joined.get_or_insert_default();
         joined.name = Some(bind.item.display_name.clone().into());
         joined.waits = Some(bind.item.profile_id.clone());
-        joined.wait += 1;
-        let wait = joined.wait;
+        joined.late = Some(late);
         self.service = Service::Ready;
         cx.emit(Event::Bind(Box::new(bind)));
-        cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(SERVICE_WAIT).await;
-            let _ = view.update(cx, |view, cx| {
-                if view
-                    .joined
-                    .as_ref()
-                    .is_some_and(|joined| joined.wait == wait)
-                {
-                    view.not_bound(
-                        "This window\u{2019}s library didn\u{2019}t open in time.",
-                        cx,
-                    );
-                }
-            });
-        })
-        .detach();
     }
 
     /// The profile a workspace is still to be saved with.
@@ -304,8 +296,16 @@ impl Browser {
             "The joined profile's workspace was not saved"
         );
         self.discard_save(cx);
-        onboarding.update(cx, |view, cx| {
-            view.not_bound("Its workspace couldn\u{2019}t be saved.", cx)
-        });
+        self.first_bind_dropped("Its workspace couldn\u{2019}t be saved.", cx);
+    }
+
+    /// The joined profile got no workspace, and nothing repeats that by itself.
+    /// First run covers the window's own notice, so it says why.
+    pub(in crate::desktop) fn first_bind_dropped(&mut self, reason: &str, cx: &mut Context<Self>) {
+        if let Some((onboarding, _)) = &self.onboarding {
+            onboarding
+                .clone()
+                .update(cx, |view, cx| view.not_bound(reason, cx));
+        }
     }
 }

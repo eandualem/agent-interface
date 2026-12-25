@@ -55,7 +55,7 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 """)
-        replies = {"/health": dict(healthy=True, version="0.5.5", cannot_confine=CANNOT), "/api/profile": served}
+        replies = {"/health": dict(healthy=True, version="0.5.6", cannot_confine=CANNOT), "/api/profile": served}
 
         class Provider(http.server.BaseHTTPRequestHandler):
             def do_GET(self):

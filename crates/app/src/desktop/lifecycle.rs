@@ -1357,6 +1357,13 @@ impl Browser {
                                 browser.openings.remove(&pane);
                             }
                             browser.save_notice = Some("The library changed. Your edit was not saved; repeat it on the latest layout to retry.".into());
+                            // Any of these repeats the binding by itself.
+                            if browser.first_bind.is_none()
+                                && browser.pending_profile.is_none()
+                                && browser.bind_after_save.is_none()
+                            {
+                                browser.first_bind_dropped("Its workspace changed meanwhile.", cx);
+                            }
                         }
                         browser.section_saving = None;
                         if let Some((item, connection, name)) = browser.bind_after_save.take() {

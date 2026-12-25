@@ -58,7 +58,7 @@ exit 2
             agents.append(dict(name="website", runtime="claude", state="idle", machine=dict(id=BUILD_BOX, name="build-box")))
             answers(READY)
         replies = {
-            "/health": dict(healthy=True, version="0.5.5"),
+            "/health": dict(healthy=True, version="0.5.6"),
             "/api/profile": served,
             "/api/profile/machines": dict(machines=machines),
             "/api/agents": dict(NOTHING, items=agents),

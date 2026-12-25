@@ -503,11 +503,11 @@ def answer(path, q, served):
     p = path.strip("/").split("/")
     empty = lambda view: MODE["empty"] and MODE["view"] == view
     if path == "/health":
-        return 200, dict(status="ok", version="0.5.2", **(dict(tools_missing=TOOLS) if MODE["view"] == "github" else {}))
+        return 200, dict(status="ok", version="0.5.6", **(dict(tools_missing=TOOLS) if MODE["view"] == "github" else {}))
     if path in GITHUB and MODE["view"] == "github":
         return 200, json.loads((ROOT / "crates/roster/src/profiles" / GITHUB[path]).read_text())
     if path == "/api/profile":
-        return 200, dict(served, display_name="Work", core_version="0.5.2", home=True, machine=dict(id=LOCAL, name=MNAME),
+        return 200, dict(served, display_name="Work", core_version="0.5.6", home=True, machine=dict(id=LOCAL, name=MNAME),
                          capabilities=["review_runs_v1", "runtime_extras_v1", "development_access_v1", "runtime_skills_v1", "swarm_access_v1"])
     if path == "/api/agents":
         return 200, dict(items=[] if empty("team") or empty("access") or empty("activity") else agents())

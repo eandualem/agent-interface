@@ -354,6 +354,8 @@ pub(in crate::desktop) struct Onboarding {
     /// The service was started once for a first run carried on with; only
     /// Try again repeats it.
     repaired: bool,
+    /// That start, until it is answered; dropping it drops the answer.
+    starting: Option<Task<()>>,
     /// That start's setup request, for Try again. It is kept in memory only.
     setup_request: resume::Kept,
     /// The guide's pane asked for, and why it didn't open if it didn't.
@@ -396,6 +398,7 @@ impl Onboarding {
             resume,
             resume_identity,
             repaired: false,
+            starting: None,
             setup_request: None,
             opening: None,
             directory,
@@ -585,6 +588,10 @@ impl Onboarding {
     /// The workspace says whether the guide's pane opened: first run ends
     /// only once it has.
     pub fn opened(&mut self, result: Result<(), &'static str>, cx: &mut Context<Self>) {
+        // Its profile was removed meanwhile, and the question is back.
+        if self.opening.is_none() {
+            return;
+        }
         match result {
             Ok(()) => {
                 self.opening = None;
@@ -778,7 +785,7 @@ impl Onboarding {
             let result = carry_on(&probe, &mut request, saved.as_deref(), joined);
             (result, request)
         });
-        cx.spawn(async move |view, cx| {
+        self.starting = Some(cx.spawn(async move |view, cx| {
             let (result, request) = work.await;
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
@@ -815,8 +822,7 @@ impl Onboarding {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     /// Make the first profile's flow, or carry on with the one made before.

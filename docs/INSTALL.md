@@ -170,28 +170,28 @@ sandbox without disabling native terminals. Do not set
 
 ### Linux agent sandbox
 
-Agent Interface Core starts agents in a sandbox of its own, which needs
-unprivileged user namespaces and `pasta` (from passt). Ask it what this
+Agent Interface Core starts agents in a sandbox of its own, which needs Linux 6.12
+or later, unprivileged user namespaces and `pasta` (from passt). Ask it what this
 computer lacks:
 
 ```sh
-agent-interface doctor
+agent-interface sandbox check
 ```
 
-A common reason is AppArmor, which restricts user namespaces on Ubuntu 24.04
-and newer. It does when this reports `= 1`:
+It names each missing thing, says why it is needed and, on Ubuntu 24.04 and on
+26.04 or later, gives one command that adds it. It runs nothing itself. A stock
+Ubuntu 24.04 can need all three: a newer kernel, an AppArmor profile that lets
+`agent-interface` make user namespaces, and a newer passt than Ubuntu's own.
 
-```sh
-sysctl kernel.apparmor_restrict_unprivileged_userns
-```
+AppArmor restricts user namespaces on Ubuntu 23.10 and newer, and the installer
+says so when it finds this, but changes nothing. The profile gives the right to
+this one program. Every program you run can then make user namespaces too, by
+starting through it, as every program could before Ubuntu 23.10. The `passt`
+package, which the sandbox needs too, lets them do the same. If others administer
+this computer, decide that with them.
 
-The installer says so when it finds this, and changes nothing. A stock Ubuntu
-24.04 LTS needs three changes: a 6.12 or later kernel, an AppArmor change that
-allows unprivileged user namespaces, and a newer passt than Ubuntu's own.
-`agent-interface docs getting-started` has the steps. Allowing user namespaces for every
-program (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, until
-the next restart) weakens a protection of the whole system, so decide that with
-whoever administers it. Then restart the service and try again:
+If the check asks for a restart of the computer, restart it and run the check again.
+Once nothing is missing, restart the service, which looks only as it starts:
 
 ```sh
 agent-interface service restart
