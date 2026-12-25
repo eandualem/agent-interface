@@ -131,3 +131,27 @@ fn a_theme_of_the_first_kind_gets_its_block_and_terminal_colours_back() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn a_themes_own_window_never_gets_a_block_that_hides_its_names() {
+    // The block the status row and the pinned tabs lie in is on the window, here
+    // of the parent's kind, not on the pane.
+    none_over_the_bundled(|parent, _| {
+        let [[surface, text], own] = panes(parent);
+        let light = own[0] == "#fafafa";
+        let chrome = if light { "#e8e8ee" } else { "#2b2b33" };
+        let theme = format!(
+            r##"{{ "extends": "{parent}", "color": {{ "surface": "{surface}", "text": "{text}",
+                "chrome": "{chrome}" }} }}"##
+        );
+        let c = resolve_text("mine", &theme).unwrap().colors;
+        let kept = resolve(parent).unwrap().colors.well;
+        let on = |well, window| contrast(c.text_2, over(well, window));
+        [c.chrome, mix(c.chrome, c.accent, c.chrome_fade)]
+            .into_iter()
+            .map(|window| (on(c.well, window), on(kept, window)))
+            .filter(|(now, before)| *now < before.min(4.5))
+            .map(|(now, before)| format!("names have {now:.2}, on the parent's {before:.2}"))
+            .collect()
+    });
+}
