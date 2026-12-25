@@ -1562,6 +1562,25 @@ fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui
 }
 
 #[gpui::test]
+fn checking_again_is_still_there_after_a_check_that_failed(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (_server, form, cx) = guide_not_seen_yet("choices-check-fails", &root, cx);
+    seconds_go_by(180, cx);
+
+    std::fs::write(root.join("runtimes.json"), "").unwrap();
+    let again = cx.debug_bounds("recheck-tools").unwrap();
+    cx.simulate_click(again.center(), gpui::Modifiers::none());
+    settle(cx);
+    form.update_in(cx, |view, _, _| {
+        assert!(view.error.is_some(), "the tools were read");
+        let needed = view.needed();
+        assert!(matches!(needed, Some(Needs::Other(_))), "{needed:?}");
+    });
+    assert!(cx.debug_bounds("recheck-tools").is_some());
+}
+
+#[gpui::test]
 fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
