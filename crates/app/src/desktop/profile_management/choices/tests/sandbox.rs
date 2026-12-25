@@ -19,8 +19,12 @@ fn lacks(command: Value, then: &str) -> Value {
     })
 }
 
+/// What Core 0.5.5 found on Ubuntu 24.04's first kernel, word for word.
+const BEHIND: &str = "the sandbox probe failed: agent-interface confine: the sandbox could not be applied: cannot create the required Landlock ruleset (ABI 6 or later, Linux 6.12): partially incompatible access-rights: BitFlags<AccessFs>(0b1000000000000000, IoctlDev)";
+
 /// A guide on a computer whose Core answers `check`, or doesn't know the
-/// question, and refuses every start for want of a sandbox.
+/// question, and refuses every start for want of a sandbox. Its service says
+/// nothing of one, unless opened [`Guide::behind`].
 struct Guide<'a> {
     root: PathBuf,
     server: crate::desktop::tests::FakeCore,
@@ -31,6 +35,20 @@ struct Guide<'a> {
 
 impl<'a> Guide<'a> {
     fn open(label: &str, check: Option<Value>, cx: &'a mut gpui::TestAppContext) -> Self {
+        Self::found(label, check, "", cx)
+    }
+
+    /// As [`Self::open`], with a service that starts no agent in a sandbox.
+    fn behind(label: &str, check: Option<Value>, cx: &'a mut gpui::TestAppContext) -> Self {
+        Self::found(label, check, BEHIND, cx)
+    }
+
+    fn found(
+        label: &str,
+        check: Option<Value>,
+        behind: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let (server, profile, connection, client) = setup_guide_fixture(
@@ -47,6 +65,17 @@ impl<'a> Guide<'a> {
         if let Some(check) = check {
             std::fs::write(root.join("sandbox.json"), check.to_string()).unwrap();
         }
+        // What the service found as it started, or nothing.
+        std::fs::write(root.join("cannot_confine"), behind).unwrap();
+        let found = root.join("cannot_confine");
+        server.route_fn("GET", "/health", move |_| {
+            let mut health = json!({"healthy": true, "version": "0.5.5"});
+            let reason = std::fs::read_to_string(&found).unwrap();
+            if !reason.is_empty() {
+                health["cannot_confine"] = json!(reason);
+            }
+            crate::desktop::tests::FakeReply::ok(health)
+        });
         let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
         let guide = Self {
             root,
@@ -62,6 +91,11 @@ impl<'a> Guide<'a> {
     /// What Core answers from now on.
     fn answers(&self, check: Value) {
         std::fs::write(self.root.join("sandbox.json"), check.to_string()).unwrap();
+    }
+
+    /// The service looked again as it started, and found nothing in the way.
+    fn service_mended(&self) {
+        std::fs::write(self.root.join("cannot_confine"), "").unwrap();
     }
 
     fn agents(&self, items: Value) {
@@ -123,7 +157,7 @@ fn a_computer_that_is_ready_shows_nothing_and_starts(cx: &mut gpui::TestAppConte
 fn the_service_restarts_before_the_first_agent_once_the_command_was_run(
     cx: &mut gpui::TestAppContext,
 ) {
-    let mut guide = Guide::open(
+    let mut guide = Guide::behind(
         "sandbox-restart",
         Some(lacks(json!("one"), "restart_service")),
         cx,
@@ -157,12 +191,25 @@ fn the_service_restarts_before_the_first_agent_once_the_command_was_run(
 #[gpui::test]
 fn a_computer_that_has_to_restart_is_never_restarted_from_here(cx: &mut gpui::TestAppContext) {
     let command = json!("first 'one  two' && second \\\"three\\\"");
-    let mut guide = Guide::open(
-        "sandbox-computer",
-        Some(lacks(command.clone(), "restart_computer")),
-        cx,
-    );
-    assert!(guide.shows("sandbox-restart-computer"));
+    // As Core answers on a new Ubuntu 24.04: three things, one command.
+    let mut check = lacks(command.clone(), "restart_computer");
+    let entry = check["missing"][0].clone();
+    check["missing"] = ["kernel", "user_namespaces", "network_helper"]
+        .map(|what| {
+            let mut entry = entry.clone();
+            entry["what"] = json!(what);
+            entry
+        })
+        .into();
+    let mut guide = Guide::behind("sandbox-computer", Some(check), cx);
+    for selector in [
+        "sandbox-missing-0",
+        "sandbox-missing-1",
+        "sandbox-missing-2",
+        "sandbox-restart-computer",
+    ] {
+        assert!(guide.shows(selector), "{selector}");
+    }
     assert!(!guide.shows("sandbox-restart"));
     assert_eq!(guide.copies("sandbox-copy").as_deref(), command.as_str());
     assert_eq!(guide.enter(), ["sandbox check"]);
@@ -254,26 +301,57 @@ fn an_answer_that_cannot_be_read_claims_nothing(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn a_start_refused_on_a_ready_computer_offers_the_restart_once(cx: &mut gpui::TestAppContext) {
-    let mut guide = Guide::open("sandbox-refused-ready", Some(ready()), cx);
-    // The refusal asks anew: the computer is ready, so its service is late.
-    assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
+fn an_older_core_whose_service_cannot_sandbox_starts_nothing(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::behind("sandbox-older-behind", None, cx);
+    // Such a Core may refuse the start without a word about the sandbox.
+    let mut refused = sandbox_refused();
+    refused["code"] = json!("agent_conflict");
+    refused["message"] = json!(null);
+    std::fs::write(guide.root.join("setup_reply.json"), refused.to_string()).unwrap();
+    assert!(guide.shows("sandbox-help"));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert!(guide.shows("sandbox-help"));
+    assert!(!guide.shows("sandbox-restart"));
+    guide.click("sandbox-details");
+    assert!(guide.shows("sandbox-reason"));
+
+    // Mended and restarted in a terminal: Check again finds out.
+    guide.service_mended();
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert!(!guide.shows("sandbox-help"));
+    assert_eq!(guide.enter()[0], "setup --file");
+}
+
+#[gpui::test]
+fn a_ready_computer_restarts_a_service_that_is_behind_before_any_start(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut guide = Guide::behind("sandbox-behind", Some(ready()), cx);
+    assert_eq!(guide.ran(), ["sandbox check"]);
     assert!(guide.shows("sandbox-restart"));
     assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
-    // Refused all the same: another restart would change nothing.
-    assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
+    assert!(!guide.shows("sandbox-help"));
+    assert_eq!(guide.enter()[0], "setup --file");
+}
+
+#[gpui::test]
+fn a_restart_that_did_not_help_is_not_offered_again(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::behind("sandbox-restart-no-help", Some(ready()), cx);
+    std::fs::write(guide.root.join("still_cannot_confine"), "").unwrap();
+    assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
+    assert!(guide.shows("sandbox-help"));
     assert!(!guide.shows("sandbox-restart"));
-    assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert_eq!(guide.enter(), ["sandbox check"]);
 }
 
 #[gpui::test]
 fn a_restart_asks_first_where_agents_run(cx: &mut gpui::TestAppContext) {
-    let mut guide = Guide::open("sandbox-agents", Some(ready()), cx);
+    let mut guide = Guide::behind("sandbox-agents", Some(ready()), cx);
     guide.agents(json!([
         {"name": "worker", "state": "busy", "online": true},
         {"name": "resting", "state": "offline", "online": false}
     ]));
-    guide.enter();
     assert_eq!(guide.enter(), [""; 0], "it asks before it restarts");
     assert!(guide.shows("sandbox-restart-ask"));
     guide.click("sandbox-restart-not-now");
@@ -284,18 +362,16 @@ fn a_restart_asks_first_where_agents_run(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn agents_that_cannot_be_read_may_be_running(cx: &mut gpui::TestAppContext) {
-    let mut guide = Guide::open("sandbox-agents-unread", Some(ready()), cx);
+    let mut guide = Guide::behind("sandbox-agents-unread", Some(ready()), cx);
     guide.server.unroute("GET", "/api/agents");
-    guide.enter();
     assert_eq!(guide.enter(), [""; 0]);
     assert!(guide.shows("sandbox-restart-ask"));
 }
 
 #[gpui::test]
 fn a_restart_that_failed_says_so_and_is_offered_again(cx: &mut gpui::TestAppContext) {
-    let mut guide = Guide::open("sandbox-restart-fails", Some(ready()), cx);
+    let mut guide = Guide::behind("sandbox-restart-fails", Some(ready()), cx);
     std::fs::write(guide.root.join("restart_fails"), "").unwrap();
-    guide.enter();
     assert_eq!(guide.enter(), ["service restart"]);
     assert!(guide.shows("sandbox-restart-failed"));
     assert_eq!(guide.enter(), ["service restart"]);
@@ -305,9 +381,8 @@ fn a_restart_that_failed_says_so_and_is_offered_again(cx: &mut gpui::TestAppCont
 
 #[gpui::test]
 fn a_service_the_app_cannot_restart_can_be_restarted_by_hand(cx: &mut gpui::TestAppContext) {
-    let mut guide = Guide::open("sandbox-restart-by-hand", Some(ready()), cx);
+    let mut guide = Guide::behind("sandbox-restart-by-hand", Some(ready()), cx);
     std::fs::write(guide.root.join("restart_fails"), "").unwrap();
-    guide.enter();
     guide.enter();
     let core = guide.root.join("agent-interface");
     let core = core.to_str().unwrap();
@@ -315,6 +390,7 @@ fn a_service_the_app_cannot_restart_can_be_restarted_by_hand(cx: &mut gpui::Test
         guide.copies("sandbox-copy-1"),
         Some(format!("{core} down && {core} up --detach"))
     );
+    guide.service_mended();
     guide.click("sandbox-restarted");
     assert_eq!(guide.enter()[0], "setup --file");
 }

@@ -383,8 +383,10 @@ if [ "$*" = "sandbox check --json" ] && [ -f sandbox.json ]; then
     exit 0
 fi
 if [ "$*" = "service restart" ]; then
-    [ ! -f restart_fails ]
-    exit
+    [ ! -f restart_fails ] || exit 1
+    # The service looks at the machine again as it starts.
+    [ -f still_cannot_confine ] || : > cannot_confine
+    exit 0
 fi
 if [ "$*" = "profiles list --json" ] && [ -f profiles.json ]; then
     /bin/cat profiles.json
