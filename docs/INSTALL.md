@@ -317,7 +317,9 @@ With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Interface Core, then
 continues with onboarding. Onboarding offers to install Git or tmux when one
 is missing. On macOS the app's own tmux needs no step: only if it can't be put in
-place does onboarding say why, with **Try again**. Git counts as missing there until
+place does onboarding say why, with **Try again**, which looks again and installs
+nothing. If you have Homebrew, it also offers its command to copy, unless the disk is
+full. Git counts as missing there until
 the command line tools are installed, and **Install Git** opens Apple's installer for
 them. After you install one yourself in a terminal, choose **Check again**. On a
 computer without a profile it then asks whether to set up a new one or join one
@@ -328,8 +330,8 @@ whatever name you type. Then it starts your orchestrator in Claude Code, Codex
 or Antigravity CLI, offering to install Claude Code or Codex when it is
 missing; each agent tool signs in inside its own terminal. Without
 Agent Interface Core, Agent Interface works as a native workspace for tmux: first run
-says **Agent Interface Core isn't installed**, **Continue with terminals** opens the
-workspace, and **Check again** continues setup once it is installed. When Agent
+says **Agent Interface Core isn't installed**, **Continue with terminals** opens
+a terminal, and **Check again** continues setup once it is installed. When Agent
 Interface Core is installed but can't be set up, the profile step says why, with
 **Try again** and **Continue with terminals**. **Continue with terminals** is
 also there while setup is still working, which then finishes in the

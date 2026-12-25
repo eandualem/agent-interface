@@ -5,7 +5,7 @@
 //! installation's login service. Every fix runs off the UI thread with a
 //! deadline, and a failure explains itself.
 
-use super::super::own_tmux::{self, Placed};
+use super::super::own_tmux;
 use agent_interface_roster::profiles::setup::{
     EVENT_LIMIT, LINE_LIMIT, OUTPUT_LIMIT, one_line, token, unique_keys,
 };
@@ -45,7 +45,7 @@ pub enum Outcome {
 }
 
 /// Find a command in the PATH setup found, or in the usual system places.
-fn find(command: &str, path_env: &str) -> Option<PathBuf> {
+pub(super) fn find(command: &str, path_env: &str) -> Option<PathBuf> {
     std::env::split_paths(path_env)
         .chain(
             [
@@ -77,7 +77,13 @@ pub fn package(name: &'static str, path_env: &str) -> Outcome {
                 ),
             };
         }
-        return tmux_on_a_mac(own_tmux::place(), find("brew", path_env), path_env);
+        // Asked for only where the package brings no tmux of its own.
+        return match find("brew", path_env) {
+            Some(brew) => finished(run(Command::new(brew).args(["install", "tmux"]), path_env)),
+            None => Outcome::Failed(
+                "tmux installs with Homebrew, which isn't on this Mac yet. Install Homebrew from brew.sh, then try again.".into(),
+            ),
+        };
     }
     // Linux: the distribution's package manager, behind the desktop's own
     // password prompt. Without that prompt there is no safe way to ask.
@@ -144,18 +150,6 @@ pub fn in_front() -> bool {
 #[cfg(not(target_os = "macos"))]
 pub fn in_front() -> bool {
     true
-}
-
-/// The app's own tmux, tried again, or Homebrew's where that can't be used.
-fn tmux_on_a_mac(own: Placed, brew: Option<PathBuf>, path_env: &str) -> Outcome {
-    match (own, brew) {
-        (Placed::Usable(_), _) => Outcome::Done,
-        (_, Some(brew)) => finished(run(Command::new(brew).args(["install", "tmux"]), path_env)),
-        (Placed::Failed(reason), None) => Outcome::Failed(reason),
-        (Placed::Nothing, None) => Outcome::Failed(
-            "tmux installs with Homebrew, which isn't on this Mac yet. Install Homebrew from brew.sh, then try again.".into(),
-        ),
-    }
 }
 
 /// Install an agent tool with its official command. Its download is piped
@@ -758,40 +752,6 @@ mod tests {
         let mut request = None;
         assert!(run(Path::new("/nonexistent/agent-interface"), &mut request).is_err());
         assert_eq!(request, None);
-    }
-
-    /// A Mac without Homebrew was a dead end: the only way on was to install
-    /// Homebrew first. With it, one click is enough whatever is wrong with ours.
-    #[test]
-    fn the_apps_tmux_that_cannot_be_used_leads_to_homebrew_only_where_it_is() {
-        let folder = tempfile::tempdir().unwrap();
-        let brew = crate::desktop::tests::write_test_script(
-            folder.path(),
-            "brew",
-            &format!(
-                "#!/bin/sh\necho \"$*\" >>'{}/asked'\n",
-                folder.path().display()
-            ),
-        );
-        let hangs = || Placed::Failed("It doesn't run on this Mac.".into());
-        let install = |own, brew| tmux_on_a_mac(own, brew, "/usr/bin:/bin");
-        assert_eq!(
-            install(hangs(), None),
-            Outcome::Failed("It doesn't run on this Mac.".into())
-        );
-        assert_eq!(
-            install(Placed::Usable("/ours".into()), Some(brew.clone())),
-            Outcome::Done
-        );
-        assert!(!folder.path().join("asked").exists());
-        assert_eq!(install(hangs(), Some(brew)), Outcome::Done);
-        let asked = std::fs::read_to_string(folder.path().join("asked")).unwrap();
-        assert_eq!(asked, "install tmux\n");
-        // A build whose package brings none says what it always said.
-        assert!(matches!(
-            install(Placed::Nothing, None),
-            Outcome::Failed(said) if said.contains("brew.sh")
-        ));
     }
 
     #[test]
