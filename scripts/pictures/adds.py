@@ -2,7 +2,8 @@
 """Shoot Add agent in Settings on a computer that can't sandbox an agent yet: the
 form with what is missing, the page after Core refused its start with nothing
 missing and with three things, the form that Try again brings back, and the restart
-of the service, while Start and Try again wait.
+of the service, while Start and Try again wait. Then, where nothing is missing, the
+form with a name that an agent on another machine has.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 adds.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -26,11 +27,14 @@ ONE = dict(ready=False, missing=[PERMISSION], command=PERMISSION["command"], the
 NO_SANDBOX = ('The machine "laptop" cannot run an agent in its sandbox yet. Run `agent-interface sandbox check` there: '
               "it says what is missing and how to add it.")
 ORDINARY = "An agent named website is already running on this machine."
+# Another machine of the profile, which has an agent of the name the form makes.
+BUILD_BOX = "7a1d3c5e9b2f4680"
 
 
-def adds(draw):
+def adds(draw, name=None, other=None):
     """`draw` over the page of a served profile in Settings, with Add agent's form open
-    and its folder chosen."""
+    and its folder chosen. With `other` the profile has a second machine in that state,
+    with an agent of the form's name, and the picture is `name`."""
     with tempfile.TemporaryDirectory(prefix="ai-adds-") as d:
         root = Path(d)
         env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
@@ -47,11 +51,17 @@ def adds(draw):
 esac
 exit 2
 """)
-        machine = dict(id=DEFAULT_MACHINE, name="laptop", home=True, state="online")
+        machines = [dict(id=DEFAULT_MACHINE, name="laptop", home=True, state="online")]
+        agents = []
+        if other:
+            machines.append(dict(id=BUILD_BOX, name="build-box", home=False, state=other))
+            agents.append(dict(name="website", runtime="claude", state="idle", machine=dict(id=BUILD_BOX, name="build-box")))
+            answers(READY)
         replies = {
             "/health": dict(healthy=True, version="0.5.5"),
             "/api/profile": served,
-            "/api/profile/machines": dict(machines=[machine]),
+            "/api/profile/machines": dict(machines=machines),
+            "/api/agents": dict(NOTHING, items=agents),
             "/api/runtime-accounts": accounts(),
         }
         reason = [NO_SANDBOX]
@@ -83,7 +93,10 @@ exit 2
                     replies["/health"]["cannot_confine"] = CANNOT
 
                 filled(ui, root / "website")
-                draw(ui, answers, behind, reason)
+                if other:
+                    draw(ui, name)
+                else:
+                    draw(ui, answers, behind, reason)
         finally:
             server.shutdown()
             server.server_close()
@@ -199,10 +212,18 @@ def page(ui, answers, behind, reason):
     shot(ui, "8-refused-restarting", low=40)
 
 
+def named(ui, name):
+    """The line under Name. Nothing is missing, so the form is all there is."""
+    need(ui.wait("has", tries=20), "who has the name")
+    shot(ui, name, low=5)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ai-adds-wm-") as d:
         env, *_ = prepare_profile_env(Path(d))
         with window_manager(env, OUT):
             adds(form)
             adds(page)
+            adds(named, "9-name-elsewhere", "online")
+            adds(named, "10-name-elsewhere-offline", "offline")
             print("done")
