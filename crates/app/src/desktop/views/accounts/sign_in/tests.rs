@@ -4300,6 +4300,8 @@ fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::Test
         let d = dialog.read(cx);
         !d.wants_code() && d.typing.is_none()
     }));
+    // The code is kept, so the first step stays done.
+    assert!(harness.visual.debug_bounds("sign-in-at-1").is_some());
     harness.core.route(
         "GET",
         &remote_path("/sign-ins/field"),
@@ -4320,6 +4322,66 @@ fn a_remote_code_field_opens_itself_and_keeps_a_refused_code(cx: &mut gpui::Test
     });
     harness.draw();
     assert!(harness.read(|_, cx| dialog.read(cx).typing.is_none() && dialog.read(cx).wants_code()));
+    harness.finish();
+}
+
+/// While a code is on its way to another machine, no other can be given;
+/// the page was still reached.
+#[gpui::test]
+fn the_first_step_stays_done_while_a_code_is_sent_to_another_machine(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut harness, dialog) = remote_dialog("claude", cx);
+    let mut action = sign_in(
+        "sent",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    action["machine"] = PEER.into();
+    harness.core.route(
+        "POST",
+        &remote_path("/sign-ins"),
+        FakeReply::json(201, &action),
+    );
+    harness.core.route(
+        "GET",
+        &remote_path("/sign-ins/sent"),
+        FakeReply::ok(&action),
+    );
+    harness.update(|_, _, cx| dialog.update(cx, |d, cx| d.continue_in_browser(cx)));
+    harness.wait_until(|_, cx| dialog.read(cx).wants_code());
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-at-0").is_some());
+
+    action["state"] = "code_received".into();
+    let held = harness.core.enqueue_held(
+        "POST",
+        &remote_path("/sign-ins/sent/code"),
+        FakeReply::json(202, &action),
+    );
+    harness.update(|_, _, cx| {
+        dialog.update(cx, |d, cx| {
+            let field = d.typing.as_ref().expect("the code field").0.clone();
+            field.update(cx, |f, cx| {
+                f.set_value("example-code", cx);
+                cx.emit(super::NameEvent::Save);
+            });
+        })
+    });
+    held.wait_arrived();
+    harness.draw();
+    assert!(harness.read(|_, cx| dialog.read(cx).busy));
+    assert!(harness.visual.debug_bounds("sign-in-at-0").is_none());
+    assert!(harness.visual.debug_bounds("sign-in-at-1").is_some());
+
+    held.release();
+    harness.wait_until(|_, cx| {
+        let action = dialog.read(cx).action();
+        action.is_some_and(|a| a.state == SignInState::CodeReceived)
+    });
+    harness.draw();
+    assert!(harness.visual.debug_bounds("sign-in-at-2").is_some());
     harness.finish();
 }
 
