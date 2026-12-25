@@ -122,14 +122,32 @@ pub fn run(
     let result =
         parse(arguments).and_then(|command| execute(&command, key, minimum, &Places::from_env()?));
     match result {
-        Ok(output) => {
+        Ok(Done { output, note }) => {
             print!("{output}");
+            if let Some(note) = note {
+                eprintln!("{note}");
+            }
             ExitCode::SUCCESS
         }
         Err(failure) => {
             eprintln!("{failure}");
             ExitCode::from(failure.status())
         }
+    }
+}
+
+/// What a command that did its work says.
+#[derive(Debug, PartialEq, Eq)]
+struct Done {
+    /// For the installer, which reads it.
+    output: String,
+    /// For the person: what went otherwise beside it.
+    note: Option<String>,
+}
+
+impl From<String> for Done {
+    fn from(output: String) -> Self {
+        Done { output, note: None }
     }
 }
 
@@ -367,12 +385,12 @@ fn execute(
     key: Option<&str>,
     minimum: &Version,
     places: &Places,
-) -> Result<String, Failure> {
+) -> Result<Done, Failure> {
     match command {
         Command::Check { target } => {
             trusted(key)?;
             installed(places, Layout::of(target))?;
-            Ok(String::new())
+            Ok(String::new().into())
         }
         Command::VerifyManifest {
             target,
@@ -405,7 +423,7 @@ fn execute(
                 let release = manifest.check(target, &archive).map_err(refused)?;
                 unpacks(places, held.as_ref(), &archive, layout, &release.version)?;
             }
-            Ok(format!("{}\n{name}\n", manifest.version()))
+            Ok(format!("{}\n{name}\n", manifest.version()).into())
         }
         Command::Install {
             target,
@@ -429,7 +447,7 @@ fn execute(
                     place_bundle(places, held, &archive, &release.version)?
                 }
             }
-            Ok(format!("{}\n", release.version))
+            Ok(format!("{}\n", release.version).into())
         }
     }
 }
