@@ -348,7 +348,7 @@ fn quick_header(view: &Interactions, cx: &mut Context<Interactions>) -> gpui::Di
         .child(
             // Wider than a slim view: its choices then stand on two lines.
             ranges(view, cx)
-                .flex_shrink()
+                .flex_shrink(1.)
                 .min_w_0()
                 .flex_wrap()
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(span.clone())).into()),
