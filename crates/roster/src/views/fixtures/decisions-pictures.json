@@ -1,0 +1,126 @@
+{
+  "items": [
+    {
+      "decision_id": "019b0d4e000004077a108b203c40d5e6",
+      "revision": 2,
+      "state": "open",
+      "asked_by": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "concerns": {
+        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+        "author_name": "builder",
+        "agent_name": "builder"
+      },
+      "deliver_to": [
+        {
+          "author_id": "019b0d4e000000117a108b203c40d5e6",
+          "author_name": "orchestrator",
+          "agent_name": "orchestrator"
+        },
+        {
+          "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+          "author_name": "builder",
+          "agent_name": "builder"
+        }
+      ],
+      "priority": "urgent",
+      "about": "the first screen",
+      "asked_at": "2026-12-05T16:00:00Z",
+      "revised_at": "2026-12-05T16:20:00Z",
+      "question": "Which first screen should the release open with?",
+      "outline": "Both are built. The picture and the recording show the new one.",
+      "options": [
+        {
+          "option_id": "019b0d4e000004117a108b203c40d5e6",
+          "label": "The new one",
+          "recommended": true
+        },
+        {
+          "option_id": "019b0d4e000004127a108b203c40d5e6",
+          "label": "The present one",
+          "recommended": false
+        }
+      ],
+      "note_accepted": true,
+      "details": [
+        {
+          "kind": "image",
+          "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+          "revision_id": 412,
+          "media_id": "019b4a10c2f07d138e5a6b7c8d9e2c01",
+          "media_type": "image/png",
+          "bytes": 48213,
+          "text": "The new first screen"
+        },
+        {
+          "kind": "image",
+          "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+          "media_id": "019b4a10c2f07d138e5a6b7c8d9e2c02",
+          "media_type": "image/png",
+          "bytes": 48213,
+          "text": "A picture without its revision"
+        },
+        {
+          "kind": "paragraph",
+          "text": "The recording goes through a first start on it."
+        },
+        {
+          "kind": "video",
+          "video_id": "019b4a10c2f07d138e5a6b7c8d9e2b01",
+          "revision_id": 57,
+          "title": "A first start",
+          "state": "found",
+          "duration_ms": 42000,
+          "width": 1920,
+          "height": 1080,
+          "still": {
+            "media_type": "image/webp",
+            "bytes": 20480,
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "text": "A first start, from the welcome to an open agent"
+        },
+        {
+          "kind": "video",
+          "video_id": "019b4a10c2f07d138e5a6b7c8d9e2b02",
+          "revision_id": 58,
+          "title": "The present first start",
+          "state": "missing",
+          "duration_ms": 61000,
+          "width": 1280,
+          "height": 720,
+          "still": null,
+          "text": "The same on the present screen"
+        }
+      ],
+      "holds_up": [],
+      "context": [
+        {
+          "kind": "video",
+          "video_id": "019b4a10c2f07d138e5a6b7c8d9e2b01",
+          "title": "A first start",
+          "state": "found"
+        }
+      ],
+      "work": [],
+      "answer": null,
+      "timeline": [
+        {
+          "at": "2026-12-05T16:00:00Z",
+          "kind": "posted"
+        },
+        {
+          "at": "2026-12-05T16:20:00Z",
+          "kind": "revised",
+          "revision": 2
+        }
+      ],
+      "supersedes_id": null,
+      "superseded_by": null
+    }
+  ],
+  "older": null
+}

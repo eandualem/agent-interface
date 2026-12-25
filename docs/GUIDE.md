@@ -2373,9 +2373,17 @@ keeps its question and one line of its outline, and a check once it has an
 answer. An open card shows, in order, what the agent wrote: its outline, the
 documents it linked to (choose one to open it in a pane), its background, and
 the options, each with what the agent says it sets in motion; the recommended
-one says so. Choose an option, write a note, or both; a note alone is your own
+one says so. The Videos it linked to stand among the documents. Choose an option, write a note, or both; a note alone is your own
 answer. Choosing an option again clears it. Enter in a note starts a new line.
 A note takes text only: the card says so when you paste a picture into it.
+Pictures the agent put in the background show where it put them, with what they
+show under each. Choose one to see it over the whole window; Escape or another
+click closes it, and the keys go back to your note if you were writing one. You
+can answer while a picture is still being read. When one could not be read,
+**Try again** reads it once more; one that is no longer there says so and keeps
+its text; and one the app can't draw, such as an AVIF picture or one over 32 MiB,
+has **Open its Document** instead. A Video shows its picture with its length,
+then its title and what it is about.
 Under the background are the plan item your answer unblocks (choose it to open
 that agent's plan) and **Sources the agent had**: documents and sheets open in a pane, responses in **Responses**, and issues
 and pull requests on GitHub. **Hide context** puts the background and these

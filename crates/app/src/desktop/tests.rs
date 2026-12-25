@@ -109,6 +109,8 @@ impl RecordedRequest {
 pub(in crate::desktop) struct FakeReply {
     pub status: u16,
     pub body: String,
+    /// Sent in place of `body`: one that is no text, such as a picture.
+    bytes: Option<Vec<u8>>,
 }
 
 impl FakeReply {
@@ -120,6 +122,7 @@ impl FakeReply {
         Self {
             status,
             body: body.borrow().to_string(),
+            bytes: None,
         }
     }
 
@@ -127,7 +130,20 @@ impl FakeReply {
         Self {
             status,
             body: body.into(),
+            bytes: None,
         }
+    }
+
+    pub fn bytes(body: Vec<u8>) -> Self {
+        Self {
+            status: 200,
+            body: String::new(),
+            bytes: Some(body),
+        }
+    }
+
+    fn sent(&self) -> &[u8] {
+        self.bytes.as_deref().unwrap_or(self.body.as_bytes())
     }
 
     pub fn refused(status: u16, code: &str, message: &str) -> Self {
@@ -937,7 +953,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     match action {
         Action::Dynamic(_) => unreachable!("dynamic handler already resolved"),
         Action::Reply(reply) => {
-            let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+            let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
             drop(stream);
         }
         Action::Held {
@@ -954,7 +970,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     while !*released {
                         released = condvar.wait(released).expect("wait on held reply gate");
                     }
-                    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+                    let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
                     drop(stream);
                 })
             {

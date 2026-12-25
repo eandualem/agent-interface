@@ -1087,6 +1087,7 @@ impl Browser {
     fn hide_quick(&mut self, cx: &mut Context<Self>) -> Option<Quick> {
         if let Some(shown) = self.quick.shown() {
             shown.read(cx).set_visible(false, true, cx);
+            shown.update(cx, |pane, cx| pane.release_pictures(cx));
         }
         let hidden = self.quick.open.take();
         // A press on its header, as on its close, ends with it: no release
