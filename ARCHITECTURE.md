@@ -764,7 +764,8 @@ It presses a focused button as the key is let go, if it went down there; first
 run drops a held Enter or Esc for the rest. When a focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
 (`Browser::keep_lost_focus`): the Join page, or first run itself, which
-therefore holds its focus also while it gets things ready.
+therefore holds its focus also while it gets things ready. The Terms window is
+built inside `Stops` too, and takes lost keys back itself.
 
 Join shows the Join page's own component (`profile_join::Pane`, below) and never
 sends `initialize`. Once Core has joined, first run saves the profile's ID as
@@ -1052,7 +1053,8 @@ service is not started, and New Window, New Profile, Open Library and Settings
 only bring that window forward. Accept saves `[terms]` (`version`,
 `accepted_at` in RFC 3339) in `settings.toml` and, only once that save has
 succeeded, opens the app as a launch normally would; a failed save is shown on
-the screen and Accept tries again. Enter accepts too. Because the check compares the saved version with
+the screen and Accept tries again. Enter accepts too, while no other button has
+the keys. Because the check compares the saved version with
 `core::TERMS_VERSION` (re-exported as `terms::VERSION` and shared with `bench`), an install that predates the screen and a changed version
 both ask once, explicit library directories included. The documents are hosted
 on the website; the app only links to them, from Settings and, on macOS, the

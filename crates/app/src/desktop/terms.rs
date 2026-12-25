@@ -70,6 +70,14 @@ pub fn show(
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            // A button that goes while it has the keys leaves them to nothing,
+            // and Enter would no longer accept.
+            cx.on_focus_lost(window, |view: &mut Terms, window, cx| {
+                window.focus(&view.focus, cx);
+                // As in `Browser::keep_lost_focus`.
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            })
+            .detach();
             let (earlier, recovery_problem) = match earlier {
                 Ok(offer) => (offer, None),
                 Err(error) => (None, Some(error.to_string())),
@@ -94,6 +102,7 @@ pub fn show(
                 move_problem,
                 then: Some(Box::new(then)),
                 focus,
+                stops: ui::Stops::default(),
                 saving: false,
                 problem: None,
             }
@@ -155,8 +164,9 @@ struct Terms {
     choice: Option<Choice>,
     move_problem: Option<String>,
     then: Option<Launch>,
-    /// Enter accepts, so the screen works from the keyboard.
+    /// The screen's own: Enter accepts while no button has the keys.
     focus: gpui::FocusHandle,
+    stops: ui::Stops,
     /// The acceptance is being saved.
     saving: bool,
     /// Why the last answer couldn't be carried out, for people.
@@ -188,6 +198,14 @@ impl Terms {
             });
         })
         .detach();
+    }
+
+    /// Back to the choice about the earlier folders.
+    fn choose_again(&mut self, cx: &mut Context<Self>) {
+        if !self.saving && self.choice.take().is_some() {
+            self.problem = None;
+            cx.notify();
+        }
     }
 
     /// Save the acceptance, and open the app only once it is saved: a save
@@ -259,8 +277,10 @@ impl Terms {
 
 impl Render for Terms {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stops = self.stops.clone();
         super::design::with_lifted(|| {
-            super::design::Lifted(self.screen(window, cx).into_any_element())
+            let screen = stops.draw(cx, |cx| self.screen(window, cx).into_any_element());
+            super::design::Lifted(screen)
         })
     }
 }
@@ -426,13 +446,8 @@ impl Terms {
                 };
                 body = body.when(!self.saving, |body| {
                     body.child(
-                        ui::text_action("change-folder-choice", "Change folder choice").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.choice = None;
-                                view.problem = None;
-                                cx.notify()
-                            }),
-                        ),
+                        ui::text_action("change-folder-choice", "Change folder choice")
+                            .on_click(cx.listener(|view, _, _, cx| view.choose_again(cx))),
                     )
                 });
             }
@@ -470,6 +485,8 @@ impl Terms {
         let sizes = self.earlier.is_none() && !self.saving;
         // Over the scene the corner is clear at any width.
         let inside = sizes && scene.is_none() && !onboarding::corner_is_clear(window);
+        // Interface size is the last stop, also at the column's end.
+        let card = div().w_full().tab_group().tab_index(-1).child(card);
         let card = card.into_any_element();
         let card = if inside {
             onboarding::over_interface_size(card)
@@ -483,19 +500,28 @@ impl Terms {
             scene,
             Some((title.into(), line.into(), card)),
             false,
-            None,
+            Some(&self.stops.scroll),
         );
         let content = div()
             .relative()
             .size_full()
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                // A key still held from the screen before is no answer to this one.
+                let held =
+                    event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "escape");
+                if !view.playing() && (held || view.stops.key(event, &view.focus, window, cx)) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let keys = &event.keystroke.modifiers;
                 if !(keys.platform || keys.control || keys.alt) {
-                    if view.playing() {
-                        view.skip(cx);
-                    } else if event.keystroke.key == "enter" && !event.is_held {
-                        view.accept(window, cx);
+                    match event.keystroke.key.as_str() {
+                        _ if view.playing() => view.skip(cx),
+                        "enter" if view.focus.is_focused(window) => view.accept(window, cx),
+                        "escape" => view.choose_again(cx),
+                        _ => {}
                     }
                     cx.stop_propagation();
                 }
@@ -519,15 +545,20 @@ impl Terms {
                 self.clock.is_some() && scene.is_none() && !self.saving,
                 |root| {
                     root.child(
-                        onboarding::corner(true)
-                            .id("replay-opening")
-                            .cursor_pointer()
-                            .child(ui::icon("refresh-cw", t.size.icon, c.muted))
-                            .child("Replay the opening")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.clock = Some(scene::Clock::default());
-                                cx.notify();
-                            })),
+                        onboarding::corner(true).tab_group().tab_index(-1).child(
+                            ui::stop_quiet(div().id("replay-opening"))
+                                .flex()
+                                .items_center()
+                                .gap(px(t.space.s10))
+                                .rounded(px(t.radius.icon_button))
+                                .cursor_pointer()
+                                .child(ui::icon("refresh-cw", t.size.icon, c.muted))
+                                .child("Replay the opening")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.clock = Some(scene::Clock::default());
+                                    cx.notify();
+                                })),
+                        ),
                     )
                 },
             )
