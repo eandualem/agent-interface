@@ -297,6 +297,10 @@ fn a_restart_that_failed_is_said_to_a_tab_shown_again_meanwhile(cx: &mut gpui::T
     tab.settle();
     assert_eq!(tab.restarts(), 1);
     assert!(tab.says(FAILED) && tab.h.drawn(COPY) && !tab.h.drawn(LINE));
+    // It may have failed while nobody looked.
+    tab.h.github(|github, _| github.stale());
+    tab.read();
+    assert!(tab.says(FAILED) && tab.h.drawn(COPY));
     // It answers again, and nothing is left to do.
     tab.serve(&json!([]));
     tab.read();
