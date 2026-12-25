@@ -20,7 +20,7 @@ impl Connection {
     /// Whether the connected Core listed `browser_release_expected_holder_v1`.
     /// Set and kept as [`Self::document_streams_listed`] is.
     fn browser_release_holders_listed(&self) -> bool {
-        self.local_machine.browser_release_holders_listed
+        self.answers.said().browser_release_holders_listed
     }
 
     /// Take the browser `id` back in the hold begun at `holder_since`, closing

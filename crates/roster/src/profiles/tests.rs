@@ -550,24 +550,23 @@ fn document_streams_capability_is_scoped_to_each_connected_instance() {
     );
 }
 
-/// The service is upgraded while a connection to it is held, as under an open
-/// app. Its next word on itself names another run, and what that one lists
-/// counts from then on, for every clone.
-#[test]
-fn a_connection_held_over_an_upgrade_answers_as_the_new_run_does() {
-    let (directory, listener, socket) = crate::transport::tests::local_listener();
-    let (profile, mut old) = profile_at(directory.path(), &socket);
-    old["home"] = json!(false);
-    let mut new = old.clone();
-    new["instance_id"] = json!("0190c3a2c1107a3b8c9d0e1f2a3b4c5e");
-    new["home"] = json!(true);
-    new["capabilities"] = json!(["setup_agent_mode_v1", "swarm_access_v1"]);
-    let run = |started: &str, profile: Value| {
-        let mut health = health(&MINIMUM_CORE.to_string());
-        health["started"] = json!(started);
-        (health, profile)
-    };
-    let served = Arc::new(Mutex::new(run("2026-12-24T23:36:30.917857248Z", old)));
+const OLD_START: &str = "2026-12-24T23:36:30.917857248Z";
+const NEW_START: &str = "2026-12-24T23:37:12.743784488Z";
+
+/// What a run that began at `started` answers: `/health`, and `profile`.
+fn run(started: &str, profile: Value) -> (Value, Value) {
+    let mut health = health(&MINIMUM_CORE.to_string());
+    health["started"] = json!(started);
+    (health, profile)
+}
+
+/// Answer as the run in the first value given back does, which a test may
+/// replace. The second counts the reads of `/api/profile`.
+fn serve_run(
+    listener: UnixListener,
+    first: (Value, Value),
+) -> (Arc<Mutex<(Value, Value)>>, impl Fn() -> usize) {
+    let served = Arc::new(Mutex::new(first));
     let asked = Arc::new(Mutex::new(Vec::new()));
     let (now, heard) = (Arc::clone(&served), Arc::clone(&asked));
     // It waits for the next request until the test's process ends.
@@ -587,10 +586,26 @@ fn a_connection_held_over_an_upgrade_answers_as_the_new_run_does() {
             reply(&mut stream, 200, &body).unwrap();
         }
     });
-    let handshakes = || {
+    let handshakes = move || {
         let asked = asked.lock().unwrap();
         asked.iter().filter(|path| *path == "/api/profile").count()
     };
+    (served, handshakes)
+}
+
+/// The service is upgraded while a connection to it is held, as under an open
+/// app. Its next word on itself names another run, and what that one lists
+/// counts from then on, for every clone.
+#[test]
+fn a_connection_held_over_an_upgrade_answers_as_the_new_run_does() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, mut old) = profile_at(directory.path(), &socket);
+    old["home"] = json!(false);
+    let mut new = old.clone();
+    new["instance_id"] = json!("0190c3a2c1107a3b8c9d0e1f2a3b4c5e");
+    new["home"] = json!(true);
+    new["capabilities"] = json!(["setup_agent_mode_v1", "swarm_access_v1"]);
+    let (served, handshakes) = serve_run(listener, run(OLD_START, old));
     let answers = |connection: &Connection| {
         [
             ("setup_agent_mode_v1", connection.setup_agent_mode_listed()),
@@ -607,7 +622,7 @@ fn a_connection_held_over_an_upgrade_answers_as_the_new_run_does() {
     assert_eq!(answers(&connection), all(false), "before the upgrade");
     assert_eq!(handshakes(), 1, "the same run was asked again");
 
-    *served.lock().unwrap() = run("2026-12-24T23:37:12.743784488Z", new);
+    *served.lock().unwrap() = run(NEW_START, new);
     connection.health().unwrap();
     assert_eq!(answers(&connection), all(true), "after the upgrade");
     assert_eq!(answers(&cloned), all(true), "a clone from before it");
@@ -615,6 +630,38 @@ fn a_connection_held_over_an_upgrade_answers_as_the_new_run_does() {
     connection.health().unwrap();
     cloned.health().unwrap();
     assert_eq!(handshakes(), 2, "the same run was asked again");
+}
+
+/// Until the new run has answered for this very profile, the old answers stand
+/// and each pass asks again. Then all of them are the new run's.
+#[test]
+fn a_new_runs_answers_replace_the_old_ones_whole_once_it_gives_them() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, mut old) = profile_at(directory.path(), &socket);
+    old["capabilities"] = json!(["swarm_access_v1"]);
+    let mut new = old.clone();
+    new["instance_id"] = json!("0190c3a2c1107a3b8c9d0e1f2a3b4c5e");
+    new["capabilities"] = json!(["setup_agent_mode_v1"]);
+    let mut another = new.clone();
+    another["profile_id"] = json!("another");
+    let (served, handshakes) = serve_run(listener, run(OLD_START, old));
+    let connection = profile.connect().unwrap();
+
+    for (at, (reply, swarms, setup)) in [
+        (json!({"detail": "no profile yet"}), true, false),
+        (another, true, false),
+        (new, false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *served.lock().unwrap() = run(NEW_START, reply);
+        let health = connection.health().unwrap();
+        assert_eq!(health.started.as_deref(), Some(NEW_START));
+        assert_eq!(connection.swarm_access_listed(), swarms, "pass {at}");
+        assert_eq!(connection.setup_agent_mode_listed(), setup, "pass {at}");
+        assert_eq!(handshakes(), at + 2, "asked once in pass {at}");
+    }
 }
 
 /// As Agent Interface Core 0.5.5 answered on Ubuntu 24.04, before its sandbox
@@ -628,20 +675,24 @@ fn health_says_why_the_service_cannot_sandbox_an_agent() {
         Health::parse(cannot),
         Ok(Health {
             version: version.clone(),
+            started: Some(OLD_START.into()),
             cannot_confine: Some("the sandbox probe failed: agent-interface confine: the sandbox could not be applied: the new user namespace cannot be set up (/proc/self/setgroups: EACCES: Permission denied)".into()),
             tmux_mismatch: None,
         })
     );
-    let sandboxes = Ok(Health {
-        version,
-        cannot_confine: None,
-        tmux_mismatch: None,
-    });
-    assert_eq!(Health::parse(can), sandboxes);
+    let sandboxes = |started: Option<&str>| {
+        Ok(Health {
+            version: version.clone(),
+            started: started.map(str::to_owned),
+            cannot_confine: None,
+            tmux_mismatch: None,
+        })
+    };
+    assert_eq!(Health::parse(can), sandboxes(Some(NEW_START)));
     // Something else there never costs the version.
     assert_eq!(
         Health::parse(br#"{"version": "0.5.5", "cannot_confine": {"later": true}}"#),
-        sandboxes
+        sandboxes(None)
     );
 }
 
@@ -653,6 +704,7 @@ fn health_says_that_tmux_does_not_fit_together() {
         Health::parse(body),
         Ok(Health {
             version: Some("0.5.5".into()),
+            started: Some(NEW_START.into()),
             cannot_confine: None,
             tmux_mismatch: Some("The tmux server here is of another version.".into()),
         })
