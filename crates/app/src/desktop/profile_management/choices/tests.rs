@@ -1571,6 +1571,59 @@ fn core_is_asked_once_to_look_at_its_tools_after_an_install(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn a_tool_just_installed_waits_for_accounts_that_cannot_be_read_at_first(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-installed-unread", &root, None, &[]);
+    let failed = || crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    server.route("GET", ACCOUNTS, failed());
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.can_start(cx), "nothing was installed");
+    });
+    let installed = |form: &Entity<Form>, cx: &mut gpui::VisualTestContext| {
+        form.update_in(cx, |view, _, cx| {
+            let path = "/usr/bin:/bin".to_owned();
+            view.installed("claude".into(), install::Outcome::Done, path, cx);
+        });
+        settle(cx);
+    };
+
+    installed(&form, cx);
+    let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            assert!(!view.can_start(cx), "before its accounts were read");
+            assert_eq!(view.waits_for(Needs::Look, cx), claude);
+        });
+        seconds_go_by(30, cx);
+    }
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!(null)), usable(json!(null))),
+    );
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.sign_in_first(cx), claude, "without a press");
+    });
+
+    // Never read, they hold the start back for two minutes and no longer.
+    server.route("GET", ACCOUNTS, failed());
+    installed(&form, cx);
+    seconds_go_by(110, cx);
+    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
+    seconds_go_by(30, cx);
+    form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
+    let since = server.request_cursor();
+    seconds_go_by(60, cx);
+    assert_eq!(server.request_cursor(), since, "it asks no more");
+}
+
+#[gpui::test]
 fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
