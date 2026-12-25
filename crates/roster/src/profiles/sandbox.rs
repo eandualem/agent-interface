@@ -1,6 +1,7 @@
 //! What a computer lacks for the agent sandbox, as `agent-interface sandbox
 //! check --json` says. It looks at the machine as it is now, which the
-//! running service may not have done since something changed.
+//! running service may not have done since something changed: that one speaks
+//! for itself ([`super::Health::cannot_confine`]).
 
 use serde::Deserialize;
 
@@ -8,11 +9,10 @@ use serde::Deserialize;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Then {
-    /// The service looks at the machine only as it starts.
-    RestartService,
-    /// The computer itself.
+    /// The computer has to restart.
     RestartComputer,
-    /// Nothing, or something this app doesn't know.
+    /// Nothing, or something this app doesn't know. That the service has to
+    /// restart isn't read here: it says so itself.
     #[default]
     #[serde(other)]
     Nothing,

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Shoot the orchestrator step of a first run on a computer that can't sandbox an
-agent yet: two things missing with one long command for both, one that Core knows
+agent yet: three things missing with one long command for all, one that Core knows
 no command for, the restart offered once nothing is missing, and an older Core,
-which can't say what is missing, after it refused a start.
+which can't say what is missing, only its service's reason.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -32,12 +32,16 @@ RUNTIMES = dict(schema_version=1, items=[
 ACCOUNTS = dict(schema_version=1, machine=DEFAULT_MACHINE, revision=1, config_revision=1, runtimes=[
     dict(runtime=id, default_account_id=id, capabilities=dict(sign_in=True, managed_modes=["sandboxed", "unsandboxed"]),
          items=[dict(id=id, runtime=id, label="Personal", is_default=True, quota=dict(state="healthy"))]) for id, _ in TOOLS])
-# How Core refuses a start for want of a sandbox.
-REFUSED = json.loads((ROOT / "crates/roster/src/profiles/setup/fixtures/setup-event-sandbox-unavailable.json").read_text())
-REFUSED["request_id"] = "REQUEST"
-REFUSED["data"]["agent_name"] = "orchestrator"
+# What Core 0.5.5 found as its service started on Ubuntu 24.04's first kernel.
+CANNOT = ("the sandbox probe failed: agent-interface confine: the sandbox could not be applied: cannot create the required "
+          "Landlock ruleset (ABI 6 or later, Linux 6.12): partially incompatible access-rights: "
+          "BitFlags<AccessFs>(0b1000000000000000, IoctlDev)")
 
 # Example words and commands, as long as real ones.
+KERNEL = dict(what="kernel", title="A newer Linux kernel", needs_password=True,
+              why="The sandbox needs parts of Linux that this system's kernel doesn't have yet. The command adds a newer one beside it, "
+                  "and the computer uses that one from its next start.",
+              command="sudo apt install -y example-kernel-24.04")
 PERMISSION = dict(what="user_namespaces", title="Permission to make a sandbox", needs_password=True,
                   why="This system lets no program make the sandbox an agent runs in unless it is allowed to. The command allows it "
                       "for Agent Interface Core on this computer, and for no other program.",
@@ -47,7 +51,8 @@ HELPER = dict(what="network_helper", title="A newer network helper", needs_passw
               why="An agent in a sandbox reaches the network through this helper. The one this system has is too old for it.",
               command="d=$(mktemp -d) && curl -fsSLo \"$d/helper.deb\" 'https://example.com/pool/main/h/helper/helper_1.0-1_amd64.deb' "
                       f"&& echo \"{'0123456789abcdef' * 4}  $d/helper.deb\" | sha256sum -c && sudo apt install -y \"$d/helper.deb\"")
-TWO = dict(ready=False, missing=[PERMISSION, HELPER], command=f"{PERMISSION['command']} && {HELPER['command']}", then="restart_service")
+ALL = [KERNEL, PERMISSION, HELPER]
+THREE = dict(ready=False, missing=ALL, command=" && ".join(one["command"] for one in ALL), then="restart_computer")
 UNKNOWN = dict(ready=False, command=None, then="nothing", missing=[
     dict(HELPER, command=None, why="An agent in a sandbox reaches the network through this helper, and this system doesn't have it.")])
 READY = dict(ready=True, missing=[], command=None, then="nothing")
@@ -67,7 +72,7 @@ def step(ui, name, word):
 
 
 def newer(ui, answers):
-    step(ui, "1-two-missing", "Copy")
+    step(ui, "1-three-missing", "Copy")
     # Enter is the main button: Check again.
     answers(UNKNOWN)
     ui.key("Return")
@@ -78,9 +83,6 @@ def newer(ui, answers):
 
 
 def older(ui, _):
-    # Enter starts the orchestrator, which this Core refuses.
-    ui.still()
-    ui.key("Return")
     step(ui, "4-older-core", "Details")
     ui.click("fix")
     step(ui, "5-older-core-help", "doctor")
@@ -99,20 +101,15 @@ def first_run(draw, check, capabilities):
         if check:
             answers(check)
         (root / "runtimes.json").write_text(json.dumps(RUNTIMES))
-        # One line, with this request's own ID in it.
-        (root / "refused.json").write_text(json.dumps(REFUSED) + "\n")
         core = root / ".local/bin/agent-interface"
         core.write_text(core.read_text().removesuffix("exit 2\n") + f"""case "$*" in
 "sandbox check --json") [ -f '{answer}' ] && cat '{answer}' && exit 0;;
 "runtimes --json") cat '{root}/runtimes.json'; exit 0;;
-"setup --file "*" --jsonl")
-    id=$(sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p' "$3")
-    sed "s/REQUEST/$id/" '{root}/refused.json'; exit 3;;
 esac
 exit 2
 """)
         replies = {
-            "/health": dict(status="ok", version="0.5.5"),
+            "/health": dict(healthy=True, version="0.5.5", cannot_confine=CANNOT),
             "/api/profile": dict(served, capabilities=capabilities),
             "/api/runtime-accounts": ACCOUNTS,
         }
@@ -137,7 +134,7 @@ exit 2
         try:
             # First run opens over the person's own library only, here this run's.
             with open_window(ROOT, env, None, OUT, (W, H), log=f"app-{draw.__name__}.txt") as ui:
-                ui.wait("Start", tries=90)
+                ui.wait("sandbox", tries=90)
                 draw(ui, answers)
         finally:
             server.shutdown()
@@ -147,6 +144,6 @@ exit 2
 with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
     env, *_ = prepare_profile_env(Path(d))
     with window_manager(env, OUT):
-        first_run(newer, TWO, ["setup_agent_mode_v1"])
+        first_run(newer, THREE, ["setup_agent_mode_v1"])
         first_run(older, None, [])
         print("done")

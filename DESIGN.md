@@ -821,10 +821,11 @@ command in the mono font with Copy, wrapped and never shortened, and what to do
 after it. The button is Check again, and Checking this computer… until the answer
 is there. When only the service has to restart, the
 button is Restart the service; where agents run, the sentence says so first and
-the button is Restart now, with Not now as a text action. A Core that doesn't
-say what is missing leaves the refused start: one sentence, with Try again as the
-button and How to fix it and Details as text actions under the sentence. One of
-them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
+the button is Restart now, with Not now as a text action. Where Agent Interface
+Core can't sandbox an agent and doesn't say what is missing, or a restart didn't
+help, it is one sentence with Check again as the button, or Try again after a
+refused start, and How to fix it and Details as text actions under the sentence.
+One of them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
 or the reason in the mono font. Where Agent Interface Core takes that choice, the
 switch Run without a sandbox comes last in all of these, always off at first,
 with what it allows under it; while it is on, the button says Start NAME without

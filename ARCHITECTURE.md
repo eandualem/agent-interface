@@ -789,17 +789,19 @@ What the computer lacks for the sandbox is Core's to say: `agent-interface
 sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
 off the main thread by the app's module of that name. `choices/sandbox.rs` asks
 as the step loads, on Check again, after a start refused for want of a sandbox,
-and after a restart; only the latest answer counts. The main button waits for it,
-15 seconds at most, because a tool can fail for want of a sandbox without saying
-so. No answer, or a Core without the command, claims nothing and the start then
-goes ahead. The app shows the answer's
+and after a restart; only the latest answer counts. The app shows the answer's
 command and never runs it. The answer looks at the machine, while the running
-service looked only as it started, so "the service has to restart" is kept apart
-from it (`Sandbox::due`): set by `then: restart_service`, or by a ready computer
-that refused a start, and cleared by a restart that worked or that the person
-says they did. Until then the main button runs `agent-interface service
-restart` instead of a start, after asking where `Client::agents_running` finds
-agents on this computer in any profile, or can't tell.
+service looked only as it started, so the service is asked at the same time:
+`cannot_confine` in `GET /health` on the profile's socket is its own reason
+(`Connection::health`), left out where it can sandbox an agent. While it
+gives one on a computer that is ready, the main button runs `agent-interface
+service restart` instead of a start, after asking where `Client::agents_running`
+finds agents on this computer in any profile, or can't tell. Where Core has no
+such command, or a restart changed nothing, nothing starts either: the step shows
+that reason, and the main button asks again. The main button waits for both
+answers, 15 seconds at most, because a start can fail for want of a sandbox
+without saying so. What can't be read claims nothing: without either answer the
+start goes ahead.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from

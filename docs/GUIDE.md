@@ -51,10 +51,11 @@ then does Agent Interface Core notice the change. It asks first when agents are
 running. If the step says to restart the computer, do that and open Agent
 Interface again.
 
-An older Agent Interface Core can't say what is missing. The start then stops and
-no agent is added. **How to fix it** lists the commands to run in a terminal,
-and **Details** shows Agent Interface Core's reason. Fix it, then choose **Try
-again**.
+An older Agent Interface Core can't say what is missing, only that it can't
+sandbox agents. **How to fix it** then lists the commands to run in a terminal,
+and **Details** shows Agent Interface Core's reason. The step shows the same when
+restarting the service didn't help. Fix it, then choose **Check again**, or **Try
+again** if a start was refused: no agent was added.
 
 With an Agent Interface Core that supports it, the step then also offers
 **Run without a sandbox**. Such an agent runs as you: it can reach every file

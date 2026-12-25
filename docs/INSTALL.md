@@ -336,10 +336,10 @@ start yet**, with the same two choices and the reason under **Details**.
 
 Onboarding starts the orchestrator in Agent Interface Core's sandbox. When this
 computer can't sandbox it, the Orchestrator step says what is missing and gives
-one command that adds it, for you to run in a terminal. With an older Agent
-Interface Core the start is refused instead and nothing is added: **How to fix
-it** lists the commands to run, **Details** has Agent Interface Core's reason,
-and **Try again** starts it once that is fixed. On Linux, see
+one command that adds it, for you to run in a terminal. An older Agent
+Interface Core can't say what is missing: **How to fix it** lists the commands
+to run, and **Details** has Agent Interface Core's reason. Fix it, then choose
+**Check again**, or **Try again** after a refused start. On Linux, see
 [Linux agent sandbox](#linux-agent-sandbox).
 
 The app finds the profiles Agent Interface Core serves through its `agent-interface` command

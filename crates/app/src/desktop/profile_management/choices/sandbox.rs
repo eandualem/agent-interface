@@ -1,18 +1,17 @@
 //! What the guide does where this computer can't sandbox an agent: it shows
 //! what Core says is missing and the one command that adds it, which the
-//! person runs, asks again, and restarts Core's service where that is due,
-//! since the service looks at the machine only as it starts.
+//! person runs, asks again, and restarts Core's service where that one is
+//! behind, since it looks at the machine only as it starts.
 
 use super::*;
 use agent_interface_roster::profiles::sandbox::{Check, Then};
 
-/// What is open under a start refused by a Core that doesn't say what is
-/// missing, one at a time.
+/// What is open where Core doesn't say what is missing, one at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Help {
     /// The commands that find and lift what stops the sandbox.
     Fix,
-    /// Setup's own reason.
+    /// Core's own reason.
     Details,
 }
 
@@ -28,8 +27,11 @@ enum Working {
 enum Step {
     /// Something is missing: the person adds it, then asks again.
     Missing,
-    /// Nothing is, but the service doesn't know yet.
+    /// Nothing is, but the service hasn't looked since.
     Restart,
+    /// The service can't sandbox an agent, and Core doesn't say what to do
+    /// about it: an older one, or after a restart that didn't help.
+    Unexplained,
 }
 
 #[derive(Default)]
@@ -38,12 +40,10 @@ pub(super) struct Sandbox {
     check: Option<Check>,
     /// Counts the questions: only the latest one's answer is taken.
     asked: u64,
-    /// The service has to restart before an agent starts. An answer looks at
-    /// the machine and not at the service, so this outlives the answer that
-    /// said so, until a restart from here worked.
-    due: bool,
+    /// Why the running service starts no agent in a sandbox, in its words.
+    cannot_confine: Option<String>,
     /// The service was restarted since something was last missing, so another
-    /// refusal has another reason.
+    /// restart would change nothing.
     restarted: bool,
     working: Option<Working>,
     /// A restart waits for the person's word, with how many agents run here
@@ -57,24 +57,12 @@ pub(super) struct Sandbox {
 }
 
 impl Sandbox {
-    /// Take an answer; `refused` when a start was just refused for want of a
-    /// sandbox.
-    fn answered(&mut self, check: Option<Check>, refused: bool) {
-        if let Some(check) = &check {
-            if !check.ready {
-                self.restarted = false;
-            }
-            // A ready computer refused a start: its service is behind.
-            self.due |=
-                check.then == Then::RestartService || (check.ready && refused && !self.restarted);
-        }
-        self.check = check;
-    }
-
     fn step(&self) -> Option<Step> {
         match &self.check {
             Some(check) if !check.ready => Some(Step::Missing),
-            _ => self.due.then_some(Step::Restart),
+            _ if self.cannot_confine.is_none() => None,
+            Some(_) if !self.restarted => Some(Step::Restart),
+            _ => Some(Step::Unexplained),
         }
     }
 
@@ -154,7 +142,7 @@ impl Form {
             return None;
         }
         Some(match self.sandbox_step(cx)? {
-            Step::Missing => ("Check again", false),
+            Step::Missing | Step::Unexplained => ("Check again", false),
             Step::Restart if self.sandbox.ask.is_some() => ("Restart now", false),
             Step::Restart => ("Restart the service", false),
         })
@@ -166,33 +154,39 @@ impl Form {
             return;
         }
         match self.sandbox_step(cx) {
-            Some(Step::Missing) => self.check_sandbox(cx),
+            Some(Step::Missing | Step::Unexplained) => self.check_sandbox(cx),
             Some(Step::Restart) => self.restart_service(cx),
             None => {}
         }
     }
 
-    /// Ask Core what this computer lacks. The main button waits for the answer:
-    /// a tool may fail for want of a sandbox without saying so, which makes a
-    /// start no way to find out.
+    /// Ask Core what this computer lacks, and its service whether it can
+    /// sandbox an agent. The main button waits for both: a start may fail for
+    /// want of a sandbox without saying so, which makes it no way to find out.
     pub(super) fn check_sandbox(&mut self, cx: &mut Context<Self>) {
         self.sandbox.asked += 1;
         let asked = self.sandbox.asked;
         self.sandbox.working = Some(Working::Checking);
         self.sandbox.copied = None;
-        let client = self.client.clone();
-        let work = cx
+        let (client, connection) = (self.client.clone(), self.connection.clone());
+        let check = cx
             .background_executor()
             .spawn(async move { client.sandbox_check() });
+        let service = cx
+            .background_executor()
+            .spawn(async move { connection?.health().ok()?.cannot_confine });
         cx.spawn(async move |this, cx| {
-            let check = work.await;
+            let (check, cannot_confine) = (check.await, service.await);
             let _ = this.update(cx, |form, cx| {
                 if form.finished || asked != form.sandbox.asked {
                     return;
                 }
                 form.sandbox.working = None;
-                let refused = form.sandbox_refused(cx).is_some();
-                form.sandbox.answered(check, refused);
+                if check.as_ref().is_some_and(|check| !check.ready) {
+                    form.sandbox.restarted = false;
+                }
+                form.sandbox.check = check;
+                form.sandbox.cannot_confine = cannot_confine;
                 cx.notify();
             });
         })
@@ -233,7 +227,6 @@ impl Form {
     /// The service has looked at the machine again: the last refusal says
     /// nothing any more.
     fn service_restarted(&mut self, cx: &mut Context<Self>) {
-        self.sandbox.due = false;
         self.sandbox.failed = false;
         self.sandbox.restarted = true;
         self.start = None;
@@ -242,10 +235,10 @@ impl Form {
     }
 
     /// Under the main button: what this computer lacks and how to add it, or
-    /// that the service has to restart. A Core that doesn't say what is
-    /// missing leaves the reason a start was `refused` with, and how to look
-    /// for the cause. Where Core takes it, the switch to go without a sandbox
-    /// comes last.
+    /// that the service has to restart. Where Core doesn't say what is missing,
+    /// its service's reason, or the one a start was `refused` with, and how to
+    /// look for the cause. Where Core takes it, the switch to go without a
+    /// sandbox comes last.
     pub(super) fn sandbox_help(
         &self,
         name: &str,
@@ -256,7 +249,14 @@ impl Form {
         let body = match self.sandbox_step(cx) {
             Some(Step::Missing) => self.missing(cx),
             Some(Step::Restart) => self.restart_due(cx),
-            None => self.refused(name, refused?, cx),
+            Some(Step::Unexplained) => {
+                let reason = self.sandbox.cannot_confine.clone().unwrap_or_default();
+                self.unexplained(CANNOT.into(), reason, cx)
+            }
+            None => {
+                let said = format!("This computer can't sandbox {name}, so it didn't start.");
+                self.unexplained(said.into(), refused?, cx)
+            }
         };
         let expected = self.ticket.0.clone();
         let without = self.offers_unsandboxed(cx).then(|| {
@@ -304,7 +304,7 @@ impl Form {
         div()
             .flex()
             .flex_col()
-            .child(sentence("This computer can't sandbox agents yet.".into()))
+            .child(sentence(CANNOT.into()))
             .child(
                 panel()
                     .flex()
@@ -380,12 +380,14 @@ impl Form {
             })
     }
 
-    /// The start was refused, and Core doesn't say what is missing.
-    fn refused(&self, name: &str, reason: String, cx: &mut Context<Self>) -> gpui::Div {
+    /// What holds the start in `said`, with Core's `reason` and how to look for
+    /// the cause, where Core doesn't say what is missing.
+    fn unexplained(&self, said: SharedString, reason: String, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let toggle = |id: &'static str, label: &'static str, help: Help, cx: &mut Context<Self>| {
             let open = self.sandbox.help == Some(help);
             ui::text_action(id, label)
+                .debug_selector(move || id.into())
                 .child(ui::icon(
                     if open {
                         "chevron-down"
@@ -411,7 +413,10 @@ impl Form {
                 el.child(toggle("sandbox-details", "Details", Help::Details, cx))
             });
         let opened = self.sandbox.help.map(|help| match help {
-            Help::Details => panel().font_family(t.font.mono.clone()).child(reason),
+            Help::Details => panel()
+                .debug_selector(|| "sandbox-reason".into())
+                .font_family(t.font.mono.clone())
+                .child(reason),
             Help::Fix => panel()
                 .flex()
                 .flex_col()
@@ -427,9 +432,7 @@ impl Form {
         div()
             .flex()
             .flex_col()
-            .child(sentence(
-                format!("This computer can't sandbox {name}, so it didn't start.").into(),
-            ))
+            .child(sentence(said))
             .child(actions)
             .children(opened)
     }
@@ -548,6 +551,9 @@ fn panel() -> gpui::Div {
         &t.text.meta,
     )
 }
+
+/// Said before any start, whether or not Core says what is missing.
+const CANNOT: &str = "This computer can't sandbox agents yet.";
 
 /// What running the first agent without a sandbox allows, under its switch.
 const UNSANDBOXED: &str = "It can reach every file and sign-in you can. Only its tool\u{2019}s own permission settings limit it.";

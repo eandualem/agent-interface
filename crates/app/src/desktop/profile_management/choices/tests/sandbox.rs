@@ -69,7 +69,14 @@ impl<'a> Guide<'a> {
         std::fs::write(root.join("cannot_confine"), behind).unwrap();
         let found = root.join("cannot_confine");
         server.route_fn("GET", "/health", move |_| {
-            let mut health = json!({"healthy": true, "version": "0.5.5"});
+            // As Core 0.5.5 answers.
+            let mut health = json!({
+                "healthy": true,
+                "components": {"home": {"healthy": true}, "journal": {"healthy": true},
+                               "service": {"healthy": true}},
+                "version": "0.5.5",
+                "started": "2026-12-24T23:36:30.917857248Z"
+            });
             let reason = std::fs::read_to_string(&found).unwrap();
             if !reason.is_empty() {
                 health["cannot_confine"] = json!(reason);
@@ -314,6 +321,9 @@ fn an_older_core_whose_service_cannot_sandbox_starts_nothing(cx: &mut gpui::Test
     assert!(!guide.shows("sandbox-restart"));
     guide.click("sandbox-details");
     assert!(guide.shows("sandbox-reason"));
+    guide.form.read_with(guide.cx, |form, _| {
+        assert_eq!(form.sandbox.cannot_confine.as_deref(), Some(BEHIND));
+    });
 
     // Mended and restarted in a terminal: Check again finds out.
     guide.service_mended();
