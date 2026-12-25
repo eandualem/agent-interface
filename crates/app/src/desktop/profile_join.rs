@@ -1151,7 +1151,11 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
                 "refused" => format!("The home of {name} refused the request."),
                 "code_used" => "That join code was used already. Get a new one.".into(),
                 "code_expired" => "That join code lapsed. Get a new one.".into(),
-                _ => "The join couldn't finish. Start again.".into(),
+                // Core's words say what to do about a reason this app doesn't
+                // know; starting again alone may never help.
+                _ => event
+                    .message
+                    .unwrap_or_else(|| "The join couldn't finish. Start again.".into()),
             },
         ),
         _ => {
@@ -1842,6 +1846,42 @@ exit $(/bin/cat "$exit_file")
             }
         });
         assert_eq!(read_captured(&capture).len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_join_that_failed_for_a_reason_unknown_here_says_it_in_cores_words(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let why = "This computer's date is wrong. Set it, then join with a new code.";
+        let failed = json!({
+            "schema_version": 4,
+            "request_id": "__REQ_ID__",
+            "seq": 2,
+            "type": "result",
+            "action": "join_profile",
+            "status": "failed",
+            "code": "join_failed",
+            "message": why,
+            "data": {"reason": "licence_unusable"},
+            "completed_steps": ["preflight", "service"],
+            "retry": "new_request"
+        });
+        let (client, _) = fake_setup_cli(dir.path(), &[(1, failed)]);
+
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane::new(client, cx));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        join_by_code(&pane, cx);
+
+        pane.read_with(cx, |view, _| match &view.stage {
+            Stage::Ended { note, pro, .. } => {
+                assert_eq!(note.as_ref(), why);
+                assert!(pro.is_none());
+            }
+            _ => panic!("expected the join to have ended"),
+        });
     }
 
     #[gpui::test]
