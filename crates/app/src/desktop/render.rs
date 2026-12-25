@@ -23,7 +23,13 @@ impl Render for Browser {
         self.home_profile_flow(cx);
         self.drawn_rosters = self.roster_revisions();
         self.sync_peer_panel(window, cx);
-        self.retire_profile_panes();
+        for (id, terminal) in self.retire_profile_panes() {
+            // Resolved again, its pane goes on with the same agent.
+            let terminal = terminal.read(cx);
+            if let Some(attachment) = terminal.target.leaf.attachment.clone() {
+                self.expect_agent(&id, attachment, terminal.expected_agent(cx));
+            }
+        }
         self.settle_peek(cx);
         let band = pro::band(&mut self.pro_code, window, cx);
         self.hold_code_keys(window, cx);
@@ -44,6 +50,10 @@ impl Render for Browser {
                             }
                             cx.notify();
                         }
+                    }
+                    #[cfg(target_os = "linux")]
+                    if window.is_window_active() {
+                        Self::refocus_page(window, cx);
                     }
                 }));
         }
@@ -98,6 +108,15 @@ impl Render for Browser {
         self.forget_note_drag(cx);
         let resize_motion = cx.listener(Self::resize_motion);
         let resize_end = cx.listener(Self::finish_resize);
+        // A press in a page goes to the page alone, so one heard here is in the
+        // app's own part: the page pressed before gives the keyboard back. A GPUI
+        // focus handle does not move AppKit's first responder or X's focus.
+        let press_in_app = cx.listener(|browser, _: &gpui::MouseDownEvent, _, cx| {
+            for (view, _) in browser.views.values() {
+                view.read(cx).focus_native();
+            }
+        });
+        let pages = cx.entity().downgrade();
         let pane_drag_end = cx.listener(|browser, event: &gpui::MouseUpEvent, _, cx| {
             if event.button == gpui::MouseButton::Left
                 && browser.pane_drag.as_ref().is_some_and(|drag| drag.dragging)
@@ -216,6 +235,13 @@ impl Render for Browser {
                         })
                     },
                 );
+                // Before its save lands, a pane is not in the layout.
+                if !self.saving && !self.save_failed {
+                    self.expected_agents.retain(|pane, (attachment, _)| {
+                        let leaf = index.by_id.get(pane.as_str()).map(|(_, leaf)| leaf);
+                        leaf.is_some_and(|leaf| leaf.attachment.as_ref() == Some(&*attachment))
+                    });
+                }
                 self.reconcile.leaf_workspace.clear();
                 self.reconcile.leaf_workspace.reserve(index.by_id.len());
                 for (&leaf_id, &(space, _)) in &index.by_id {
@@ -379,7 +405,15 @@ impl Render for Browser {
                             .cloned()
                     })
                     .flatten();
+                let expected = self
+                    .expected_agents
+                    .remove(&leaf.id)
+                    .filter(|(attachment, _)| leaf.attachment.as_ref() == Some(attachment));
                 let terminal = cx.new(|cx| LiveTerminal::new(target, selected, environment, cx));
+                // It opens at the end of this turn.
+                if let Some((_, agent)) = expected {
+                    terminal.update(cx, |terminal, _| terminal.expect_agent(agent));
+                }
                 cx.subscribe(
                     &terminal,
                     |browser, terminal, _: &terminal::RefreshProfile, cx| {
@@ -546,12 +580,21 @@ impl Render for Browser {
                     None => roster.and_then(|r| r.registered(&attachment.session)),
                 };
                 let stopped = roster.is_some_and(|r| r.stopped(&attachment.session));
-                Some((stopped.then(|| attachment.session.clone()), registered))
+                // Only for one of this machine: a remote pane has its own words.
+                let unheard = remote.is_none()
+                    && roster.is_some_and(|r| {
+                        r.runs_here(&attachment.session) && r.unheard(&attachment.session)
+                    });
+                let starts = roster.is_some_and(|r| r.may_start_unheard(&attachment.session));
+                let unheard = unheard.then_some(starts);
+                let stopped = stopped.then(|| attachment.session.clone());
+                Some((stopped, registered, unheard))
             });
             if let Some(terminal) = self.terminals.get(&leaf.id) {
-                let (stopped, protect_size) = sizing.unwrap_or((None, Some(false)));
+                let (stopped, protect_size, unheard) = sizing.unwrap_or((None, Some(false), None));
                 terminal.update(cx, |terminal, cx| {
                     terminal.set_agent(stopped, protect_size, cx);
+                    terminal.set_unheard(unheard, cx);
                     terminal.set_restart(status, cx);
                 });
             }
@@ -1024,7 +1067,7 @@ impl Render for Browser {
                         // An agent chosen here counts as gone to only once
                         // its attach is taken.
                         let went = match event {
-                            new_pane::NewPaneEvent::Remote(name, _)
+                            new_pane::NewPaneEvent::Remote(name, ..)
                             | new_pane::NewPaneEvent::Attach(name) => chooser.went_to(name),
                             _ => None,
                         };
@@ -1064,7 +1107,14 @@ impl Render for Browser {
         } else {
             // It lists only what it can open: none held on another machine.
             let held = self.held_browsers(cx).iter();
-            let here = held.filter(|held| held.elsewhere.is_none()).cloned();
+            // Where a handover stands is the agents panel's to say.
+            let here =
+                held.filter(|held| held.here())
+                    .cloned()
+                    .map(|held| super::held_browsers::Held {
+                        handover: None,
+                        ..held
+                    });
             (self.chooser_browsers(cx), here.collect::<Vec<_>>())
         };
         for (id, (chooser, _)) in &self.new_panes {
@@ -1126,6 +1176,8 @@ impl Render for Browser {
         {
             self.first_bind = None;
         }
+        self.first_run_bound(cx);
+        self.unbind_removed_profile(cx);
         let sidebar = self.sidebar(window, cx);
         // As first run fades, the panel eases in from the left.
         let sidebar = match self
@@ -1161,6 +1213,15 @@ impl Render for Browser {
                 gpui::canvas(
                     |_, _, _| (),
                     move |_, (), window, _| {
+                        // On the window, not on an element: a layer over the
+                        // panes, such as Settings, keeps presses from those.
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    press_in_app(event, window, cx);
+                                }
+                            },
+                        );
                         window.on_mouse_event(
                             move |event: &gpui::MouseMoveEvent, phase, window, cx| {
                                 if phase == gpui::DispatchPhase::Capture {
@@ -1210,11 +1271,6 @@ impl Render for Browser {
                 browser.dragged_since_press = false;
                 browser.close_peek(cx);
                 browser.peer_click = None;
-                // A GPUI focus handle alone does not change AppKit's first
-                // responder. Native clicks must leave an embedded HTML field.
-                for (view, _) in browser.views.values() {
-                    view.read(cx).focus_native();
-                }
             }))
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
@@ -1467,13 +1523,19 @@ impl Render for Browser {
                             true
                         }
                         Some(shortcuts::Command::Jump) => {
-                            // Open under the panel's workspace block.
+                            // Open under the panel's workspace block, as its
+                            // own menu does; folded, the panel draws none.
                             let t = design::tokens();
-                            let below = browser.sidebar_top(window)
-                                + t.size.workspace_tile
-                                + t.size.workspace_block_padding * 2.0
-                                + t.space.s8;
-                            browser.open_jump(point(px(t.space.s12), px(below)), window, cx);
+                            let block = browser.workspace_block_bounds.get();
+                            let below = match block.filter(|_| !browser.railed()) {
+                                Some(drawn) => drawn.bottom() + px(t.space.s4),
+                                None => px(window_controls::caption_height(window, cx)
+                                    + browser.sidebar_top(window)
+                                    + t.size.workspace_tile
+                                    + t.size.workspace_block_padding * 2.0
+                                    + t.space.s8),
+                            };
+                            browser.open_jump(point(px(t.space.s12), below), window, cx);
                             true
                         }
                         _ => false,
@@ -1580,7 +1642,10 @@ impl Render for Browser {
                     .as_ref()
                     .map(|(onboarding, _)| onboarding.clone()),
             )
-            .children(arriving_card)
+            // Its place is in the window, whose own title bar is over this.
+            .children(
+                arriving_card.map(|card| card.mt(px(-window_controls::caption_height(window, cx)))),
+            )
             .children(
                 // Deferred above the panes' own popovers and the image
                 // viewer, which a shortcut opening Settings leaves open.
@@ -1591,10 +1656,18 @@ impl Render for Browser {
             )
             // Last painted means first in the bubble phase. Let every button
             // clear its press in capture before suppressing drag-generated clicks.
+            // The panes' pages are placed by now, above all that GPUI draws:
+            // the tooltip of this frame is cut out of those it lies over.
             .child(
                 gpui::canvas(
                     |_, _, _| (),
-                    move |_, (), window, _| {
+                    move |_, (), window, cx| {
+                        let tip = components::take_tip(window);
+                        if let Some(browser) = pages.upgrade() {
+                            for (view, _) in browser.read(cx).views.values() {
+                                view.read(cx).cut_tip(tip);
+                            }
+                        }
                         window.on_mouse_event(
                             move |event: &gpui::MouseUpEvent, phase, window, cx| {
                                 if phase.bubble() {
@@ -1676,11 +1749,18 @@ impl Browser {
             new_pane::NewPaneEvent::OpenTerminal => {
                 browser.open_terminal_in_empty(&pane, window, cx)
             }
-            new_pane::NewPaneEvent::Remote(name, remote) => {
-                if browser.attach_into(&pane, name, Some(remote.clone()), window, cx)
-                    && let Some((profile, agent)) = went.as_ref()
-                {
-                    recent_agents::went_to(profile, agent);
+            new_pane::NewPaneEvent::Remote(name, remote, registration) => {
+                if browser.attach_into(&pane, name, Some(remote.clone()), window, cx) {
+                    let attachment = agent_interface_model::Attachment {
+                        remote_profile: Some(remote.clone()),
+                        session: name.clone(),
+                        source_socket: None,
+                    };
+                    let agent = registration.clone().map(terminal::Expected::Registered);
+                    browser.expect_agent(&pane, attachment, agent);
+                    if let Some((profile, agent)) = went.as_ref() {
+                        recent_agents::went_to(profile, agent);
+                    }
                 }
             }
             new_pane::NewPaneEvent::Attach(name) => {
@@ -1740,6 +1820,8 @@ impl Browser {
             new_pane::NewPaneEvent::OpenLink(link) => {
                 browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
             }
+            // Offered only by the draft of a workspace without tabs.
+            new_pane::NewPaneEvent::StartOrchestrator => {}
             // A saved empty pane is closed as any pane is.
             new_pane::NewPaneEvent::Dismiss => {}
         }
@@ -1822,6 +1904,42 @@ impl Browser {
             .is_some_and(|terminal| {
                 terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
             })
+    }
+
+    /// Its window came back in front, and X gave the focus to the window alone:
+    /// a page pressed before goes on with the keys. Only after a moment: a press
+    /// that brought the window back is heard after the focus is, and where it
+    /// lands decides. A focus given meanwhile would be newer to X than the press,
+    /// which drops the focus that press asks for.
+    #[cfg(target_os = "linux")]
+    fn refocus_page(window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |browser, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+            let _ = browser.update_in(cx, |browser, window, cx| {
+                if let Some(view) = browser.page_to_refocus(window, cx) {
+                    view.read(cx).refocus_native();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The view whose pressed page goes on with the keys in this window. None
+    /// when the app brought the window forward for something else in it: another
+    /// pane, a quick view or a question.
+    #[cfg(target_os = "linux")]
+    pub(super) fn page_to_refocus(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<&gpui::Entity<views::ViewPane>> {
+        if !window.is_window_active() || window.has_active_prompt() || self.quick.keyed() {
+            return None;
+        }
+        let (view, _) = self.views.get(&self.keyboard_pane()?.id)?;
+        view.read(cx).page_pressed().then_some(view)
     }
 
     /// Put the keyboard where it belongs once something moved it: in an

@@ -8,10 +8,13 @@
 
 mod access;
 mod core_terminals;
+#[cfg(debug_assertions)]
+mod decision_pictures;
 mod ended_code;
+mod first_open;
+mod handover;
 mod input_and_resize;
 mod moved_agents;
-#[cfg(target_os = "macos")]
 pub(in crate::desktop) mod pictures;
 mod preview_browser;
 mod reconnecting;
@@ -19,6 +22,9 @@ mod roster_redraw;
 mod setup_in_front;
 mod silent_machine;
 mod standalone;
+mod taken_name;
+#[cfg(debug_assertions)]
+mod upgraded_core;
 mod waiting_and_profiles;
 mod workspace_views;
 

@@ -1,7 +1,14 @@
 use super::*;
+use crate::desktop::sandbox_help::Help;
 use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
+
+mod add_agent;
+mod in_settings;
+mod sandbox;
+mod upgraded;
+
 /// A profile the Rust service serves: the only kind setup schema 4 takes.
 fn profile() -> Profile {
     let entry = json!({
@@ -204,6 +211,27 @@ fn machine_choices_switching_and_remote_tool_read_guards_enforce_reachability() 
 }
 
 #[test]
+fn a_machine_that_is_chosen_is_never_said_not_to_be_choosable() {
+    let said = |chosen, state| unavailable("build-box", chosen, state, None, 0.);
+    assert_eq!(
+        said(false, MachineState::Offline),
+        "build-box is offline (not heard from yet), so it can't be chosen."
+    );
+    assert_eq!(
+        said(true, MachineState::Offline),
+        "build-box is offline (not heard from yet)."
+    );
+    assert_eq!(
+        said(false, MachineState::Unknown),
+        "build-box's state isn't known, so it can't be chosen."
+    );
+    assert_eq!(
+        said(true, MachineState::Unknown),
+        "build-box's state isn't known."
+    );
+}
+
+#[test]
 fn add_agent_only_infers_launch_support_for_known_tools_with_no_flag() {
     let mut wire = runtimes();
     let mut row = wire["items"][0].clone();
@@ -326,6 +354,27 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
         guide_card(by_id("codex"), false, Some(&Needs::SignIn), None),
         ("Not signed in", false, false, None)
     );
+    // A tool Core hasn't seen yet isn't called unusable, nor to be installed.
+    assert_eq!(
+        guide_card(by_id("codex"), false, Some(&Needs::Look), None),
+        ("Checking…", false, true, None)
+    );
+    // What the official installer brings a tool that is there is an update, and
+    // one that failed no longer counts once the tool can be used.
+    let too_old = Needs::Update("why".into());
+    assert_eq!(
+        guide_card(by_id("codex"), true, Some(&too_old), Some(&None)),
+        ("Updating…", false, true, None)
+    );
+    let failed = Some("boom".into());
+    assert_eq!(
+        guide_card(by_id("codex"), true, Some(&too_old), Some(&failed)),
+        ("Couldn't update", true, false, None)
+    );
+    assert_eq!(
+        guide_card(by_id("codex"), true, None, Some(&failed)),
+        ("Signed in", false, false, None)
+    );
     // An account doesn't make up for a tool that can't be used.
     assert_eq!(
         guide_card(
@@ -374,6 +423,29 @@ fn fake_runtimes_cli(
         std::fs::write(&setup_exit, code.to_string()).unwrap();
     }
     let script = r#"#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> calls
+printf '%s' "$PATH" > "path-$1"
+if [ "$*" = "sandbox check --json" ] && [ -f sandbox.json ]; then
+    /bin/cat sandbox.json
+    exit 0
+fi
+if [ "$*" = "service restart" ]; then
+    [ ! -f restart_fails ] || exit 1
+    # The service looks at the machine again as it starts.
+    [ -f still_cannot_confine ] || : > cannot_confine
+    [ ! -f tools_after.json ] || /bin/mv tools_after.json tools.json
+    # It is another one from then on.
+    [ ! -f restarted.json ] || /bin/cat restarted.json > profile.json
+    exit 0
+fi
+if [ "$*" = "profiles list --json" ] && [ -f profiles.json ]; then
+    /bin/cat profiles.json
+    exit 0
+fi
+if [ "$1 $2" = "profiles show" ] && [ -f profile.json ]; then
+    /bin/cat profile.json
+    exit 0
+fi
 if [ "$1" = "runtimes" ]; then
     /bin/cat "$RUNTIMES_FILE"
     exit 0
@@ -408,6 +480,8 @@ fn choose_folder_auto_fills_agent_name_from_folder_basename(cx: &mut gpui::TestA
     std::fs::create_dir(&project).unwrap();
     let server = crate::desktop::tests::FakeCore::start("choices-autofill");
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices-autofill");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
@@ -463,6 +537,8 @@ fn add_agent_form_submits_served_request_with_selected_runtime_and_repo(
         ]
     });
     let client = fake_runtimes_cli(dir.path(), &wire, None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
@@ -568,6 +644,8 @@ fn switching_to_remote_machine_loads_remote_runtime_catalog(cx: &mut gpui::TestA
     let remote_id = "remotedesk01";
     setup_remote_machine_routes(&server, remote_id);
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices-remote");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
@@ -663,6 +741,8 @@ fn sign_in_answers_count_only_from_the_latest_read_and_never_move_a_pick(
          "authentication": "unknown"}
     ]});
     let client = fake_runtimes_cli(dir.path(), &wire, None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices-account-reads");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
             client,
@@ -720,6 +800,8 @@ fn remote_machine_form_blocks_agent_name_already_taken_on_profile(cx: &mut gpui:
     let remote_id = "remotedesk02";
     setup_remote_machine_routes(&server, remote_id);
     let client = fake_runtimes_cli(dir.path(), &runtimes(), None);
+    let entry = super::super::tests::serving_profile_json(&server, "choices-taken");
+    std::fs::write(dir.path().join("profile.json"), entry.to_string()).unwrap();
 
     let (form, cx) = cx.add_window_view(|window, cx| {
         Form::new(
@@ -778,7 +860,7 @@ fn remote_machine_form_blocks_agent_name_already_taken_on_profile(cx: &mut gpui:
     assert!(form.update(cx, |view, _| view.take_served()).is_none());
 }
 
-fn setup_guide_fixture(
+pub(in crate::desktop::profile_management) fn setup_guide_fixture(
     label: &str,
     root: &std::path::Path,
     ready_event: Option<(i32, &Value)>,
@@ -1402,9 +1484,8 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (server, profile, connection, client) =
-        setup_guide_fixture("choices-tool-too-old", &root, None, &[]);
-    let old = json!({"sign_in": false, "managed_modes": [], "reason": "unsupported_version",
-                     "installed_version": "0.1.0", "minimum_version": "0.2.0"});
+        setup_guide_fixture("choices-tool-unusable", &root, None, &[]);
+    let old = json!({"sign_in": false, "managed_modes": [], "reason": "platform_unsupported"});
     let sign_in = json!({"sign_in": true, "managed_modes": ["sandboxed"]});
     server.route(
         "GET",
@@ -1422,10 +1503,7 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
         let Some(Needs::Other(why)) = view.needed() else {
             panic!("{:?}", view.needed());
         };
-        assert!(
-            why.ends_with("is 0.1.0. An agent needs 0.2.0 or later."),
-            "{why}"
-        );
+        assert!(why.starts_with("Codex accounts aren’t supported"), "{why}");
         assert!(!view.can_start(cx));
         assert_eq!(view.sign_in_first(cx), None);
         let ticket = view.ticket.0.clone();
@@ -1451,6 +1529,497 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn a_tool_that_is_too_old_is_updated_and_waited_for_until_core_has_seen_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-tool-too-old", &root, None, &[]);
+    let old = || {
+        let capabilities = json!({"sign_in": false, "managed_modes": [],
+                                  "reason": "unsupported_version",
+                                  "installed_version": "0.1.0", "minimum_version": "0.2.0"});
+        (json!("a"), capabilities)
+    };
+    server.route("GET", ACCOUNTS, pools(old(), old()));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    let why = if cfg!(target_os = "macos") {
+        "Codex on this Mac is 0.1.0. An agent needs 0.2.0 or later."
+    } else {
+        "Codex on this machine is 0.1.0. An agent needs 0.2.0 or later."
+    };
+    // Says at once that it is too old, and nothing is done by itself.
+    let too_old = |cx: &mut gpui::VisualTestContext| {
+        assert!(cx.debug_bounds(why).is_some(), "not said: {why}");
+        form.update_in(cx, |view, _, cx| {
+            assert!(!view.can_start(cx));
+            assert_ne!(view.installing.get("codex"), Some(&None));
+        });
+    };
+    // Enter is the main button. No installer runs for real here.
+    let update = |cx: &mut gpui::VisualTestContext,
+                  installer: fn(&str) -> (install::Outcome, String)| {
+        form.update_in(cx, |view, window, cx| {
+            view.installer = installer;
+            let ticket = view.ticket.0.clone();
+            view.go_on(&ticket, window, cx);
+            assert_eq!(view.installing.get("codex"), Some(&None));
+            assert!(!view.can_start(cx));
+        });
+        settle(cx);
+    };
+    const PATH: &str = "/usr/bin:/bin";
+    let waits = |cx: &mut gpui::VisualTestContext| {
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.needed(), Some(Needs::Look));
+            assert!(!view.can_start(cx));
+        });
+    };
+    too_old(cx);
+
+    // It can fail, and be tried again.
+    update(cx, |command| {
+        (install::Outcome::Failed(command.into()), PATH.into())
+    });
+    let codex = probe::TOOLS.iter().find(|(id, ..)| *id == "codex");
+    form.update_in(cx, |view, _, _| {
+        let failed = Some(codex.unwrap().2.to_owned());
+        assert_eq!(view.installing.get("codex"), Some(&failed));
+    });
+    too_old(cx);
+    // Why it failed stands no longer than until the tools are checked again.
+    let again = cx.debug_bounds("recheck-tools").unwrap();
+    cx.simulate_click(again.center(), gpui::Modifiers::none());
+    settle(cx);
+    form.update_in(cx, |view, _, _| assert!(view.installing.is_empty()));
+    too_old(cx);
+
+    // Core never sees the new version: after two minutes it is too old again.
+    update(cx, |_| (install::Outcome::Done, PATH.into()));
+    waits(cx);
+    seconds_go_by(110, cx);
+    waits(cx);
+    seconds_go_by(30, cx);
+    too_old(cx);
+    // Checking again doesn't begin that wait anew.
+    let check_again = |cx: &mut gpui::VisualTestContext| {
+        form.update_in(cx, |view, _, cx| view.load(true, cx));
+        settle(cx);
+    };
+    check_again(cx);
+    too_old(cx);
+
+    // It sees it a while later, and the tools can't be read meanwhile.
+    let tools = std::fs::read(root.join("runtimes.json")).unwrap();
+    std::fs::write(root.join("runtimes.json"), "").unwrap();
+    update(cx, |_| (install::Outcome::Done, PATH.into()));
+    seconds_go_by(30, cx);
+    waits(cx);
+    server.route("GET", ACCOUNTS, pools(usable(json!("a")), old()));
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
+
+    // An older one put back since is too old at once.
+    std::fs::write(root.join("runtimes.json"), tools).unwrap();
+    server.route("GET", ACCOUNTS, pools(old(), old()));
+    check_again(cx);
+    too_old(cx);
+}
+
+#[gpui::test]
+fn a_tool_installed_as_a_script_is_updated_and_waited_for_too(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-tool-script", &root, None, &[]);
+    let both = |reason: &str, version: Option<&str>, modes: &[&str]| {
+        let pool = || {
+            let capabilities = json!({"sign_in": false, "managed_modes": modes, "reason": reason,
+                                      "installed_version": version, "minimum_version": "0.2.0"});
+            (json!(null), capabilities)
+        };
+        pools(pool(), pool())
+    };
+    const SCRIPT: &str = "native_executable_required";
+    server.route("GET", ACCOUNTS, both(SCRIPT, None, &[]));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    let codex = Some(("codex".to_owned(), "Codex".to_owned()));
+
+    // Whether an agent could run there without a sandbox makes no difference
+    // to a script, but does where the sandbox itself is missing.
+    const MISSING: &str = "confinement_unavailable";
+    let (none, open): (&[&str], &[&str]) = (&[], &["unsandboxed"]);
+    let version = Some("0.3.0");
+    for (reason, version, modes, updates, starts) in [
+        (SCRIPT, None, none, true, false),
+        (SCRIPT, version, none, true, false),
+        (SCRIPT, None, open, true, false),
+        (SCRIPT, version, open, true, false),
+        (MISSING, version, none, false, false),
+        (MISSING, version, open, false, true),
+    ] {
+        server.route("GET", ACCOUNTS, both(reason, version, modes));
+        form.update_in(cx, |view, _, cx| view.load(true, cx));
+        settle(cx);
+        let row = format!("{reason} {version:?} {modes:?}");
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.runtime.as_deref(), Some("codex"), "{row}");
+            assert_eq!(
+                view.update_first(cx),
+                codex.clone().filter(|_| updates),
+                "{row}"
+            );
+            assert_eq!(view.can_start(cx), starts, "{row}");
+        });
+        let on = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        let why = format!(
+            "The Codex on {on} can’t run in the sandbox the way it was installed. \
+             Update Codex adds the official one beside it."
+        );
+        // debug_bounds wants a name that lives as long as the program.
+        let said = cx.debug_bounds(Box::leak(why.into_boxed_str())).is_some();
+        assert_eq!(said, updates, "{row}");
+    }
+
+    // The service still has the script after the update, or an old version
+    // first, until it has seen the new program.
+    server.route("GET", ACCOUNTS, both(SCRIPT, None, open));
+    form.update_in(cx, |view, _, cx| view.load(true, cx));
+    settle(cx);
+    form.update_in(cx, |view, window, cx| {
+        view.installer = |_| (install::Outcome::Done, "/usr/bin:/bin".into());
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        assert_eq!(view.installing.get("codex"), Some(&None));
+    });
+    settle(cx);
+    for still in [
+        both(SCRIPT, None, open),
+        both("unsupported_version", Some("0.1.0"), none),
+        both(SCRIPT, version, none),
+    ] {
+        server.route("GET", ACCOUNTS, still);
+        seconds_go_by(10, cx);
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.needed(), Some(Needs::Look));
+            assert!(!view.can_start(cx));
+        });
+    }
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!("a")), usable(json!("b"))),
+    );
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert!(view.can_start(cx));
+    });
+}
+
+#[gpui::test]
+fn an_installer_that_ends_leaves_the_tool_chosen_meanwhile(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let refused = sandbox_refused();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-chosen-meanwhile", &root, Some((3, &refused)), &[]);
+    let old = json!({"sign_in": false, "managed_modes": [], "reason": "unsupported_version",
+                     "installed_version": "0.1.0", "minimum_version": "0.2.0"});
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools((json!("a"), old), usable(json!("b"))),
+    );
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    form.update_in(cx, |view, window, cx| {
+        view.installer = |_| (install::Outcome::Done, "/usr/bin:/bin".into());
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        // It still runs as the person goes on with the other tool.
+        assert_eq!(view.updating().as_deref(), Some("Codex"));
+        view.step_tool(1, cx);
+        assert!(view.can_start(cx));
+    });
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.installing.is_empty(), "it ended");
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert!(view.can_start(cx));
+        assert_eq!(view.needs("codex"), Some(Needs::Look));
+    });
+
+    // Nor is it taken back later, where the tools couldn't be read as it ended.
+    let tools = std::fs::read(root.join("runtimes.json")).unwrap();
+    std::fs::write(root.join("runtimes.json"), "").unwrap();
+    form.update_in(cx, |view, _, cx| {
+        view.step_tool(1, cx);
+        view.install("codex".into(), cx);
+    });
+    settle(cx);
+    std::fs::write(root.join("runtimes.json"), tools).unwrap();
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.installing.is_empty() && view.error.is_some());
+        view.step_tool(1, cx);
+        view.load(true, cx);
+    });
+    settle(cx);
+    form.update_in(cx, |view, _, _| {
+        assert_eq!(view.error, None);
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+    });
+
+    // Start in the tool that was chosen all along is going on with it too.
+    form.update_in(cx, |view, window, cx| {
+        view.install("codex".into(), cx);
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        assert!(view.start.is_some());
+    });
+    settle(cx);
+    form.update_in(cx, |view, _, _| {
+        assert!(view.installing.is_empty(), "it ended");
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+    });
+}
+
+/// A guide whose tools are all installed, while Core still answers for the
+/// machine as it was before.
+fn guide_not_seen_yet<'a>(
+    label: &str,
+    root: &Path,
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    crate::desktop::tests::FakeCore,
+    Entity<Form>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let (server, profile, connection, client) = setup_guide_fixture(label, root, None, &[]);
+    server.route("GET", ACCOUNTS, pools(not_seen(), not_seen()));
+    let (form, cx) = opened_guide(root, (profile, connection, client), cx);
+    (server, form, cx)
+}
+
+/// As Core lists a tool it hasn't found on the machine.
+fn not_seen() -> (Value, Value) {
+    let capabilities = json!({"sign_in": false, "managed_modes": [], "reason": "not_installed",
+                              "installed_version": null, "minimum_version": "0.2.0"});
+    (json!(null), capabilities)
+}
+
+fn seconds_go_by(seconds: u64, cx: &mut gpui::VisualTestContext) {
+    for _ in 0..seconds {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+    }
+}
+
+#[gpui::test]
+fn a_tool_just_installed_is_signed_in_to_once_core_has_seen_it(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_not_seen_yet("choices-seen-later", &root, cx);
+    form.update_in(cx, |view, _, cx| {
+        // As an install leaves it: chosen.
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert_eq!(view.sign_in_first(cx), None);
+        assert!(!view.can_start(cx));
+    });
+    seconds_go_by(30, cx);
+    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
+
+    server.route("GET", ACCOUNTS, pools(not_seen(), usable(json!(null))));
+    seconds_go_by(10, cx);
+    let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.sign_in_first(cx), claude, "without a press");
+    });
+}
+
+#[gpui::test]
+fn core_is_asked_once_to_look_at_its_tools_after_an_install(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_not_seen_yet("choices-asks-to-look", &root, cx);
+    let asked = || {
+        let requests = server.requests();
+        let refresh = "/api/runtime-accounts/refresh?machine=5f2c9e0d1b7a4e38";
+        let asked = requests
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == refresh);
+        asked.count()
+    };
+    const PATH: &str = "/usr/bin:/bin";
+    form.update_in(cx, |view, _, cx| {
+        view.installer = |_| (install::Outcome::Failed("No room.".into()), PATH.into());
+        view.install("claude".into(), cx);
+    });
+    seconds_go_by(10, cx);
+    assert_eq!(asked(), 0, "nothing was installed");
+    form.update_in(cx, |view, _, cx| {
+        let failed = Some("No room.".to_owned());
+        assert_eq!(view.installing.get("claude"), Some(&failed));
+        view.installer = |_| (install::Outcome::Done, PATH.into());
+        view.install("claude".into(), cx);
+    });
+    seconds_go_by(30, cx);
+    assert_eq!(asked(), 1);
+
+    // Core refused it here: the step goes on as without it.
+    server.route("GET", ACCOUNTS, pools(not_seen(), usable(json!(null))));
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| {
+        let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+        assert_eq!(view.sign_in_first(cx), claude);
+        assert_eq!(view.error, None);
+    });
+}
+
+#[gpui::test]
+fn a_tool_just_installed_waits_for_accounts_that_cannot_be_read_at_first(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-installed-unread", &root, None, &[]);
+    let failed = || crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    server.route("GET", ACCOUNTS, failed());
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.can_start(cx), "nothing was installed");
+    });
+    let installed = |form: &Entity<Form>, cx: &mut gpui::VisualTestContext| {
+        form.update_in(cx, |view, _, cx| {
+            view.installer = |_| (install::Outcome::Done, "/usr/bin:/bin".into());
+            view.install("claude".into(), cx);
+        });
+        settle(cx);
+    };
+
+    installed(&form, cx);
+    let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            assert!(!view.can_start(cx), "before its accounts were read");
+            assert_eq!(view.waits_for(Needs::Look, cx), claude);
+        });
+        seconds_go_by(30, cx);
+    }
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools(usable(json!(null)), usable(json!(null))),
+    );
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.sign_in_first(cx), claude, "without a press");
+    });
+
+    // Never read, they hold the start back for two minutes and no longer.
+    server.route("GET", ACCOUNTS, failed());
+    installed(&form, cx);
+    seconds_go_by(110, cx);
+    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
+    seconds_go_by(30, cx);
+    form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
+    let since = server.request_cursor();
+    seconds_go_by(60, cx);
+    assert_eq!(server.request_cursor(), since, "it asks no more");
+}
+
+#[gpui::test]
+fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, form, cx) = guide_not_seen_yet("choices-never-seen", &root, cx);
+    // Codex wasn't looked for yet, which is no word about where it is.
+    let mut unchecked = not_seen();
+    unchecked.1["reason"] = json!("runtime_unsupported");
+    server.route("GET", ACCOUNTS, pools(unchecked, not_seen()));
+    form.update_in(cx, |view, _, cx| view.step_tool(1, cx));
+    for _ in 0..2 {
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.needed(), Some(Needs::Look));
+            assert!(!view.can_start(cx));
+        });
+        assert!(cx.debug_bounds("recheck-tools").is_none());
+        seconds_go_by(60, cx);
+    }
+
+    seconds_go_by(60, cx);
+    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
+    assert!(cx.debug_bounds("recheck-tools").is_some());
+    let since = server.request_cursor();
+    seconds_go_by(60, cx);
+    assert_eq!(server.request_cursor(), since, "it asks no more");
+
+    // It is on this machine, so what is said is that the service misses it.
+    let missed = if cfg!(target_os = "macos") {
+        "Claude Code is installed on this Mac, but Agent Interface Core’s service doesn’t find it."
+    } else {
+        "Claude Code is installed on this machine, but Agent Interface Core’s service doesn’t find it."
+    };
+    assert!(cx.debug_bounds(missed).is_some(), "not said: {missed}");
+    let core = root.join("agent-interface");
+    let core = core.to_str().unwrap();
+    for (selector, command) in [
+        ("service-copy-0", format!("{core} service install")),
+        (
+            "service-copy-1",
+            format!("{core} down && {core} up --detach"),
+        ),
+    ] {
+        let copy = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(copy.center(), gpui::Modifiers::none());
+        settle(cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(command), "whole");
+    }
+
+    form.update_in(cx, |view, _, cx| {
+        view.step_tool(1, cx);
+        let Some(Needs::Other(why)) = view.needed() else {
+            panic!("{:?}", view.needed());
+        };
+        assert!(why.contains("hasn’t been checked on this "), "{why}");
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("service-copy-0").is_none());
+}
+
+#[gpui::test]
+fn checking_again_is_still_there_after_a_check_that_failed(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (_server, form, cx) = guide_not_seen_yet("choices-check-fails", &root, cx);
+    seconds_go_by(180, cx);
+
+    std::fs::write(root.join("runtimes.json"), "").unwrap();
+    let again = cx.debug_bounds("recheck-tools").unwrap();
+    cx.simulate_click(again.center(), gpui::Modifiers::none());
+    settle(cx);
+    form.update_in(cx, |view, _, _| {
+        assert!(view.error.is_some(), "the tools were read");
+        let needed = view.needed();
+        assert!(
+            !matches!(needed, None | Some(Needs::Look | Needs::SignIn)),
+            "{needed:?}"
+        );
+    });
+    assert!(cx.debug_bounds("recheck-tools").is_some());
+}
+
+#[gpui::test]
 fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1466,7 +2035,7 @@ fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppC
         ACCOUNTS,
         pools(
             without("confinement_unavailable"),
-            without("native_executable_required"),
+            without("confinement_unavailable"),
         ),
     );
     let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
@@ -1490,6 +2059,280 @@ fn a_guide_still_starts_where_the_app_can_add_no_account(cx: &mut gpui::TestAppC
         assert!(view.held.is_none());
         assert!(view.can_start(cx));
     });
+}
+
+#[gpui::test]
+fn a_start_refused_for_want_of_an_account_is_over_once_signed_in(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut refused = sandbox_refused();
+    refused["code"] = json!("account_required");
+    refused["message"] = json!("Sign in to Claude Code first, then try again");
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-account-required", &root, Some((3, &refused)), &[]);
+    let none = || usable(json!(null));
+    server.route("GET", ACCOUNTS, pools(none(), usable(json!("a"))));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert!(view.can_start(cx));
+    });
+
+    // The account is gone by the time the agent starts.
+    server.route("GET", ACCOUNTS, pools(none(), none()));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let mut signed_in = codex_sign_in("signed_in", json!("a"));
+    signed_in["runtime"] = json!("claude");
+    form.update_in(cx, |view, _, cx| {
+        let claude = Some(("claude".to_owned(), "Claude Code".to_owned()));
+        assert_eq!(view.sign_in_first(cx), claude);
+    });
+    let refusal = form.update_in(cx, |view, _, cx| view.shown_failure(cx));
+
+    server.route(
+        "POST",
+        SIGN_INS,
+        crate::desktop::tests::FakeReply::ok(signed_in),
+    );
+    server.route("GET", ACCOUNTS, pools(none(), usable(json!("a"))));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.signing_in.is_none());
+        assert!(view.can_start(cx));
+        assert_eq!(view.shown_failure(cx), None, "it is signed in");
+    });
+    // Why nothing started, without a next step that isn't the button's.
+    assert_eq!(
+        refusal.as_deref(),
+        Some("Sign in to Claude Code first, then try again.")
+    );
+    let sent = std::fs::read_to_string(root.join("setup_reply.json.sent")).unwrap();
+    assert_eq!(sent.lines().count(), 1, "it doesn't start by itself");
+}
+
+#[gpui::test]
+fn a_refusal_for_want_of_an_account_outlasts_an_edit(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut refused = sandbox_refused();
+    refused["code"] = json!("account_required");
+    refused["message"] = json!("Sign in to Claude Code first, then try again");
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-account-edited", &root, Some((3, &refused)), &[]);
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    // Whether there is an account can't be read by then: no sign-in is offered.
+    let failed = crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    server.route("GET", ACCOUNTS, failed);
+    let rename = |view: &mut Form, name: &str, cx: &mut Context<Form>| {
+        view.name.update(cx, |field, cx| field.set_value(name, cx));
+    };
+    for (early, name) in [(true, "lead"), (false, "chief")] {
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.runtime.as_deref(), Some("claude"));
+            let ticket = view.ticket.0.clone();
+            view.submit(&ticket, cx);
+            assert!(view.busy(cx));
+            if early {
+                rename(view, name, cx);
+            }
+        });
+        settle(cx);
+        if !early {
+            form.update_in(cx, |view, _, cx| rename(view, name, cx));
+        }
+        form.update_in(cx, |view, _, cx| {
+            assert!(view.changed && !view.busy(cx));
+            assert_eq!(view.sign_in_first(cx), None);
+            assert!(view.shown_failure(cx).is_some(), "edited early: {early}");
+        });
+    }
+
+    // It says nothing of another tool, and still holds for this one.
+    form.update_in(cx, |view, _, cx| {
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        assert_eq!(view.shown_failure(cx), None);
+        view.step_tool(1, cx);
+        assert!(view.shown_failure(cx).is_some());
+    });
+}
+
+#[gpui::test]
+fn an_earlier_start_left_open_says_what_holds_the_next_one(cx: &mut gpui::TestAppContext) {
+    const ONE: &str = "An earlier start in this profile didn't finish. Finish or forget it before starting another.";
+    const TWO: &str = "2 earlier starts in this profile didn't finish. Finish or forget them before starting another.";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut unanswered = sandbox_refused();
+    unanswered["code"] = json!("service_unavailable");
+    unanswered["message"] = json!("The service did not answer");
+    unanswered["retry"] = json!("same_request");
+    let (_server, profile, connection, client) =
+        setup_guide_fixture("choices-left-open", &root, Some((3, &unanswered)), &[]);
+    let id = profile.item().profile_id.clone();
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    assert!(cx.debug_bounds(ONE).is_none());
+
+    // Its own request can be sent again, which nothing holds.
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert_eq!(
+            view.start.as_ref().unwrap().0.read(cx).saved_open(),
+            Some(true)
+        );
+        assert!(view.can_start(cx));
+    });
+    assert!(cx.debug_bounds(ONE).is_some());
+    // While it is sent again, it is no earlier one to finish or forget.
+    form.update_in(cx, |view, window, cx| {
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+    });
+    cx.update(|window, _| window.refresh());
+    let shown = cx.debug_bounds(ONE).is_some();
+    form.update_in(cx, |view, _, cx| assert!(view.busy(cx), "it ended"));
+    assert!(!shown, "said of the start under way");
+    settle(cx);
+
+    // To a step opened anew it is an earlier one.
+    form.update_in(cx, |view, _, cx| {
+        assert!(!view.busy(cx));
+        view.returned(cx);
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(ONE).is_some());
+    form.update_in(cx, |view, _, cx| {
+        assert!(!view.can_start(cx));
+        let State::Ready { pending, .. } = &mut view.state else {
+            panic!("the tools were not read");
+        };
+        *pending = 2;
+        cx.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(TWO).is_some());
+
+    form.update_in(cx, |view, _, cx| {
+        let controller = view.controller().unwrap();
+        for open in controller.pending(&id, &|| true).unwrap() {
+            controller.forget(&open.key, Some(open.revision)).unwrap();
+        }
+        view.load(true, cx);
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(ONE).is_none() && cx.debug_bounds(TWO).is_none());
+    form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
+}
+
+#[gpui::test]
+fn own_instructions_left_empty_are_asked_for(cx: &mut gpui::TestAppContext) {
+    const ASKED: &str =
+        "Write your instructions under More options, or choose Coordinating agent again.";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (_server, profile, connection, client) =
+        setup_guide_fixture("choices-no-instructions", &root, None, &[]);
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    assert!(cx.debug_bounds(ASKED).is_none());
+
+    for (typed, open) in [("", false), ("", true), (" \n", false), ("Go.", false)] {
+        form.update_in(cx, |view, _, cx| {
+            view.custom_brief = true;
+            view.more = open;
+            view.brief
+                .update(cx, |field, cx| field.set_value(typed, cx));
+            cx.notify();
+        });
+        settle(cx);
+        let empty = typed.trim().is_empty();
+        assert_eq!(cx.debug_bounds(ASKED).is_some(), empty, "{typed:?} {open}");
+        form.update_in(cx, |view, _, cx| assert_eq!(view.can_start(cx), !empty));
+    }
+}
+
+#[gpui::test]
+fn a_name_left_empty_is_asked_for(cx: &mut gpui::TestAppContext) {
+    const ASKED: &str = "Give your orchestrator a name.";
+    const WRONG: &str = "Use letters, numbers, - _ or .";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (_server, profile, connection, client) =
+        setup_guide_fixture("choices-no-name", &root, None, &[]);
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+
+    for (typed, said) in [
+        ("", Some(ASKED)),
+        ("  ", Some(ASKED)),
+        ("lead!", Some(WRONG)),
+        ("lead", None),
+    ] {
+        form.update_in(cx, |view, _, cx| {
+            view.name.update(cx, |field, cx| field.set_value(typed, cx));
+            cx.notify();
+        });
+        settle(cx);
+        for hint in [ASKED, WRONG] {
+            let shown = cx.debug_bounds(hint).is_some();
+            assert_eq!(shown, said == Some(hint), "{typed:?}: {hint}");
+        }
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.can_start(cx), said.is_none(), "{typed:?}");
+        });
+    }
+}
+
+#[gpui::test]
+fn the_step_says_whose_sign_in_an_agent_uses(cx: &mut gpui::TestAppContext) {
+    const OWN: &str = "Agents use their own sign-in, not the one from your terminal.";
+    const NAMED: &str = "Signed in as name@example.com.";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-whose-sign-in", &root, None, &[]);
+    // Beside the default there is another account, which is never the one named.
+    let accounts = |hint: Value, state: &str| {
+        let account = |id: &str, hint: Value| {
+            json!({"id": id, "runtime": "codex", "label": "Codex", "hint": hint,
+                   "is_default": id == "a", "quota": {"state": state}})
+        };
+        let items = [account("b", json!("other@example.com")), account("a", hint)];
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1, "machine": "5f2c9e0d1b7a4e38", "revision": 1,
+            "config_revision": 1, "runtimes": [{"runtime": "codex", "default_account_id": "a",
+                "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]}, "items": items}]
+        }))
+    };
+    let address = || json!(" name@example.com ");
+    let none = || usable(json!(null));
+    server.route("GET", ACCOUNTS, pools(none(), none()));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    for (row, reply, said) in [
+        ("no account", pools(none(), none()), Some(OWN)),
+        ("an address", accounts(address(), "healthy"), Some(NAMED)),
+        ("no address", accounts(json!(null), "healthy"), None),
+        ("a blank one", accounts(json!("  "), "healthy"), None),
+        ("its login over", accounts(address(), "signed_out"), None),
+    ] {
+        server.route("GET", ACCOUNTS, reply);
+        form.update_in(cx, |view, _, cx| view.load(true, cx));
+        settle(cx);
+        form.update_in(cx, |view, _, _| {
+            assert_eq!(view.runtime.as_deref(), Some("codex"), "{row}");
+        });
+        for words in [OWN, NAMED, "Signed in as other@example.com."] {
+            let shown = cx.debug_bounds(words).is_some();
+            assert_eq!(shown, said == Some(words), "{row}: {words}");
+        }
+    }
+}
+
+/// Open `help` under what holds the start.
+fn open_help(form: &Form, help: Help, cx: &mut Context<Form>) {
+    let (sandbox, _) = form.sandbox.as_ref().unwrap();
+    sandbox.update(cx, |sandbox, _| sandbox.help = Some(help));
 }
 
 /// The refusal of a machine that can't sandbox any agent, as Core words it.
@@ -1540,7 +2383,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
             assert!(view.can_start(cx));
             let ticket = view.ticket.0.clone();
             view.submit(&ticket, cx);
-            assert_eq!(view.help, None);
+            assert_eq!(view.sandbox.as_ref().unwrap().0.read(cx).help, None);
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -1550,7 +2393,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
                 refused["message"].as_str()
             );
             assert!(!view.changed);
-            view.help = Some(Help::Fix);
+            open_help(view, Help::Fix, cx);
             // This Core doesn't list the choice: not offered, nor ever sent.
             assert!(!view.offers_unsandboxed(cx));
             view.without_sandbox = true;
@@ -1677,7 +2520,7 @@ mod pictures {
                         .font_family(t.font.ui.clone())
                         .child(ui::setup_stage(
                             "picture",
-                            ui::setup_top(height),
+                            ui::setup_top(height, 0.),
                             scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0),
                             ui::setup_title("Start your orchestrator"),
                             ui::setup_line("Your orchestrator learns what you\u{2019}re working on and proposes the agents for it. You approve each one."),
@@ -1762,19 +2605,17 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.help = Some(Help::Fix);
-            form.copied = Some(SANDBOX_FIX[0].1);
+            open_help(form, Help::Fix, cx);
         });
     }
 
     #[test]
     #[ignore = "draws a picture to look at; checks nothing"]
-    fn guide_refused_details_narrow() {
-        guide("guide-refused-details", (420., 900.), |form, frame, cx| {
+    fn guide_refused_narrow() {
+        guide("guide-refused-narrow", (420., 900.), |form, frame, cx| {
             if frame == 0 {
                 start(form, cx);
             }
-            form.help = Some(Help::Details);
         });
     }
 }

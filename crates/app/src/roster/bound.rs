@@ -23,6 +23,9 @@ const STREAMED: Duration = Duration::from_secs(15);
 /// Between reads while no window shows the roster: the same, so it is never
 /// stale when a window shows again, and that window reads at once.
 const HIDDEN: Duration = STREAMED;
+/// How long the service may take in a pass to say what it is. The runs and the
+/// next roster wait for that.
+const HEALTH: Duration = Duration::from_secs(2);
 /// How many of the finished runs it dropped a worker remembers, so it does
 /// not keep another window's stale copy of one.
 const DROPPED: usize = 64;
@@ -44,6 +47,12 @@ pub struct BoundRosterUpdate {
     pub error: Option<Error>,
     /// Background runs as last read; kept as they were when a read fails.
     pub runs: Runs,
+    /// What Core last said of the tmux on this computer, in its own words, while
+    /// the server that runs there and its program do not fit together.
+    pub tmux_mismatch: Option<String>,
+    /// The run of Core whose answers the connection goes by. After another one
+    /// started, what a window offers may differ.
+    pub core_run: String,
 }
 
 /// An independent cache and polling worker for one immutable connection.
@@ -90,10 +99,10 @@ impl BoundRosterSource {
     /// stream is open, and 15 seconds after each while no window shows the
     /// roster ([`Self::set_shown`]). The stream, when the connection has one, changes an
     /// agent's state or wait at once, and asks for a read at once for anything
-    /// else and when it ends. Runs are read after each roster is published, so
-    /// states never wait on them. The connection retains its verified identity and
-    /// socket for this worker's lifetime. `wake` runs when an unread update
-    /// becomes pending.
+    /// else and when it ends. What the service says of tmux and then the runs are
+    /// read after each roster is published, so states never wait on them. The
+    /// connection retains its verified identity and socket for this worker's
+    /// lifetime. `wake` runs when an unread update becomes pending.
     pub fn start(connection: Connection, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
         let state = Arc::new(Mutex::new(Shown {
             update: BoundRosterUpdate {
@@ -101,6 +110,8 @@ impl BoundRosterSource {
                 snapshot: Snapshot::default(),
                 error: None,
                 runs: Runs::default(),
+                tmux_mismatch: None,
+                core_run: connection.core_run(),
             },
             pending: false,
             applied: None,
@@ -184,6 +195,25 @@ impl BoundRosterSource {
                     };
                     if should_wake {
                         (lock(&wake))();
+                    }
+                    if listed.is_some() && live() {
+                        let health = connection.health_within(HEALTH);
+                        // A terminal's check may have heard of the new run first.
+                        let core_run = connection.core_run();
+                        let should_wake = {
+                            let mut shown = lock(&worker_state);
+                            let mut news = shown.update.core_run != core_run;
+                            shown.update.core_run = core_run;
+                            // Without an answer, what was said before stands.
+                            if let Ok(health) = health {
+                                news |= shown.update.tmux_mismatch != health.tmux_mismatch;
+                                shown.update.tmux_mismatch = health.tmux_mismatch;
+                            }
+                            news && shown.mark_pending()
+                        };
+                        if should_wake {
+                            (lock(&wake))();
+                        }
                     }
                     // Swarms and machines are not pushed either.
                     let mut good = listed.is_some_and(|facts| facts.complete);

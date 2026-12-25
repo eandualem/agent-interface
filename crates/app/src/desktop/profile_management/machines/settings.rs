@@ -462,7 +462,8 @@ impl Section {
                         .child(format!("Settings on {}", open.name)),
                 )
                 .child(
-                    ui::text_action("machine-settings-close", "Close")
+                    ui::text_action_if(!open.busy, "machine-settings-close", "Close")
+                        .when(open.busy, |el| el.opacity(c.off_dim))
                         .on_click(cx.listener(|section, _, _, cx| section.shut_settings(cx))),
                 ),
         );

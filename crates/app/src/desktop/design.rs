@@ -169,7 +169,7 @@ group!(
         shadow: Rgba = color,
         mark_from: Rgba = color, mark_to: Rgba = color, mark_edge: Rgba = color,
         mark_glyph: Rgba = color, mark_eye: Rgba = color, mark_glow: Rgba = color,
-        pane_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number, thumb: f32 = number,
+        pane_dim: f32 = number, off_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number, thumb: f32 = number,
         well: Rgba = color, layout_agent: f32 = number, layout_pane: f32 = number,
         menu: Rgba = color, menu_line: Rgba = color,
     }
@@ -248,7 +248,7 @@ group!(
         usage_group: f32 = number, usage_left: f32 = number, usage_meter: f32 = number,
         usage_resets: f32 = number, usage_account: f32 = number, usage_used: f32 = number,
         browser_column: f32 = number, browser_mark: f32 = number, browser_band: f32 = number,
-        browser_line: f32 = number,
+        browser_line: f32 = number, browser_lines: f32 = number,
         browser_when: f32 = number, browser_name: f32 = number,
         glance_icon: f32 = number, run_mark: f32 = number,
         titlebar: f32 = number, window_controls_x: f32 = number,
@@ -318,7 +318,7 @@ group!(
         list_cover: f32 = number, list_video_words: f32 = number, list_slim_card: f32 = number, list_slim_pair: f32 = number, list_slim_bare: f32 = number, list_slim_cover: f32 = number, list_preview_row: f32 = number,
         list_group: f32 = number, list_row: f32 = number, list_who: f32 = number, list_when: f32 = number, list_empty: f32 = number,
         list_head: f32 = number, list_search: f32 = number,
-        list_note: f32 = number, list_dialog: f32 = number, list_tip: f32 = number, share_note: f32 = number,
+        list_note: f32 = number, list_dialog: f32 = number, sign_in_plans: f32 = number, list_tip: f32 = number, share_note: f32 = number,
         conversation_avatar: f32 = number,
         conversation_chip: f32 = number, thread_day: f32 = number, thread_new: f32 = number, thread_new_rule: f32 = number, thread_new_at: f32 = number, thread_least: f32 = number,
         latest_away: f32 = number, latest_button: f32 = number,
@@ -337,7 +337,7 @@ group!(
         decision_mark: f32 = number, decision_option: f32 = number,
         decision_radio: f32 = number, decision_radio_dot: f32 = number,
         decision_note: f32 = number, decision_note_min: f32 = number,
-        decision_prose: f32 = number, decision_submit: f32 = number,
+        decision_prose: f32 = number, decision_picture: f32 = number, decision_play: f32 = number, decision_submit: f32 = number,
         decision_trace: f32 = number, decision_when: f32 = number,
         decision_find: f32 = number,
         inbox_list: f32 = number,
@@ -747,11 +747,6 @@ impl Element for Scoped {
     ) {
         with_palette(self.1, || self.0.paint(window, cx));
     }
-}
-
-/// The current theme's terminal defaults.
-pub fn terminal() -> &'static Terminal {
-    &tokens().terminal
 }
 
 /// Whether the theme in use is light.

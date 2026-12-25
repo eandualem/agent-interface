@@ -108,6 +108,9 @@ static LAST_PAGE: std::sync::atomic::AtomicU8 =
 pub struct SettingsWindow {
     origin: super::settings_profiles::Origin,
     page: Page,
+    /// Where the page is scrolled to. Profiles has it too, for a page that another
+    /// takes the place of.
+    scroll: gpui::ScrollHandle,
     /// Built when Profiles is first chosen, so other pages never ask Agent Interface Core.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
     /// Built when Pro is first chosen, so other pages never ask Agent Interface Core.
@@ -179,6 +182,11 @@ fn theme_list() -> Vec<Preview> {
 pub struct Dismiss;
 impl EventEmitter<Dismiss> for SettingsWindow {}
 
+/// Settings asks about its unsaved theme edits, whatever wanted it closed. It
+/// has the keyboard for that, which a page beside it may hold.
+struct Asks;
+impl EventEmitter<Asks> for SettingsWindow {}
+
 /// The open Settings and the main window it is over. Weak, so a closed
 /// window takes its Settings with it.
 struct Open {
@@ -216,6 +224,23 @@ pub fn may_quit(cx: &mut App) -> bool {
     may
 }
 
+/// Bring an open Settings to the front with its window, and the keyboard to it.
+fn bring_forward(host: WindowHandle<Browser>, view: &Entity<SettingsWindow>, cx: &mut App) {
+    let _ = host.update(cx, |browser, window, cx| {
+        window.activate_window();
+        browser.focus_settings(view, window, cx);
+    });
+}
+
+/// Give Settings the focus in its window. A field in it that has the focus keeps
+/// it, so that typing goes on there.
+fn focus_within(view: &Entity<SettingsWindow>, window: &mut Window, cx: &mut App) {
+    let focus = view.read(cx).focus_handle();
+    if !focus.contains_focused(window, cx) {
+        window.focus(&focus, cx);
+    }
+}
+
 /// Bring Settings forward on its Pro page, where sign-up is.
 pub fn show_pro(cx: &mut App) {
     show_page(Page::Pro, cx);
@@ -238,9 +263,6 @@ fn show_page(page: Page, cx: &mut App) {
                     return;
                 }
                 view.select_page(page, cx);
-                // As choosing a page does: a shortcut being recorded stops.
-                view.recording = None;
-                view.refusal = None;
                 cx.notify();
             });
         }
@@ -255,6 +277,7 @@ pub fn show(cx: &mut App) {
     let Some(host) = active.or_else(|| super::browser_window(cx)) else {
         return;
     };
+    let mut looks = false;
     if let Some((open_host, view)) = open(cx) {
         if open_host.window_id() == host.window_id() {
             view.update(cx, |settings, cx| {
@@ -266,21 +289,28 @@ pub fn show(cx: &mut App) {
                     cx.notify();
                 }
             });
-            let _ = host.update(cx, |_, window, cx| {
-                window.activate_window();
-                let focus = view.read(cx).focus_handle();
-                window.focus(&focus, cx);
-            });
+            bring_forward(host, &view, cx);
             return;
         }
         // Something under way, or unsaved theme edits, keep it where it is.
         if !view.update(cx, |view, cx| view.may_dismiss(cx)) {
-            let _ = open_host.update(cx, |_, window, _| window.activate_window());
+            bring_forward(open_host, &view, cx);
             return;
         }
-        let _ = open_host.update(cx, |browser, _, cx| browser.close_settings(cx));
+        // A look at the computer waiting for Settings to close goes along, within
+        // the default library: the window left would look at once.
+        let default = host.read(cx).is_ok_and(|b| b.directory.is_none());
+        let _ = open_host.update(cx, |browser, _, cx| {
+            if default && browser.directory.is_none() {
+                looks = browser.deferred_upgrade_onboarding.take().is_some();
+            }
+            browser.close_settings(cx)
+        });
     }
     let _ = host.update(cx, |browser, window, cx| {
+        if looks {
+            browser.deferred_upgrade_onboarding = Some(browser.library_generation);
+        }
         window.activate_window();
         browser.open_settings(origin, window, cx);
         if let Some((view, _)) = &browser.settings {
@@ -305,27 +335,44 @@ impl Browser {
         let dismiss = cx.subscribe_in(&view, window, |browser, _, _: &Dismiss, _, cx| {
             browser.leave_settings(cx);
         });
+        // A setup that is done asks by itself, while the person may be in another
+        // program: the window does not come forward, and only a page of ours that
+        // has the keyboard gives it back.
+        let asks = cx.subscribe_in(&view, window, |browser, view, _: &Asks, window, cx| {
+            focus_within(view, window, cx);
+            for (view, _) in browser.views.values() {
+                view.read(cx).release_native();
+            }
+        });
         // Over a quick view, what had the keys before it stays saved.
         if !self.quick.keyed() {
             self.focus_before_overlay = window
                 .focused(cx)
                 .map(|focus| (focus.downgrade(), self.selected_pane_id()));
         }
-        let focus = view.read(cx).focus_handle();
-        window.focus(&focus, cx);
-        // Settings lies over pages that stay shown: one may hold the
-        // native keyboard, which a GPUI focus alone does not take back.
-        for (view, _) in self.views.values() {
-            view.read(cx).focus_native();
-        }
+        self.focus_settings(&view, window, cx);
         if let Some(host) = window.window_handle().downcast::<Browser>() {
             cx.set_global(Open {
                 host,
                 view: view.downgrade(),
             });
         }
-        self.settings = Some((view, dismiss));
+        self.settings = Some((view, gpui::Subscription::join(dismiss, asks)));
         cx.notify();
+    }
+
+    /// Give the keyboard to Settings. It lies over pages that stay shown: one
+    /// may hold the native keyboard, which a GPUI focus alone does not take back.
+    fn focus_settings(
+        &self,
+        view: &Entity<SettingsWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        focus_within(view, window, cx);
+        for (view, _) in self.views.values() {
+            view.read(cx).focus_native();
+        }
     }
 
     pub(super) fn selected_pane_id(&self) -> Option<String> {
@@ -335,8 +382,6 @@ impl Browser {
             .map(|leaf| leaf.id.clone())
     }
 
-    /// Close Settings as a press outside it or Close asks: not while
-    /// something is under way in it, and as `leave_settings` otherwise.
     /// Close Settings for a press on a document page beside it, unless it
     /// holds unsaved theme edits or something under way.
     pub(super) fn dismiss_settings_for_page(&mut self, cx: &mut Context<Self>) {
@@ -347,11 +392,13 @@ impl Browser {
         }
     }
 
+    /// Close Settings as a press outside it or Close asks: not while
+    /// something is under way in it, and as `leave_settings` otherwise.
     pub(super) fn dismiss_settings(&mut self, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.settings
-            && view.update(cx, |view, cx| view.may_dismiss(cx))
+            && !view.read(cx).under_way(cx)
         {
-            self.close_settings(cx);
+            self.leave_settings(cx);
         }
     }
 
@@ -365,6 +412,11 @@ impl Browser {
         let may = view.update(cx, |view, cx| view.may_close(cx));
         if may {
             self.close_settings(cx);
+            // A page pressed beside it holds the native keyboard, which what had
+            // the keys before Settings needs.
+            for (view, _) in self.views.values() {
+                view.read(cx).release_native();
+            }
         }
         may
     }
@@ -416,7 +468,8 @@ pub(super) fn layer(
     } else {
         inset
     };
-    let height = f32::from(window.viewport_size().height);
+    let caption = super::window_controls::caption_height(window, cx);
+    let height = f32::from(window.viewport_size().height) - caption;
     let top = (height * SETTINGS_TOP).max(clear);
     let room = (height - top - inset).max(0.0);
     let editing = view.read(cx).fills();
@@ -450,7 +503,13 @@ pub(super) fn layer(
         .occlude()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|browser, _, _, cx| browser.dismiss_settings(cx)),
+            cx.listener(|browser, event: &gpui::MouseDownEvent, _, cx| {
+                // The first press may ask about an unsaved theme, which the
+                // second of a double click does not answer.
+                if event.click_count <= 1 {
+                    browser.dismiss_settings(cx);
+                }
+            }),
         )
         .child(
             div()
@@ -508,6 +567,7 @@ impl SettingsWindow {
             profiles: None,
             pro: None,
             error: None,
+            scroll: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             recording: None,
             refusal: None,
@@ -563,6 +623,7 @@ impl SettingsWindow {
         let (origin, focus) = (self.origin.clone(), self.focus.clone());
         let profiles = cx.new(|cx| {
             super::settings_profiles::Profiles::new_with_client(origin, focus, client, cx)
+                .in_scroll(self.scroll.clone())
         });
         self.profiles = Some(profiles.clone());
         self.select_page(Page::Profiles, cx);
@@ -689,6 +750,9 @@ impl SettingsWindow {
             pro.update(cx, |pro, cx| pro.refresh(cx));
         }
         self.import_open = false;
+        // Recording takes every key, also the one that the page shown names.
+        self.recording = None;
+        self.refusal = None;
         self.page = page;
         LAST_PAGE.store(page as u8, std::sync::atomic::Ordering::Relaxed);
     }
@@ -740,6 +804,7 @@ impl SettingsWindow {
             return true;
         }
         editing.discarding = true;
+        cx.emit(Asks);
         self.select_page(Page::Appearance, cx);
         cx.notify();
         false
@@ -1234,8 +1299,10 @@ impl SettingsWindow {
                                 ui::Button::Quiet
                             },
                         )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            // Unsaved changes are only dropped on a second press.
+                        .debug_selector(|| "theme-back".into())
+                        .on_click(ui::fresh_click(cx.listener(|view, _, _, cx| {
+                            // Unsaved changes are only dropped on a second press,
+                            // which a double click is not.
                             let unsaved = view.editing.as_ref().is_some_and(|editing| {
                                 editing.editor.read(cx).value() != editing.saved
                             });
@@ -1246,7 +1313,7 @@ impl SettingsWindow {
                                 _ => view.editing = None,
                             }
                             cx.notify();
-                        })),
+                        }))),
                     )
                     .child(
                         div()
@@ -1273,7 +1340,6 @@ impl SettingsWindow {
                     .child(
                         ui::button_if(unsaved, "theme-revert", "Revert", ui::Button::Quiet)
                             .debug_selector(|| "theme-revert".into())
-                            .when(!unsaved, |el| el.opacity(0.5))
                             .when(unsaved, |el| {
                                 el.on_click(cx.listener(|view, _, _, cx| {
                                     if let Some(editing) = &view.editing {
@@ -2043,6 +2109,7 @@ impl Render for SettingsWindow {
             let name = page.name();
             pages = pages.child(
                 ui::nav_row(SharedString::from(name), chosen)
+                    .debug_selector(move || format!("settings-page-{name}"))
                     .text_color(if chosen { c.text } else { c.text_2 })
                     .when(chosen, |el| el.font_weight(t.text.row_selected.weight()))
                     .child(ui::icon(
@@ -2058,13 +2125,15 @@ impl Render for SettingsWindow {
                     .when(!rail, |row| row.child(name))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.select_page(page, cx);
-                        view.recording = None;
-                        view.refusal = None;
                         cx.notify();
                     })),
             );
         }
         let editing = self.fills();
+        if editing {
+            // It scrolls itself, and leaves the page at its top.
+            self.scroll.set_offset(gpui::Point::default());
+        }
         let content = match self.page {
             Page::General => self.general(cx),
             Page::Appearance => match &self.editing {
@@ -2084,6 +2153,7 @@ impl Render for SettingsWindow {
                                 self.focus.clone(),
                                 cx,
                             )
+                            .in_scroll(self.scroll.clone())
                         })
                     })
                     .clone();
@@ -2119,11 +2189,13 @@ impl Render for SettingsWindow {
             )
             .child(
                 ui::icon_button("settings-close", "x")
+                    .debug_selector(|| "settings-close".into())
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
+                    .on_click(ui::fresh_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss)))),
             );
         let body = div()
             .id("settings-page")
+            .debug_selector(|| "settings-page-body".into())
             .min_h_0()
             .pt(px(t.space.s4))
             .pl(px(t.space.s20))
@@ -2134,7 +2206,11 @@ impl Render for SettingsWindow {
             .when(editing, |el| el.flex_1().flex().flex_col())
             .when(!editing, |el| el.flex_initial())
             .scrolls_when(!editing)
-            .child(content);
+            .map(|body| match editing {
+                true => body,
+                false => body.track_scroll(&self.scroll),
+            })
+            .child(content.debug_selector(|| "settings-page-content".into()));
         // Below the page and not on it: a long one would scroll it away.
         let error = self.error.clone().map(|error| {
             ui::text(
@@ -2167,6 +2243,16 @@ impl Render for SettingsWindow {
                         } else if !view.under_way(cx) {
                             cx.emit(Dismiss);
                         }
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "s"
+                        && shortcuts::command_modifier(event.keystroke.modifiers)
+                        && view.page == Page::Appearance
+                        && let Some(editing) = &view.editing
+                        && !editing.editor.read(cx).composing(window)
+                    {
+                        // Named beside the theme text, wherever the focus is. The
+                        // text takes it first, or lets it pass while composing.
+                        view.save_theme(cx);
                         cx.stop_propagation();
                     }
                 }))
@@ -2215,6 +2301,10 @@ impl Render for SettingsWindow {
 mod tests {
     use super::*;
     use gpui::point;
+
+    #[cfg(debug_assertions)]
+    mod save_chord;
+    mod title_bar;
 
     /// Settings as a layer over its main window closes a menu or Jump left
     /// open under it; Esc, a press outside it and Close close it and give the keyboard back to what had it; Close while
@@ -2715,6 +2805,261 @@ mod tests {
         // Unsaved again, it goes with Revert.
         revert(cx);
         assert_eq!(text(cx), saved);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_double_click_on_back_does_not_drop_an_unsaved_theme(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::scenarios::press;
+        let (view, cx) = open_settings(cx);
+        view.update_in(cx, |settings, window, cx| {
+            settings.customize_theme(window, cx);
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let text = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |settings, cx| {
+                let editing = settings.editing.as_ref()?;
+                Some(editing.editor.read(cx).value().to_owned())
+            })
+        };
+        let edited = text(cx);
+
+        let at = cx.debug_bounds("theme-back").unwrap().center();
+        press(cx, at, 1);
+        let back = cx.debug_bounds("theme-back").unwrap();
+        assert!(back.contains(&at), "it asks in the same place");
+        press(cx, at, 2);
+        assert_eq!(text(cx), edited, "the unsaved theme is still open");
+
+        press(cx, at, 1);
+        assert_eq!(text(cx), None, "a press of its own answers");
+    }
+
+    /// The first press on its x, or beside it, asks about an unsaved theme, and
+    /// the second of a double click is no answer.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_double_click_on_close_or_beside_settings_does_not_drop_an_unsaved_theme(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::scenarios::press;
+        Settings::default().apply();
+        let snapshot = agent_interface_roster::Snapshot::default();
+        let (harness, mut vcx) = crate::desktop::tests::BrowserHarness::start(
+            Some("settings-twice"),
+            true,
+            snapshot,
+            cx,
+        );
+        let text = |vcx: &gpui::VisualTestContext| {
+            harness
+                .window
+                .read_with(vcx, |browser, cx| {
+                    let settings = browser.settings.as_ref()?.0.read(cx);
+                    let editing = settings.editing.as_ref()?;
+                    Some(editing.editor.read(cx).value().to_owned())
+                })
+                .unwrap()
+        };
+        let mut dropped = Vec::new();
+        for place in ["its x", "beside it"] {
+            let view = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| {
+                    let origin = super::super::settings_profiles::Origin::capture(cx);
+                    browser.open_settings(origin, window, cx);
+                    browser.settings.as_ref().unwrap().0.clone()
+                })
+                .unwrap();
+            view.update_in(&mut vcx, |settings, window, cx| {
+                settings.select_page(Page::Appearance, cx);
+                settings.customize_theme(window, cx);
+                let editing = settings.editing.as_ref().unwrap();
+                let edited = format!("// unsaved\n{}", editing.saved);
+                editing
+                    .editor
+                    .update(cx, |editor, cx| editor.set_value(&edited, cx));
+            });
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            let edited = text(&vcx);
+            assert!(edited.is_some());
+            let close = vcx.debug_bounds("settings-close").unwrap();
+            // The left edge of the window, clear of the card.
+            let at = match place {
+                "its x" => close.center(),
+                _ => point(px(4.0), close.center().y),
+            };
+
+            press(&mut vcx, at, 1);
+            assert_eq!(text(&vcx), edited, "{place}: the first press only asks");
+            press(&mut vcx, at, 2);
+            if text(&vcx) != edited {
+                dropped.push(place);
+                continue;
+            }
+            press(&mut vcx, at, 1);
+            assert_eq!(text(&vcx), None, "{place}: a press of its own closes it");
+        }
+        assert!(dropped.is_empty(), "a double click dropped it: {dropped:?}");
+        harness.close(&mut vcx);
+    }
+
+    /// A window with a pane of Documents and Settings over it.
+    fn settings_over_a_page(
+        label: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        crate::desktop::tests::BrowserHarness,
+        gpui::VisualTestContext,
+        Entity<crate::desktop::views::ViewPane>,
+    ) {
+        use agent_interface_model::{View, ViewKind};
+        let (harness, mut vcx) = crate::desktop::tests::BrowserHarness::start(
+            Some(label),
+            true,
+            agent_interface_roster::Snapshot::default(),
+            cx,
+        );
+        let leaf = harness.reload_model().pane().unwrap().id.clone();
+        harness
+            .window
+            .update(&mut vcx, |browser, window, cx| {
+                let view = View {
+                    feed: Some(crate::desktop::views::Section::Documents),
+                    ..View::of(ViewKind::Reports)
+                };
+                assert!(browser.open_view(&leaf, view, window, cx));
+                let origin = super::super::settings_profiles::Origin::capture(cx);
+                browser.open_settings(origin, window, cx);
+            })
+            .unwrap();
+        harness.wait_until(&mut vcx, |browser| browser.views.contains_key(&leaf));
+        let page = harness
+            .window
+            .read_with(&vcx, |browser, _| browser.views[&leaf].0.clone())
+            .unwrap();
+        (harness, vcx, page)
+    }
+
+    /// Settings with unsaved theme edits stays open when a page beside it is
+    /// pressed. Asked for again, pressed or left, it takes the keyboard back from
+    /// that page.
+    #[gpui::test]
+    fn settings_takes_the_keyboard_back_from_a_page(cx: &mut gpui::TestAppContext) {
+        let (harness, mut vcx, page) = settings_over_a_page("settings-again", cx);
+        let press_page = |vcx: &gpui::VisualTestContext| {
+            page.read_with(vcx, |pane, _| pane.focus_page_for_test());
+        };
+        let page_has_keys = |vcx: &gpui::VisualTestContext| {
+            page.read_with(vcx, |pane, _| pane.page_focused_for_test())
+        };
+
+        press_page(&vcx);
+        vcx.update(|_, cx| cx.defer(show));
+        vcx.run_until_parked();
+        assert!(
+            !page_has_keys(&vcx),
+            "asked for again, Settings left the keyboard to the page"
+        );
+
+        vcx.refresh().unwrap();
+        let card = harness
+            .window
+            .read_with(&vcx, |browser, cx| {
+                browser.settings.as_ref().unwrap().0.read(cx).drawn()
+            })
+            .unwrap()
+            .expect("Settings is drawn");
+        press_page(&vcx);
+        let inside = card.bottom_right() - point(px(8.0), px(8.0));
+        vcx.simulate_mouse_down(inside, MouseButton::Left, gpui::Modifiers::none());
+        assert!(
+            !page_has_keys(&vcx),
+            "pressed, Settings left the keyboard to the page"
+        );
+
+        press_page(&vcx);
+        harness
+            .window
+            .update(&mut vcx, |browser, _, cx| {
+                assert!(browser.leave_settings(cx))
+            })
+            .unwrap();
+        assert!(
+            !page_has_keys(&vcx),
+            "Settings was left, the keyboard stayed with the page"
+        );
+        harness.close(&mut vcx);
+    }
+
+    /// Settings names the chord that saves the theme text when it asks about it.
+    /// Whatever made it ask, a page pressed beside it lets go of the keys, and
+    /// that text has them. A setup that is done asks by itself, and its window
+    /// stays behind another program.
+    #[gpui::test]
+    fn settings_asks_about_its_unsaved_theme_with_the_keys(cx: &mut gpui::TestAppContext) {
+        Settings::default().apply();
+        let (harness, mut vcx, page) = settings_over_a_page("settings-asks", cx);
+        let settings = harness
+            .window
+            .read_with(&vcx, |browser, _| {
+                browser.settings.as_ref().unwrap().0.clone()
+            })
+            .unwrap();
+        settings.update_in(&mut vcx, |settings, window, cx| {
+            settings.select_page(Page::Appearance, cx);
+            settings.customize_theme(window, cx);
+        });
+        for way in ["Escape", "a quit", "its window's close", "a setup"] {
+            // A new edit, which takes back what was asked about the one before.
+            settings.update(&mut vcx, |settings, cx| {
+                let editing = settings.editing.as_ref().unwrap();
+                let edited = format!("// {way}\n{}", editing.saved);
+                editing
+                    .editor
+                    .update(cx, |editor, cx| editor.set_value(&edited, cx));
+            });
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+
+            page.read_with(&vcx, |pane, _| pane.focus_page_for_test());
+            if way == "a setup" {
+                vcx.deactivate_window();
+            }
+            let may = harness
+                .window
+                .update(&mut vcx, |browser, window, cx| match way {
+                    "Escape" | "a setup" => browser.leave_settings(cx),
+                    "a quit" => may_quit(cx),
+                    _ => may_close_window(window.window_handle(), cx),
+                })
+                .unwrap();
+            assert!(!may, "wanted closed by {way}, Settings did not ask");
+            vcx.run_until_parked();
+            assert!(
+                !page.read_with(&vcx, |pane, _| pane.page_focused_for_test()),
+                "asking after {way}, Settings left the keyboard to the page"
+            );
+            let text_has_keys = settings.update_in(&mut vcx, |settings, window, cx| {
+                let editing = settings.editing.as_ref().unwrap();
+                editing.editor.read(cx).focus.is_focused(window)
+            });
+            assert!(
+                text_has_keys,
+                "asking after {way}, Settings took the keys from the theme text"
+            );
+        }
+        assert_eq!(
+            vcx.read(|cx| cx.active_window()),
+            None,
+            "asking by itself, Settings came to the front"
+        );
+        harness.close(&mut vcx);
     }
 
     #[gpui::test]

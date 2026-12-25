@@ -497,6 +497,8 @@ fn reader_toolbar(
     // One opened from Interactions has no list to move through, and none of
     // its author's records to show.
     let alone = pane.from_interactions;
+    let newer = at.is_some_and(|at| at > 0);
+    let older = at.is_some_and(|at| at + 1 < listed.len());
     ui::view_toolbar()
         .child(
             ui::back_button(
@@ -526,11 +528,13 @@ fn reader_toolbar(
                     ),
                 )
                 .child(
-                    ui::icon_button("reports-newer", "chevron-up")
+                    ui::icon_button_if(newer, "reports-newer", "chevron-up")
+                        .when(!newer, |el| el.opacity(0.35))
                         .on_click(cx.listener(|pane, _, _, cx| pane.step_record(-1, cx))),
                 )
                 .child(
-                    ui::icon_button("reports-older", "chevron-down")
+                    ui::icon_button_if(older, "reports-older", "chevron-down")
+                        .when(!older, |el| el.opacity(0.35))
                         .on_click(cx.listener(|pane, _, _, cx| pane.step_record(1, cx))),
                 )
         })

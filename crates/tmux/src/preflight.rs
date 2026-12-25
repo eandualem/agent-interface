@@ -1,6 +1,12 @@
 //! Read-only executable preflight; no server connection or product activation.
 
-use std::{cmp::Ordering, io, path::Path, process::Command, time::Duration};
+use std::{
+    cmp::Ordering,
+    io,
+    path::Path,
+    process::{Command, Output},
+    time::Duration,
+};
 
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
@@ -11,16 +17,9 @@ const UNKNOWN: &str = "Cannot verify tmux version; tmux 3.4 or newer is required
 /// Verify the executable selected by the connection layer, including its
 /// platform-specific fallback locations, without contacting a server.
 pub fn check_executable(binary: &Path) -> io::Result<String> {
-    let mut command = Command::new(binary);
-    command.arg("-V").env_remove("TMUX").env_remove("TMUX_PANE");
-    let output = super::discovery::capture(command, Duration::from_secs(5))
-        .map_err(|_| io::Error::other(CANNOT_RUN))?;
-    let version = std::str::from_utf8(&output.stdout)
-        .map_err(|_| io::Error::other(UNKNOWN))?
-        .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}'));
-    if !output.status.success() {
-        return Err(io::Error::other(UNKNOWN));
-    }
+    let output =
+        ask_version(binary, Duration::from_secs(5)).map_err(|_| io::Error::other(CANNOT_RUN))?;
+    let version = report(&output).ok_or_else(|| io::Error::other(UNKNOWN))?;
     match supported(version) {
         Some(true) => Ok(version.to_owned()),
         Some(false) => Err(io::Error::other(format!(
@@ -28,6 +27,21 @@ pub fn check_executable(binary: &Path) -> io::Result<String> {
         ))),
         None => Err(io::Error::other(UNKNOWN)),
     }
+}
+
+/// Run `binary -V`, which must answer within `limit`.
+pub(crate) fn ask_version(binary: &Path, limit: Duration) -> io::Result<Output> {
+    let mut command = Command::new(binary);
+    command.arg("-V").env_remove("TMUX").env_remove("TMUX_PANE");
+    super::discovery::capture(command, limit)
+}
+
+/// What `-V` said, such as "tmux 3.8a", if it succeeded.
+pub(crate) fn report(output: &Output) -> Option<&str> {
+    let said = std::str::from_utf8(&output.stdout).ok()?;
+    output.status.success().then(|| {
+        said.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}'))
+    })
 }
 
 /// Verify the connected server's `#{version}` reply before enabling pane I/O.
@@ -45,7 +59,8 @@ pub fn check_server_version(version: &str) -> io::Result<()> {
     }
 }
 
-fn supported(report: &str) -> Option<bool> {
+/// Whether a report names 3.4 or newer; `None` when it names no version.
+pub(crate) fn supported(report: &str) -> Option<bool> {
     at_least(report, 3, 4)
 }
 

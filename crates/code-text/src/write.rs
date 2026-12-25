@@ -9,6 +9,7 @@
 //! This reads and writes the disk and waits for it, so it belongs in the
 //! background.
 
+mod anew;
 mod late;
 mod like;
 #[cfg(not(target_os = "macos"))]
@@ -32,6 +33,7 @@ use rustix::{
 
 #[cfg(target_os = "macos")]
 use agent_interface_native_fs::access_list as list;
+pub(crate) use anew::write_anew_with;
 use late::holds;
 pub use late::{Late, Start};
 use like::{Traits, is_unsupported};
@@ -90,7 +92,7 @@ pub enum Unwritten {
     Failed(#[from] io::Error),
 }
 
-/// What about a file would be lost by writing it.
+/// What about a file would be lost by writing it, or could not be read again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     /// Without it another program's text could be overwritten unseen.
@@ -119,6 +121,30 @@ pub enum Refused {
          save it elsewhere, or give it the folder's sharing"
     )]
     Shared,
+    /// Reading stops at [`reading::MOST`], and the text was over that by so many bytes.
+    /// These words stay while somebody takes out as much.
+    #[error("this text was {} over the {} MB that Code can open", size(.0), reading::MOST >> 20)]
+    TooLarge(u64),
+}
+
+/// So many bytes in words, and never less than there are: somebody goes by it who has
+/// to take out as much.
+fn size(bytes: &u64) -> String {
+    const MB: u64 = 1 << 20;
+    if *bytes < MB {
+        return format!("{} KB", bytes.div_ceil(1 << 10));
+    }
+    let tenths = (bytes * 10).div_ceil(MB);
+    format!("{}.{} MB", tenths / 10, tenths % 10)
+}
+
+/// Whether a file with this text can be read again. A mark at the start and the line
+/// endings are in the text as they are written, so they count.
+fn fits(text: &Text) -> Result<(), Refused> {
+    match (text.end() as u64).saturating_sub(reading::MOST) {
+        0 => Ok(()),
+        over => Err(Refused::TooLarge(over)),
+    }
 }
 
 /// Write `text` into the file at `path` below `worktree`, if that still holds
@@ -175,21 +201,9 @@ pub(crate) fn write_with(
     text: &Text,
     stop: Stop,
 ) -> Written {
-    let mut save = Save {
-        worktree,
-        path,
-        shown,
-        text,
-        stop,
-        late: None,
-        left: None,
-    };
+    let mut save = Save::new(worktree, path, shown, text, stop);
     let result = save.run();
-    Written {
-        result,
-        late: save.late,
-        left: save.left,
-    }
+    save.written(result)
 }
 
 struct Save<'a> {
@@ -211,7 +225,33 @@ enum Other {
     Traits,
 }
 
-impl Save<'_> {
+impl<'a> Save<'a> {
+    fn new(
+        worktree: &'a Path,
+        path: &'a Path,
+        shown: &'a Text,
+        text: &'a Text,
+        stop: Stop<'a>,
+    ) -> Self {
+        Self {
+            worktree,
+            path,
+            shown,
+            text,
+            stop,
+            late: None,
+            left: None,
+        }
+    }
+
+    fn written(self, result: Result<Saved, Unwritten>) -> Written {
+        Written {
+            result,
+            late: self.late,
+            left: self.left,
+        }
+    }
+
     fn run(&mut self) -> Result<Saved, Unwritten> {
         (self.stop)(Step::Read)?;
         let (folder, name) = reading::folder(self.worktree, self.path)?;
@@ -220,6 +260,7 @@ impl Save<'_> {
         if was.links == 0 || !holds(&old, self.shown)? {
             return Err(self.read_anew());
         }
+        fits(self.text)?;
         (self.stop)(Step::Ask)?;
         like::may_go(&folder, name, &was).map_err(|why| self.or_anew(why))?;
 
@@ -261,22 +302,25 @@ impl Save<'_> {
             self.take_away(&folder, &short, &ours);
             return Err(match Errno::from_io_error(&error) {
                 Some(Errno::NOENT) if is_missing(&folder, name) => self.read_anew(),
-                Some(Errno::INVAL | Errno::NOSYS) => Refused::Exchange.into(),
-                Some(error) if is_unsupported(error) => Refused::Exchange.into(),
-                _ => error.into(),
+                _ => not_renamed(error),
             });
         }
         match self.look(&folder, &short, &was, list.as_ref()) {
             Ok(old) => {
                 self.take_away(&folder, &short, &old);
                 self.late = Some(Late::new(old, self.shown));
-                let synced = (self.stop)(Step::Sync).and_then(|()| File::from(folder).sync_all());
-                Ok(Saved {
-                    stamp,
-                    is_synced: synced.is_ok(),
-                })
+                Ok(self.saved(folder, stamp))
             }
             Err(other) => Err(self.back(&folder, name, short, stamp, other)),
+        }
+    }
+
+    /// The text is in the file, which is this one now.
+    fn saved(&mut self, folder: OwnedFd, stamp: Stamp) -> Saved {
+        let synced = (self.stop)(Step::Sync).and_then(|()| File::from(folder).sync_all());
+        Saved {
+            stamp,
+            is_synced: synced.is_ok(),
         }
     }
 
@@ -293,13 +337,9 @@ impl Save<'_> {
         new: &File,
     ) -> Result<Option<List>, Unwritten> {
         (self.stop)(Step::Unshare)?;
-        like::unshare(old, new)?;
+        like::unshare(Some(old), new)?;
         (self.stop)(Step::Fill)?;
-        let mut into = BufWriter::new(new);
-        for chunk in self.text.chunks() {
-            into.write_all(chunk.as_bytes())?;
-        }
-        into.flush()?;
+        self.put_text(new)?;
         (self.stop)(Step::Own)?;
         like::own(old, was, new)?;
         (self.stop)(Step::List)?;
@@ -318,6 +358,14 @@ impl Save<'_> {
         like::check(old, was, new)?;
         new.sync_all()?;
         Ok(list)
+    }
+
+    fn put_text(&self, new: &File) -> io::Result<()> {
+        let mut into = BufWriter::new(new);
+        for chunk in self.text.chunks() {
+            into.write_all(chunk.as_bytes())?;
+        }
+        into.flush()
     }
 
     /// Whether the folder is still the one that the path leads into. An agent
@@ -441,15 +489,23 @@ impl Save<'_> {
     /// Say what is at the path now. What was read from the file before can
     /// have been half written.
     fn read_anew(&mut self) -> Unwritten {
+        match self.read_there() {
+            // Not called changed, as there is no other text to show.
+            Unwritten::Changed(read)
+                if !read.damaged && self.shown.is_same(&Text::new(&read.text)) =>
+            {
+                unsteady()
+            }
+            why => why,
+        }
+    }
+
+    /// The same, whatever text it is.
+    fn read_there(&mut self) -> Unwritten {
         let read = (self.stop)(Step::Anew)
             .map_err(Unread::from)
             .and_then(|()| reading::read(self.worktree, self.path, &AtomicBool::new(false)));
-        match read {
-            // Not called changed, as there is no other text to show.
-            Ok(read) if !read.damaged && self.shown.is_same(&Text::new(&read.text)) => unsteady(),
-            Ok(read) => Unwritten::Changed(read),
-            Err(error) => error.into(),
-        }
+        read.map_or_else(Unwritten::from, Unwritten::Changed)
     }
 
     /// Remove the name of a file that is ours, or that was looked at. Nothing
@@ -465,6 +521,15 @@ impl Save<'_> {
 
 fn moved() -> Unwritten {
     io::Error::other("the folder of this file was moved while it was being saved").into()
+}
+
+/// Why the file system did not rename as it was told to.
+fn not_renamed(error: io::Error) -> Unwritten {
+    match Errno::from_io_error(&error) {
+        Some(Errno::INVAL | Errno::NOSYS) => Refused::Exchange.into(),
+        Some(error) if is_unsupported(error) => Refused::Exchange.into(),
+        _ => error.into(),
+    }
 }
 
 fn unsteady() -> Unwritten {

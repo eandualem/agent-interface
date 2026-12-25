@@ -297,7 +297,7 @@ const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         pattern: "/health",
-        handler: |_, _, _| (200, json!({"status": "ok", "version": "0.5.2"})),
+        handler: |_, _, _| (200, json!({"status": "ok", "version": "0.5.6"})),
     },
     Route {
         method: "GET",

@@ -41,9 +41,14 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     root = Path(directory)
     env, served, socket_path = prepare_profile_env(
         root,
-        extra_pop_keys=("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",),
+        # An address of ibus given here would go before that of this script's own.
+        extra_pop_keys=("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "IBUS_ADDRESS", "IBUS_ADDRESS_FILE"),
         settings_prefix=f"interface_size = {SCALE}\n",
     )
+    # Once installed, ibus' module for GTK is taken for each language that no other
+    # module names, as for C, its daemon running or not. Only the start that is about
+    # ibus uses it.
+    env['GTK_IM_MODULE'] = 'gtk-im-context-simple'
     leaks = []
 
     class Trap(http.server.BaseHTTPRequestHandler):
@@ -58,20 +63,31 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     threading.Thread(target=trap.serve_forever, daemon=True).start()
     target = f'http://127.0.0.1:{trap.server_port}'
     html = '''<!doctype html><html><head><meta charset="utf-8"><style>
-body { background: white; color: black; font: 24px sans-serif; padding: 24px; } button { font: inherit; margin: 12px; border: 0; padding: 8px; }
-</style></head><body><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
+body { background: #ddd; color: black; font: 24px sans-serif; padding: 24px; } main { background: white; } button, input { font: inherit; margin: 12px; border: 0; padding: 8px; }
+</style></head><body><main><h1>THEMING</h1><p id="result" style="background: rgba(0,0,0,.22)">WAITING</p>
 <input id="file" type="file" hidden>
+<button onclick="window.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();this.textContent='ESCAPEKEPT'}},{once:true});this.textContent='ESCAPEREADY'">ESCAPETEST</button>
+<dialog>A dialog</dialog><button onclick="const box=this.previousElementSibling;box.addEventListener('close',()=>this.textContent='DIALOGSHUT');box.showModal();this.textContent='DIALOGOPEN'">DIALOGTEST</button>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
-<p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p>
+<p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button>
+<label><span>WORDTEST</span> <input size="4" onfocus="this.previousElementSibling.textContent='WORDREADY'" oninput="this.previousElementSibling.textContent={'안 ':'WORDFINISHED','안 안':'WORDENDED'}[this.value]||'WORDOTHER'"></label>
+<button onclick="const field=document.querySelector('label input');field.addEventListener('keydown',()=>{for(const end=Date.now()+1000;Date.now()<end;);});field.focus()">SLOWTEST</button></p></main><footer><p></p></footer>
+<p style="margin-top: 100vh">FURTHERDOWN</p>
 <script>
 // Read after the host has applied its palette, not the authored CSS alone.
 window.addEventListener('load', () => {
-  const fill = getComputedStyle(result).backgroundColor;
   const ctx = document.createElement('canvas').getContext('2d');
-  ctx.fillStyle = fill;
-  ctx.fillRect(0, 0, 1, 1);
-  const [r, g, b, alpha] = ctx.getImageData(0, 0, 1, 1).data;
-  if (r + g + b > 0
+  const pixel = (fill) => {
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = fill;
+    ctx.fillRect(0, 0, 1, 1);
+    return [...ctx.getImageData(0, 0, 1, 1).data];
+  };
+  const [r, g, b, alpha] = pixel(getComputedStyle(result).backgroundColor);
+  // The white sheet that holds the text is the theme's page, not a card on it.
+  const sheet = pixel(getComputedStyle(document.querySelector('main')).backgroundColor);
+  const page = pixel(getComputedStyle(document.documentElement).getPropertyValue('--ai-background').trim());
+  if (r + g + b > 0 && sheet.join() === page.join()
       && Math.abs(alpha - 0.22 * 255) <= 1) document.querySelector('h1').textContent = 'DOCUMENTREADY';
 });
 let rtc = false; try { new RTCPeerConnection(); rtc = true; } catch (_) {}
@@ -94,7 +110,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             status = 200
             if path == '/health':
                 # The version check the app makes before each connection.
-                body = dict(status='ok', version='0.5.2')
+                body = dict(status='ok', version='0.5.6')
             elif path == '/api/profile':
                 body = served
             elif path == '/api/documents/1':
@@ -124,16 +140,19 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
 
     server = start_unix_server(socket_path, Provider)
     leaf = dict(id="000000000003", agent=None, view="reports", view_feed="documents")
+    pair = dict(id="000000000005", direction="right", ratio=0.5,
+                first=dict(leaf, id="000000000006"), second=dict(leaf, id="000000000007"))
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002", tabs=[
-            dict(id="000000000002", name="Fixture tab", focus=leaf['id'], tree=leaf)])])
+            dict(id="000000000002", name="Fixture tab", focus=leaf['id'], tree=leaf),
+            dict(id="000000000004", name="Together", focus="000000000006", tree=pair)])])
     library = write_library(root, model)
 
     def command(*args, check=True):
         # Bound OCR worker count on constrained runners.
         return run_command(env, *args, check=check, ocr_timeout=15)
 
-    app = wm = window = None
+    app = wm = window = other = ibus = None
     with (OUTPUT / 'app.txt').open('w') as app_log, (OUTPUT / 'wm.txt').open('w') as wm_log:
         try:
             subprocess.run(['xrdb', '-merge'], input=f'Xft.dpi: {DPI}\n', text=True, env=env, check=True)
@@ -157,7 +176,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             display_scale = DPI / 96 * SCALE / 100
             command('xdotool', 'windowsize', '--sync', window, str(round(1200 * display_scale)), str(round(820 * display_scale)))
 
-            def words():
+            def words(right=None):
+                # `right` asks one pane of the two side by side, in a window 1700 wide.
                 assert app.poll() is None, 'application exited'
                 command('import', '-window', window, str(OUTPUT / 'current.png'))
                 # Desktop controls are sparse text, not a scanned page. Automatic
@@ -166,18 +186,26 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 (OUTPUT / 'current.tsv').write_text(tsv)
                 # Tesseract quotes nothing: an icon read as a lone " is a word,
                 # not the start of a field that swallows the rows after it.
-                return list(csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE))
+                return [word for word in csv.DictReader(io.StringIO(tsv), delimiter='\t', quoting=csv.QUOTE_NONE)
+                        if right is None or right == (int(word['left']) > 985)]
 
-            def find(text, last=False):
-                found = [word for word in words() if (word.get('text') or '').strip().rstrip('.,:;') == text]
+            def find(text, last=False, right=None):
+                found = [word for word in words(right) if (word.get('text') or '').strip().rstrip('.,:;') == text]
                 found.sort(key=lambda word: (int(word['top']), int(word['left'])))
                 return (found[-1] if last else found[0]) if found else None
 
-            def click(text, last=False):
-                word = wait_for(lambda: find(text, last), text)
+            def click(text, last=False, right=None):
+                word = wait_for(lambda: find(text, last, right), text)
                 x = int(word['left']) + int(word['width']) // 2
                 y = int(word['top']) + int(word['height']) // 2
                 command('xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1')
+
+            def back_in_the_list(right=None):
+                seen = {(word.get('text') or '').strip() for word in words(right)}
+                return 'Renderer' in seen and not seen & {'DOCUMENTREADY', 'FILEBLOCKED', 'Share'}
+
+            def focused():
+                return command('xdotool', 'getwindowfocus', '-f').strip()
 
             def sandboxed_processes():
                 # Inspect only this fixture's descendants, without command arguments.
@@ -215,6 +243,45 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             click('Renderer')
             wait_for(lambda: find('DOCUMENTREADY'), 'rendered HTML with translucent background')
             wait_for(lambda: find('ISOLATIONPASSED'), 'native WebRTC restriction and CSP')
+            if SCALE == 100 and DPI == 96:
+                # The pointer rests where it pressed the card, now over a page nobody
+                # pressed, so X gives the key to the app's window.
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'Escape over the page leads back to the list')
+                click('Renderer')
+                click('ESCAPETEST')
+                wait_for(lambda: find('ESCAPEREADY'), 'page that uses one Escape')
+                command('xdotool', 'key', 'Escape')
+                wait_for(lambda: find('ESCAPEKEPT'), 'Escape heard by the page')
+                assert find('ESCAPEKEPT'), 'an Escape the page used closed its Document'
+                click('DIALOGTEST')
+                wait_for(lambda: find('DIALOGOPEN'), 'dialog of the page')
+                command('xdotool', 'key', 'Escape')
+                still_open = 'Document still open after the Escape that closed its dialog'
+                wait_for(lambda: find('DIALOGSHUT'), still_open)
+                assert find('DIALOGSHUT'), still_open
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'Escape after a press in the page leads back to the list')
+                click('Renderer')
+                wait_for(lambda: find('ISOLATIONPASSED'), 'Document opened again')
+                # Nobody pressed this page. With the pointer over it, the reader scrolls
+                # it, and the reader's key and what is typed into the chat it opens are
+                # the app's.
+                assert not find('FURTHERDOWN'), 'the page fits its pane, so nothing scrolls'
+                command('xdotool', 'key', 'Next')
+                wait_for(lambda: find('FURTHERDOWN'), 'Page Down over a page nobody pressed')
+                command('xdotool', 'key', 'c')
+                wait_for(lambda: [(word.get('text') or '').strip() for word in words()].count('Chat') > 1,
+                         'chat opened by its key over a page nobody pressed')
+                # The space keeps the caret off the word.
+                command('xdotool', 'type', '--delay', '50', 'FORTHEAPP ')
+                wait_for(lambda: find('FORTHEAPP'), 'letters for the chat over a page nobody pressed')
+                # Closed from its field, the chat hands the focus to the page, which is
+                # still not pressed: the reader goes on scrolling it.
+                command('xdotool', 'key', 'Escape')
+                wait_for(lambda: not find('FORTHEAPP'), 'chat closed')
+                command('xdotool', 'key', 'shift+space')
+                wait_for(lambda: find('DOCUMENTREADY'), 'Shift+Space back up the page once the chat was closed')
             sandbox_pids = wait_for(sandboxed_processes, 'sandboxed WebKit process')
             if SCALE == 100 and DPI == 96:
                 native_windows = set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines())
@@ -228,10 +295,117 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 assert set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines()) == native_windows, 'unexpected popup'
             assert not leaks, f'document made network requests: {leaks}'
             command('import', '-window', window, str(OUTPUT / 'document.png'))
+            if SCALE == 100 and DPI == 96:
+                # The app's chords act on the window of the page pressed last: its pane
+                # goes back to the chooser, and the keyboard to the window.
+                assert focused() != window, 'the pressed page does not have the keyboard'
+                command('xdotool', 'key', 'ctrl+shift+x')
+                wait_for(lambda: {'terminal', 'VIEWS'} & {(word.get('text') or '').strip() for word in words()},
+                         'Detach by its keys from a pressed page')
+                wait_for(lambda: focused() == window, 'keyboard back in the window of a detached page')
+                # Two pages side by side, the right one pressed after the left. That
+                # press takes the keys from the left page too: once Escape has closed
+                # the right one, what is typed over the left is the app's, here the key
+                # of the list's search and a word for it.
+                command('xdotool', 'windowsize', '--sync', window, '1700', '900')
+                # Not clicked: in a window this wide, tesseract reads no word of the
+                # sidebar beside the chooser that Detach left.
+                command('xdotool', 'key', 'ctrl+Next')
+                # The right card first: only this tab has one there.
+                for right in (True, False):
+                    click('Renderer', right=right)
+                for right in (False, True):
+                    click('FILETEST', right=right)
+                    wait_for(lambda: find('FILEBLOCKED', right=right), 'press in a page beside another')
+                command('xdotool', 'key', 'Escape')
+                wait_for(lambda: back_in_the_list(right=True), 'Escape leads the page pressed last back to its list')
+                command('xdotool', 'mousemove', '--window', window, '600', '700')
+                command('xdotool', 'key', 'slash')
+                command('xdotool', 'type', '--delay', '50', 'nowhere')
+                wait_for(lambda: find('Nothing', right=True), 'search typed over the page pressed first')
+                command('import', '-window', window, str(OUTPUT / 'side-by-side.png'))
+                # Another window comes in front and the app's comes back: a page pressed
+                # before has the keyboard again, wherever the pointer is.
+                click('ESCAPETEST', right=False)
+                wait_for(lambda: find('ESCAPEREADY'), 'press in a page that uses one Escape')
+                page = focused()
+                assert page != window, 'the pressed page does not have the keyboard'
+                other = subprocess.Popen(['xev', '-name', 'elsewhere', '-event', 'focus'], env=env, stdout=wm_log)
+                elsewhere = wait_for(lambda: command('xdotool', 'search', '--name', '^elsewhere$', check=False),
+                                     'another window').splitlines()[0]
+                wait_for(lambda: focused() == elsewhere, 'keyboard in another window')
+                command('xdotool', 'windowactivate', '--sync', window)
+                wait_for(lambda: focused() == page, 'keyboard back in the pressed page with its window')
+                command('xdotool', 'mousemove', '--window', window, '130', '500', 'key', 'Escape')
+                wait_for(lambda: find('ESCAPEKEPT'), 'Escape heard by the page once its window was back')
+                # Close pane by its keys closes the pressed page's pane, and the searched
+                # list beside it stays.
+                command('xdotool', 'key', 'ctrl+shift+w')
+                wait_for(lambda: {'Nothing', 'ESCAPEKEPT'} & {(word.get('text') or '').strip() for word in words()} == {'Nothing'},
+                         'Close pane by its keys from a pressed page')
+                wait_for(lambda: focused() == window, 'keyboard back in the window of a closed page')
             command('xdotool', 'windowactivate', '--sync', window)
             command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
             assert app.wait(timeout=15) == 0, 'application quit failed'
             if SCALE == 100 and DPI == 96:
+                # Escape in the middle of a word belongs to the input method: the page keeps
+                # its Document, and the word. ibus shows nothing by itself: it has no panel.
+                ibus = subprocess.Popen(['ibus-daemon', '--panel', 'disable', '--emoji-extension', 'disable'],
+                                        env=env, stdout=wm_log, stderr=subprocess.STDOUT)
+
+                def composes_hangul():
+                    try:
+                        command('ibus', 'engine', 'hangul', check=False)
+                        return command('ibus', 'engine', check=False) == 'hangul'
+                    except subprocess.TimeoutExpired:
+                        return False
+
+                def press_the_field(by='WORDTEST'):
+                    click('Renderer')
+                    click(by)
+                    wait_for(lambda: find('WORDREADY'), 'field of the page pressed')
+
+                def type_a_finished_word():
+                    # The engine has Latin letters at first and again after each Escape, and
+                    # this key changes to Hangul. The page is told nothing of a word under
+                    # way. This one is finished, so what it has then shows that the engine
+                    # is there and composes.
+                    command('xdotool', 'key', 'shift+space')
+                    command('xdotool', 'type', '--delay', '50', 'dks ')
+                    wait_for(lambda: find('WORDFINISHED'), 'syllable and a space from ibus in the field')
+
+                wait_for(composes_hangul, 'ibus with its Hangul engine')
+                window = None
+                app = subprocess.Popen([str(ROOT / 'target/debug/agent-interface-desktop'), '--data-dir', str(library)],
+                                       env=env | dict(GTK_IM_MODULE='ibus'), stdout=app_log, stderr=subprocess.STDOUT)
+                window = wait_for(lambda: command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid), check=False),
+                                  'window of the app with ibus').splitlines()[0]
+                command('xdotool', 'windowactivate', '--sync', window)
+                click('Documents')
+                press_the_field()
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'Escape with nothing typed leads back to the list')
+                # The page answers a key after a second, so the letter is written before the
+                # app hears that the Escape was not used. It is no word that this one ended.
+                press_the_field(by='SLOWTEST')
+                command('xdotool', 'key', 'Escape', 'd')
+                wait_for(back_in_the_list, 'Escape leads back to the list from a slow page, a letter typed after it')
+                press_the_field()
+                type_a_finished_word()
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'Escape after a finished word leads back to the list')
+                press_the_field()
+                type_a_finished_word()
+                command('xdotool', 'type', '--delay', '50', 'dks')
+                command('xdotool', 'key', 'Escape')
+                still_open = 'Document still open, with the word, after the Escape that ended it'
+                wait_for(lambda: find('WORDENDED'), still_open)
+                assert find('WORDENDED'), still_open
+                command('import', '-window', window, str(OUTPUT / 'word-ended.png'))
+                command('xdotool', 'key', 'Escape')
+                wait_for(back_in_the_list, 'the next Escape leads back to the list')
+                command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
+                assert app.wait(timeout=15) == 0, 'application quit failed with ibus'
                 # An inherited escape hatch must fail closed in the native UI.
                 env['WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS'] = '1'
                 window = None
@@ -251,12 +425,15 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 command('xdotool', 'key', '--clearmodifiers', 'ctrl+shift+q')
                 assert app.wait(timeout=15) == 0
             (OUTPUT / 'result.json').write_text(json.dumps(dict(checks=[
-                'Document API load', 'HTML render', 'authored fill opacity',
+                'Document API load', 'HTML render', 'authored fill opacity', 'sheet under the text',
                 'WebRTC disabled', 'fetch/image/WebSocket blocked',
+                *(['Escape from the page, and kept by a page that uses it', 'scrolling and letters for the app over the page',
+                  'keys taken from a page by a press in another', 'keys back in a page with its window',
+                  'Detach and Close pane by their keys from a pressed page'] if SCALE == 100 and DPI == 96 else []),
                 'process seccomp and mount isolation',
                 *(['file chooser denied', 'external navigation/new windows denied'] if SCALE == 100 and DPI == 96 else []),
                 'clean quit',
-                *(['unsafe sandbox override refused'] if SCALE == 100 and DPI == 96 else []),
+                *(['Escape that ends a word of ibus, kept from the Document', 'unsafe sandbox override refused'] if SCALE == 100 and DPI == 96 else []),
             ], scale=SCALE, dpi=DPI, sandbox_pids=sandbox_pids, requests=requests), indent=2))
             print('Linux Documents smoke passed')
         finally:
@@ -266,7 +443,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                     command('import', '-window', window, str(OUTPUT / 'current.png'))
                 except subprocess.SubprocessError:
                     pass
-            terminate_processes(app, wm, timeout=15)
+            terminate_processes(app, other, ibus, wm, timeout=15)
             server.shutdown()
             server.server_close()
             trap.shutdown()

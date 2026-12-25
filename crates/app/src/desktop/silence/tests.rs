@@ -1,8 +1,10 @@
 use super::*;
+use agent_interface_roster::profiles::Change;
 use serde_json::json;
 
 const OTHER: &str = "other-machine";
 const ONLINE: &str = "online";
+const REGISTRATION: &str = "019a7b201f007a528b136c4d2e9f0a17";
 /// How the home lists an agent that its machine has not reported.
 const DEFAULT: (&str, &str) = ("offline", "default");
 
@@ -13,6 +15,8 @@ struct Home {
     every: Duration,
     /// The machine `worker` is on.
     machine: &'static str,
+    /// Whether the home lists `worker` as online, when it says.
+    online: Option<bool>,
     now: Instant,
 }
 
@@ -22,6 +26,7 @@ impl Home {
             silences: Silences::default(),
             every: Duration::from_secs(65),
             machine: OTHER,
+            online: None,
             now: Instant::now(),
         }
     }
@@ -32,7 +37,8 @@ impl Home {
     fn roster(&mut self, listed: (&str, &str), machine: Option<(&str, u8)>) -> Snapshot {
         let mut snapshot = Snapshot::default();
         let agents = json!({"items": [{
-            "name": "worker", "state": listed.0, "state_source": listed.1,
+            "name": "worker", "registration_id": REGISTRATION,
+            "state": listed.0, "state_source": listed.1, "online": self.online,
             "machine": {"id": self.machine, "name": "old name"},
         }]});
         snapshot.update(agents.to_string().as_bytes());
@@ -230,4 +236,86 @@ fn an_agent_at_the_home_or_here_is_as_the_home_lists_it() {
     snapshot.machines[0].state = MachineState::Online;
     snapshot.machines[0].last_seen = None;
     assert_eq!(home.take(&snapshot), None);
+}
+
+/// Core can also list such an agent as not known and not online, and as stopped
+/// only once its machine has reported it.
+#[test]
+fn an_agent_that_the_home_does_not_know_waits_for_its_machines_report() {
+    let mut home = Home::with_a_stopped_worker();
+    home.online = Some(false);
+    for source in ["default", "pull"] {
+        let said = home.read(("unknown", source), (ONLINE, 1));
+        assert_eq!(said, UNREPORTED, "{source}");
+    }
+    assert_eq!(home.read(("offline", "push"), (ONLINE, 2)), None);
+
+    let mut home = Home::new();
+    home.online = Some(false);
+    let mut unread = home.roster(("unknown", "pull"), None);
+    assert_eq!(home.take(&unread), UNREPORTED, "no machines were read");
+    // A state that is pushed comes of a report.
+    assert!(unread.apply(&Change::State {
+        agent: "worker".into(),
+        registration_id: REGISTRATION.into(),
+        state: "unknown".into(),
+        reason: None,
+        since: None,
+        issue: None,
+    }));
+    assert_eq!(home.take(&unread), None);
+}
+
+/// What the home pushes comes of a report, so the agent has stopped though the last
+/// list had it only by default, and the next one may again.
+#[test]
+fn an_agent_pushed_as_stopped_has_stopped_however_it_was_listed() {
+    let mut home = Home::new();
+    home.online = Some(false);
+    let mut snapshot = home.roster(("unknown", "default"), Some((ONLINE, 1)));
+    assert_eq!(home.take(&snapshot), UNREPORTED);
+    assert!(snapshot.apply(&Change::State {
+        agent: "worker".into(),
+        registration_id: REGISTRATION.into(),
+        state: "offline".into(),
+        reason: None,
+        since: None,
+        issue: None,
+    }));
+    assert_eq!(home.take(&snapshot), None);
+    assert_eq!(home.read(DEFAULT, (ONLINE, 1)), None, "listed by default");
+}
+
+/// Its machine has reported a session and cannot tell what the agent does.
+#[test]
+fn an_unknown_agent_that_is_online_or_may_be_has_no_silent_machine() {
+    let mut home = Home::new();
+    for online in [Some(true), None] {
+        home.online = online;
+        for source in ["default", "push"] {
+            let said = home.read(("unknown", source), (ONLINE, 1));
+            assert_eq!(said, None, "{online:?} {source}");
+        }
+        let mut home = Home::new();
+        home.online = online;
+        let unread = home.roster(("unknown", "default"), None);
+        assert_eq!(
+            home.take(&unread),
+            None,
+            "{online:?}, no machines were read"
+        );
+    }
+}
+
+#[test]
+fn a_machine_out_of_reach_is_named_with_when_it_was_last_seen() {
+    let away = |seen: Option<&str>| Silence::Away {
+        machine: "build-box".into(),
+        seen: seen.map(Into::into),
+    };
+    assert_eq!(
+        away(Some("5m ago")).words(),
+        "build-box is out of reach, last seen 5m ago"
+    );
+    assert_eq!(away(None).words(), "build-box is out of reach");
 }

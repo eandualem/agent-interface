@@ -9,6 +9,7 @@ use gpui::{Bounds, Task, actions};
 use crate::library::{Library, WindowLayout};
 mod agent_groups;
 mod agent_status;
+mod browser_orders;
 mod browser_view;
 mod chooser;
 mod chooser_source;
@@ -31,6 +32,7 @@ mod follow_agent;
 pub(crate) use earlier_folders::in_place_library;
 mod frame;
 mod giving_up;
+mod handover_requests;
 mod held_browsers;
 mod icons;
 mod join_requests;
@@ -40,6 +42,7 @@ mod model_name;
 mod navigation_origin;
 mod onboarding;
 mod own_browsers;
+mod own_tmux;
 mod pane_cards;
 mod pane_drag;
 mod pane_motion;
@@ -54,6 +57,7 @@ mod profile_shells;
 mod quick;
 pub(crate) mod reads;
 mod recent_agents;
+mod sandbox_help;
 mod settings;
 pub(crate) use settings::path as settings_path;
 mod command_requests;
@@ -67,9 +71,11 @@ mod site_requests;
 mod split_resize;
 mod status;
 mod terminal;
+#[cfg(test)]
+pub(crate) use terminal::appearance_in as terminal_appearance;
 mod terms;
 mod theme_editor;
-mod themes;
+pub(crate) mod themes;
 mod turning;
 mod views;
 mod window_controls;
@@ -469,6 +475,10 @@ struct AgentMenu {
     state: agent_status::AgentState,
     stale: bool,
     stale_reason: Option<String>,
+    /// Why nothing is known of the agent, when that is so.
+    silence: Option<String>,
+    /// Whether it may be started though nobody knows if it runs.
+    may_start_unheard: bool,
     machine: Option<String>,
     in_flight: bool,
     /// Stop was chosen and waits to be confirmed.
@@ -546,6 +556,11 @@ struct Browser {
     first_open_saving: bool,
     /// First run's profile, waiting for the library to load to be bound.
     first_bind: Option<onboarding::FirstBind>,
+    /// A profile removed from this computer, until it is off its workspaces.
+    removed_profile: Option<String>,
+    /// The workspace it left, which the profile joined next opens in. Kept by
+    /// this window only.
+    unbound_workspace: Option<String>,
     /// Counts the libraries this window has opened: work started under an
     /// earlier one is dropped when it ends.
     library_generation: u64,
@@ -663,6 +678,9 @@ struct Browser {
     squeezed: Vec<quick::Group>,
     /// How wide the status row was last drawn.
     row_width: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    /// Whether the status row cut its words as last drawn: those of a failed save,
+    /// then the message in the middle.
+    row_cut: [Rc<std::cell::Cell<bool>>; 2],
     /// Where the navigation panel's workspace block was last drawn: its
     /// menu drops below it rather than over it.
     workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
@@ -670,6 +688,8 @@ struct Browser {
     /// than its tabs' column took as last drawn: the column shares the rest
     /// among the tabs, agents and connections.
     beside_tabs: Rc<std::cell::Cell<Option<f32>>>,
+    /// How tall what Core says of tmux over the agents was as last drawn.
+    tmux_line_height: Rc<std::cell::Cell<f32>>,
     /// Why a presence choice failed, with the workspace and connection it
     /// was made for.
     presence_notice: Option<status::PresenceNotice>,
@@ -791,6 +811,8 @@ struct Browser {
     /// The browsers Agent Interface Core runs that Browser panes watch, by the key
     /// such a pane holds in place of an agent.
     watched_browsers: HashMap<String, browser_view::Watched>,
+    /// What the views of held browsers among them wait for.
+    followed_browsers: held_browsers::following::Followed,
     /// The view in each shown Browser pane.
     browser_views: HashMap<String, gpui::Entity<browser_view::BrowserView>>,
     /// The Browser pane last chosen: its view gives its agent's browser the
@@ -803,6 +825,9 @@ struct Browser {
     /// save is still deciding its choice.
     openings: HashMap<String, Owed>,
     section_saving: Option<String>,
+    /// What each remote pane without a terminal is attached to, and the agent that it
+    /// is to open there.
+    expected_agents: HashMap<String, (agent_interface_model::Attachment, terminal::Expected)>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
     /// Cached shaped text widths for `status_bar()` folding decisions.

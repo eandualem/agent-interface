@@ -11,7 +11,9 @@ use gpui::{
     Context, FontStyle, FontWeight, HighlightStyle, SharedString, StrikethroughStyle, div,
     prelude::*, px,
 };
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
+use pulldown_cmark::{
+    CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream,
+};
 
 use super::{
     reading,
@@ -22,6 +24,13 @@ use crate::desktop::{
     components as ui,
     design::{TextStyle, colors, tokens},
 };
+
+#[cfg(test)]
+mod bench;
+mod code;
+mod painted;
+
+use code::{COLOURED, Code};
 
 /// How a run of blocks reads: its text style, colour, line height and the
 /// space between blocks. A document uses [`render`]; a reader's short
@@ -101,7 +110,7 @@ pub(super) enum Block {
         items: Vec<Vec<Block>>,
     },
     Quote(Vec<Block>),
-    Code(String),
+    Code(Code),
     Rule,
     Table {
         head: Vec<Inline>,
@@ -133,9 +142,10 @@ thread_local! {
 
 fn cached(text: &str, front_matter: bool) -> Rc<Vec<Block>> {
     // Oversized sources are never cached; skip hashing the whole text in the
-    // thread-local map before parsing.
+    // thread-local map before parsing. Most readers would colour their code
+    // again for every frame, so it stays plain.
     if text.len() > CACHE_BYTES / 4 {
-        return Rc::new(parse_with(text, front_matter));
+        return Rc::new(parse_with(text, front_matter, 0));
     }
     CACHE.with_borrow_mut(|cache| {
         cache.used += 1;
@@ -144,7 +154,7 @@ fn cached(text: &str, front_matter: bool) -> Rc<Vec<Block>> {
             *last = used;
             return blocks.clone();
         }
-        let blocks = Rc::new(parse_with(text, front_matter));
+        let blocks = Rc::new(parse_with(text, front_matter, COLOURED));
         if cache.bytes + text.len() > CACHE_BYTES {
             // Make room down to half the limit, oldest first, so a full
             // cache is not sorted again on the next new text.
@@ -212,7 +222,11 @@ pub(super) fn text_blocks(
                 lead = Some(text.clone());
                 continue;
             }
-            Text::Lead { text } | Text::Paragraph { text } => Block::Paragraph(plain(text)),
+            // A picture or a Video outside a decision is what it shows, in words.
+            Text::Lead { text }
+            | Text::Paragraph { text }
+            | Text::Image { text, .. }
+            | Text::Video { text, .. } => Block::Paragraph(plain(text)),
             Text::Heading { text } => Block::Heading(2, plain(text)),
             Text::List { ordered, items } => Block::List {
                 start: ordered.then_some(1),
@@ -238,7 +252,8 @@ pub(super) fn text_blocks(
                     .collect();
                 Block::Table { head, rows, widths }
             }
-            Text::Code { text, .. } => Block::Code(text.clone()),
+            // These blocks are made again for every frame.
+            Text::Code { text, .. } => Block::Code(Code::plain(text.clone())),
             Text::Option { title, text, .. } => {
                 Block::Paragraph(plain(&format!("{title}: {text}")))
             }
@@ -251,10 +266,11 @@ pub(super) fn text_blocks(
 /// Authored records contain no front matter; a leading `---` is a rule.
 #[cfg(test)]
 pub(super) fn parse_authored(text: &str) -> Vec<Block> {
-    parse_with(text, false)
+    parse_with(text, false, COLOURED)
 }
 
-fn parse_with(text: &str, front_matter: bool) -> Vec<Block> {
+/// `left` is how many bytes of its code may be coloured.
+fn parse_with(text: &str, front_matter: bool, mut left: usize) -> Vec<Block> {
     let mut body = text;
     if front_matter && text.lines().next().is_some_and(|line| line.trim() == "---") {
         let mut lines = text.split_inclusive('\n');
@@ -282,18 +298,18 @@ fn parse_with(text: &str, front_matter: bool) -> Vec<Block> {
     });
     // Unmatched Markdown delimiters can split a bare URL across adjacent text
     // events. Detect its address only after those fragments are joined.
-    let parsed = blocks(&mut TextMergeStream::new(events));
+    let parsed = blocks(&mut TextMergeStream::new(events), &mut left);
     if too_deep {
         // Keep all source text readable and copyable without constructing a
         // deeply nested native element tree, including for partially read blocks.
-        vec![Block::Code(body.to_owned())]
+        vec![Block::Code(Code::plain(body.to_owned()))]
     } else {
         parsed
     }
 }
 
 /// The blocks until the end of the enclosing container.
-fn blocks<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Block> {
+fn blocks<'a>(events: &mut impl Iterator<Item = Event<'a>>, left: &mut usize) -> Vec<Block> {
     let mut out = Vec::new();
     // Text directly in a container, as in a tight list item.
     let mut loose = Builder::default();
@@ -302,8 +318,8 @@ fn blocks<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Block> {
             Event::End(end) if !inline_end(end) => break,
             Event::Start(Tag::Paragraph) => Block::Paragraph(inline(events)),
             Event::Start(Tag::Heading { level, .. }) => Block::Heading(level as u8, inline(events)),
-            Event::Start(Tag::BlockQuote(_)) => Block::Quote(blocks(events)),
-            Event::Start(Tag::CodeBlock(_)) => {
+            Event::Start(Tag::BlockQuote(_)) => Block::Quote(blocks(events, left)),
+            Event::Start(Tag::CodeBlock(kind)) => {
                 let mut code = String::new();
                 for event in events.by_ref() {
                     match event {
@@ -317,12 +333,15 @@ fn blocks<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Block> {
                 if code.capacity() > code.len().saturating_mul(2) {
                     code.shrink_to_fit();
                 }
-                Block::Code(code)
+                Block::Code(match kind {
+                    CodeBlockKind::Fenced(info) => Code::fenced(code, &info, left),
+                    CodeBlockKind::Indented => Code::plain(code),
+                })
             }
             Event::Start(Tag::List(start)) => {
                 let mut items = Vec::new();
                 while let Some(Event::Start(Tag::Item)) = events.next() {
-                    items.push(blocks(events));
+                    items.push(blocks(events, left));
                 }
                 Block::List { start, items }
             }
@@ -341,7 +360,7 @@ fn blocks<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Block> {
                 if html.is_empty() || html.starts_with("<!--") || !html.starts_with('<') {
                     continue;
                 }
-                Block::Code(html.to_owned())
+                Block::Code(Code::plain(html.to_owned()))
             }
             Event::Rule => Block::Rule,
             event => {
@@ -759,7 +778,7 @@ fn column<V: Selectable>(
                     .overflow_hidden(),
                 &t.text.status,
             )
-            .child(selection::text(pane, code, cx))
+            .child(painted::code(pane, code, cx))
             .into_any_element(),
             Block::Rule => div()
                 .my(px(t.space.s4))
@@ -838,7 +857,7 @@ mod tests {
     fn extreme_nesting_falls_back_to_complete_source_text() {
         let source = format!("{}x", "> ".repeat(100_000));
         assert!(source.len() < 256 * 1024);
-        assert_eq!(parse_authored(&source), [Block::Code(source)]);
+        assert_eq!(parse_authored(&source), [Block::Code(Code::plain(source))]);
         // Normal nesting still renders as Markdown, not the fallback.
         assert!(matches!(
             parse_authored("> > **nested**").first(),

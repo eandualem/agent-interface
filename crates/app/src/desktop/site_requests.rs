@@ -2,23 +2,27 @@
 //! one list per verified profile connection, read again whenever the push
 //! stream says the requests or a browser changed, with Sign in, Decline,
 //! and Done or Cancel on the owner's sign-in for each. Waiting on You draws
-//! them with [`card`]; Access › Browsers answers them too. The same reads
+//! them with [`card`]; Access › Browsers answers them too, and both send the
+//! answers as one of the profile's [`BrowserOrders`]. The same reads
 //! keep which signed-in browsers agents hold, on every machine, so each is
 //! listed under its agent.
 use super::{
+    browser_orders::{About, BrowserChange, BrowserOrders, Settled},
     components as ui,
     design::{colors, tokens},
+    handover_requests::{CLOSING, Handovers, OPENING},
     held_browsers::{Held, held},
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
-    access::Failure,
     browsers::{
-        Change, Complete, Detail, Request, RequestState, SignIn, SignInState, SignInTo, State,
+        Browser, Change, Complete, Detail, Request, RequestState, SignIn, SignInState, State,
     },
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, Div, Entity, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, Div, Entity, SharedString, Subscription, Task, Window, div, prelude::*, px,
+};
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
@@ -67,15 +71,6 @@ pub(crate) fn moment(
     }
 }
 
-/// What an answer is.
-#[derive(Clone, Copy)]
-enum Answer {
-    SignIn,
-    Decline,
-    Done,
-    Cancel,
-}
-
 pub(super) struct SiteRequests {
     /// The requests waiting for the owner or being signed in for, oldest
     /// first.
@@ -83,28 +78,32 @@ pub(super) struct SiteRequests {
     /// The owner's sign-in for each request being signed in for, by
     /// request ID.
     pub sign_ins: HashMap<String, SignIn>,
-    /// Why the last answer to a request failed, by request ID.
-    pub notes: HashMap<String, String>,
     /// Whether the last read worked; none before the first.
     pub current: Option<bool>,
     /// The signed-in browsers that agents hold, on every machine, by name.
     pub held: Vec<Held>,
     /// Whether `held` was ever read.
     pub held_read: bool,
+    /// Whether the last read of `held` worked; none before the first.
+    pub held_current: Option<bool>,
     /// Reads begun so far, and the one of them `held` is from: a read begun
     /// after a hold was seen elsewhere says whether that hold is still there.
     pub asked: u64,
     pub held_as_of: u64,
-    /// The requests with an answer on its way.
-    sending: HashSet<String>,
+    /// The answers on their way and what was said of the others, as well as
+    /// what Access has to say of the browsers.
+    pub orders: Entity<BrowserOrders>,
     /// The names of other machines asking, by ID.
     machines: Machines,
+    /// Handing the held browsers over to the person and back.
+    pub handovers: Handovers,
     /// Answers made; a read begun before the latest is read again.
-    answered: u64,
-    service: Connection,
+    pub(super) answered: u64,
+    pub(super) service: Connection,
     alive: agent_interface_roster::StreamCancel,
     reading: bool,
     dirty: bool,
+    _orders: [Subscription; 2],
     _events: Task<()>,
     _read_again: Option<Task<()>>,
 }
@@ -172,22 +171,29 @@ impl SiteRequests {
                 }
             }
         });
+        let orders = BrowserOrders::shared(&service, cx);
+        let ordered = cx.observe(&orders, |_, _, cx| cx.notify());
+        let settled = cx.subscribe(&orders, |requests, _, settled: &Settled, cx| {
+            requests.settled(settled, cx);
+        });
         Self {
             open: Vec::new(),
             sign_ins: HashMap::new(),
-            notes: HashMap::new(),
             current: None,
             held: Vec::new(),
             held_read: false,
+            held_current: None,
             asked: 0,
             held_as_of: 0,
-            sending: HashSet::new(),
+            orders,
             machines: HashMap::new(),
+            handovers: Handovers::default(),
             answered: 0,
             service,
             alive,
             reading: false,
             dirty: false,
+            _orders: [ordered, settled],
             _events: events,
             _read_again: None,
         }
@@ -232,12 +238,26 @@ impl SiteRequests {
     /// could not be read stay as last known, and are read again shortly: no
     /// event follows a hold that already changed. A list that is the same
     /// is told of too: it may be the one a watch waits for.
-    fn read_held(&mut self, held: Option<Vec<Held>>, asked: u64, cx: &mut Context<Self>) {
-        let Some(held) = held else {
+    fn read_held(
+        &mut self,
+        held: Option<(Vec<Held>, Option<Vec<Browser>>)>,
+        asked: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let current = held.is_some();
+        if self.held_current.replace(current) != Some(current) {
+            cx.notify();
+        }
+        let Some((held, listed)) = held else {
             return self.read_again(cx);
         };
+        if let Some(listed) = listed {
+            self.orders
+                .update(cx, |orders, cx| orders.listed(&listed, true, cx));
+        }
         self.held_as_of = asked;
         self.held_read = true;
+        self.handovers.listed(&self.held, &held);
         self.held = held;
         cx.notify();
     }
@@ -271,7 +291,9 @@ impl SiteRequests {
             }
             self.read_again(cx);
         }
-        self.notes.retain(|id, _| open.iter().any(|r| &r.id == id));
+        let asking: Vec<&str> = open.iter().map(|r| r.id.as_str()).collect();
+        self.orders
+            .update(cx, |orders, cx| orders.requested(&asking, cx));
         if self.open != open || self.sign_ins != sign_ins || self.machines != machines {
             self.open = open;
             self.sign_ins = sign_ins;
@@ -280,85 +302,57 @@ impl SiteRequests {
         }
     }
 
-    fn read_again(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_again(&mut self, cx: &mut Context<Self>) {
         self._read_again = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(READ_AGAIN).await;
             let _ = this.update(cx, |requests, cx| requests.refresh(cx));
         }));
     }
 
-    /// Whether an answer to `id` is on its way.
-    pub fn sending(&self, id: &str) -> bool {
-        self.sending.contains(id)
-    }
-
-    fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) {
-        let sign_in = self.sign_ins.get(id).map(|s| s.id.clone());
-        if self.sending.contains(id)
-            || (matches!(answer, Answer::Done | Answer::Cancel) && sign_in.is_none())
-        {
-            return;
-        }
-        self.sending.insert(id.to_owned());
-        self.notes.remove(id);
-        cx.notify();
-        let (c, request) = (self.service.clone(), id.to_owned());
-        let sign_in = sign_in.unwrap_or_default();
-        let sent = cx.background_executor().spawn(async move {
-            match answer {
-                Answer::SignIn => c
-                    .sign_in_browser(&SignInTo::Request {
-                        request_id: request,
-                    })
-                    .map(Some),
-                Answer::Decline => c.decline_browser_request(&request).map(|()| None),
-                // Only the agent that asked gets the site from here; the
-                // owner gives it to others in Access › Browsers.
-                Answer::Done => c.complete_sign_in(&sign_in, &Complete::default()).map(Some),
-                Answer::Cancel => c.cancel_sign_in(&sign_in).map(|()| None),
-            }
+    /// Send `answer`, to `request` or to the owner's sign-in for it, unless
+    /// another to the same is under way or its machine is carrying one out,
+    /// which a Decline doesn't wait for.
+    fn answer(&mut self, request: &Request, answer: BrowserChange, cx: &mut Context<Self>) {
+        let (service, machine) = (self.service.clone(), request.machine.clone());
+        let name = request.host.clone();
+        self.orders.update(cx, |orders, cx| {
+            orders.order(service, machine, name, answer, cx)
         });
-        let id = id.to_owned();
-        cx.spawn(async move |this, cx| {
-            let result = sent.await;
-            let _ = this.update(cx, |requests, cx| requests.sent(id, answer, result, cx));
-        })
-        .detach();
     }
 
-    fn sent(
-        &mut self,
-        id: String,
-        answer: Answer,
-        result: Result<Option<Detail>, Failure>,
-        cx: &mut Context<Self>,
-    ) {
-        self.sending.remove(&id);
+    /// Show what an order to a browser changed in the requests, wherever it was
+    /// pressed, and read again: it can have changed the held browsers too.
+    fn settled(&mut self, settled: &Settled, cx: &mut Context<Self>) {
         self.answered += 1;
-        match result {
+        match (&settled.change, &settled.result) {
             // The sign-in begun shows its Done and Cancel before the read.
-            Ok(Some(detail)) if matches!(answer, Answer::SignIn) => {
-                if let Some(sign_in) = detail.sign_in
-                    && sign_in.request_id.as_deref() == Some(id.as_str())
+            (BrowserChange::SignIn(id), Ok(Some(detail))) => {
+                if let Some(sign_in) = &detail.sign_in
+                    && sign_in.request_id.as_ref() == Some(id)
                 {
-                    if let Some(request) = self.open.iter_mut().find(|r| r.id == id) {
+                    if let Some(request) = self.open.iter_mut().find(|r| &r.id == id) {
                         request.state = RequestState::SigningIn;
                     }
-                    self.sign_ins.insert(id, sign_in);
+                    self.sign_ins.insert(id.clone(), sign_in.clone());
                 }
             }
-            // Done, Cancel and Decline end the request.
-            Ok(_) => {
-                self.open.retain(|r| r.id != id);
-                self.sign_ins.remove(&id);
+            (BrowserChange::Decline(id), Ok(_)) => self.ended(id),
+            (BrowserChange::Complete(sign_in, _) | BrowserChange::CancelSignIn(sign_in), Ok(_)) => {
+                if let Some(id) = &sign_in.request_id {
+                    self.ended(id);
+                }
             }
             // A refused Done keeps its card, saying why.
-            Err(failure) => {
-                self.notes.insert(id, super::views::access_refusal(failure));
-            }
+            _ => {}
         }
         cx.notify();
         self.refresh(cx);
+    }
+
+    /// Leave out the request `id`, which its answer ended.
+    fn ended(&mut self, id: &str) {
+        self.open.retain(|r| r.id != id);
+        self.sign_ins.remove(id);
     }
 }
 
@@ -449,27 +443,56 @@ pub(super) fn heading(request: &Request) -> String {
     }
 }
 
+/// The card of something an agent asks: `heading`, and where and when beside it.
+pub(super) fn headed_card(heading: String, asked: String) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::info_card().child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(t.space.s8))
+            .child(
+                // Whole, so two requests for long hosts that differ at
+                // their ends tell apart.
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(c.text)
+                    .child(heading),
+            )
+            .child(ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(asked)),
+    )
+}
+
 /// An agent's request for a site: who asks for what and why, when, and
 /// Sign in and Decline; while the owner signs in, Done and Cancel.
 pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -> Div {
     let (t, c) = (tokens(), colors());
     let requests = entity.read(cx);
-    let sending = requests.sending(&request.id);
-    let answer = |answer: Answer| {
-        let (entity, id) = (entity.clone(), request.id.clone());
+    let about = About::Request(request.id.clone());
+    let orders = requests.orders.read(cx);
+    // Its machine takes one order at a time: this request's, or another's. A
+    // Decline waits for this request's alone, as Core makes it without the
+    // machine.
+    let under_way = orders.on(&request.machine);
+    let answering = orders.is_ordered(&about);
+    let answer = |answer: BrowserChange| {
+        let (entity, request) = (entity.clone(), request.clone());
         move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-            entity.update(cx, |requests, cx| requests.answer(&id, answer, cx));
+            entity.update(cx, |requests, cx| {
+                requests.answer(&request, answer.clone(), cx);
+            });
         }
     };
     let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
-    let button = |key: &str, label: &'static str, kind: ui::Button, then: Answer| {
-        ui::button_if(
-            !sending,
-            SharedString::from(format!("site-request-{key}-{}", request.id)),
-            label,
-            kind,
-        )
-        .when(!sending, |el| el.on_click(answer(then)))
+    let button = |key: &str, label: &'static str, kind: ui::Button, then: BrowserChange| {
+        let key = format!("site-request-{key}-{}", request.id);
+        let waits = under_way.is_some() && !matches!(then, BrowserChange::Decline(_));
+        let ready = !answering && !waits;
+        ui::button_if(ready, SharedString::from(key.clone()), label, kind)
+            .debug_selector(move || key)
+            .when(ready, |el| el.on_click(answer(then)))
     };
     let at = asked(request, &chrono::Local::now().fixed_offset()).unwrap_or_default();
     // Its Chrome window opens on the agent's machine.
@@ -498,7 +521,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
                 "cancel",
                 "Cancel",
                 ui::Button::Secondary,
-                Answer::Cancel,
+                BrowserChange::CancelSignIn(sign_in.clone()),
             ))),
         ),
         (RequestState::SigningIn, Some(sign_in)) => (
@@ -516,9 +539,16 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
                         "cancel",
                         "Cancel",
                         ui::Button::Secondary,
-                        Answer::Cancel,
+                        BrowserChange::CancelSignIn(sign_in.clone()),
                     ))
-                    .child(button("done", "Done", ui::Button::Primary, Answer::Done)),
+                    // Only the agent that asked gets the site from here; the
+                    // owner gives it to others in Access › Browsers.
+                    .child(button(
+                        "done",
+                        "Done",
+                        ui::Button::Primary,
+                        BrowserChange::Complete(sign_in.clone(), Complete::default()),
+                    )),
             ),
         ),
         // Begun elsewhere, or not read yet.
@@ -536,13 +566,13 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
                         "decline",
                         "Decline",
                         ui::Button::Secondary,
-                        Answer::Decline,
+                        BrowserChange::Decline(request.id.clone()),
                     ))
                     .child(button(
                         "sign-in",
                         "Sign in",
                         ui::Button::Primary,
-                        Answer::SignIn,
+                        BrowserChange::SignIn(request.id.clone()),
                     )),
             ),
         ),
@@ -558,26 +588,7 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
             request.agent, request.host
         )
     };
-    ui::info_card()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(t.space.s8))
-                .child(
-                    // Whole, so two requests for long hosts that differ
-                    // at their ends tell apart.
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(c.text)
-                        .child(heading(request)),
-                )
-                .child(
-                    ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(asked),
-                ),
-        )
+    headed_card(heading(request), asked)
         .children(
             (!request.reason.trim().is_empty())
                 .then(|| meta(format!("\u{201c}{}\u{201d}", request.reason.trim()))),
@@ -586,15 +597,29 @@ pub(super) fn card(entity: &Entity<SiteRequests>, request: &Request, cx: &App) -
             status.map(|status| ui::text(div().text_color(c.text), &t.text.meta).child(status)),
         )
         .child(meta(grants))
-        .children(requests.notes.get(&request.id).map(|note| {
-            ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
+        .children(orders.said(&about).map(|note| {
+            let selector = format!("site-request-refused-{}", request.id);
+            ui::text(div().text_color(c.attention_text), &t.text.meta)
+                .debug_selector(move || selector)
+                .child(note.to_owned())
         }))
-        .children(answers.map(|el| el.when(sending, |el| el.opacity(0.5))))
+        .children(under_way.and_then(|order| {
+            let words = match &order.change {
+                change if change.about() != about => order.waited_for(),
+                BrowserChange::SignIn(_) => OPENING.to_owned(),
+                BrowserChange::Complete(..) => CLOSING.to_owned(),
+                // Neither opens nor closes a window.
+                _ => return None,
+            };
+            let selector = format!("site-request-under-way-{}", request.id);
+            Some(meta(words).debug_selector(move || selector))
+        }))
+        .children(answers)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, READ_AGAIN, SiteRequests, asked, asked_at};
+    use super::{About, BrowserChange, Complete, READ_AGAIN, SiteRequests, asked, asked_at};
     use crate::desktop::tests::{FakeCore, FakeReply};
     use gpui::{Entity, TestAppContext};
     use serde_json::{Value, json};
@@ -713,6 +738,7 @@ mod tests {
                     agent: "writer".into(),
                     since: held["browser"]["holder"]["since"].as_str().unwrap().into(),
                     elsewhere: None,
+                    handover: None,
                 }]
             );
         });
@@ -751,8 +777,24 @@ mod tests {
         });
         browsers(json!([held["browser"], studio["browser"]]));
 
+        let asking = |requests: &SiteRequests, id: &str| {
+            let request = requests.open.iter().find(|r| r.id == id);
+            request.expect("an open request").clone()
+        };
+        core.enqueue(
+            "POST",
+            "/api/browsers/studio/check",
+            FakeReply::refused(409, "conflict", "Studio is busy."),
+        );
+        entity.update(cx, |requests, cx| {
+            let check = BrowserChange::Check("studio".to_owned());
+            requests.answer(&asking(requests, SIGNING), check, cx);
+        });
+        wait(cx, &entity, |r| r.answered == 1);
+
         // Done from here gives the site to the agent that asked alone; a
-        // refused one keeps its card with Core's reason.
+        // refused one keeps its card with Core's reason, and drops nothing
+        // unseen that is said of its browser.
         let complete = format!("/api/browser-sign-ins/{SIGN_IN}/complete");
         core.enqueue(
             "POST",
@@ -761,28 +803,41 @@ mod tests {
         );
         let cursor = core.request_cursor();
         entity.update(cx, |requests, cx| {
-            requests.answer(SIGNING, Answer::Done, cx)
+            let done = requests.sign_ins[SIGNING].clone();
+            let done = BrowserChange::Complete(done, Complete::default());
+            requests.answer(&asking(requests, SIGNING), done, cx);
+            assert!(requests.orders.read(cx).is_finishing(SIGN_IN));
         });
-        wait(cx, &entity, |r| r.notes.contains_key(SIGNING));
+        wait(cx, &entity, |r| r.answered == 2);
         assert_eq!(
             core.wait_for_request(cursor, "POST", &complete).json(),
             json!({})
         );
-        entity.read_with(cx, |requests, _| {
-            assert_eq!(requests.notes[SIGNING], "Finish signing in first.");
-            assert!(!requests.sending(SIGNING));
+        let said = |id: &str, requests: &SiteRequests, cx: &gpui::App| {
+            let said = requests
+                .orders
+                .read(cx)
+                .said(&About::Request(id.to_owned()));
+            said.map(str::to_owned)
+        };
+        entity.read_with(cx, |requests, cx| {
+            let refused = said(SIGNING, requests, cx);
+            assert_eq!(refused.as_deref(), Some("Finish signing in first."));
+            assert!(!requests.orders.read(cx).is_finishing(SIGN_IN));
+            assert_eq!(requests.orders.read(cx).unseen(), 1);
         });
 
         let decline = format!("/api/browser-requests/{PENDING}");
         core.enqueue("DELETE", &decline, FakeReply::raw(204, ""));
         let cursor = core.request_cursor();
         entity.update(cx, |requests, cx| {
-            requests.answer(PENDING, Answer::Decline, cx)
+            let decline = BrowserChange::Decline(PENDING.to_owned());
+            requests.answer(&asking(requests, PENDING), decline, cx)
         });
-        wait(cx, &entity, |r| !r.sending(PENDING));
+        wait(cx, &entity, |r| r.answered == 3);
         core.wait_for_request(cursor, "DELETE", &decline);
-        entity.read_with(cx, |requests, _| {
-            assert!(!requests.notes.contains_key(PENDING));
+        entity.read_with(cx, |requests, cx| {
+            assert_eq!(said(PENDING, requests, cx), None);
         });
 
         // A service that shows this app no requests still says what is held:

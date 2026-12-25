@@ -513,7 +513,18 @@ pub(super) fn linked<V: Selectable>(
     links: &[Link],
     cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
-    block(view, text, marks, links, false, cx)
+    block(view, text, marks, links, false, cx, |text| text)
+}
+
+/// [`text`] within an element that `dress` puts around it, such as one that
+/// paints code in its colours. Selecting needs only that it lays the text out.
+pub(super) fn dressed<V: Selectable, E: IntoElement>(
+    view: &V,
+    text: &str,
+    cx: &Context<V>,
+    dress: impl FnOnce(StyledText) -> E,
+) -> gpui::Stateful<gpui::Div> {
+    block(view, text, &[], &[], false, cx, dress)
 }
 
 /// Let a click on the text reach the row. The row ignores drags.
@@ -522,16 +533,17 @@ pub(super) fn row_text<V: Selectable>(
     text: &str,
     cx: &Context<V>,
 ) -> gpui::Stateful<gpui::Div> {
-    block(view, text, &[], &[], true, cx)
+    block(view, text, &[], &[], true, cx, |text| text)
 }
 
-fn block<V: Selectable>(
+fn block<V: Selectable, E: IntoElement>(
     view: &V,
     text: &str,
     marks: &[(Range<usize>, Mark)],
     links: &[Link],
     in_row: bool,
     cx: &Context<V>,
+    dress: impl FnOnce(StyledText) -> E,
 ) -> gpui::Stateful<gpui::Div> {
     let index = view.selection().borrow_mut().register(text, links);
     let selected = view.selection().borrow().range(index);
@@ -584,7 +596,7 @@ fn block<V: Selectable>(
                 cx.notify();
             }),
         )
-        .child(styled)
+        .child(dress(styled))
         .child(
             canvas(
                 |_, _, _| (),

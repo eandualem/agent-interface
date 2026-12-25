@@ -3,9 +3,13 @@
 //! HTML documents is built from it, so the same element looks the same in a
 //! skill, an answer and a document.
 
+use agent_interface_code_text::colour::Class;
 use gpui::Rgba;
 
-use crate::desktop::{components as ui, design::colors};
+use crate::desktop::{
+    components as ui,
+    design::{Colors, colors},
+};
 
 /// The colours of each reading element in the theme in use.
 pub(super) struct Reading {
@@ -33,7 +37,7 @@ const WELL_STEP: f32 = 0.035;
 /// The page moved toward the window's ground by at most [`WELL_STEP`] of
 /// lightness: a quiet well in every theme, where a light theme's grey
 /// ground would make a slab.
-fn well(page: Rgba, ground: Rgba) -> Rgba {
+pub(in crate::desktop) fn well(page: Rgba, ground: Rgba) -> Rgba {
     let lightness = |c: Rgba| (c.r + c.g + c.b) / 3.;
     let step = (lightness(page) - lightness(ground)).abs();
     // No step at all divides to infinity, which `min` keeps at the ground.
@@ -61,6 +65,24 @@ pub(super) fn look() -> Reading {
             a: 0.35,
             ..c.accent
         },
+    }
+}
+
+/// The colour of a piece of code, wherever code is shown.
+pub(super) fn colour(class: Option<Class>) -> Rgba {
+    colour_in(colors(), class)
+}
+
+/// [`colour`] for many pieces: `colors` looks the theme up each time.
+pub(super) fn colour_in(c: &Colors, class: Option<Class>) -> Rgba {
+    match class {
+        None | Some(Class::Strong | Class::Emphasis | Class::StrongEmphasis) => c.text_2,
+        Some(Class::Keyword | Class::Heading) => c.violet,
+        Some(Class::Type | Class::Link) => c.info,
+        Some(Class::Function | Class::Literal) => c.code,
+        Some(Class::Comment | Class::Punctuation) => c.muted,
+        Some(Class::String) => c.code_string,
+        Some(Class::Number) => c.code_number,
     }
 }
 
@@ -105,6 +127,21 @@ fn hex(color: Rgba) -> String {
     } else {
         format!("#{r:02x}{g:02x}{b:02x}")
     }
+}
+
+/// The colours a document's page has in the theme in use, written out: light or
+/// dark and the few that make its look. They tell a picture of the page in this
+/// theme from one in another, also in a person's own theme changed under its
+/// name. The same whether a pane or a quick view shows the page.
+pub(super) fn page_colours() -> String {
+    let design = crate::desktop::design::tokens();
+    let c = &design.colors;
+    let mut colours = String::from(if design.light { "light" } else { "dark" });
+    for color in [c.surface, c.text, c.muted, c.accent, c.field, c.line] {
+        colours.push(' ');
+        colours.push_str(&hex(color));
+    }
+    colours
 }
 
 /// The script that draws an HTML document in the theme in use: its colours

@@ -26,6 +26,7 @@ use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 use super::{
     ViewEvent, ViewPane,
     artifact_web::{Notice, Page, PageSource, Patch, Surface},
+    reading::page_colours,
 };
 use crate::desktop::{
     components as ui,
@@ -546,6 +547,8 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
     else {
         return;
     };
+    // The page's as it loaded: a change of theme from here on drops the picture.
+    let colours = page_colours();
     pane.documents.picturing = Some(cx.spawn(async move |pane, cx| {
         for attempt in 0..PICTURE_TRIES {
             cx.background_executor().timer(PICTURE_AFTER).await;
@@ -622,9 +625,10 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
                 );
                 return;
             };
-            // Verify generation did not change while snapshotting.
+            // Verify neither generation nor theme changed since the load.
             let Ok(still_current) = pane.update(cx, |pane, _| {
-                pane.documents.surface.borrow().page_generation() == generation
+                page_colours() == colours
+                    && pane.documents.surface.borrow().page_generation() == generation
                     && pane
                         .documents
                         .loaded
@@ -641,7 +645,7 @@ fn picture(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Context<ViewP
             // being let go.
             let kept = cx
                 .background_executor()
-                .spawn(async move { super::pictures::keep(&origin, &metadata, &png) });
+                .spawn(async move { super::pictures::keep(&origin, &metadata, colours, &png) });
             cx.spawn(async move |cx| {
                 if let Some(gone) = kept.await {
                     cx.update(|cx| super::pictures::taken(gone, cx));
@@ -739,6 +743,7 @@ fn on_page_loaded(pane: &mut ViewPane, id: u64, generation: u64, cx: &mut Contex
     if let Some(figures) = &mut pane.documents.figures {
         figures.bind_generation(generation);
     }
+    pane.documents.surface.borrow().ground_last();
     arm_figures(pane, cx);
     picture(pane, id, generation, cx);
 }
@@ -2025,7 +2030,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let reader = super::reader_bar::Reader {
         title: metadata.title.clone(),
         writer: metadata.author().to_owned(),
-        file: None,
+        names: None,
         controls,
     };
     super::reader_bar::frame(pane, reader, page, cx)

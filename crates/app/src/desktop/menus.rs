@@ -163,21 +163,26 @@ impl Browser {
                 })
                 .child(if agent.stale { "stale" } else { state.word() }),
         ));
+        let note = |said: String, color: gpui::Rgba| {
+            ui::text(
+                div()
+                    .px(px(t.space.s10))
+                    .pb(px(t.space.s4))
+                    .text_color(color),
+                &t.text.meta,
+            )
+            .child(said)
+        };
         if agent.stale {
-            let note = agent
+            let reason = agent
                 .stale_reason
                 .clone()
                 .unwrap_or_else(|| "State report is stale.".into());
-            menu = menu.child(
-                ui::text(
-                    div()
-                        .px(px(t.space.s10))
-                        .pb(px(t.space.s4))
-                        .text_color(c.attention_text),
-                    &t.text.meta,
-                )
-                .child(note),
-            );
+            menu = menu.child(note(reason, c.attention_text));
+        }
+        if let Some(silence) = agent.silence.clone() {
+            let why = note(silence, c.muted);
+            menu = menu.child(why.debug_selector(|| "agent-menu-silence".into()));
         }
         menu = menu.child(ui::menu_rule());
         let mark = |name: &str, color| Some(ui::icon(name, t.size.icon, color));
@@ -212,8 +217,8 @@ impl Browser {
                 })
             }
         };
-        if agent.state == AgentState::Offline {
-            menu = add(
+        let start = |menu: Div| {
+            let menu = add(
                 menu,
                 "agent-action-resume",
                 "agent-play",
@@ -221,14 +226,17 @@ impl Browser {
                 false,
                 AgentAction::Start { resume: true },
             );
-            menu = add(
+            add(
                 menu,
                 "agent-action-start",
                 "plus",
                 "Start new",
                 false,
                 AgentAction::Start { resume: false },
-            );
+            )
+        };
+        if agent.state == AgentState::Offline {
+            menu = start(menu);
         } else {
             let open_label = if agent.target.remote_profile.is_some() {
                 "Open remote terminal"
@@ -300,6 +308,11 @@ impl Browser {
                 } else {
                     stop.on_click(ask(true))
                 });
+            }
+            if agent.may_start_unheard {
+                menu = menu
+                    .child(ui::menu_rule())
+                    .child(start(div().text_color(c.muted)));
             }
         }
         menu
@@ -391,6 +404,7 @@ impl Browser {
         let profile = (!matches!(self.profile_client, Some(Err(_))))
             .then(|| match space.profile_id {
                 None => Some("Choose profile…"),
+                Some(_) if self.profile_going(cx).is_some() => None,
                 Some(_) => {
                     (self.profile_failure().is_some() || silent()).then_some("Change profile…")
                 }
@@ -529,7 +543,7 @@ impl Browser {
                     .child(ui::icon(
                         name,
                         t.size.icon_large,
-                        if chosen { c.accent } else { c.text_2 },
+                        if chosen { c.accent_text } else { c.text_2 },
                     ))
                     .on_click(cx.listener(move |browser, _, _, cx| {
                         browser.set_symbol(&ticket, origin.as_ref(), Some(name), cx)

@@ -456,7 +456,8 @@ impl Snapshot {
     /// queue the push stream reported for one agent, or the owner's
     /// presence, as the next read would show it. False, changing nothing,
     /// for [`profiles::Change::Read`], a presence chosen before the one
-    /// held, or when no agent of that name has that registration. A state just reported is no longer stale.
+    /// held, or when no agent of that name has that registration. A state just
+    /// reported is no longer stale, nor one listed for want of a report.
     pub fn apply(&mut self, change: &profiles::Change) -> bool {
         use profiles::Change;
         if let Change::Presence(presence) = change {
@@ -522,12 +523,18 @@ impl Snapshot {
             } => {
                 details.reason.clone_from(reason);
                 details.state_since = *since;
+                // The frame does not say. It comes of a report.
+                details.online = Some(state != "offline");
                 if let Some(issue) = issue {
                     details.current_issue = *issue;
                 }
-                if details.state_source.as_deref() == Some("stale") {
-                    details.state_source = None;
-                    details.evidence.clear();
+                match details.state_source.as_deref() {
+                    Some("stale") => {
+                        details.state_source = None;
+                        details.evidence.clear();
+                    }
+                    Some("default") => details.state_source = None,
+                    _ => {}
                 }
                 self.states.insert(agent.clone(), state.clone());
             }
@@ -849,6 +856,30 @@ fn truthy(value: &RawValue) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stream does not say whether the agent is online. Its machine has just
+    /// reported it, so it is, unless it stopped.
+    #[test]
+    fn a_pushed_state_says_whether_the_agent_is_online() {
+        const REGISTRATION: &str = "019a7b201f007a528b136c4d2e9f0a17";
+        for (state, online) in [("unknown", true), ("busy", true), ("offline", false)] {
+            let mut snapshot = Snapshot::default();
+            let agents = format!(
+                r#"{{"items":[{{"name":"worker","registration_id":"{REGISTRATION}","state":"unknown","online":{}}}]}}"#,
+                !online
+            );
+            snapshot.update(agents.as_bytes());
+            assert!(snapshot.apply(&profiles::Change::State {
+                agent: "worker".into(),
+                registration_id: REGISTRATION.into(),
+                state: state.into(),
+                reason: None,
+                since: None,
+                issue: None,
+            }));
+            assert_eq!(snapshot.details["worker"].online, Some(online), "{state}");
+        }
+    }
 
     #[test]
     fn swarms_keep_running_groups_with_the_coordinator_first() {

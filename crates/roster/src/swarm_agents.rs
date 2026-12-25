@@ -5,11 +5,16 @@
 /// agents, `swarm:NAME`. Either alone is a standing agent: a person may give
 /// one a swarm role or such a tag, and it must not go from the views for it.
 pub fn is_swarm_agent(role: Option<&str>, tags: &[String]) -> bool {
-    matches!(role, Some("swarm_coordinator" | "swarm_member"))
-        && tags.iter().any(|tag| {
-            tag.strip_prefix("swarm:")
-                .is_some_and(|name| !name.is_empty())
-        })
+    swarm_of(role, tags).is_some()
+}
+
+/// The swarm that brought such an agent; none for a standing one.
+pub(crate) fn swarm_of<'a>(role: Option<&str>, tags: &'a [String]) -> Option<&'a str> {
+    if !matches!(role, Some("swarm_coordinator" | "swarm_member")) {
+        return None;
+    }
+    let mut named = tags.iter().filter_map(|tag| tag.strip_prefix("swarm:"));
+    named.find(|name| !name.is_empty())
 }
 
 #[cfg(test)]

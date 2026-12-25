@@ -126,6 +126,22 @@ fn record(mut settings: Settings, at: chrono::DateTime<chrono::Utc>) -> Settings
     settings
 }
 
+/// Why the earlier library's folders couldn't be seen to.
+fn unfinished(error: &std::io::Error) -> String {
+    format!("Setup could not finish. {error}")
+}
+
+/// Why the acceptance couldn't be saved in the settings, and what to do.
+fn unsaved(error: &std::io::Error) -> String {
+    let Some(folder) = settings::saved_in() else {
+        return format!("Your settings can't be saved. ({error})");
+    };
+    format!(
+        "Your settings can't be saved in {}. Make sure that you can write there and that the disk isn't full, then choose Accept again. ({error})",
+        folder.display()
+    )
+}
+
 /// What opens the app once the terms are accepted.
 type Launch = Box<dyn FnOnce(&mut App)>;
 
@@ -143,7 +159,7 @@ struct Terms {
     focus: gpui::FocusHandle,
     /// The acceptance is being saved.
     saving: bool,
-    /// Why the last save failed.
+    /// Why the last answer couldn't be carried out, for people.
     problem: Option<String>,
 }
 
@@ -166,7 +182,7 @@ impl Terms {
                 Ok(()) => cx.quit(),
                 Err(error) => {
                     view.saving = false;
-                    view.problem = Some(error.to_string());
+                    view.problem = Some(unfinished(&error));
                     cx.notify();
                 }
             });
@@ -192,6 +208,7 @@ impl Terms {
         next.intro_seen |= self.first;
         let handle = window.window_handle();
         let decision = self.earlier.clone().zip(self.choice);
+        let moving = decision.is_some();
         cx.spawn(async move |view, cx| {
             let result = if let Some((offer, choice)) = decision {
                 cx.background_executor().spawn(async move {
@@ -226,7 +243,11 @@ impl Terms {
                     }
                     Err(error) => {
                         tracing::warn!(event = "terms_save_failed", %error, "Terms acceptance not saved");
-                        view.problem = Some(error.to_string());
+                        view.problem = Some(if moving {
+                            unfinished(&error)
+                        } else {
+                            unsaved(&error)
+                        });
                     }
                 }
                 cx.notify();
@@ -259,6 +280,7 @@ impl Terms {
     fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (t, c) = (tokens(), colors());
         let height = f32::from(window.viewport_size().height);
+        let caption = super::window_controls::caption_height(window, cx);
         let mut points = div()
             .w_full()
             .flex()
@@ -420,15 +442,16 @@ impl Terms {
             line = "Your folders are still on disk.";
             body = div().child(problem.clone());
         }
-        body = body.when_some(self.problem.clone(), |body, problem| {
+        body = body.when_some(self.problem.clone(), |body, words| {
             body.child(
                 ui::text(
                     div().pt(px(t.space.s10)).text_color(c.attention_text),
                     &t.text.meta,
                 )
-                .child(format!("Setup could not finish. {problem}")),
+                .child(words.clone())
+                .debug_selector(move || words),
             )
-            .when(self.choice.is_some() || self.earlier.is_none(), |body| {
+            .when(self.choice.is_some(), |body| {
                 body.child("Choose Accept to try again.")
             })
         });
@@ -444,12 +467,23 @@ impl Terms {
             .as_ref()
             .filter(|_| self.playing())
             .map(|clock| scene::Scene::at(clock.ms()));
+        let sizes = self.earlier.is_none() && !self.saving;
+        // Over the scene the corner is clear at any width.
+        let inside = sizes && scene.is_none() && !onboarding::corner_is_clear(window);
+        let card = card.into_any_element();
+        let card = if inside {
+            onboarding::over_interface_size(card)
+        } else {
+            card
+        };
         let stage = onboarding::opening_content(
             "terms",
             height,
+            caption,
             scene,
-            Some((title.into(), line.into(), card.into_any_element())),
+            Some((title.into(), line.into(), card)),
             false,
+            None,
         );
         let content = div()
             .relative()
@@ -497,7 +531,7 @@ impl Terms {
                     )
                 },
             )
-            .when(self.earlier.is_none() && !self.saving, |root| {
+            .when(sizes && !inside, |root| {
                 root.child(onboarding::interface_size())
             });
         super::window_controls::frame(content, "Agent Interface", window, cx).bg(ui::window_fill())
@@ -525,4 +559,75 @@ pub(super) fn exercise_skip(handle: gpui::AnyWindowHandle, cx: &mut gpui::Visual
         .unwrap();
     clock.set(tokens().motion.scene_ms);
     cx.refresh().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::VisualTestContext;
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    #[gpui::test]
+    fn an_acceptance_that_cannot_be_saved_says_where_and_what_to_do(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        Settings::default().apply();
+        let folder = settings::path().unwrap().parent().unwrap().to_path_buf();
+        // A file in the folder's place: not even root can save there.
+        std::fs::write(&folder, "").unwrap();
+        let reason = std::fs::create_dir_all(&folder).unwrap_err();
+
+        let opened = Rc::new(Cell::new(false));
+        let opens = opened.clone();
+        cx.update(|cx| show(Ok(None), false, move |_| opens.set(true), cx))
+            .unwrap();
+        let window = cx.update(|cx| cx.windows()[0]);
+        let terms = window.downcast::<Terms>().unwrap();
+        let mut cx = VisualTestContext::from_window(window, cx);
+        // The save runs on a thread of its own.
+        let accept = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while terms.read_with(cx, |view, _| view.saving).unwrap_or(false) {
+                assert!(Instant::now() < deadline, "the save did not end");
+                std::thread::sleep(Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            cx.run_until_parked();
+        };
+
+        let refused = |folder: &std::path::Path,
+                       reason: std::io::Error,
+                       cx: &mut VisualTestContext| {
+            accept(cx);
+            let said = format!(
+                "Your settings can't be saved in {}. Make sure that you can write there and that \
+                 the disk isn't full, then choose Accept again. ({reason})",
+                folder.display()
+            );
+            let problem = terms.read_with(cx, |view, _| view.problem.clone()).unwrap();
+            // debug_bounds wants a name that lives as long as the program.
+            let shown = cx.debug_bounds(Box::leak(said.clone().into_boxed_str()));
+            assert!(shown.is_some(), "not said: {said}\ninstead: {problem:?}");
+            assert!(pending() && !opened.get(), "opened without an acceptance");
+        };
+        refused(&folder, reason, &mut cx);
+
+        // A linked file is saved where the link leads, here to a missing folder.
+        let gone = folder.with_file_name("gone");
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(gone.join("own.toml"), folder.join("settings.toml")).unwrap();
+        let reason = std::fs::File::create(gone.join("own.toml")).unwrap_err();
+        refused(&gone, reason, &mut cx);
+
+        std::fs::create_dir(&gone).unwrap();
+        accept(&mut cx);
+        assert!(opened.get() && !pending());
+        assert!(accepted(&settings::load()));
+    }
 }

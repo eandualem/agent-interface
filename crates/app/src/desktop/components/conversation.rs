@@ -196,6 +196,33 @@ pub fn conversation_header(agent: Option<impl IntoElement>, minimize: Stateful<D
     .child(minimize)
 }
 
+/// Who an open conversation is with, as a button where others can be asked too. A long
+/// name is cut, and the chevron stays beside it.
+pub fn agent_button(id: &'static str, name: &str) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(t.space.s2))
+        .h(px(t.size.reader_control))
+        .px(px(t.space.s4))
+        .rounded(px(t.radius.icon_button))
+        .cursor_pointer()
+        .hover(|el| el.bg(wash(false)))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(SharedString::from(name.to_owned())),
+        )
+        .child(icon("chevron-down", t.size.icon - 2.0, c.muted))
+}
+
 /// A marker across a thread: a day, centred, or where the new messages
 /// begin (`new`), "New" in the accent between two soft rules.
 pub fn thread_divider(label: impl Into<SharedString>, new: bool) -> Div {
@@ -519,8 +546,8 @@ pub fn message_reply(
         .child(meta)
 }
 
-/// Under an agent's reply that made a revision: **Changed**, then a
-/// [`changed_chip`] for each place it changed.
+/// Under an agent's reply that made a revision, or that names files: **Changed**, then
+/// a [`changed_chip`] for each place or file it changed.
 pub fn message_changes(chips: impl IntoIterator<Item = Stateful<Div>>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -538,34 +565,45 @@ pub fn message_changes(chips: impl IntoIterator<Item = Stateful<Div>>) -> Div {
     .children(chips)
 }
 
-/// One place a revision changed, as a round-ended button that shows it.
-pub fn changed_chip(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+/// One place a revision changed, or one file an agent did, as a round-ended button that
+/// shows it, never wider than the thread. A screen reader says the `whole` of it.
+pub fn changed_chip(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    whole: &str,
+) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    let label = label.into();
     text(
         div()
             .id(id.into())
             .flex()
+            .min_w_0()
+            .max_w_full()
             .items_center()
             .h(px(t.size.conversation_chip))
             .px(px(t.space.s10))
             .rounded_full()
             .border(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(c.line_strong)
             .text_color(c.text_2)
             .cursor_pointer()
             .hover(|chip| {
                 let c = colors();
-                chip.bg(c.selected)
-                    .border_color(c.line_strong)
-                    .text_color(c.text)
+                chip.bg(c.selected).border_color(c.muted).text_color(c.text)
             }),
         &t.text.body,
     )
     .role(gpui::accesskit::Role::Button)
-    .aria_label(format!("Show {label}"))
+    .aria_label(format!("Show {whole}"))
     .debug_selector(|| "conversation-changed".into())
-    .child(label)
+    .child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(label.into()),
+    )
 }
 
 /// What a message refers to, such as a revision or a cell range.
@@ -606,6 +644,7 @@ pub fn composer_choice(
             .id(id.into())
             .flex()
             .flex_shrink_0()
+            .max_w_full()
             .items_center()
             .h(px(t.size.icon_button))
             .px(px(t.space.s8 + 1.0))
@@ -626,7 +665,14 @@ pub fn composer_choice(
             .text_color(c.text_2)
             .hover(|el| el.bg(colors().selected))
     })
-    .child(label.into())
+    .child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(label.into()),
+    )
 }
 
 /// Give up grown field height before the thread shrinks below `thread_least`.

@@ -1,6 +1,7 @@
 //! Attach to an existing session without starting a server or changing its size.
 
-use crate::{control::PaneId, layout};
+use crate::{control::PaneId, layout, own::Places};
+use rustix::event::{PollFd, PollFlags, Timespec};
 use std::{
     io,
     path::Path,
@@ -41,10 +42,11 @@ pub struct Connection {
 /// to preserve the session environment and `ignore-size`, so the session keeps
 /// its geometry until the caller declares a size. It never creates a helper, session, window or pane.
 /// [`crate::discovery::session_gone`] tells a missing session from other failures.
+/// [`crate::server::mismatched`] tells a server that no tmux here can open.
 /// Call on a worker: executable verification takes at most five seconds and
 /// each discovery query is bounded to three seconds.
 pub fn connect(socket: &Path, session: &str) -> io::Result<Connection> {
-    connect_selected(socket, session, None, false)
+    connect_here(socket, session, None, false)
 }
 
 /// View a previously listed window without selecting it on the source session.
@@ -54,7 +56,7 @@ pub fn connect_window(
     session: &str,
     window: &SessionWindow,
 ) -> io::Result<Connection> {
-    connect_selected(socket, session, Some(window), false)
+    connect_here(socket, session, Some(window), false)
 }
 
 /// Reconnect to the saved session, including after an explicit ordinary-shell
@@ -66,7 +68,17 @@ pub fn connect_reopened(
     session: &str,
     window: &SessionWindow,
 ) -> io::Result<Connection> {
-    connect_selected(socket, session, Some(window), true)
+    connect_here(socket, session, Some(window), true)
+}
+
+fn connect_here(
+    socket: &Path,
+    session: &str,
+    selected: Option<&SessionWindow>,
+    reopened: bool,
+) -> io::Result<Connection> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    connect_selected(&Places::here(&path), socket, session, selected, reopened)
 }
 
 const WINDOW_FORMAT: &str =
@@ -91,22 +103,31 @@ pub fn session_windows(socket: &Path, window: &SessionWindow) -> io::Result<Vec<
     parse_windows(&result.stdout, &window.source)
 }
 
-fn connect_selected(
+pub(crate) fn connect_selected(
+    places: &Places<'_>,
     socket: &Path,
     session: &str,
-    mut selected: Option<&SessionWindow>,
+    window: Option<&SessionWindow>,
     reopened: bool,
 ) -> io::Result<Connection> {
+    let mut selected = window;
     if !socket.is_absolute() || session.is_empty() || session.contains([':', '\n', '\r', '\0']) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid session address",
         ));
     }
-    crate::preflight::check_executable(&tmux_binary()?)?;
+    let mut tmux = places.for_server(socket, true)?;
+    let mut own = crate::preflight::check_executable(&tmux)?;
     // tmux can read an ID-shaped name such as `$0` as an ID even after `=`.
     // Resolve the literal name by listing first, then target its numeric ID.
     let resolved = crate::discovery::read_attachment_policy(socket, session)?;
+    // The server may have dropped that tmux unheard, and another one fits.
+    let fitting = places.for_server(socket, true)?;
+    if fitting != tmux {
+        own = crate::preflight::check_executable(&fitting)?;
+        tmux = fitting;
+    }
     let identity = format!("${}", resolved.session_id);
     let target = format!("{identity}:");
     let mut query = command(socket)?;
@@ -203,7 +224,7 @@ fn connect_selected(
             return Err(io::Error::other("Window changed"));
         }
     }
-    let mut client = command(socket)?
+    let mut client = with(&tmux, socket)?
         .args([
             "-C",
             "attach-session",
@@ -217,11 +238,26 @@ fn connect_selected(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    if let Err(error) = verify_client(socket, &mut client, source) {
-        tracing::debug!(event = "control_client_verification_failed", client_pid = client.id(), error_kind = ?error.kind(), "Control client attachment could not be verified");
+    let verified = verify_client(&tmux, socket, &mut client, source);
+    if !matches!(verified, Ok(true)) {
         let _ = client.kill();
         let _ = client.wait();
-        return Err(error);
+    }
+    match verified {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::debug!(
+                event = "control_client_kept_out",
+                client_pid = client.id(),
+                "The server answers, but its control client says nothing"
+            );
+            places.kept_out(socket, &tmux, own.trim_start_matches("tmux "))?;
+            return connect_selected(places, socket, session, window, reopened);
+        }
+        Err(error) => {
+            tracing::debug!(event = "control_client_verification_failed", client_pid = client.id(), error_kind = ?error.kind(), "Control client attachment could not be verified");
+            return Err(error);
+        }
     }
     tracing::debug!(
         event = "control_client_attached",
@@ -241,43 +277,76 @@ fn connect_selected(
     })
 }
 
-fn verify_client(socket: &Path, client: &mut Child, source: &str) -> io::Result<()> {
+/// Wait until the server lists `client` and the client has said something: a
+/// server of another version may list one whose input and output it never got.
+/// False if the server lists the client to the end and answers, but the client
+/// has not said a byte. One that was never listed may only be slow.
+fn verify_client(tmux: &Path, socket: &Path, client: &mut Child, source: &str) -> io::Result<bool> {
+    let failed = || Err(io::Error::other("Control client did not attach"));
     let deadline = Instant::now() + Duration::from_secs(3);
     let pid = client.id().to_string();
     let mut retry_delay = Duration::from_millis(1);
     loop {
-        if client.try_wait()?.is_some() || Instant::now() >= deadline {
-            return Err(io::Error::other("Control client did not attach"));
+        if client.try_wait()?.is_some() {
+            return failed();
         }
-        let mut query = command(socket)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let mut query = with(tmux, socket)?;
         query.args([
             "list-clients",
             "-F",
             "#{client_pid} #{pid}/#{session_created}/#{session_id}",
         ]);
-        let result =
-            crate::discovery::capture(query, deadline.saturating_duration_since(Instant::now()))?;
+        // The last one ends after the deadline, and shows that the server
+        // answers: one that is too busy says nothing of the client.
+        let limit = remaining.max(Duration::from_millis(500));
+        let result = crate::discovery::capture(query, limit)?;
         if !result.status.success() {
             return Err(io::Error::other("Session unavailable"));
         }
         let text = std::str::from_utf8(&result.stdout).map_err(io::Error::other)?;
-        for line in text.lines() {
-            if let Some((candidate, attached_source)) = line.split_once(' ')
-                && candidate == pid
-            {
-                return if attached_source == source {
-                    Ok(())
-                } else {
-                    Err(io::Error::other("Session changed while attaching"))
-                };
-            }
+        let listed = text
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .find(|(candidate, _)| *candidate == pid);
+        if listed.is_some_and(|(_, attached)| attached != source) {
+            return Err(io::Error::other("Session changed while attaching"));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(Instant::now());
+        let spoke = if listed.is_some() {
+            speaks(client, left)?
+        } else {
+            std::thread::sleep(retry_delay.min(left));
+            retry_delay = (retry_delay * 2).min(Duration::from_millis(5));
+            speaks(client, Duration::ZERO)?
+        };
+        if spoke && listed.is_some() {
+            return Ok(true);
+        }
         if remaining.is_zero() {
-            return Err(io::Error::other("Control client did not attach"));
+            return if listed.is_some() {
+                Ok(false)
+            } else {
+                failed()
+            };
         }
-        std::thread::sleep(retry_delay.min(remaining));
-        retry_delay = (retry_delay * 2).min(Duration::from_millis(5));
+    }
+}
+
+/// Whether `client` has said something, waiting for it up to `limit`. Whoever
+/// reads the client gets every byte of it.
+fn speaks(client: &Child, limit: Duration) -> io::Result<bool> {
+    let output = client
+        .stdout
+        .as_ref()
+        .expect("the client's output is piped");
+    let limit = Timespec::try_from(limit).map_err(io::Error::other)?;
+    let mut waited = [PollFd::new(output, PollFlags::IN)];
+    match rustix::event::poll(&mut waited, Some(&limit)) {
+        // Poll alone won't do: at the end of a pipe, macOS reports input
+        // although there is not a byte.
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(rustix::io::ioctl_fionread(output)? > 0),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -327,43 +396,21 @@ fn parse_windows(bytes: &[u8], source: &str) -> io::Result<Vec<SessionWindow>> {
     Ok(windows)
 }
 
-/// The tmux executable. Finder launches do not normally inherit the shell's
-/// Homebrew PATH, so honour PATH first, then the two standard macOS
-/// installation locations.
+/// The tmux executable: the person's own from PATH or Homebrew's places, else
+/// the one the app brought. With several it may ask each for its version, so
+/// call on a worker, and not under a lock others wait for. A server that runs
+/// already may need another: [`crate::server::tmux_for`].
 pub fn tmux_binary() -> io::Result<std::path::PathBuf> {
-    tmux_binary_on(&std::env::var_os("PATH").unwrap_or_default())
-}
-
-/// The tmux executable on `path`, else at the standard macOS locations.
-pub(crate) fn tmux_binary_on(path: &std::ffi::OsStr) -> io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let candidates = std::env::split_paths(path).map(|directory| directory.join("tmux"));
-    let fallbacks = if cfg!(target_os = "macos") {
-        vec![
-            "/opt/homebrew/bin/tmux".into(),
-            "/usr/local/bin/tmux".into(),
-        ]
-    } else {
-        Vec::new()
-    };
-    candidates
-        .chain(fallbacks)
-        .find(|path| {
-            path.metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        })
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "tmux is not installed or is not on PATH",
-            )
-        })
+    crate::own::choose(&std::env::var_os("PATH").unwrap_or_default())
 }
 
 pub(crate) fn command(socket: &Path) -> io::Result<Command> {
-    let binary = tmux_binary()?;
-    let mut command = Command::new(binary);
+    with(&crate::server::tmux_for(socket)?, socket)
+}
+
+/// A command of `tmux` to the server at `socket`, which it never starts.
+pub(crate) fn with(tmux: &Path, socket: &Path) -> io::Result<Command> {
+    let mut command = Command::new(tmux);
     command
         .env_clear()
         .envs(std::env::vars_os().filter(|(key, _)| {

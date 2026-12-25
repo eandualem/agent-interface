@@ -23,7 +23,7 @@ use crate::desktop::{
 use agent_interface_roster::profiles::{
     Connection, Error,
     runtime_accounts::{
-        Account, AgentAccount, AgentSignIn, CodeFormat, Failure, NextAction, Outcome, SignIn,
+        Account, AgentAccount, AgentSignIn, CodeFormat, Failure, NextAction, Outcome, Plan, SignIn,
         SignInState, Snapshot, Start, Surface,
     },
 };
@@ -33,6 +33,7 @@ use gpui::{
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+mod plan;
 #[cfg(test)]
 mod tests;
 
@@ -74,6 +75,8 @@ pub(super) struct Choice {
     labels: Vec<String>,
     /// Why it can't be signed in to here, when it can't.
     pub(super) unavailable: Option<String>,
+    /// Whether its sign-in can ask which of the account's plans to use.
+    choose_plan: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -164,7 +167,10 @@ pub(super) struct Spot {
 /// The Add an account and Finish in your browser dialog.
 pub(super) struct Dialog {
     pub(super) selection: std::cell::RefCell<selection::Selection>,
+    /// The device code copied, or left alone for the page's address.
     copied: Option<String>,
+    /// The page's address, while it is what was copied last.
+    copied_page: Option<String>,
     connection: Connection,
     /// Where the login is kept: picked first, never changed once the
     /// sign-in starts.
@@ -260,6 +266,8 @@ pub(super) struct Dialog {
     keys: Option<gpui::FocusHandle>,
     /// The page last opened in the browser.
     opened: Option<String>,
+    /// The plan chosen, where Core asks for one.
+    plan: plan::Choosing,
     _poll: Option<Task<()>>,
 }
 
@@ -469,6 +477,7 @@ impl Dialog {
             return;
         };
         let connection = self.connection.clone();
+        let choose_plan = confirmed.can_choose_plan();
         self.busy = true;
         self.adopted = false;
         self.note = None;
@@ -478,7 +487,7 @@ impl Dialog {
         self.asked = Some(reply.clone());
         let answered = reply.clone();
         let started = cx.background_executor().spawn(async move {
-            let started = match connection.start_agent_sign_in(&agent) {
+            let started = match connection.start_agent_sign_in(&agent, choose_plan) {
                 Ok(started) => started,
                 Err(failure) => {
                     answered.answered(None);
@@ -559,6 +568,7 @@ impl Dialog {
         Self {
             selection: Default::default(),
             copied: None,
+            copied_page: None,
             connection,
             place,
             machines: Vec::new(),
@@ -601,6 +611,7 @@ impl Dialog {
             declined: false,
             keys: window.focused(cx),
             opened: None,
+            plan: Default::default(),
             _poll: None,
         }
     }
@@ -938,6 +949,10 @@ impl Dialog {
         let (connection, machine) = (self.connection.clone(), self.place.machine.clone());
         let new = matches!(start, Start::New { .. });
         let remote = !self.here();
+        let choose_plan = self
+            .choices
+            .iter()
+            .any(|choice| Some(&choice.runtime) == self.runtime.as_ref() && choice.choose_plan);
         self.busy = true;
         self.adopted = false;
         self.note = None;
@@ -947,13 +962,14 @@ impl Dialog {
         self.asked = Some(reply.clone());
         let answered = reply.clone();
         let started = cx.background_executor().spawn(async move {
-            let (result, recovered) = match connection.start_account_sign_in(&machine, &start) {
-                Err(failure) if maybe_started(&failure, &start) => (
-                    recover(&connection, &machine, !remote, &start).ok_or(failure),
-                    true,
-                ),
-                started => (started, false),
-            };
+            let (result, recovered) =
+                match connection.start_account_sign_in(&machine, &start, choose_plan) {
+                    Err(failure) if maybe_started(&failure, &start) => (
+                        recover(&connection, &machine, !remote, &start).ok_or(failure),
+                        true,
+                    ),
+                    started => (started, false),
+                };
             let ours = result
                 .as_ref()
                 .ok()
@@ -1055,6 +1071,7 @@ impl Dialog {
         let had_typing = self.typing.is_some();
         self.stop_typing(cx);
         let had_fields = self.copied.take().is_some()
+            | self.copied_page.take().is_some()
             | self.clipboard.take().is_some()
             | self.opened.take().is_some()
             | self.picked.take().is_some()
@@ -1062,7 +1079,9 @@ impl Dialog {
             | self.note.take().is_some();
         let had_action = match &mut self.stage {
             Stage::Running(action) => {
-                action.url.take().is_some() | action.user_code.take().is_some()
+                action.url.take().is_some()
+                    | action.user_code.take().is_some()
+                    | !std::mem::take(&mut action.plans).is_empty()
             }
             _ => false,
         };
@@ -1386,15 +1405,32 @@ impl Dialog {
         {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_owned()));
             self.copied = Some(code.to_owned());
+            self.copied_page = None;
             cx.notify();
         }
+    }
+
+    /// Copy the page's whole address, for a browser the app can't open. The
+    /// device code counts as copied, or the next beat would put it in the
+    /// address's place.
+    fn copy_page(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.page().map(str::to_owned) else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
+        self.copied = self.device_code().map(str::to_owned);
+        self.copied_page = Some(url);
+        cx.notify();
     }
 
     fn page(&self) -> Option<&str> {
         let action = self.under_way()?;
         if action.state != SignInState::Waiting
             || self.challenge_blocked()
-            || action.next_action == NextAction::None
+            || matches!(
+                action.next_action,
+                NextAction::ChoosePlan | NextAction::None
+            )
             || self.unanswered
             || self.cancelling
             || self.unconfirmed
@@ -1566,7 +1602,7 @@ impl Dialog {
 
     /// Take a new clipboard text as the code to confirm, while the paste
     /// step is shown in the active window and nothing else is being done
-    /// with a code.
+    /// with a code. The page's own address is none.
     fn pick_up(&mut self, cx: &mut Context<Self>) {
         if !self.here()
             || !self.wants_code()
@@ -1589,7 +1625,7 @@ impl Dialog {
         self.picked = text
             .as_deref()
             .map(str::trim)
-            .filter(|code| CodeFormat::admits(format, code))
+            .filter(|code| CodeFormat::admits(format, code) && self.page() != Some(*code))
             .map(str::to_owned);
         self.clipboard = Some(text);
         cx.notify();
@@ -1729,30 +1765,13 @@ impl Dialog {
                         }
                         dialog.take(action, cx);
                     }
-                    Err(failure) if missing(&failure) => dialog.lose(cx),
-                    Err(failure) if completed(&failure) => {
-                        dialog.finished = true;
-                        dialog.clear_challenge(cx, false);
-                        dialog.unreachable = false;
-                    }
-                    Err(Failure::Refused(refusal))
-                        if refusal.reason.as_deref() == Some("sign_in_expired") =>
-                    {
-                        dialog.unreachable = false;
-                        dialog.take(
-                            SignIn {
-                                state: SignInState::Expired,
-                                next_action: NextAction::None,
-                                url: None,
-                                user_code: None,
-                                ..action
-                            },
-                            cx,
-                        );
-                    }
                     // The next beat reads where it stands; a code Core may
                     // have taken holds the next until then.
                     Err(failure) => {
+                        if dialog.ended_by(&failure, &action, cx) {
+                            cx.notify();
+                            return;
+                        }
                         // Core moved past the code, or may have taken it.
                         dialog.unanswered = lost(&failure)
                             || matches!(&failure, Failure::Refused(refusal)
@@ -1769,6 +1788,35 @@ impl Dialog {
             });
         })
         .detach();
+    }
+
+    /// Take that Core refused a code or a plan because the sign-in is over.
+    /// Returns whether it is.
+    fn ended_by(&mut self, failure: &Failure, action: &SignIn, cx: &mut Context<Self>) -> bool {
+        if missing(failure) {
+            self.lose(cx);
+        } else if completed(failure) {
+            self.finished = true;
+            self.clear_challenge(cx, false);
+            self.unreachable = false;
+        } else if matches!(failure, Failure::Refused(refusal)
+            if refusal.reason.as_deref() == Some("sign_in_expired"))
+        {
+            self.unreachable = false;
+            self.take(
+                SignIn {
+                    state: SignInState::Expired,
+                    next_action: NextAction::None,
+                    url: None,
+                    user_code: None,
+                    ..action.clone()
+                },
+                cx,
+            );
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Who uses the new account. Offered only once a read shows it and it
@@ -1893,7 +1941,7 @@ impl Dialog {
                         } else {
                             dialog.unconfirmed = true;
                             dialog.note = Some(format!(
-                                "{} Close again to leave it; it ends when it expires.",
+                                "{} Choose Cancel again to leave it; it ends when it expires.",
                                 dialog.refusal(failure)
                             ));
                         }
@@ -2117,6 +2165,7 @@ fn choices(snapshot: &Snapshot, name: &str, local: bool) -> Vec<Choice> {
             labels: pool.items.iter().map(|a| a.label.clone()).collect(),
             unavailable: (!pool.can_sign_in(local))
                 .then(|| words::sign_in_blocked(pool, name, local)),
+            choose_plan: pool.can_choose_plan(),
         })
         .collect()
 }
@@ -2124,14 +2173,18 @@ fn choices(snapshot: &Snapshot, name: &str, local: bool) -> Vec<Choice> {
 /// Generic protocol validation for a waiting sign-in prompt, independent of
 /// which CLI produced it.
 fn valid_prompt(action: &SignIn) -> bool {
+    let page = action.url.as_deref().is_some_and(web_page);
     action.state == SignInState::Waiting
-        && action.url.as_deref().is_some_and(web_page)
         && match action.next_action {
-            NextAction::OpenUrl | NextAction::PasteIntoApp => true,
-            NextAction::EnterOnSite => action
-                .user_code
-                .as_ref()
-                .is_some_and(|code| !code.trim().is_empty()),
+            NextAction::OpenUrl | NextAction::PasteIntoApp => page,
+            NextAction::EnterOnSite => {
+                page && action
+                    .user_code
+                    .as_ref()
+                    .is_some_and(|code| !code.trim().is_empty())
+            }
+            // Chosen in the dialog, with no page.
+            NextAction::ChoosePlan => true,
             NextAction::None => false,
         }
 }
@@ -2305,14 +2358,17 @@ impl Dialog {
             (true, Some(runtime)) => format!("Add {} {runtime} account", words::article(runtime)),
             _ => "Add an account".into(),
         };
-        let mut card = card.child(title(self, cx, heading)).child(line(
-            self,
-            cx,
-            format!(
-                "Your first account becomes the default for this CLI on {}. To use an existing account, choose it in Agents.",
-                words::on_machine(&self.place.name, self.place.local)
-            ),
-        ));
+        let mut first = format!(
+            "Your first account becomes the default for this CLI on {}.",
+            words::on_machine(&self.place.name, self.place.local)
+        );
+        // Alone it stands in a first run, which has no Agents tab yet.
+        if !self.alone {
+            first.push_str(" To use an existing account, choose it in Agents.");
+        }
+        let mut card = card
+            .child(title(self, cx, heading))
+            .child(line(self, cx, first));
         if self.machines.len() > 1 {
             card = card.child(self.machine_list(cx));
         }
@@ -2375,7 +2431,7 @@ impl Dialog {
                         }),
                     );
                 list = list.child(match choice.unavailable {
-                    Some(_) => row.opacity(c.pane_dim),
+                    Some(_) => row.opacity(c.off_dim),
                     None => row.cursor_pointer().on_click(
                         cx.listener(move |dialog, _, _, cx| dialog.choose(runtime.clone(), cx)),
                     ),
@@ -2414,7 +2470,6 @@ impl Dialog {
                         Button::Primary,
                     )
                     .debug_selector(|| "sign-in-continue".into())
-                    .when(!can, |el| el.opacity(c.pane_dim))
                     .when(can, |el| {
                         el.on_click(cx.listener(|dialog, _, _, cx| dialog.continue_in_browser(cx)))
                     })
@@ -2498,11 +2553,7 @@ impl Dialog {
                 .rounded(px(t.radius.row))
                 .border(px(t.size.hairline))
                 .border_color(if picked { c.focus } else { c.line_strong })
-                .child(ui::icon(
-                    if picked { "circle-check" } else { "circle" },
-                    t.size.icon,
-                    if picked { c.accent_text } else { c.muted },
-                ))
+                .child(circle(picked))
                 .child(
                     div()
                         .flex_1()
@@ -2588,7 +2639,7 @@ impl Dialog {
             }),
         );
         let only = match why_not {
-            Some(_) => only.opacity(c.pane_dim),
+            Some(_) => only.opacity(c.off_dim),
             None => only
                 .cursor_pointer()
                 .on_click(cx.listener(|dialog, _, _, cx| dialog.set_use(Use::Only, cx))),
@@ -2679,6 +2730,7 @@ impl Dialog {
         // until Core confirms it, it is not said to be cancelled.
         let expired = !self.finished && self.lapsed();
         let cancelling = (self.cancelling || self.unconfirmed) && !action.state.ended() && !expired;
+        let asked = self.plans().is_some();
         let action = if (self.gone
             || expired
             || self.finished
@@ -2691,7 +2743,11 @@ impl Dialog {
                 // A missing reply cannot extend a challenge's deadline.
                 state: if expired || self.gone {
                     SignInState::Expired
-                } else if self.finished || self.unanswered {
+                } else if self.finished
+                    || self.unanswered
+                    // Not asked for where it can't be answered now.
+                    || (plan::asks(action) && !asked && !cancelling)
+                {
                     SignInState::SigningIn
                 } else {
                     action.state
@@ -2720,6 +2776,8 @@ impl Dialog {
             vec!["It is no longer under way.".into()]
         } else if cancelling {
             vec!["Waiting for Agent Interface Core to confirm.".into()]
+        } else if self.unanswered && !expired && action.next_action == NextAction::ChoosePlan {
+            vec![words::PLAN_UNANSWERED.into()]
         } else if unconfirmed || action.state == SignInState::SignedIn {
             self.signed_in_lines(action, runtime)
         } else if action.state == SignInState::Failed {
@@ -2727,6 +2785,8 @@ impl Dialog {
                 action,
                 self.renewal_account.is_some() || action.account_id.is_some(),
             )]
+        } else if asked && self.renewal_account.is_some() {
+            vec![words::which_plan(&self.name)]
         } else {
             vec![words::sign_in_body(action, runtime)]
         };
@@ -2749,9 +2809,12 @@ impl Dialog {
                 (!self.gone
                     && !cancelling
                     && !unconfirmed
+                    // They give their room to the plans.
+                    && !asked
                     && (!action.state.ended() || action.state == SignInState::SignedIn))
-                    .then(|| self.steps(action, runtime)),
+                    .then(|| self.steps(action, runtime, cx)),
             )
+            .children(page.map(|page| self.address(page, cx)))
             .children(self.device_code().map(|code| {
                 div()
                     .id("sign-in-user-code")
@@ -2769,17 +2832,18 @@ impl Dialog {
                             cx.listener(|dialog, _, _, cx| dialog.copy_device_code(true, cx)),
                         ),
                     )
-                    .when(self.copied.as_deref() == Some(code), |el| {
-                        el.child(
-                            ui::text(div().text_color(c.ok), &t.text.meta).child(selection::text(
-                                self,
-                                "Copied to clipboard",
-                                cx,
-                            )),
-                        )
-                    })
+                    .when(
+                        self.copied.as_deref() == Some(code) && self.copied_page.is_none(),
+                        |el| {
+                            el.child(
+                                ui::text(div().text_color(c.ok), &t.text.meta)
+                                    .child(selection::text(self, "Copied to clipboard", cx)),
+                            )
+                        },
+                    )
             }))
-            .child(
+            // The account's box gives its room to the plans too.
+            .children((!asked).then(|| {
                 div()
                     .flex()
                     .flex_col()
@@ -2807,8 +2871,8 @@ impl Dialog {
                                 cx,
                             ),
                         ),
-                    ),
-            );
+                    )
+            }));
         if self.wants_code() {
             if let Some(code) = &self.picked {
                 let send = code.clone();
@@ -2846,7 +2910,6 @@ impl Dialog {
                                         "Send code",
                                         Button::Primary,
                                     )
-                                    .when(self.busy, |el| el.opacity(c.pane_dim))
                                     .when(!self.busy, |el| {
                                         el.on_click(cx.listener(move |dialog, _, _, cx| {
                                             dialog.send_code(send.clone(), cx)
@@ -2857,6 +2920,7 @@ impl Dialog {
                 );
             } else if let Some((field, _)) = &self.typing {
                 let field = field.clone();
+                let ready = !self.busy && !field.read(cx).value().trim().is_empty();
                 let hint = match self.action().and_then(|action| action.code_format) {
                     Some(CodeFormat::CodeOrCallbackUrl) => "Code or address from the page",
                     _ => "Code from the page",
@@ -2874,13 +2938,12 @@ impl Dialog {
                         )
                         .child(
                             ui::button_if(
-                                !self.busy,
+                                ready,
                                 "sign-in-send-typed",
                                 "Send code",
                                 Button::Primary,
                             )
-                            .when(self.busy, |el| el.opacity(c.pane_dim))
-                            .when(!self.busy, |el| {
+                            .when(ready, |el| {
                                 el.on_click(cx.listener(move |dialog, _, _, cx| {
                                     let code = field.read(cx).value().trim().to_owned();
                                     dialog.send_code(code, cx)
@@ -2902,6 +2965,7 @@ impl Dialog {
                 ));
             }
         }
+        card = card.children(self.plan_question(cx));
         let links = ui::text(
             div().flex().flex_wrap().items_center().gap(px(t.space.s14)),
             &t.text.meta,
@@ -2946,7 +3010,11 @@ impl Dialog {
                     "Can't reach Agent Interface Core to follow the sign-in. Trying again.".into(),
                 )
             }))
-            .children(self.note.clone().map(|text| warning(self, cx, text)))
+            .children(
+                self.note
+                    .clone()
+                    .map(|text| warning(self, cx, text).debug_selector(|| "sign-in-note".into())),
+            )
             .when(ended, |el| {
                 el.child(
                     buttons().child(
@@ -2960,10 +3028,59 @@ impl Dialog {
 }
 
 impl Dialog {
-    /// A sign-in's three steps, each marked done, current or ahead.
-    fn steps(&self, action: &SignIn, runtime: &str) -> gpui::Div {
+    /// The way to `page` where no browser opened it: its address, cut to one
+    /// line, and copied whole.
+    fn address(&self, page: &str, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let at = words::sign_in_step(action, self.opened.is_some());
+        ui::text(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s2))
+                .text_color(c.muted),
+            &t.text.meta,
+        )
+        .child(selection::text(
+            self,
+            "No page opened? Copy its address and open it in any browser.",
+            cx,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(t.space.s14))
+                .child(ui::mono(page.to_owned()).min_w_0())
+                .child(
+                    ui::link(div().id("sign-in-copy-page"))
+                        .debug_selector(|| "sign-in-copy-page".into())
+                        .flex_none()
+                        .child("Copy address")
+                        .on_click(cx.listener(|dialog, _, _, cx| dialog.copy_page(cx))),
+                )
+                .when(self.copied_page.as_deref() == Some(page), |el| {
+                    el.child(div().flex_none().text_color(c.ok).child("Address copied"))
+                }),
+        )
+    }
+
+    /// Whether a code was brought back into the app, sent or not, also while
+    /// none can be given. Sending one is all that keeps the steps' sign-in busy.
+    fn brought(&self, cx: &gpui::App) -> bool {
+        self.busy
+            || self.picked.is_some()
+            || self
+                .typing
+                .as_ref()
+                .map_or(self.draft.is_some(), |(field, _)| {
+                    !field.read(cx).value().trim().is_empty()
+                })
+    }
+
+    /// A sign-in's three steps, each marked done, current or ahead.
+    fn steps(&self, action: &SignIn, runtime: &str, cx: &gpui::App) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let at = words::sign_in_step(action, self.brought(cx));
         let on = words::on_machine(&self.place.name, self.place.local);
         let mut steps = div().flex().flex_col().gap(px(t.space.s4));
         for (n, text) in words::sign_in_steps(action, runtime, &on)
@@ -2979,6 +3096,9 @@ impl Dialog {
             };
             steps = steps.child(
                 div()
+                    .when(step == ui::Step::Current, |el| {
+                        el.debug_selector(move || format!("sign-in-at-{n}"))
+                    })
                     .flex()
                     .items_center()
                     .gap(px(t.space.s8))
@@ -3018,6 +3138,21 @@ fn warning(view: &Dialog, cx: &mut Context<Dialog>, text: String) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     ui::text(div().text_color(c.attention_text), &t.text.meta)
         .child(selection::text(view, &text, cx))
+}
+
+/// The circle of a row to choose, checked on the one `picked`. It stands level
+/// with the first line of the row's text.
+fn circle(picked: bool) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let (icon, color) = if picked {
+        ("circle-check", c.accent_text)
+    } else {
+        ("circle", c.muted)
+    };
+    ui::text(div().flex_shrink_0().flex().items_center(), &t.text.row)
+        .child(ui::icon(icon, t.size.icon, color))
+        // Text without a word is as tall as a line.
+        .child("")
 }
 
 fn buttons() -> gpui::Div {

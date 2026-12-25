@@ -88,6 +88,9 @@ pub(super) struct Status {
     pub stale: bool,
     /// Sanitized evidence explaining why the state is stale (e.g. report age).
     pub stale_reason: Option<String>,
+    /// Why nothing is known of the agent, in words: only in
+    /// [`LiveAgents::known`], in the place of a state or beside a stale one.
+    pub silence: Option<String>,
     pub label: String,
     pub since: Option<f64>,
     pub reason: Option<String>,
@@ -113,6 +116,7 @@ impl Status {
             online: state.online(),
             stale: false,
             stale_reason: None,
+            silence: None,
             label: state.word().into(),
             since: None,
             reason: None,
@@ -218,6 +222,11 @@ struct Current {
     not_answering: bool,
     /// What the roster last said about not answering, with the age it gave.
     said: Option<String>,
+    /// What Core says of the tmux on this computer, while its server and its
+    /// program do not fit together.
+    tmux_mismatch: Option<gpui::SharedString>,
+    /// The run of Core whose answers the views go by.
+    core_run: String,
     /// Monotonic revision bumped whenever observable state changes.
     revision: u64,
     /// Monotonic counter bumped on every applied roster observation, even when
@@ -254,6 +263,8 @@ impl Default for Current {
             swarm_labels_window: None,
             not_answering: false,
             said: None,
+            tmux_mismatch: None,
+            core_run: String::new(),
             revision: 1,
             observed_seq: 0,
         }
@@ -574,6 +585,56 @@ impl LiveAgents {
         })
     }
 
+    /// Whether the profile has no agent and this computer is its Home, where the
+    /// first one starts: by the newest read, as for [`Self::absent`]. An agent
+    /// that has stopped is still one.
+    pub fn none_registered(&self) -> bool {
+        let current = self.0.current.borrow();
+        let local = self.0.origin.as_ref();
+        current.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.error.is_none()
+                && snapshot
+                    .observed_at
+                    .is_some_and(|read| read.elapsed() < TOLERANCE)
+                && snapshot.states.is_empty()
+                && snapshot.machines.iter().any(|machine| {
+                    machine.home == Some(true)
+                        && local.is_some_and(|local| local.installation_id == machine.id)
+                })
+        })
+    }
+
+    /// How the agent `name` is, as far as anybody knows: one that the home lists
+    /// as stopped before its machine has said so may run. Its state is then not
+    /// known, and the status says why. A stale state stays, with the reason
+    /// beside it while the agent's machine is out of reach.
+    pub fn known(&self, name: &str) -> Rc<Status> {
+        self.judged(name, self.get(name))
+    }
+
+    /// What [`Self::known`] makes of a `status` of the agent `name`, also of one
+    /// that was read apart from the roster.
+    pub fn judged(&self, name: &str, status: Rc<Status>) -> Rc<Status> {
+        let explained = if status.stale {
+            let silences = &self.0.current.borrow().silences;
+            let machine = self.machine(name);
+            machine.is_some_and(|machine| silences.out_of_reach(&machine.id))
+        } else {
+            matches!(status.state, AgentState::Offline | AgentState::Unknown)
+        };
+        let Some(silence) = self.silence(name).filter(|_| explained) else {
+            return status;
+        };
+        let mut known = (*status).clone();
+        known.silence = Some(silence.words());
+        if !known.stale {
+            known.state = AgentState::Unknown;
+            known.label = known.state.word().into();
+            known.since = None;
+        }
+        Rc::new(known)
+    }
+
     /// Why nothing is known of the agent `name`, which its state does not say:
     /// the home may list one as stopped that runs.
     pub fn silence(&self, name: &str) -> Option<Silence> {
@@ -583,6 +644,50 @@ impl LiveAgents {
     /// Whether the agent `name` is known to have stopped.
     pub fn stopped(&self, name: &str) -> bool {
         self.get(name).state == AgentState::Offline && self.silence(name).is_none()
+    }
+
+    /// Whether the home says itself that it does not know if the agent `name`
+    /// runs, though its machine is connected. That can last, so it may be started.
+    /// Not of one that is online, whose state alone cannot be read, nor of one
+    /// for which the home does not say whether it is.
+    pub fn unheard(&self, name: &str) -> bool {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none());
+        let Some(details) = snapshot
+            .filter(|snapshot| snapshot.states.get(name).is_some_and(|s| s == "unknown"))
+            .and_then(|snapshot| snapshot.details.get(name))
+            .filter(|details| details.online == Some(false))
+        else {
+            return false;
+        };
+        let local = self.0.origin.as_ref();
+        let local = local.map(|origin| origin.installation_id.as_str());
+        let away = matches!(current.silences.get(name), Some(Silence::Away { .. }));
+        !away && current.silences.connected(details.machine.as_ref(), local)
+    }
+
+    /// Whether an agent that is [`Self::unheard`] may be started. Not on this
+    /// computer while its tmux does not fit together: a start could not see
+    /// whether the agent runs. Core says nothing of the tmux on another one.
+    pub fn may_start_unheard(&self, name: &str) -> bool {
+        self.unheard(name) && !(self.tmux_mismatch().is_some() && self.runs_here(name))
+    }
+
+    /// What Core says of the tmux on this computer, as it wrote it, while the
+    /// server that runs there and its program do not fit together.
+    pub fn tmux_mismatch(&self) -> Option<gpui::SharedString> {
+        self.0.current.borrow().tmux_mismatch.clone()
+    }
+
+    /// Take in what Core says of the tmux on this computer. Whether that changed.
+    pub(super) fn set_tmux_mismatch(&self, said: Option<String>) -> bool {
+        let mut current = self.0.current.borrow_mut();
+        let changed = current.tmux_mismatch.as_deref() != said.as_deref();
+        if changed {
+            current.tmux_mismatch = said.map(Into::into);
+            current.revision = current.revision.wrapping_add(1);
+        }
+        changed
     }
 
     /// The hosting machine from the current profile observation.
@@ -1457,16 +1562,19 @@ impl LiveAgents {
         if self.0.origin.as_ref() != Some(&update.identity) {
             return false;
         }
-        let runs = {
+        let (runs, restarted) = {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
+            let restarted = current.core_run != update.core_run;
+            current.core_run = update.core_run;
             let changed = current.runs != update.runs;
             if changed {
                 current.activity = activity(&update.runs);
                 current.runs = update.runs;
             }
-            changed
+            (changed, restarted)
         };
+        let tmux = self.set_tmux_mismatch(update.tmux_mismatch.take());
         self.0.current.borrow_mut().not_answering =
             update.error == Some(agent_interface_roster::profiles::Error::Unavailable);
         let roster = match update.error {
@@ -1486,12 +1594,13 @@ impl LiveAgents {
         let said = self.not_answering_text();
         let reworded =
             std::mem::replace(&mut self.0.current.borrow_mut().said, said.clone()) != said;
-        if runs || reworded {
+        // What Core can do now may differ, and every view goes by it.
+        if runs || reworded || restarted {
             let mut guard = self.0.current.borrow_mut();
             let current = &mut *guard;
             current.revision = current.revision.wrapping_add(1);
         }
-        runs || roster || reworded
+        runs || roster || reworded || restarted || tmux
     }
 
     /// What the agents row says while Core is not answering.
@@ -1613,6 +1722,8 @@ mod tests {
             snapshot,
             error: None,
             runs: Runs::default(),
+            tmux_mismatch: None,
+            core_run: String::new(),
         }
     }
 
@@ -1636,6 +1747,26 @@ mod tests {
         let reopened = acquire(&mut sources, identity);
         assert!(!reopened.observed());
         assert!(old_callback.upgrade().is_none());
+    }
+
+    /// Each read brings what Core says of tmux: the windows are drawn anew only
+    /// once that changes.
+    #[test]
+    fn what_core_says_of_tmux_is_news_once() {
+        let identity = origin("a", "1");
+        let agents = LiveAgents::for_identity(identity.clone(), Snapshot::default());
+        let read = |said: Option<&str>| {
+            let mut update = observation(&identity, "idle");
+            update.tmux_mismatch = said.map(str::to_owned);
+            agents.update_bound(update)
+        };
+        read(None);
+        let said = "The tmux server here is of another version.";
+        assert!(read(Some(said)));
+        assert_eq!(agents.tmux_mismatch().as_deref(), Some(said));
+        assert!(!read(Some(said)), "nothing new");
+        assert!(read(None));
+        assert_eq!(agents.tmux_mismatch(), None);
     }
 
     #[test]
@@ -1781,6 +1912,70 @@ mod tests {
         missed.unavailable();
         assert!(!agents.update(missed));
         assert!(agents.stopped("worker"));
+    }
+
+    /// The home may list an agent as not known until it has read it. What it pushes
+    /// comes of a report: the agent has stopped, or it runs in a state nobody knows.
+    #[test]
+    fn a_pushed_state_ends_that_nobody_knows_whether_an_agent_runs() {
+        use agent_interface_roster::profiles::Change;
+
+        let registration = "019a7b201f007a528b136c4d2e9f0a17";
+        let listed = |online: Option<bool>| {
+            let agents = serde_json::json!({"items": [{
+                "name": "worker", "registration_id": registration,
+                "state": "unknown", "state_source": "default", "online": online,
+                "machine": {"id": "installation", "name": "laptop"},
+            }]});
+            let mut snapshot = Snapshot::default();
+            snapshot.update(agents.to_string().as_bytes());
+            snapshot
+        };
+        let read = |snapshot| LiveAgents::for_identity(origin("profile", "lifecycle"), snapshot);
+        assert!(!read(listed(None)).unheard("worker"), "the home is older");
+        for (state, stopped) in [("offline", true), ("unknown", false)] {
+            let mut snapshot = listed(Some(false));
+            let agents = read(snapshot.clone());
+            assert!(agents.unheard("worker"));
+            assert!(snapshot.apply(&Change::State {
+                agent: "worker".into(),
+                registration_id: registration.into(),
+                state: state.into(),
+                reason: None,
+                since: None,
+                issue: None,
+            }));
+            agents.update(snapshot);
+            assert!(!agents.unheard("worker"), "{state}");
+            assert_eq!(agents.stopped("worker"), stopped, "{state}");
+        }
+    }
+
+    /// Core goes on listing the last state it heard. That it is old can also come
+    /// of the agent's own report, on a machine that is there.
+    #[test]
+    fn an_old_state_has_a_reason_while_the_agents_machine_is_out_of_reach() {
+        let known = |source: &str, machine: &str| {
+            let mut snapshot = Snapshot::default();
+            let agents = format!(
+                r#"{{"items":[{{"name":"worker","state":"busy","state_source":"{source}",
+                     "evidence":["reported 9m ago"],"machine":{{"id":"b","name":"laptop"}}}}]}}"#
+            );
+            snapshot.update(agents.as_bytes());
+            let machines = format!(
+                r#"{{"machines":[{{"id":"b","name":"laptop","home":false,"state":"{machine}"}}]}}"#
+            );
+            snapshot.update_machines(Some(machines.as_bytes()));
+            let agents = LiveAgents::default();
+            agents.update(snapshot);
+            agents.known("worker")
+        };
+        let away = known("stale", "offline");
+        assert_eq!(away.silence.as_deref(), Some("laptop is out of reach"));
+        assert_eq!((away.state, away.stale), (AgentState::Working, true));
+        assert_eq!(away.stale_reason.as_deref(), Some("reported 9m ago"));
+        assert_eq!(known("stale", "online").silence, None);
+        assert_eq!(known("push", "offline").silence, None);
     }
 
     #[test]

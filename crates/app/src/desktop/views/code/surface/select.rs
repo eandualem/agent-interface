@@ -14,8 +14,8 @@ use agent_interface_code_text::{
     wraps,
 };
 use gpui::{
-    ClipboardItem, Context, DispatchPhase, Entity, Hitbox, KeyDownEvent, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
+    ClipboardItem, Context, DispatchPhase, Entity, Hitbox, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
 };
 
 use super::{
@@ -29,6 +29,14 @@ const ASIDE: usize = 2 * TAB;
 
 /// Some bytes of one of the texts. Empty, it is a place.
 type Part = (Side, Range<usize>);
+
+/// Lines that are selected, counted from 1.
+pub(in super::super) struct Lines {
+    pub(in super::super) first: usize,
+    pub(in super::super) last: usize,
+    /// They were taken out, and are counted in the text before the changes.
+    pub(in super::super) are_old: bool,
+}
 
 /// By what a selection grows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +57,9 @@ pub(super) struct Drag {
     /// What was pressed, as long as this can be a click on it. Nothing is
     /// selected until then.
     pub(super) button: Option<Button>,
+    /// Where a line of the current text was pressed, as long as this can be a
+    /// click that puts the caret there.
+    pub(super) puts_caret: Option<Point<Pixels>>,
 }
 
 /// What two parts and all between them select.
@@ -115,6 +126,34 @@ impl Surface {
                 removed.filter(|bytes| self.shows(bytes)).unwrap_or(0..0)
             }
         }
+    }
+
+    /// The lines that something is selected in. One that is selected as a whole ends
+    /// before the next one, which is not among them.
+    pub(in super::super) fn selected_lines(&self) -> Option<Lines> {
+        let mut sides = [Side::Current, Side::Base].into_iter();
+        let side = sides.find(|side| !self.selected(*side).is_empty())?;
+        let (text, bytes) = (text(&self.open, side), self.selected(side));
+        Some(Lines {
+            first: text.line_of(bytes.start) + 1,
+            last: text.line_of(bytes.end - 1) + 1,
+            are_old: side == Side::Base,
+        })
+    }
+
+    /// What a drag over the numbers of these lines does, counted from 1.
+    #[cfg(test)]
+    pub(in super::super) fn select_lines(
+        &mut self,
+        (first, last): (usize, usize),
+        are_old: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let side = if are_old { Side::Base } else { Side::Current };
+        let of = text(&self.open, side);
+        let whole = |line: usize| (side, of.start_of(line - 1)..of.start_of(line));
+        let selected = between(&self.open, &whole(first), &whole(last));
+        self.select(selected, cx);
     }
 
     /// Whether some lines of the base text are still shown as taken out. An
@@ -195,6 +234,13 @@ impl Surface {
         }
     }
 
+    /// Whether a click there is on the current text, or below it.
+    fn is_text_at(&self, at: Point<Pixels>) -> bool {
+        let sight = self.sight();
+        let line = sight.at(width(at.y - self.last.text.top()));
+        line.is_none_or(|line| matches!(line.on, Row::Same { .. } | Row::Added { .. }))
+    }
+
     pub(super) fn press(
         &mut self,
         event: &MouseDownEvent,
@@ -213,9 +259,11 @@ impl Surface {
             _ => By::Line,
         };
         let button = self.button_at(event.position);
-        if button == Some(Button::Next) && event.click_count > 1 {
+        let is_back = matches!(button, Some(Button::Back(_)));
+        if (is_back || button == Some(Button::Next)) && event.click_count > 1 {
             // The first click of these has asked for the next file, and this
-            // may be the row in that one.
+            // may be the row in that one. Or it has put a change back, and the
+            // next one can have come under the pointer.
             return;
         }
         (self.drag, self.wanted) = (None, None);
@@ -224,13 +272,21 @@ impl Surface {
             if button.is_some() {
                 pressed.1.end = pressed.1.start;
             }
-            self.select(between(&self.open, &pressed, &pressed), cx);
-            self.open.set_side(side);
+            if is_back {
+                // It selects nothing, and what was selected stays until it acts.
+                self.mark(None);
+            } else {
+                self.select(between(&self.open, &pressed, &pressed), cx);
+                self.open.set_side(side);
+            }
+            let is_text = by == By::Character && button.is_none();
+            let is_text = is_text && self.is_text_at(event.position);
             self.drag = Some(Drag {
                 from,
                 by,
                 at: event.position,
                 button,
+                puts_caret: is_text.then_some(event.position),
             });
         }
     }
@@ -245,6 +301,8 @@ impl Surface {
                 return;
             }
             drag.button = None;
+            let is_click = |from: &Point<Pixels>| !is_drag(*from, event.position);
+            drag.puts_caret = drag.puts_caret.filter(is_click);
             drag.at = event.position;
             self.reach(window, cx);
             self.go_on_past_edge(window, cx);
@@ -258,6 +316,7 @@ impl Surface {
             by,
             at,
             button: None,
+            ..
         }) = self.drag.clone()
         else {
             return;
@@ -353,6 +412,8 @@ impl Surface {
         let heights = self.heights();
         self.open.select(heights, selection);
         self.removed = removed;
+        self.leave_put_back();
+        self.mark(None);
     }
 
     /// The whole file, also what is folded away.
@@ -400,7 +461,13 @@ impl Surface {
         }
     }
 
-    /// Whether the key does something here.
+    /// Lines taken out are selected no more, as the base is to be another one.
+    pub(super) fn forget_removed(&mut self) {
+        self.removed = None;
+        self.drag.take_if(|drag| drag.from.0 == Side::Base);
+    }
+
+    /// Whether the key does something for a reader.
     pub(in super::super) fn key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         let mods = key.modifiers;
         let command = if cfg!(target_os = "macos") {
@@ -412,6 +479,8 @@ impl Surface {
             match key.key.as_str() {
                 "a" => self.select_all(cx),
                 "c" => self.copy(cx),
+                // What was typed before the caret was put away.
+                "s" if self.saving.is_unsaved() => self.save(cx),
                 _ => return false,
             }
             return true;
@@ -454,17 +523,6 @@ impl Surface {
         );
         true
     }
-
-    pub(super) fn key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.key(&event.keystroke, cx) {
-            cx.stop_propagation();
-        }
-    }
 }
 
 /// Follow the pointer wherever it goes while a selection is made. Always, so
@@ -485,7 +543,7 @@ pub(super) fn follow_pointer(surface: &Entity<Surface>, over: &Hitbox, window: &
         if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
             let pointer = code.is_hovered(window).then_some(event.position);
             let _ = released.update(cx, |surface, cx| {
-                surface.release(pointer, cx);
+                surface.release(pointer, window, cx);
                 surface.point(pointer, cx);
             });
         }

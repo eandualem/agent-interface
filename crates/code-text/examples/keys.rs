@@ -390,6 +390,8 @@ fn unsaved(open: &mut Open) {
     let reading = disk.reading();
     let news = on_disk(folder.path(), &other, &[open.text(), &disk.shown()]);
     assert!(disk.news(reading, Ok(news)));
+    // Every byte is looked at twice, and only while a question stands: so this may
+    // take up to 4 ms, where other keys may take 1.
     weighed(
         open,
         "the same while another text waits",

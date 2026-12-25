@@ -8,6 +8,7 @@ pub mod controller;
 pub mod join;
 pub mod journal;
 pub mod lifecycle;
+pub mod sandbox;
 pub mod selection;
 mod service;
 pub mod setup;
@@ -197,6 +198,13 @@ impl Client {
     /// persistent `machine.id`, without storing raw paths in checkpoints.
     pub(crate) fn core_installation_id(&self) -> Option<String> {
         self.core_installation().map(|(_, id)| id)
+    }
+
+    /// The PATH Core is run with.
+    pub(crate) fn path_env(&self) -> String {
+        let path = self.environment.iter().rfind(|(key, _)| key == "PATH");
+        path.map(|(_, value)| value.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 
     /// Every invocation uses the executable, effective environment and directory

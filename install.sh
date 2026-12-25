@@ -40,6 +40,93 @@ run_step() {
     fi
     return "$step_status"
 }
+# Downloads use curl, or wget where there is no curl, as on a new Ubuntu
+# desktop. Both take only https, also behind a redirect, with TLS 1.2 or newer.
+has() { command -v "$1" >/dev/null 2>&1; }
+curl_https() {
+    curl --fail --location --show-error --proto '=https' --tlsv1.2 --connect-timeout 15 "$@"
+}
+wget_https() {
+    LC_ALL=C wget --max-redirect=0 --secure-protocol=TLSv1_2 --connect-timeout=15 --read-timeout=60 "$@"
+}
+wget_https_again() {
+    wget_https --tries=5 --waitretry=2 --retry-connrefused --retry-on-http-error=408,429,500,502,503,504 "$@"
+}
+# Why wget failed, from what it said, without its advice to leave https unchecked.
+wget_reason() {
+    sed -e '/insecurely/d' -e '/^Giving up/d' -e '/^Retrying/d' -e 's/^ *//' -e '/^$/d' | tail -n 1 >&2
+}
+# Where $1 leads. wget would follow a redirect to any address, so each one is
+# asked for on its own. What the last one answers shows when it is fetched.
+wget_leads_to() {
+    address=$1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        # wget ends with 8 at a redirect it may not follow, and at a refusal.
+        answer=$(wget_https_again --spider --server-response "$address" 2>&1) || [ "$?" -eq 8 ] || {
+            printf '%s\n' "$answer" | wget_reason
+            return 1
+        }
+        next=$(printf '%s\n' "$answer" | tr -d '\r' | sed -n 's/^  [Ll]ocation: //p' | sed -n 1p)
+        case $next in
+            '') printf '%s' "$address"; return 0 ;;
+            https://*) address=$next ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
+}
+# The address the page $1 leads to.
+resolve() {
+    if has curl; then
+        curl_https --head --silent --max-time 60 --retry 4 --retry-delay 2 --retry-connrefused \
+            --write-out '%{url_effective}' "$1" -o /dev/null
+    else
+        wget_leads_to "$1"
+    fi
+}
+# Fetch $1 into $2, trying again when the network fails. A third argument
+# shows a progress bar, for a large file.
+fetch() {
+    if has curl; then
+        if [ -n "${3:-}" ]; then
+            curl_https --progress-bar --speed-limit 1 --speed-time 60 \
+                --retry 4 --retry-delay 2 --retry-connrefused "$1" -o "$2"
+        else
+            curl_https --silent --max-time 60 --retry 4 --retry-delay 2 --retry-connrefused "$1" -o "$2"
+        fi
+        return
+    fi
+    leads_to=$(wget_leads_to "$1") || return 1
+    wget_https_again --no-verbose --output-file "$staging/wget.log" ${3:+--show-progress --progress=bar:force} \
+        --output-document "$2" "$leads_to" && return
+    wget_reason < "$staging/wget.log"
+    # Unlike curl, wget leaves an empty file.
+    rm -f "$2"
+    return 1
+}
+# Fetch the rest of $1 into $2 once, with a progress bar, and print the HTTP
+# status. Ends as curl does, with wget too.
+fetch_rest() {
+    if has curl; then
+        # A slow but active transfer has no total deadline; only stalls time out.
+        curl_https --progress-bar --speed-limit 1 --speed-time 60 --continue-at - \
+            --write-out '%{http_code}' "$1" -o "$2"
+        return
+    fi
+    leads_to=$(wget_leads_to "$1") || return 7
+    fetched=0
+    wget_https --tries=1 --continue --server-response --output-file "$staging/wget.log" \
+        --show-progress --progress=bar:force --output-document "$2" "$leads_to" || fetched=$?
+    [ "$fetched" -eq 0 ] || wget_reason < "$staging/wget.log"
+    sed -n 's/^  HTTP[^ ]* \([0-9]*\).*/\1/p' "$staging/wget.log" | tail -n 1 | tr -d '\n'
+    case $fetched in
+        0) return 0 ;;
+        4) return 56 ;;
+        5) return 35 ;;
+        8) return 22 ;;
+        *) return 1 ;;
+    esac
+}
 usage() {
     printf '%s\n' 'Usage: sh install.sh [--archive PATH]' \
         'Installs the latest published build and Agent Interface Core, or only the app from' \
@@ -115,6 +202,35 @@ if [ -e "$destination" ] || [ -L "$destination" ]; then
         [ "$(cat "$destination/$marker")" = io.github.eandualem.agent-interface ] ||
         fail "Refusing to replace an installation not owned by this installer: $destination"
 fi
+# Name the libraries the app links that are missing, before anything is
+# downloaded or changed, and the guide's command that adds them. WebKitGTK's
+# package brings GTK and the others. Where the loader's cache can't be read or
+# isn't all it uses, starting the app below shows whether it can run.
+check_libraries() {
+    [ "$platform" = unknown-linux-gnu ] && [ -z "${LD_LIBRARY_PATH:-}" ] || return 0
+    # The installer adds the packages itself under WSL.
+    [ -z "$wsl_launcher" ] || return 0
+    known=$(PATH=${PATH:-}:/usr/sbin:/sbin ldconfig -p 2>/dev/null) || return 0
+    case $arch in aarch64) abi=AArch64 ;; *) abi=x86-64 ;; esac
+    missing=
+    for library in libxcb.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libwebkit2gtk-4.1.so.0; do
+        printf '%s\n' "$known" | grep "$library (.*$abi" >/dev/null || missing="$missing $library"
+    done
+    [ -n "$missing" ] || return 0
+    if has apt-get; then
+        add='sudo apt update && sudo apt install curl git tmux fonts-dejavu-core libfontconfig1 libfreetype6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 libegl1 libwebkit2gtk-4.1-0 xwayland xdg-desktop-portal xdg-desktop-portal-gtk'
+    elif has dnf; then
+        add='sudo dnf install curl git tmux dejavu-sans-fonts dejavu-sans-mono-fonts fontconfig libxkbcommon-x11 mesa-libEGL vulkan-loader webkit2gtk4.1 xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-gtk'
+    elif has pacman; then
+        add='sudo pacman -S --needed curl git tmux ttf-dejavu fontconfig libxkbcommon-x11 mesa vulkan-icd-loader webkit2gtk-4.1 xorg-xwayland xdg-desktop-portal xdg-desktop-portal-gtk'
+    else
+        add='https://github.com/eandualem/agent-interface/blob/main/docs/INSTALL.md#runtime-prerequisites'
+    fi
+    printf 'Agent Interface: This computer lacks libraries the app needs:%s\n' "$missing" >&2
+    printf 'Nothing was downloaded or changed. Add them first, then run the installer again:\n\n  %s\n' "$add" >&2
+    exit 1
+}
+check_libraries
 # Make folders no other account can change, as Core's installer requires
 # of ~/Applications and ~/.local/bin, keeping what a stricter umask withholds.
 make_folder() {
@@ -191,12 +307,10 @@ if [ -n "$archive" ]; then
     cp "$archive" "$staging/download.tar.gz"
     cp "$archive.sha256" "$staging/checksum"
 else
-    command -v curl >/dev/null 2>&1 || fail 'Install curl and retry.'
+    has curl || has wget || fail 'Install curl or wget and retry.'
     repository=https://github.com/eandualem/agent-interface
     printf 'Finding the latest release...\n'
-    release=$(curl --fail --head --location --silent --show-error --proto '=https' --tlsv1.2 \
-        --connect-timeout 15 --max-time 60 --retry 4 --retry-delay 2 --retry-connrefused \
-        --write-out '%{url_effective}' "$repository/releases/latest" -o /dev/null) ||
+    release=$(resolve "$repository/releases/latest") ||
         fail 'Could not find the latest release. Check your connection and retry.'
     case $release in
         "$repository/releases/tag/"?*) base=$repository/releases/download/${release#"$repository/releases/tag/"} ;;
@@ -206,9 +320,7 @@ else
     # Fetch the small checksum first so a cached partial belongs to exactly
     # these bytes, even if the latest release changes between installer runs.
     printf 'Checking the release checksum...\n'
-    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-        --connect-timeout 15 --max-time 60 --retry 4 --retry-delay 2 --retry-connrefused \
-        "$base/$name.sha256" -o "$staging/checksum" ||
+    fetch "$base/$name.sha256" "$staging/checksum" ||
         fail 'Could not fetch the release checksum. Check your connection and retry.'
     expected=$(awk 'NR == 1 {print $1}' "$staging/checksum")
     [ ${#expected} -eq 64 ] || fail 'Invalid SHA-256 checksum.'
@@ -242,18 +354,15 @@ else
         bytes=0
         if [ -f "$download" ]; then bytes=$(wc -c < "$download" | tr -d ' '); fi
         printf 'Downloading %s (attempt %s/5; %s bytes saved)...\n' "$name" "$attempt" "$bytes" >&2
-        # Each new curl process resumes the bytes from the last attempt. A
-        # slow but active transfer has no total deadline; only stalls time out.
-        if status=$(curl --fail --location --progress-bar --show-error --proto '=https' --tlsv1.2 \
-            --connect-timeout 15 --speed-limit 1 --speed-time 60 --continue-at - \
-            --write-out '%{http_code}' "$base/$name" -o "$download"); then
+        # Each attempt resumes the bytes from the last one.
+        if status=$(fetch_rest "$base/$name" "$download"); then
             transfer_status=0
         else
             transfer_status=$?
         fi
         download_matches && break
         if [ "$transfer_status" -eq 33 ] || [ "$status" = 416 ]; then
-            # curl may report success for 416, assuming the local file is
+            # Success may be reported for 416, assuming the local file is
             # complete. We already checked its hash, so restart if it differs.
             printf '%s\n' 'Server could not resume this file; retrying from the beginning.' >&2
             rm -f "$download"
@@ -263,7 +372,7 @@ else
         else
             case $transfer_status:$status in
                 22:408|22:429|22:5??|5:*|6:*|7:*|16:*|18:*|28:*|35:*|52:*|55:*|56:*|92:*) ;;
-                *) fail "Download failed (curl $transfer_status, HTTP $status); rerun the installer to resume any saved bytes in $cache." ;;
+                *) fail "Download failed (error $transfer_status, HTTP $status); rerun the installer to resume any saved bytes in $cache." ;;
             esac
         fi
         [ "$attempt" -lt 5 ] || fail "Download could not finish after 5 attempts; rerun the installer to resume any saved bytes in $cache."
@@ -431,16 +540,26 @@ else
     fi
     printf 'Or run: "%s/%s"\n' "$destination" "$executable"
 fi
-if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -x /usr/local/bin/tmux ]; then
+# An app that brings its own tmux puts it in place itself.
+if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -x /usr/local/bin/tmux ] &&
+    [ ! -x "$destination/Contents/Helpers/tmux" ]; then
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
+
+# How this terminal finds Core's command: by its name, or else by its whole path.
+core_command() {
+    case ":${PATH:-}:" in
+        *":$HOME/.local/bin:"*) printf agent-interface ;;
+        *) printf "'%s'" "$(printf '%s' "$HOME/.local/bin/agent-interface" | sed "s/'/'\\\\''/g")" ;;
+    esac
+}
 
 # Say why agents may not start here. Only a note: it changes nothing.
 note_agent_sandbox() {
     [ "$platform" = unknown-linux-gnu ] || return 0
     [ -d /sys/kernel/security/apparmor ] || return 0
     [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ] || return 0
-    printf '\n%s\n' "AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. Check with 'agent-interface doctor'; see Linux agent sandbox in the installation guide." >&2
+    printf '\n%s\n  %s sandbox check\n' 'AppArmor restricts unprivileged user namespaces here, which the sandbox agents start in needs. See Linux agent sandbox in the installation guide, and check with:' "$(core_command)" >&2
 }
 
 # Drop only an earlier GUI symlink owned by this installer so Core owns ~/.local/bin/agent-interface.
@@ -492,9 +611,7 @@ install_core() {
     while :; do
         rm -f "$manifest" "$manifest.minisig"
         for file in "$manifest" "$manifest.minisig"; do
-            curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-                --connect-timeout 15 --max-time 60 --retry 4 --retry-delay 2 --retry-connrefused \
-                "$downloads/core-latest/${file##*/}" -o "$file" || :
+            fetch "$downloads/core-latest/${file##*/}" "$file" || :
         done
         if offer=$("$app" core-install verify-manifest --target "$target" "$manifest" "$manifest.minisig"); then
             break
@@ -515,14 +632,14 @@ install_core() {
     version=$(printf '%s\n' "$offer" | sed -n 1p)
     name=$(printf '%s\n' "$offer" | sed -n 2p)
     printf 'Downloading Agent Interface Core %s...\n' "$version"
-    if ! curl --fail --location --progress-bar --show-error --proto '=https' --tlsv1.2 \
-        --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 4 --retry-delay 2 --retry-connrefused \
-        "$downloads/core-v$version/$name" -o "$core/$name"; then
+    if ! fetch "$downloads/core-v$version/$name" "$core/$name" progress; then
         printf 'Agent Interface Core %s could not be downloaded.\n%s\n' "$version" "$retry" >&2
         return 0
     fi
     if version=$("$app" core-install install --target "$target" "$manifest" "$manifest.minisig" "$core/$name"); then
         printf 'Installed Agent Interface Core %s in %s\n' "$version" "$placed"
+        [ "$(core_command)" = agent-interface ] ||
+            printf 'Your terminal does not find agent-interface by its name; this works at once: %s doctor\n' "$(core_command)"
     else
         printf '%s\n' "$retry" >&2
     fi

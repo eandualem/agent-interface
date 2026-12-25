@@ -14,6 +14,15 @@ fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_theme_that_sets_only_pane_dim_has_what_is_off_as_its_base_has_it() {
+    for (base, off) in [("light", 0.8), ("dark", 0.72)] {
+        let theme = format!(r##"{{ "extends": "{base}", "color": {{ "pane_dim": 0.5 }} }}"##);
+        let c = resolve_text("mine", &theme).expect(base).colors;
+        assert_eq!((c.pane_dim, c.off_dim), (0.5, off), "{base}");
+    }
+}
+
+#[test]
 fn a_theme_without_chrome_takes_its_window_from_its_own_colours() {
     let dark = resolve_text(
         "mine",
@@ -182,6 +191,48 @@ fn a_theme_whose_type_does_not_fit_its_colours_still_reads() {
         theme.terminal.palette,
         resolve("nord").unwrap().terminal.palette
     );
+}
+
+#[test]
+fn a_theme_of_the_other_kind_gets_its_menu_and_terminal_from_its_own_colours() {
+    let mut wrong = Vec::new();
+    for (parent, _) in BUNDLED {
+        let (surface, text) = if resolve(parent).unwrap().light {
+            ("#101010", "#eeeeee")
+        } else {
+            ("#fafafa", "#222222")
+        };
+        let own = format!(
+            r##"{{ "extends": "{parent}", "color": {{ "surface": "{surface}", "text": "{text}" }} }}"##
+        );
+        let theme = resolve_text("mine", &own).unwrap();
+        let on_menu = contrast(theme.colors.text, theme.colors.menu);
+        if on_menu < 4.5 {
+            wrong.push(format!("{parent}: text on the menu {on_menu:.2}"));
+        }
+        // These two chose a text or a ground for their terminal alone.
+        let chose = ["solarized-dark", "tokyo-night"].contains(parent);
+        let ground = design::to_hex(theme.terminal.background);
+        if !chose && ground != surface {
+            wrong.push(format!("{parent}: the terminal lies on {ground}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_bundled_themes_terminal_has_the_text_of_its_panes() {
+    // Only then does a theme over it that sets a text get it in its terminal
+    // too. Solarized Dark chose another for its terminal.
+    let parted: Vec<_> = BUNDLED
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| {
+            let theme = resolve(id).unwrap();
+            theme.terminal.text != theme.colors.text
+        })
+        .collect();
+    assert_eq!(parted, ["solarized-dark"]);
 }
 
 #[test]

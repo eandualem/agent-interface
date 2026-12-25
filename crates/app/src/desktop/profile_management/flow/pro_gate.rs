@@ -187,7 +187,7 @@ impl Flow {
         .child(
             div()
                 .pt(px(2.0))
-                .child(ui::icon("sparkles", t.size.icon - 2.0, c.accent)),
+                .child(ui::icon("sparkles", t.size.icon - 2.0, c.accent_text)),
         )
         .child(
             div()
@@ -200,20 +200,6 @@ impl Flow {
     /// The button's label on the name step while the profile needs Pro.
     pub(super) fn pro_label(&self, cx: &App) -> &'static str {
         pro::start_label(pro::read(cx).and_then(pro::Session::status))
-    }
-
-    /// Under the button: when the profile is made, and what is kept.
-    pub(super) fn pro_keep(&self, cx: &App) -> String {
-        let typed = self.typed(cx);
-        let when = if typed.is_empty() {
-            "The profile is created as soon as you are signed in.".to_owned()
-        } else {
-            format!(
-                "{} is created as soon as you are signed in.",
-                quoted(&typed)
-            )
-        };
-        format!("{when} {}", pro::copy::KEEP)
     }
 
     /// What the name step shows while its profile waits for Pro or is being

@@ -55,6 +55,21 @@ impl Browser {
                 .into_any_element();
         };
         let model = layout.model();
+        if self.profile_content_unavailable()
+            && let Some(name) = self.profile_going(cx)
+        {
+            // Nothing is broken, and there is nothing to do about it here.
+            return area
+                .child(
+                    ui::empty_state(
+                        ui::empty_tile("unplug", c.selected, c.text_2),
+                        format!("Removing {name}\u{2026}"),
+                        "This can take a minute.",
+                    )
+                    .debug_selector(|| "profile-going".into()),
+                )
+                .into_any_element();
+        }
         if self.profile_content_unavailable() {
             let origin = self.selected_navigation_origin();
             let change_origin = origin.clone();
@@ -94,6 +109,7 @@ impl Browser {
                                         "Change profile…",
                                         ui::Button::Secondary,
                                     )
+                                    .debug_selector(|| "change-profile".into())
                                     .on_click(cx.listener(
                                         move |browser, _, _, cx| {
                                             browser

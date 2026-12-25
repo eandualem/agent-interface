@@ -8,7 +8,7 @@ pub(super) enum Adding {
     Folder(Access),
     /// A folder outside the workspace root, which is read-only.
     ExternalFolder,
-    /// For the swarms the agent starts from now on, as the rest.
+    /// For the agent's swarms, as the rest.
     SwarmRepository(RepositoryAccess),
     SwarmFolder,
     SwarmExternalFolder,
@@ -67,7 +67,7 @@ impl Slot {
         Self::SwarmRepository,
     ];
 
-    /// Whether it adds to what the agent's swarms begin with, not to what the
+    /// Whether it adds to the agent's Swarm access, not to what the
     /// agent itself has.
     pub(super) fn for_swarms(self) -> bool {
         matches!(self, Self::SwarmFolder | Self::SwarmRepository)

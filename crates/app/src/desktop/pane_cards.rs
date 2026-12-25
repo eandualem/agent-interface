@@ -562,7 +562,8 @@ impl Browser {
                                         window.paint_quad(gpui::quad(
                                             outer.dilate(radius),
                                             radius * 2.0,
-                                            gpui::transparent_black(),
+                                            // Its smoothed edge fades toward this.
+                                            gpui::Rgba { a: 0.0, ..colour },
                                             radius,
                                             colour,
                                             gpui::BorderStyle::Solid,
@@ -1135,6 +1136,38 @@ pub(super) fn home_relative(path: &str, home: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop::tests::BrowserHarness;
+
+    #[gpui::test]
+    fn the_covers_of_a_panes_corners_fade_in_their_own_colours(cx: &mut gpui::TestAppContext) {
+        let snapshot = agent_interface_roster::Snapshot::default();
+        let (harness, mut vcx) = BrowserHarness::start(Some("corners"), true, snapshot, cx);
+        let split = harness.window.update(&mut vcx, |browser, _, _| {
+            let model = browser.layout.as_mut().unwrap().model_mut();
+            model.split(Direction::Right, "/".into(), true)
+        });
+        assert!(split.unwrap());
+        vcx.refresh().unwrap();
+        vcx.run_until_parked();
+        let (quads, scale) =
+            vcx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        // Only a cover's border is as wide as the pane's corners are round.
+        let width = px(tokens().radius.pane).scale(scale);
+        let covers = quads.iter().filter(|quad| quad.border_widths.top == width);
+        let covers: Vec<&gpui::Quad> = covers.collect();
+        // The upper and the lower half of the two panes, one of them with a halo.
+        let mut colours: Vec<gpui::Hsla> = covers.iter().map(|quad| quad.border_color).collect();
+        colours.sort();
+        colours.dedup();
+        assert_eq!(colours.len(), 4);
+        // Half see-through where it is smoothed, a cover would otherwise show
+        // what its inside goes toward, as a dark edge if that is black.
+        for cover in covers {
+            let clear = cover.border_color.opacity(0.0);
+            assert_eq!(cover.background.as_solid(), Some(clear));
+        }
+        harness.close(&mut vcx);
+    }
 
     #[test]
     fn the_shield_is_the_running_sessions_and_names_the_mode_that_waits() {

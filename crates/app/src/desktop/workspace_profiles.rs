@@ -3,6 +3,10 @@
 #[cfg(test)]
 mod restoration_tests;
 
+mod removed;
+
+pub(super) use removed::{being_removed, profile_removed, removal_began, removal_ended};
+
 use std::collections::{HashMap, HashSet};
 
 use agent_interface_model::{Layout, Workspace};
@@ -439,11 +443,12 @@ impl Browser {
         self.workspace_profiles.reason(space).map(str::to_owned)
     }
 
-    /// Show a session setup left waiting, in that profile's workspace, or open
-    /// Usage › Accounts when setup asks to sign in.
+    /// Show a session setup left waiting, in that profile's workspace, `own`
+    /// before any other, or open Usage › Accounts when setup asks to sign in.
     pub(super) fn open_from_setup(
         &mut self,
         open: super::profile_management::Open,
+        own: Option<String>,
         label: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -501,6 +506,7 @@ impl Browser {
                         if browser.open_setup_agent(
                             &session,
                             &profile_id,
+                            own.as_deref(),
                             &label,
                             first_run,
                             window,
@@ -552,13 +558,17 @@ impl Browser {
         }
     }
 
-    pub(super) fn retire_profile_panes(&mut self) {
+    /// Drop what belongs to a connection that its workspace no longer has. The
+    /// terminals dropped, by pane ID: only they know which agent they showed.
+    pub(super) fn retire_profile_panes(
+        &mut self,
+    ) -> Vec<(String, gpui::Entity<super::LiveTerminal>)> {
         let key = (
             self.layout.as_ref().map(|l| l.structure_revision()),
             self.workspace_profiles.revision(),
         );
         if self.reconcile.retire_key == Some(key) {
-            return;
+            return Vec::new();
         }
         let mut owners = HashMap::new();
         let mut changed = Vec::new();
@@ -601,8 +611,9 @@ impl Browser {
             // A browser shown for its old owner is not its new owner's.
             self.browser_panes.remove(id);
         }
-        self.terminals
-            .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
+        let kept =
+            |id: &String| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id);
+        let retired = self.terminals.extract_if(|id, _| !kept(id)).collect();
         self.window_choices
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
         self.views
@@ -628,6 +639,7 @@ impl Browser {
                 None => closed.into(),
             });
         }
+        retired
     }
 
     pub(super) fn invalidate_profile_pane(&mut self, pane: &str) {
@@ -781,9 +793,10 @@ impl Browser {
             self.site_requests.entry(id.clone()).or_insert_with(|| {
                 let requests = super::site_requests::SiteRequests::shared(&connection, cx);
                 // A hidden window draws them when shown, but stops watching
-                // a hold that ended now.
+                // a hold that ended, or whose browser went to the person, now.
                 let watch = cx.observe(&requests, |browser, _, cx| {
                     browser.end_let_go_browsers(cx);
+                    browser.follow_handovers(cx);
                     if !browser.window_hidden {
                         cx.notify();
                     }
@@ -965,9 +978,13 @@ impl Browser {
                 match choice {
                     profile_picker::Choice::Cancel => {}
                     profile_picker::Choice::Selected { selected, name } => match &change {
-                        Some((id, profile, _)) => {
-                            browser.change_profile(id, profile.as_deref(), selected, cx)
-                        }
+                        Some((id, profile, _)) => browser.change_profile(
+                            id,
+                            profile.as_deref(),
+                            &selected.item().profile_id,
+                            Some((selected.item(), selected.connection())),
+                            cx,
+                        ),
                         None => browser.bind_new_workspace(selected, name, cx),
                     },
                     profile_picker::Choice::NewProfile { name } => {
@@ -1016,15 +1033,18 @@ impl Browser {
         }
     }
 
-    /// Bind workspace `id`, which had `previous` as its profile, to a verified
-    /// profile, keeping its tabs and panes. A workspace without a profile keeps
-    /// each attached session on its server. A missing profile's panes stay as
-    /// they are: an attachment without a server follows the new profile.
+    /// Bind workspace `id`, which had `previous` as its profile, to `profile`,
+    /// keeping its tabs and panes. `reached` is that profile once verified; one
+    /// that wasn't is looked up by the workspace, as any saved one. A workspace
+    /// without a profile keeps each attached session on its server. A missing
+    /// profile's panes stay as they are: an attachment without a server follows
+    /// the new profile.
     fn change_profile(
         &mut self,
         id: &str,
         previous: Option<&str>,
-        selected: &crate::profiles::selection::Selected,
+        profile: &str,
+        reached: Option<(&agent_interface_roster::profiles::Item, &Connection)>,
         cx: &mut Context<Self>,
     ) {
         const CHANGED: &str = "The workspace changed. Choose its profile again.";
@@ -1037,8 +1057,9 @@ impl Browser {
         };
         // Its own profile answers again: it goes on with the connection just
         // verified, or with the one it has if that is no other.
-        let chosen = &selected.item().profile_id;
-        if previous == Some(chosen.as_str()) {
+        if let Some((item, connection)) = reached
+            && previous == Some(profile)
+        {
             match layout
                 .model()
                 .workspaces
@@ -1046,8 +1067,8 @@ impl Browser {
                 .find(|space| space.id == id && space.profile_id.as_deref() == previous)
             {
                 Some(space) => {
-                    self.workspace_profiles.remember_name(selected.item());
-                    let connection = selected.connection().clone();
+                    self.workspace_profiles.remember_name(item);
+                    let connection = connection.clone();
                     self.workspace_profiles.bind(space, connection);
                 }
                 None => self.save_notice = Some(CHANGED.into()),
@@ -1057,23 +1078,25 @@ impl Browser {
         let (base, mut proposed) = layout.save_snapshot();
         let (id, previous) = (id.to_owned(), previous.map(str::to_owned));
         let workspace = id.clone();
-        let connection = selected.connection().clone();
+        let profile = profile.to_owned();
+        let server = reached.map(|(_, connection)| connection.tmux_socket().to_owned());
         let directory = self.directory.clone();
         // Its sessions without a server are on this window's.
         let source = self.source.clone().and_then(Result::ok);
         let generation = self.library_generation;
-        self.workspace_profiles.remember_name(selected.item());
+        if let Some((item, _)) = reached {
+            self.workspace_profiles.remember_name(item);
+        }
         // Reading the library's shells is I/O.
         let work = cx.background_executor().spawn(async move {
-            let profile_id = &connection.identity().profile_id;
-            let space = rebind(&mut proposed, &id, previous.as_deref(), profile_id)
+            let space = rebind(&mut proposed, &id, previous.as_deref(), &profile)
                 .ok_or(CHANGED.to_owned())?;
             let mut shells = Vec::new();
             if space.profile_id.is_none() {
                 let directory = crate::library::library_directory(directory.as_deref())
                     .map_err(|error| error.to_string())?;
                 let source = source.ok_or("This window's tmux server could not be found.")?;
-                let binding = crate::adoption::Binding::new(&connection, &source)?;
+                let binding = crate::adoption::Binding::new(&profile, server.as_deref(), &source)?;
                 shells = binding.apply(space, &directory)?;
             }
             Ok::<_, String>((base, proposed, shells))
@@ -1087,6 +1110,7 @@ impl Browser {
                 match result {
                     Ok(_) if browser.saving || browser.save_failed => {
                         browser.save_notice = Some(CHANGED.into());
+                        browser.first_bind_dropped("Its workspace changed meanwhile.", cx);
                     }
                     Ok((base, proposed, shells)) => {
                         browser.pending_save = Some((base, proposed));
@@ -1096,7 +1120,10 @@ impl Browser {
                         browser.binding_report =
                             shells_left(&shells).map(|report| (workspace.clone(), report));
                     }
-                    Err(error) => browser.save_notice = Some(error),
+                    Err(error) => {
+                        browser.first_bind_dropped(&error, cx);
+                        browser.save_notice = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -1201,6 +1228,129 @@ impl Browser {
             super::profile_management::flow::Flow::new(client, directory, name, home, window, cx)
         });
         self.attach_profile_flow(flow, window, cx);
+    }
+
+    /// Show the guide that starts the first agent of `profile`: over the
+    /// workspace shown when it is that profile's, else its first one, else over
+    /// the one shown, whatever that is on.
+    pub(super) fn open_orchestrator(
+        &mut self,
+        profile: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.onboarding.is_some() || self.go_to_profile_flow(cx) {
+            return;
+        }
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        let of = |space: &&Workspace| space.profile_id.as_deref() == Some(profile);
+        let model = layout.model();
+        let own = model
+            .workspace()
+            .filter(of)
+            .or_else(|| model.workspaces.iter().find(of))
+            .cloned();
+        if let Some(space) = &own {
+            layout.navigate_mut(|model| model.choose_workspace(&space.id));
+            // The agent opens there: one that failed to connect tries again.
+            if self.workspace_profiles.failure(space).is_some() {
+                self.workspace_profiles.retry(space);
+            }
+            cx.notify();
+        }
+        let Some(Ok(client)) = &self.profile_client else {
+            return;
+        };
+        let connection =
+            own.as_ref()
+                .and_then(|space| match self.workspace_profiles.route(space) {
+                    Route::Bound(connection) => Some(connection.clone()),
+                    _ => None,
+                });
+        let (client, shown_by) = (client.clone(), client.clone());
+        let (directory, profile_id) = (self.directory.clone(), profile.to_owned());
+        let place = self.orchestrator_place();
+        let work = cx.background_executor().spawn(async move {
+            let profile = client.show(&profile_id, &|| true).ok()?;
+            let connection = match connection {
+                Some(connection) => connection,
+                None => profile.connect().ok()?,
+            };
+            let library =
+                crate::library::location::create_library_directory(directory.as_deref()).ok()?;
+            Some((profile, connection, library))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = work.await;
+            let _ = this.update_in(cx, |browser, window, cx| {
+                // The person went on meanwhile, or pressed twice.
+                if browser.onboarding.is_some()
+                    || browser.orchestrator_place() != place
+                    || browser.go_to_profile_flow(cx)
+                {
+                    return;
+                }
+                let Some((profile, connection, library)) = read else {
+                    browser.save_notice =
+                        Some("The profile could not be reached. Try again.".into());
+                    cx.notify();
+                    return;
+                };
+                let Some(layout) = &browser.layout else {
+                    return;
+                };
+                let home = layout.model().selected.clone();
+                let flow = cx.new(|cx| {
+                    let (directory, name) = (browser.directory.clone(), String::new());
+                    let mut flow = super::profile_management::flow::Flow::new(
+                        shown_by,
+                        directory,
+                        name,
+                        Some(home.clone()),
+                        window,
+                        cx,
+                    );
+                    let profile_id = profile.item().profile_id.clone();
+                    flow.guide_for(profile, connection, library, cx);
+                    // The profile's own workspace: it goes once that is on another.
+                    if own.is_some() {
+                        flow.workspace_proposed(&profile_id, &home, layout.model());
+                    }
+                    flow
+                });
+                browser.attach_profile_flow(flow, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The library and the workspace shown, by ID and profile, but not whether
+    /// that is connected: one just chosen may connect at any moment.
+    fn orchestrator_place(&self) -> Option<(u64, String, Option<String>)> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        let (id, profile) = (space.id.clone(), space.profile_id.clone());
+        Some((self.library_generation, id, profile))
+    }
+
+    /// Go to New profile or a guide open in this window, to go on with it as it
+    /// was left. False while none shows in any workspace.
+    fn go_to_profile_flow(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some((flow, _)), Some(layout)) = (&self.profile_flow, &self.layout) else {
+            return false;
+        };
+        let flow = flow.read(cx);
+        let mut spaces = layout.model().workspaces.iter();
+        let Some(origin) = spaces
+            .find(|space| flow.shows_in(space))
+            .map(|space| self.origin_of(space))
+        else {
+            return false;
+        };
+        self.select_workspace_origin(&origin);
+        cx.notify();
+        true
     }
 
     /// Show first run over this window: the scene, what this computer needs,
@@ -1379,7 +1529,7 @@ impl Browser {
                 }
                 Event::Open(open) => {
                     browser.first_open = true;
-                    browser.open_from_setup(open.clone(), Some(String::new()), window, cx);
+                    browser.open_from_setup(open.clone(), None, Some(String::new()), window, cx);
                 }
                 Event::Terminal => {
                     // Only genuine first run seeds a starting tab; skipping
@@ -1478,11 +1628,11 @@ impl Browser {
         self.first_run_opened(opened, cx);
     }
 
-    /// Give New profile a workspace to show in until it has connected: it has
-    /// none when it was opened before this window's library loaded, and the one
-    /// it was opened from may be deleted. It takes the one shown, and in the
-    /// second case the keys with it. Runs before anything drawn asks where it
-    /// shows.
+    /// Give New profile a workspace to show in until its profile has one: it
+    /// has none when it was opened before this window's library loaded, and the
+    /// one it was opened from may be deleted. It takes the one shown, and in
+    /// the second case the keys with it. Runs before anything drawn asks where
+    /// it shows.
     pub(super) fn home_profile_flow(&mut self, cx: &mut Context<Self>) {
         let Some((flow, _)) = &self.profile_flow else {
             return;
@@ -1494,7 +1644,7 @@ impl Browser {
             return;
         };
         let current = flow.read(cx);
-        if current.connected_profile().is_some() {
+        if !current.at_home() {
             return;
         }
         let deleted = current
@@ -1533,6 +1683,13 @@ impl Browser {
             self.workspace_profiles
                 .bind(&space, bind.connection.clone());
             cx.notify();
+            return true;
+        }
+        // One a removed profile left here keeps its tabs for this one.
+        let profile = &bind.item.profile_id;
+        if let Some(id) = self.left_workspace(profile) {
+            let reached = Some((&bind.item, &bind.connection));
+            self.open_in_unbound(&id, profile, reached, cx);
             return true;
         }
         // Upgrade, explicit `--data-dir`, and Settings recovery setup must never
@@ -1579,15 +1736,16 @@ impl Browser {
                     browser.bind_new_workspace(selected, &name, cx);
                 }
                 Event::Open(open) => {
-                    let label = flow.read(cx).workspace.clone();
-                    browser.open_from_setup(open.clone(), Some(label), window, cx);
+                    let flow = flow.read(cx);
+                    let (own, label) = (flow.own.clone(), flow.workspace.clone());
+                    browser.open_from_setup(open.clone(), own, Some(label), window, cx);
                 }
                 Event::Terminal => {
                     let empty = browser
                         .layout
                         .as_ref()
                         .is_some_and(|layout| layout.model().tab().is_none());
-                    if empty {
+                    if empty && !flow.read(cx).existing {
                         let creation = browser.creation_target();
                         browser.create_from(
                             super::layout_edit::Create::Tab,

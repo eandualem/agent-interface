@@ -318,6 +318,9 @@ pub(super) struct RepoState {
     pub(super) worktree_applied_seq: HashMap<PathBuf, u64>,
     pub(super) repo_error: Option<String>,
     worktree_errors: BTreeMap<PathBuf, String>,
+    /// The worktrees whose folder was not found, until a read of one succeeds. The
+    /// repository can still list them: only a later read of it knows better.
+    gone: BTreeSet<PathBuf>,
 }
 
 impl RepoState {
@@ -333,6 +336,7 @@ impl RepoState {
             worktree_applied_seq: HashMap::new(),
             repo_error: None,
             worktree_errors: BTreeMap::new(),
+            gone: BTreeSet::new(),
         }
     }
 
@@ -365,6 +369,7 @@ impl RepoState {
         self.worktree_read_at.clear();
         self.worktree_errors
             .retain(|top, _| active_tops.contains(top));
+        self.gone.retain(|top| active_tops.contains(top));
 
         let mut worktrees = Vec::with_capacity(repo.worktrees.len());
         let mut repo_last_work = 0i64;
@@ -449,6 +454,7 @@ impl RepoState {
             .max()
             .unwrap_or(self.known.last_work);
         self.worktree_errors.remove(&top);
+        self.gone.remove(&top);
         self.changes.insert(top.clone(), read);
         self.worktree_read_at.insert(top, read_at);
     }
@@ -1118,6 +1124,25 @@ impl Repositories {
         self.repos.get(common)?.worktree_read_at.get(top).copied()
     }
 
+    /// Whether the folder of this worktree was not found when it was read last, also if
+    /// the repository still lists it.
+    pub(super) fn is_worktree_gone(&self, common: &Path, top: &Path) -> bool {
+        self.repos
+            .get(common)
+            .is_some_and(|state| state.gone.contains(top))
+    }
+
+    /// What was last read of this repository, if that says that Git has no worktree at
+    /// `top` any more. It does not while the folder of any worktree is away, as Git can
+    /// list that one under another path, or after a read that failed.
+    pub(super) fn read_without(&self, common: &Path, top: &Path) -> Option<&Arc<Repository>> {
+        let state = self.repos.get(common)?;
+        let repo = state.repo.as_ref().filter(|_| state.repo_error.is_none())?;
+        let mut worktrees = repo.worktrees.iter();
+        let is_gone = worktrees.all(|worktree| !worktree.missing && worktree.top != top);
+        is_gone.then_some(repo)
+    }
+
     pub(super) fn worktree_error(&self, common: &Path, top: &Path) -> Option<&str> {
         self.repos
             .get(common)?
@@ -1626,6 +1651,22 @@ impl Repositories {
             return true;
         }
         false
+    }
+
+    /// Take that the folder of an open worktree was not found.
+    pub(super) fn apply_worktree_gone(
+        &mut self,
+        read_seq: u64,
+        common: &Path,
+        top: PathBuf,
+        repo: Option<&Arc<Repository>>,
+    ) -> bool {
+        let words = "This worktree is no longer there".to_owned();
+        let is_taken = self.apply_worktree_error(None, read_seq, common, top.clone(), repo, words);
+        if let Some(state) = self.repos.get_mut(common).filter(|_| is_taken) {
+            state.gone.insert(top);
+        }
+        is_taken
     }
 
     fn save_known(&self) {

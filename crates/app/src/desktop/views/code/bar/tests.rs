@@ -10,17 +10,22 @@ use crate::desktop::views::{
     test_core,
 };
 
+mod names;
+mod narrow;
+
 const ARROWS: [&str; 2] = ["code-previous-change", "code-next-change"];
 
 /// The bar's controls with the code under them.
 struct Pane {
     code: Entity<Code>,
+    room: reader_bar::Room,
     _drawn: Subscription,
 }
 
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let controls = self.code.update(cx, |code, cx| code.bar_controls(cx));
+        let room = &self.room;
+        let controls = self.code.update(cx, |code, cx| code.bar_controls(room, cx));
         div()
             .size_full()
             .flex()
@@ -60,6 +65,7 @@ fn pane(
         let drawn = cx.observe(&code, |_, _, cx| cx.notify());
         Pane {
             code,
+            room: reader_bar::Room::default(),
             _drawn: drawn,
         }
     });
@@ -248,22 +254,113 @@ fn a_column_that_is_away_is_there_while_a_file_has_to_be_chosen(cx: &mut TestApp
     test_core::close_window(&mut visual, window);
 }
 
-/// The bar, the name of the open file in it, the first arrow and the last
-/// button, with the column away, in a pane of each of these widths. In the
-/// first one there has to be room for all of them with the column there, or
-/// its button is out of reach.
-fn parts_with_the_column_away(
-    [repository, branch, file]: [&str; 3],
-    widths: [f32; 2],
-    cx: &mut TestAppContext,
-) -> [[Bounds<Pixels>; 4]; 2] {
+#[gpui::test]
+fn the_menu_breaks_the_lines_of_all_files_of_the_open_ones_kind(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let top = dir.path().join(repository);
+    let top = dir.path().join("lines-repo");
     init_repo(&top, "initial");
-    fixtures::git(&top, &["checkout", "-q", "-B", branch]);
-    fs::write(top.join(file), "new\n").unwrap();
+    for file in ["a.rs", "b.rs", "c.txt"] {
+        fs::write(top.join(file), "new\n").unwrap();
+    }
+    let (code, window, mut visual) = pane(&top, cx);
+    let is_wrapped = |file: &str, visual: &mut VisualTestContext| {
+        code.update(visual, |code, cx| code.select_file(file.into(), cx));
+        settle(&code, visual);
+        code.read_with(visual, |code, cx| {
+            let surface = code.file.read(cx).surface().unwrap();
+            surface.read(cx).is_wrapped()
+        })
+    };
+    let all = |visual: &mut VisualTestContext| {
+        ["a.rs", "b.rs", "c.txt"].map(|file| is_wrapped(file, visual))
+    };
+    let choose = |visual: &mut VisualTestContext| {
+        click("code-more", &code, visual);
+        click("code-wrap-lines", &code, visual);
+        assert_eq!(visual.debug_bounds("code-more-menu"), None);
+        let has_keys = visual.update(|window, cx| code.read(cx).is_in_file(window, cx));
+        assert!(has_keys);
+    };
+    assert_eq!(all(&mut visual), [false, false, true]);
+    // With the text file open.
+    choose(&mut visual);
+    assert_eq!(all(&mut visual), [false, false, false]);
+    assert!(!is_wrapped("a.rs", &mut visual));
+    choose(&mut visual);
+    assert_eq!(all(&mut visual), [true, true, false]);
+    test_core::close_window(&mut visual, window);
+}
 
-    let (repos, common, top) = scanned(&top, cx);
+#[gpui::test]
+fn escape_closes_the_menu_and_leaves_the_file_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("menu-repo");
+    init_repo(&top, "initial");
+    fs::write(top.join("a"), "new\n").unwrap();
+    let (code, window, mut visual) = pane(&top, cx);
+    let is_drawn = |visual: &mut VisualTestContext| visual.debug_bounds("code-more-menu").is_some();
+
+    click("code-more", &code, &mut visual);
+    assert!(is_drawn(&mut visual));
+    visual.simulate_keystrokes("escape");
+    settle(&code, &mut visual);
+    assert!(!is_drawn(&mut visual));
+    // One that the text left to the pane would give the list the keys.
+    let has_keys = visual.update(|window, cx| code.read(cx).is_in_file(window, cx));
+    assert!(has_keys);
+
+    // The window has the keys, and the pane hands Escape on.
+    click("code-more", &code, &mut visual);
+    assert!(code.update(&mut visual, |code, cx| code.escape(cx)));
+    settle(&code, &mut visual);
+    assert!(!is_drawn(&mut visual));
+
+    // The press on the button closes the menu, and its click does not open it.
+    for is_open in [true, false] {
+        click("code-more", &code, &mut visual);
+        assert_eq!(is_drawn(&mut visual), is_open);
+    }
+
+    test_core::close_window(&mut visual, window);
+}
+
+#[gpui::test]
+fn the_menu_goes_with_what_it_was_opened_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join("menu-repo");
+    init_repo(&top, "initial");
+    for file in ["a", "b"] {
+        fs::write(top.join(file), "new\n").unwrap();
+    }
+    let (code, window, mut visual) = pane(&top, cx);
+    let is_drawn = |visual: &mut VisualTestContext| visual.debug_bounds("code-more-menu").is_some();
+
+    // Another section and back.
+    click("code-more", &code, &mut visual);
+    assert!(is_drawn(&mut visual));
+    code.update(&mut visual, |code, cx| {
+        code.set_shown(false, cx);
+        code.set_shown(true, cx);
+    });
+    settle(&code, &mut visual);
+    assert!(!is_drawn(&mut visual));
+
+    // The next file. Escape then does not go to a menu that nobody sees.
+    click("code-more", &code, &mut visual);
+    assert!(is_drawn(&mut visual));
+    visual.simulate_keystrokes("f7");
+    settle(&code, &mut visual);
+    let open = code.read_with(&visual, |code, _| code.open.as_ref().unwrap().file.clone());
+    assert_eq!(open.as_deref(), Some("b"));
+    assert!(!is_drawn(&mut visual));
+    visual.simulate_keystrokes("escape");
+    assert!(!code.read_with(&visual, |code, _| code.is_open()));
+    test_core::close_window(&mut visual, window);
+}
+
+/// A pane that has the worktree open, with the whole bar over it.
+fn with_bar(top: &Path, cx: &mut TestAppContext) -> (test_core::BoundViewHarness, Entity<Code>) {
+    let (repos, common, top) = scanned(top, cx);
     let folder = top.clone();
     let mut harness = test_core::BoundViewHarness::open_configured(
         "code-bar",
@@ -280,11 +377,30 @@ fn parts_with_the_column_away(
     code.update(&mut harness.visual, |code, cx| {
         code.open_worktree(common, top, cx);
     });
+    (harness, code)
+}
+
+/// The bar, the name of the open file in it, the first arrow and the last
+/// button, with the column away, in a pane of each of these widths.
+fn parts_with_the_column_away<const N: usize>(
+    [repository, branch, file]: [&str; 3],
+    widths: [f32; N],
+    cx: &mut TestAppContext,
+) -> [[Bounds<Pixels>; 4]; N] {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().join(repository);
+    init_repo(&top, "initial");
+    fixtures::git(&top, &["checkout", "-q", "-B", branch]);
+    fs::write(top.join(file), "new\n").unwrap();
+
+    let (mut harness, code) = with_bar(&top, cx);
     let visual = &mut harness.visual;
     visual.simulate_resize(size(px(widths[0]), px(320.0)));
     settle(&code, visual);
     assert_eq!(visual.debug_bounds("reader-file"), None);
     click("code-files-button", &code, visual);
+    // How far the last button lies past the place of the bar's contents.
+    let mut past = Vec::new();
     let parts = widths.map(|width| {
         visual.simulate_resize(size(px(width), px(320.0)));
         settle(&code, visual);
@@ -292,21 +408,30 @@ fn parts_with_the_column_away(
             "reader-bar",
             "reader-file",
             "code-previous-change",
-            "code-files-button",
+            "code-more",
         ]
         .map(|part| visual.debug_bounds(part).expect(part));
         let [bar, name, arrow, button] = parts;
-        assert!(name.right() <= arrow.left(), "{width}: {name:?}, {arrow:?}");
-        assert!(button.right() <= bar.right(), "{width}: {button:?}");
+        // An ellipsis past the room of the names would be cut off.
+        let room = arrow.left() - px(tokens().size.reader_gap);
+        assert!(
+            name.right() <= room + px(0.5),
+            "{width}: {name:?}, {arrow:?}"
+        );
+        let end = bar.right() - px(tokens().space.s10);
+        if button.right() > end + px(0.5) {
+            past.push((width, button.right() - end));
+        }
         parts
     });
+    assert!(past.is_empty(), "past the end of the bar: {past:?}");
     harness.finish();
     parts
 }
 
 #[gpui::test]
 fn the_bar_names_the_open_file_only_while_the_column_is_away(cx: &mut TestAppContext) {
-    // In the narrow one the worktree's name goes, and both others are cut.
+    // In the narrow one only the file's name is left, and is cut.
     let names = [
         "a-repository-whose-name-alone-fills-a-narrow-bar",
         "main",
@@ -325,16 +450,34 @@ fn a_long_repository_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAp
         "main",
         "bar.rs",
     ];
-    let [[_, whole, ..], [_, name, ..]] = parts_with_the_column_away(names, [1600.0, 420.0], cx);
-    let short = whole.size.width - name.size.width;
-    assert!(short < px(1.0), "{name:?}, whole {whole:?}");
+    let [[_, whole, ..], narrow @ ..] =
+        parts_with_the_column_away(names, [1600.0, 420.0, 300.0, 250.0], cx);
+    assert!(whole.size.width > px(20.0), "{whole:?}");
+    for [_, name, ..] in narrow {
+        let short = (whole.size.width - name.size.width).abs();
+        assert!(short < px(1.0), "{name:?}, whole {whole:?}");
+    }
 }
 
+/// Both names are long, and there is hardly room for the buttons alone.
 #[gpui::test]
-fn a_long_worktree_name_gives_way_to_the_name_of_the_open_file(cx: &mut TestAppContext) {
+fn the_buttons_stay_in_the_bar_however_narrow_the_pane_is(cx: &mut TestAppContext) {
+    let names = [
+        "a-repository-whose-name-alone-fills-a-narrow-bar",
+        "main",
+        "a_file_whose_name_alone_fills_a_narrow_bar_as_well.rs",
+    ];
+    let [_, [_, name, ..], _] = parts_with_the_column_away(names, [1000.0, 300.0, 188.0], cx);
+    // The other name has given way to it. Its button has a chevron as well.
+    assert!(name.size.width > px(95.0), "{name:?}");
+}
+
+/// The repository's name is gone in this wide pane, and the worktree's is cut.
+#[gpui::test]
+fn a_very_long_file_name_ends_where_the_buttons_begin(cx: &mut TestAppContext) {
+    let file = "a_long_name_".repeat(12) + ".rs";
     let branch = "a-branch-name-".repeat(11);
-    let names = ["sample", branch.as_str(), "bar.rs"];
-    let [[_, whole, ..], [_, name, ..]] = parts_with_the_column_away(names, [1800.0, 1000.0], cx);
-    let short = whole.size.width - name.size.width;
-    assert!(short < px(1.0), "{name:?}, whole {whole:?}");
+    let names = ["sample", branch.as_str(), file.as_str()];
+    let [_, [_, name, ..]] = parts_with_the_column_away(names, [1000.0, 900.0], cx);
+    assert!(name.size.width > px(300.0), "{name:?}");
 }

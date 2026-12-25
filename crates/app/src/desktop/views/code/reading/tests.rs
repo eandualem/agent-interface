@@ -1,6 +1,7 @@
 use std::{fs, os::unix::fs::symlink, path::PathBuf, sync::atomic::Ordering};
 
 use agent_interface_code::{changes::ChangedFile, git::fixtures::git};
+use agent_interface_code_text::{diff, rows::Hunk};
 
 use super::*;
 
@@ -15,10 +16,14 @@ fn told(worktree: &Path, path: &str, base: &Base) -> Vec<String> {
         &Arc::default(),
         |answer| {
             told.push(match answer {
-                Answer::Text(text) => format!("text {:?}", text.slice(0..text.end())),
+                Answer::Text(read) => {
+                    let text = read.text();
+                    format!("text {:?}", text.slice(0..text.end()))
+                }
                 Answer::Base(Some(text)) => format!("base {:?}", text.slice(0..text.end())),
                 Answer::Base(None) => "no base".to_owned(),
-                Answer::Words(words) => words,
+                Answer::Words(words, _) => words,
+                Answer::Stored(_) => unreachable!("the store is asked elsewhere"),
             });
         },
     );
@@ -35,9 +40,10 @@ fn read_again(top: &Path, base: &Base, held: &Held) -> (Text, Text) {
         held,
         &Arc::default(),
         |answer| match answer {
-            Answer::Text(read) => text = Some(read),
+            Answer::Text(read) => text = Some(read.text().clone()),
             Answer::Base(read) => before = read,
-            Answer::Words(words) => panic!("{words}"),
+            Answer::Words(words, _) => panic!("{words}"),
+            Answer::Stored(_) => unreachable!("the store is asked elsewhere"),
         },
     );
     (text.unwrap(), before.unwrap())
@@ -62,7 +68,7 @@ fn a_text_with_the_same_bytes_keeps_its_version() {
     let (text, base) = read_again(&top, &first, &Held::default());
     assert_ne!(text.version(), base.version());
     let held = Held {
-        text: Some(text.clone()),
+        texts: vec![text.clone()],
         base: Some((first.clone(), base.clone())),
     };
     for from in [&first, &second] {
@@ -76,6 +82,114 @@ fn a_text_with_the_same_bytes_keeps_its_version() {
         let (again, before) = read_again(&top, from, &held);
         assert_eq!(again.version(), base.version());
         assert_eq!(before.version(), base.version());
+    }
+}
+
+/// A file of four lines that Git writes to the disk with CRLF, as it is there,
+/// and the commit it is in.
+fn checked_out_with_crlf(top: &Path) -> (String, Base) {
+    git(top, &["init", "-q"]);
+    fs::write(top.join(".gitattributes"), "a text eol=crlf\n").unwrap();
+    fs::write(top.join("a"), "one\ntwo\nthree\nfour\n").unwrap();
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-qm", "first"]);
+    fs::remove_file(top.join("a")).unwrap();
+    git(top, &["checkout", "--", "a"]);
+    let on_disk = fs::read_to_string(top.join("a")).unwrap();
+    assert_eq!(on_disk, "one\r\ntwo\r\nthree\r\nfour\r\n");
+    let base = Base::At {
+        commit: git(top, &["rev-parse", "HEAD"]),
+        path: "a".to_owned(),
+    };
+    (on_disk, base)
+}
+
+/// Git stores its lines with other endings than it writes to the disk, and its
+/// own diff shows the one line that was edited.
+#[test]
+fn a_file_with_line_endings_that_git_turns_differs_only_where_it_was_edited() {
+    let (_folder, top) = folder();
+    let (on_disk, base) = checked_out_with_crlf(&top);
+    fs::write(top.join("a"), on_disk.replace("two", "other")).unwrap();
+    assert_eq!(git(&top, &["diff", "--numstat"]), "1\t1\ta");
+
+    let (text, before) = read_again(&top, &base, &Held::default());
+    let edited = Hunk {
+        base: 1..2,
+        current: 1..2,
+    };
+    assert_eq!(diff::compare(&before, &text), [edited]);
+}
+
+/// A program writes the file with LF, though Git would write CRLF, and back.
+/// While there is no CR, the base that is held is used without asking Git.
+#[test]
+fn the_base_goes_along_when_the_endings_on_the_disk_change() {
+    let (_folder, top) = folder();
+    let (crlf, base) = checked_out_with_crlf(&top);
+    let lf = crlf.replace("\r\n", "\n");
+    let (git_folder, aside) = (top.join(".git"), top.join("aside"));
+    let mut held = Held::default();
+    for (on_disk, edited, asks) in [
+        (&crlf, "other", true),
+        (&lf, "other", true),
+        (&lf, "another", false),
+        (&crlf, "other", true),
+    ] {
+        fs::write(top.join("a"), on_disk.replace("two", edited)).unwrap();
+        if !asks {
+            fs::rename(&git_folder, &aside).unwrap();
+        }
+        let (text, before) = read_again(&top, &base, &held);
+        if !asks {
+            fs::rename(&aside, &git_folder).unwrap();
+        }
+        let edited = Hunk {
+            base: 1..2,
+            current: 1..2,
+        };
+        assert_eq!(diff::compare(&before, &text), [edited], "{on_disk:?}");
+        held = Held {
+            texts: vec![text],
+            base: Some((base.clone(), before)),
+        };
+    }
+}
+
+/// The text stays the same and its base is held. Git counts the lines by the
+/// attributes there are, and by the endings the index has. Under `text` it does not
+/// look at those of the index in a file that was written since: there more is
+/// shown on purpose, as CRLF in the index is a change.
+#[test]
+fn what_git_says_of_the_endings_counts_anew_at_each_reading() {
+    let (_folder, top) = folder();
+    let (on_disk, base) = checked_out_with_crlf(&top);
+    let commit = git(&top, &["rev-parse", "HEAD"]);
+    let mut held = Held::default();
+    for (attributes, is_added, counts, changed) in [
+        ("a text=auto\n", false, 1, 1..2),
+        ("a -text\n", true, 4, 0..4),
+        ("a text=auto\n", false, 4, 0..4),
+        ("a text\n", false, 1, 0..4),
+    ] {
+        fs::write(top.join(".gitattributes"), attributes).unwrap();
+        // Written again, or Git goes by the index and does not look at it.
+        fs::write(top.join("a"), on_disk.replace("two", "other")).unwrap();
+        if is_added {
+            git(&top, &["add", "a"]);
+        }
+        let counted = git(&top, &["diff", "--numstat", &commit, "--", "a"]);
+        assert_eq!(counted, format!("{counts}\t{counts}\ta"), "{attributes:?}");
+        let (text, before) = read_again(&top, &base, &held);
+        let changed = Hunk {
+            base: changed.clone(),
+            current: changed,
+        };
+        assert_eq!(diff::compare(&before, &text), [changed], "{attributes:?}");
+        held = Held {
+            texts: vec![text],
+            base: Some((base.clone(), before)),
+        };
     }
 }
 
@@ -129,6 +243,34 @@ fn what_cannot_be_shown_is_said_in_words() {
         told(&gone, "a", &Base::Same),
         ["This worktree is no longer there"]
     );
+}
+
+/// Somebody who has typed in it is told so, and of all others that they cannot
+/// be read.
+#[test]
+fn only_a_file_that_is_not_there_is_gone() {
+    let (_folder, top) = folder();
+    fs::create_dir(top.join("inner")).unwrap();
+    fs::write(top.join("image"), b"\x89PNG\0\0").unwrap();
+    fs::write(top.join("latin"), b"caf\xe9\n").unwrap();
+    symlink("image", top.join("link")).unwrap();
+    for (path, is_gone) in [
+        ("gone", true),
+        ("image/below", true),
+        ("inner", false),
+        ("image", false),
+        ("latin", false),
+        ("link", false),
+    ] {
+        let mut said = None;
+        let (held, cancel) = (Held::default(), Arc::default());
+        read(&top, path, &Base::Same, &held, &cancel, |answer| {
+            if let Answer::Words(_, news) = answer {
+                said = Some(matches!(news, Err(Unread::Missing)));
+            }
+        });
+        assert_eq!(said, Some(is_gone), "{path}");
+    }
 }
 
 #[test]

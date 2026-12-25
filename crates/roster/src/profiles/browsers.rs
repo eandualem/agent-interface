@@ -25,14 +25,21 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use std::time::Duration;
 
-// Core's own budgets for these routes are 80 s to start a sign-in (Chrome
-// starts first), 125 s to finish one or keep a new browser, and 50 s to
-// cancel one, take a browser back or change who may use a site (one order
-// to its machine); each
-// wait here outlasts Core's so a slow success is not read as a failure.
-const SIGN_IN_START: Duration = Duration::from_secs(90);
+pub mod handover;
+mod take_back;
+
+// Core's own budgets for these routes are 185 s to start a sign-in (Chrome
+// starts first), 125 s to finish one or keep a new browser, 110 s to open a
+// browser's window, 80 s to change its policies, and 50 s to make or delete
+// a browser, cancel a sign-in or change who may use a site; each wait here
+// outlasts Core's so a slow success is not read as a failure.
+const SIGN_IN_START: Duration = Duration::from_secs(190);
 const SIGN_IN_FINISH: Duration = Duration::from_secs(135);
+const WINDOW: Duration = Duration::from_secs(115);
+const POLICIES: Duration = Duration::from_secs(85);
 const ONE_ORDER: Duration = Duration::from_secs(60);
+const CREATE: Duration = Duration::from_secs(55);
+const DELETE: Duration = Duration::from_secs(55);
 
 /// Where a browser stands, the first of these that holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -90,6 +97,13 @@ pub struct Holder {
     /// browser's detail gives it.
     #[serde(default)]
     pub idle_release_at: Option<String>,
+    /// The browser's handover to the person, while there is one.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub handover: Option<handover::Handover>,
+    /// Why the agent asks for the person, in its words; only a browser's
+    /// detail gives it, for the owner only.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub handover_reason: Option<String>,
 }
 
 /// A browser as the list shows it.
@@ -622,12 +636,13 @@ impl Connection {
     /// Create a browser and open its sign-in window on its machine. Runs on
     /// an I/O worker.
     pub fn create_browser(&self, create: &Create) -> Result<Detail, Failure> {
-        self.browser_change("POST", "/api/browsers".to_owned(), Some(json(create)?))
+        let path = "/api/browsers".to_owned();
+        self.browser_change_within("POST", path, Some(json(create)?), CREATE)
     }
 
     /// Show the browser `id`'s window to the owner. Runs on an I/O worker.
     pub fn show_browser(&self, id: &str) -> Result<Detail, Failure> {
-        self.browser_change("POST", browser_path(id, "/window")?, None)
+        self.browser_change_within("POST", browser_path(id, "/window")?, None, WINDOW)
     }
 
     /// Keep the browser `id` that is signing in. Runs on an I/O worker.
@@ -668,31 +683,11 @@ impl Connection {
         };
         // A stale refusal here is always of the policies, even one that
         // carries no current policies.
-        self.browser_change("PUT", path, Some(json(&body)?))
+        self.browser_change_within("PUT", path, Some(json(&body)?), POLICIES)
             .map_err(|failure| match failure {
                 Failure::Stale(_) => Failure::StalePolicies(None),
                 other => other,
             })
-    }
-
-    /// Take the browser `id` back from whoever holds it, closing their tabs.
-    /// False when its machine has not confirmed that their Chrome stopped:
-    /// Core answers `pending` and keeps trying, and an answer this version
-    /// can't read is never taken for confirmation. A service before that
-    /// answer replies with no body, which is taken as before. Runs on an I/O worker.
-    pub fn take_back_browser(&self, id: &str) -> Result<bool, Failure> {
-        let response =
-            self.send_change_within("DELETE", &browser_path(id, "/hold")?, None, ONE_ORDER)?;
-        // A service before the answer replied 204 with no body.
-        if response.status == 204 {
-            return Ok(true);
-        }
-        let released: serde_json::Value =
-            serde_json::from_slice(&response.body).unwrap_or_default();
-        Ok(matches!(
-            released.get("revocation").and_then(|r| r.as_str()),
-            Some("confirmed" | "not_held")
-        ))
     }
 
     /// Set who may use the browser `id` on the site `host`, as a change to
@@ -789,7 +784,7 @@ impl Connection {
     /// Sign the browser `id` out and delete its Chrome profile. Runs on an
     /// I/O worker.
     pub fn delete_browser(&self, id: &str) -> Result<(), Failure> {
-        self.send_change("DELETE", &browser_path(id, "")?, None)
+        self.send_change_within("DELETE", &browser_path(id, "")?, None, DELETE)
             .map(drop)
     }
 
@@ -814,15 +809,6 @@ impl Connection {
                 }
             },
         )
-    }
-
-    fn browser_change(
-        &self,
-        method: &'static str,
-        path: String,
-        body: Option<serde_json::Value>,
-    ) -> Result<Detail, Failure> {
-        detail(&self.send_change(method, &path, body)?)
     }
 
     fn browser_change_within(

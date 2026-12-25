@@ -12,6 +12,7 @@ use agent_interface_code_text::{
     place::{Place, top_of},
     rows::Row,
     text::{Selection, Text},
+    unsaved::{Question, Stand},
 };
 use gpui::{
     Entity, Keystroke, Modifiers, MouseDownEvent, Point, ScrollDelta, TestAppContext,
@@ -26,7 +27,9 @@ use super::{
     *,
 };
 
+mod back;
 mod broken;
+mod typing;
 
 const HEIGHTS: Heights = Heights {
     row: 20.0,
@@ -404,21 +407,68 @@ fn scrolling_sideways_moves_every_piece_by_as_much(cx: &mut TestAppContext) {
     });
 }
 
+/// Every estimate is wrong here as well.
+#[gpui::test]
+fn a_jump_to_the_right_ends_where_scrolling_there_does(cx: &mut TestAppContext) {
+    let line = "漢字，한글 and\tso on。".repeat(500);
+    one_line(&line, cx, |open, lines, window| {
+        let all = whole(open, Side::Current, 0);
+        let line = lines.line(open, all);
+        let (first, x) = lines.first(open, all, &line, 3000.0, window);
+        assert!((2..=lines::NEAR).contains(&first), "{first}");
+        assert_eq!(lines.shapes, 0);
+        let end = (0..first).fold(0.0, |x, piece| {
+            x + lines.piece(open, (all, piece), &line, x, window).width
+        });
+        assert!((x - end).abs() < 1e-3, "{x}, but shaped {end}");
+    });
+}
+
+/// The view goes to the caret by where that is said to stand, before anything on the
+/// left of it is drawn. Every estimate is wrong here as well.
+#[gpui::test]
+fn the_caret_far_to_the_right_stands_where_its_character_is_drawn(cx: &mut TestAppContext) {
+    let unit = "漢字，한글 and\tso on。";
+    let byte = 24 * unit.len() + "漢字，".len();
+    one_line(&unit.repeat(500), cx, |open, lines, window| {
+        let all = whole(open, Side::Current, 0);
+        let caret = lines.x_of(open, all, byte, window);
+        assert_eq!(lines.shapes, 1, "only the piece it stands in");
+        let line = lines.line(open, all);
+        let last = line.columns.at_byte(byte);
+        assert!((2..=lines::NEAR).contains(&last), "{last}");
+        let x = (0..last).fold(0.0, |x, piece| {
+            x + lines.piece(open, (all, piece), &line, x, window).width
+        });
+        let shaped = lines.piece(open, (all, last), &line, x, window);
+        let drawn = x + shaped.x_of(byte - line.columns.bytes(last).start);
+        assert!(
+            (caret - drawn).abs() < 1e-3,
+            "{caret}, but drawn at {drawn}"
+        );
+    });
+}
+
 #[gpui::test]
 fn a_very_long_line_shapes_only_what_is_in_sight(cx: &mut TestAppContext) {
-    for unit in ["let a = 1; ", "漢字"] {
-        one_line(&unit.repeat(20_000), cx, |open, lines, window| {
+    // In no two places the same, or a piece would be shaped already.
+    let accents = (0..20_000).map(|n| format!("e\u{301}{n} ")).collect();
+    let texts = [
+        ("let a = 1; ".repeat(20_000), 1),
+        ("漢字".repeat(20_000), 1),
+        // Only shaping can tell how wide these are, so those near the start
+        // are shaped too.
+        (accents, lines::NEAR + 1),
+    ];
+    for (text, shapes) in texts {
+        one_line(&text, cx, |open, lines, window| {
             let all = whole(open, Side::Current, 0);
             let line = lines.line(open, all);
             let across = 100_000.0;
             let (first, x) = lines.first(open, all, &line, across, window);
             let piece = lines.piece(open, (all, first), &line, x, window);
-            assert!(x <= across && across < x + piece.width, "{unit}");
-            assert!(
-                lines.shapes <= lines::NEAR + 1,
-                "{} for {unit}",
-                lines.shapes
-            );
+            assert!(x <= across && across < x + piece.width, "{shapes}");
+            assert_eq!(lines.shapes, shapes);
         });
     }
 }
@@ -1026,6 +1076,19 @@ fn a_line_to_go_to_waits_and_the_last_call_counts(cx: &mut TestAppContext) {
     assert_eq!(go_to(0), 0);
 }
 
+#[gpui::test]
+fn a_line_to_be_seen_is_at_the_top_itself_and_from_its_start(cx: &mut TestAppContext) {
+    let base = Text::new(&"let old = 0;\n".repeat(80));
+    let text = Text::new(&"let new = 1;\n".repeat(100));
+    let (surface, cx) = shown(compared(base, text, Mode::Changed), cx);
+    surface.update(cx, |surface, cx| {
+        surface.across = 50.0;
+        surface.point_at(0, false, cx);
+        let (row, _) = surface.open.place().at(&surface.walk());
+        assert_eq!((row, surface.across), (80, 0.0));
+    });
+}
+
 /// Show the file the other way.
 fn switch(surface: &Entity<Surface>, cx: &mut VisualTestContext) {
     surface.update(cx, |surface, cx| {
@@ -1408,7 +1471,7 @@ fn a_file_an_agent_wrote_is_to_be_seen_again(cx: &mut TestAppContext) {
     let write = |cx: &mut VisualTestContext, from: &str, to: &str| {
         surface.update(cx, |surface, cx| {
             let text: String = surface.open.text().chunks().collect();
-            surface.arrived(Text::new(&text.replace(from, to)), cx);
+            read(&text.replace(from, to), surface, cx);
         });
         cx.run_until_parked();
     };
@@ -1428,13 +1491,38 @@ fn a_file_an_agent_wrote_is_to_be_seen_again(cx: &mut TestAppContext) {
     assert!(!is_seen_after(2000, &events, cx), "it is what it was");
 }
 
+/// The file was read, and holds this.
+fn read(text: &str, surface: &mut Surface, cx: &mut Context<Surface>) {
+    let reading = surface.saving.disk.reading();
+    surface.news(reading, Ok(Text::new(text).into()), cx);
+}
+
+#[gpui::test]
+fn what_is_typed_while_a_text_of_the_disk_is_prepared_stays(cx: &mut TestAppContext) {
+    let (surface, cx) = shown(file(300, Mode::Changed), cx);
+    let text: String = file(300, Mode::Changed).text().chunks().collect();
+    surface.update(cx, |surface, cx| {
+        read(&("call();\n".to_owned() + &text), surface, cx);
+        surface.change(cx, |open, heights| {
+            open.edit(heights, &[(0..0, "typed ")], Selection::at(6));
+        });
+    });
+    cx.run_until_parked();
+    surface.update(cx, |surface, _| {
+        let now: String = surface.open.text().chunks().collect();
+        assert_eq!(now, "typed ".to_owned() + &text);
+        let stand = surface.saving.disk.weigh(surface.open.text());
+        assert!(matches!(stand, Stand::Ask(Question::Changed(..))));
+    });
+}
+
 #[gpui::test(iterations = 20)]
 fn the_last_of_many_writes_is_shown(cx: &mut TestAppContext) {
     let (surface, cx) = shown(unread(300), cx);
     let text: String = unread(300).text().chunks().collect();
     let write = |lines: usize, surface: &mut Surface, cx: &mut Context<Surface>| {
         let text = "call();\n".repeat(lines) + &text;
-        surface.arrived(Text::new(&text), cx);
+        read(&text, surface, cx);
     };
     surface.update(cx, |surface, cx| {
         for lines in 1..5 {

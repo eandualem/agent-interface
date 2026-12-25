@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""Shoot the window, its tabs and agents panel, its popovers, and stopped
-agents' panes (boards 01, 17 and 18) under Xvfb.
+"""Shoot the window, its tabs and agents panel, its popovers, a new tab, and
+stopped agents' panes (boards 01, 17 and 18) under Xvfb.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
-         python3 shell.py ROOT OUT - [THEME] [WIDTH HEIGHT]
+         python3 shell.py ROOT OUT VIEW [THEME] [WIDTH HEIGHT]
+VIEW: - for these, or change:panel for the first of them over a change of theme (change.py).
 Everything (HOME, XDG, tmux) is private to this run; the provider is fake.
 Panes of stopped agents show a session that ended after the pane drew it, so
 its last output stays under the card. Then one agent moves to another machine
 and back, with keys typed at its pane in between, and the panel lists agents on
-other machines, at three widths. Panes of three of those follow: one open and
-then without its connection, one refused, one that never opened. Last, Settings,
-an owner's plan in it, its Import menu and its theme editor.
+other machines, at three widths, and with the pointer on one that is out of
+reach, at the narrowest too. Panes of three of those follow: one open and
+then without its connection, one refused, one that never opened. Then Settings,
+an owner's plan in it, its Import menu and its theme editor. Last, Pro in its
+last days, with a sign-in that waits for its one-time code.
 """
-import base64, json, subprocess, sys, tempfile, time
+import base64, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
+CHANGE = sys.argv[3:4] == ["change:panel"]
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -24,9 +28,11 @@ for old in OUT.glob("*.png"):
     old.unlink()
 import http.server
 from linux_smoke import (DEFAULT_MACHINE, prepare_profile_env, send_json, start_unix_server, write_library)
+from change import over_a_change
 from window import open_window, window_manager
 
-NOW = time.time()
+# One clock for the runs of one draw.sh: change.py compares two of them.
+NOW = float(os.environ.get("CLOCK", time.time()))
 NOTHING = "No conversation is saved for it, so there is nothing to continue."
 
 # name: (runtime, state, seconds since the state began, lines it printed)
@@ -131,17 +137,32 @@ def tab(name, tree, focus=None, pinned=False):
 with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
-    # The stand-in service also tells the plan, for Settings › Pro.
-    service = root / ".local/bin/agent-interface"
-    owner = json.dumps(dict(plan="owner", state="active", limits=dict(profiles=None, machines=None, connections=True)))
-    service.write_text(service.read_text().removesuffix("exit 2\n")
-                       + f'if [ "$*" = "pro status --json" ]; then printf %s \'{owner}\'; exit 0; fi\nexit 2\n')
+    # The stand-in service also tells the plan, for Settings › Pro, from a file, so
+    # that it can change; and a sign-in, which waits for good.
+    service, plan = root / ".local/bin/agent-interface", root / "plan.json"
+    limits = dict(profiles=None, machines=None, connections=True)
+    plan.write_text(json.dumps(dict(plan="owner", state="active", limits=limits)))
+    login = dict(login_id="login-1", authorize_url="https://example.com/sign-in")
+    waiting = dict(login_id="login-1", state="pending", status=None, error=None)
+    service.write_text(service.read_text().removesuffix("exit 2\n") + f"""case "$*" in
+"pro status --json") cat '{plan}'; exit 0;;
+"pro login start --json") printf %s '{json.dumps(login)}'; exit 0;;
+"pro login status --json login-1") printf %s '{json.dumps(waiting)}'; exit 0;;
+esac
+exit 2
+""")
+    # The sign-in's page opens nowhere: a browser would take the keys.
+    opener = service.with_name("xdg-open")
+    opener.write_text("#!/bin/sh\n")
+    opener.chmod(0o755)
     profile_sock = str(root / "tmux/profile.sock")
     requests, slow = [], {"resume": 8.0}
     # The state and machine of an agent that moves, in place of its own.
     moved = {}
     # Whether the roster lists only the agents on other machines.
     elsewhere = []
+    # Those of them whose state is old, as their machine is out of reach.
+    stale = set()
     # The open terminals of agents on other machines, and whose are lost.
     streams, lost = {}, set()
     presence = dict(state="dnd", set_at=iso(NOW - 1800))
@@ -156,6 +177,8 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
 
     def agent_item(name, runtime, state, since):
         state, machine = moved.get(name, (state, dict(id=served["machine"]["id"], name="linux-build-1")))
+        if CHANGE and state == "busy":
+            state = "idle"  # The arc of one at work turns, so no two pictures are the same.
         return dict(name=name, registration_id="r-" + name, runtime=runtime, model=None, role="main",
                     state=state, online=state != "offline", state_since=NOW - since, dir="/work/" + name,
                     machine=machine)
@@ -185,14 +208,15 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
             path = self.path.partition("?")[0]
             status, body = 200, dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
             if path == "/health":
-                body = dict(status="ok", version="0.5.5")
+                body = dict(status="ok", version="0.5.6")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/agents":
                 items = [agent_item(n, r, s, t) for n, (r, s, t, _) in AGENTS.items()]
                 items += [agent_item(n, r, s, 600) for n, (r, s) in MEMBERS.items()]
                 if elsewhere:
-                    items = [dict(agent_item(n, "claude", s, 600), machine=m, background=dict(running=r, queued=0))
+                    items = [dict(agent_item(n, "claude", s, 600), machine=m, background=dict(running=r, queued=0),
+                                  **(dict(state_source="stale") if n in stale else {}))
                              for n, (m, s, r) in ELSEWHERE.items()]
                 body = dict(items=items)
             elif path == "/api/status/services":
@@ -306,8 +330,20 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 tmux("kill-session", "-t", name, check=False)
             time.sleep(4)
 
+            if CHANGE:
+                came = all(ui.wait("Stopped", tries=60, **part) for part in (upper, lower))
+                sys.exit(over_a_change(ui, root, THEME) if came else "the panes of the stopped agents did not come")
+
             def close_popover():
                 ui.key("Escape", settle=1)
+
+            def drag_edge(before, width):
+                """Drag the panel's edge from the width `before` to `width`."""
+                ui.command("xdotool", "mousemove", "--window", ui.id, str(before), str(H // 2), "mousedown", "1")
+                for x in (before + (width - before) // 2, width):
+                    ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(H // 2))
+                    time.sleep(0.5)
+                ui.command("xdotool", "mouseup", "1")
 
             def new_workspace_button():
                 """The switcher strip's + (the slot after the one workspace's), from
@@ -407,6 +443,17 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
                 if ui.click("coder", max_x=PANEL, button=3, last=True):
                     ui.shot("01-pop-agent")
                     close_popover()
+                # Attach session over the tab's agent, with nothing to attach.
+                ui.key("ctrl+shift+a")
+                ui.command("xdotool", "type", "no-such-session")
+                if ui.wait("matches", min_x=PANEL):
+                    ui.shot("01-attach-no-match")
+                close_popover()
+                # A new tab's list, the pointer on the row between documents and code.
+                ui.key("ctrl+shift+t")
+                if ui.hover("sheets", min_x=PANEL):
+                    ui.shot("01-new-tab-hover", rest=False)
+                close_popover()
             for k, (w, h) in enumerate(((1100, 800), (760, 700)), 1):
                 ui.resize(w, h)
                 ui.click("Review", max_x=PANEL, last=True)
@@ -435,17 +482,26 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
             elsewhere.append(True)
             ui.poll(lambda: ui.find("scout", max_x=PANEL), 20)
             ui.shot(f"machines-{PANEL}")
+            fern = ui.wait("fern", max_x=PANEL)
             tag = ui.poll(lambda: ui.find("linux-build-2", max_x=PANEL), 10)
             if tag:
                 ui.command("xdotool", "mousemove", "--window", ui.id, *map(str, ui.middle(tag)))
                 time.sleep(2)
                 ui.shot("machines-hover", rest=False)
+            # The options of a faded row, which keeps its place in the list.
+            if fern:
+                stale.add("fern")
+                time.sleep(5)
+                ui.hover_at(*ui.middle(fern))
+                ui.shot(f"agent-options-{PANEL}", rest=False)
+                drag_edge(PANEL, 140)
+                ui.hover_at(*ui.middle(fern))
+                ui.shot("agent-options-140", rest=False)
+                drag_edge(140, PANEL)
+                stale.clear()
+                time.sleep(5)
             for before, width in ((PANEL, 190), (190, 420)):
-                ui.command("xdotool", "mousemove", "--window", ui.id, str(before), str(H // 2), "mousedown", "1")
-                for x in (before + (width - before) // 2, width):
-                    ui.command("xdotool", "mousemove", "--window", ui.id, str(x), str(H // 2))
-                    time.sleep(0.5)
-                ui.command("xdotool", "mouseup", "1")
+                drag_edge(before, width)
                 ui.shot(f"machines-{width}")
             # Panes of those agents. A lost connection says nothing for a moment.
             panel, pane = dict(max_x=420), dict(min_x=420)
@@ -476,6 +532,18 @@ with tempfile.TemporaryDirectory(prefix="ai-shell-") as d:
             if ui.click("Customize", **header) and ui.wait("Revert", **header):
                 ui.key(*["Down"] * 57, settle=3)
                 ui.shot("settings-theme")
+            # Pro's last days, read as its page opens again. The strip over the window,
+            # then the page, each with the field for a code and nothing typed in it.
+            plan.write_text(json.dumps(dict(plan="pro_trial", state="expiring", expires_at=iso(NOW + 5 * 86400),
+                                            days_left=5, limits=limits, billing_open=True)))
+            ui.click("Pro", **pages)
+            ui.wait("Ends", min_x=PANEL)
+            close_popover()
+            strip = dict(min_x=W // 2, max_y=110)
+            if ui.click("Keep", **strip) and ui.click("Paste", **strip):
+                ui.shot("pro-strip-code")
+                ui.key("ctrl+comma", settle=3)
+                ui.shot("settings-pro-code")
             print("done")
     finally:
         (OUT / "requests.json").write_text(json.dumps(requests, indent=2))

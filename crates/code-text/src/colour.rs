@@ -112,6 +112,12 @@ impl Language {
         languages::of(path, first_line)
     }
 
+    /// The language that the words after a fence in Markdown name, as in
+    /// `rust,ignore` or `js title=a`. `None` if they name none that is known.
+    pub fn named(info: &[u8]) -> Option<Self> {
+        languages::of_fence(info)
+    }
+
     /// What starts a comment that goes on to the end of the line.
     pub fn line_comment(self) -> Option<&'static [u8]> {
         languages::rules(self).line_comment

@@ -11,14 +11,16 @@ use super::super::{
     selection::{row_text, text as selectable},
 };
 use super::{
-    answer, asked, column, lock, note_field, note_text, open_link, opens, over_limit,
-    persist_note_edit, persist_note_metadata, plural, refused_characters, release_unconfirmed,
-    routing, submit, submitted_summary, unconfirmed_replay_block, unwanted_note,
+    answer, column, head, lock, note_field, note_text, open_link, opens, over_limit,
+    persist_note_edit, persist_note_metadata, pictures, plural, refused_characters,
+    release_unconfirmed, routing, submit, submitted_summary, unconfirmed_replay_block,
+    unwanted_note,
 };
 use crate::desktop::{
     command_requests::{self, CommandRequests},
     components as ui,
     design::{colors, tokens},
+    handover_requests,
     join_requests::{self, Requests},
     name::NameField,
     site_requests::{self, SiteRequests},
@@ -53,6 +55,12 @@ pub(super) fn queue(
     let joining = joins.as_ref().map_or(0, |(waiting, _)| *waiting);
     let sites = sites(pane, cx);
     let asking = sites.as_ref().map_or(0, |(open, _)| *open);
+    // Held browsers come with the requests for sites, from the same source.
+    let source = pane.reports.waiting.sites.as_ref();
+    let handovers = source
+        .map(|(requests, _)| handover_requests::cards(requests, cx))
+        .unwrap_or_default();
+    let has_handovers = !handovers.is_empty();
     if pane.reports.waiting.commands.is_none()
         && let Some(connection) = pane.connection.as_ref()
     {
@@ -74,6 +82,7 @@ pub(super) fn queue(
         .gap(px(t.space.s12))
         .children(joins.map(|(_, group)| group))
         .children(sites.map(|(_, group)| group))
+        .children(handovers)
         .children(commands);
     if let Some(to) = pane.reports.waiting.sent.clone() {
         list = list.child(sent(pane, &to, cx));
@@ -111,7 +120,7 @@ pub(super) fn queue(
         }
     }
     // Each is read on its own: what one shows never waits for another, and
-    // nothing is said to wait only once all four were read.
+    // nothing is said to wait only once all were read.
     let waiting = &pane.reports.waiting;
     let read = [
         match pane.error {
@@ -138,6 +147,22 @@ pub(super) fn queue(
             None,
         ));
     }
+    let held_read = pane
+        .reports
+        .waiting
+        .sites
+        .as_ref()
+        .map_or(Some(true), |(requests, _)| {
+            requests.read(cx).handovers_current()
+        });
+    if held_read == Some(false) {
+        let said = "Couldn't read whether an agent asks for you in a browser. Trying again.";
+        list = list.child(ui::notice_with(
+            "triangle-alert",
+            selectable(pane, said, cx),
+            None,
+        ));
+    }
     // Over a page, the pane itself says that a later read failed.
     if let Some(error) = pane.error.filter(|_| page.is_none()) {
         list = list.child(ui::notice_with(
@@ -158,7 +183,7 @@ pub(super) fn queue(
             None,
         )));
     }
-    if read.contains(&None) || command_read.is_none() {
+    if read.contains(&None) || command_read.is_none() || held_read.is_none() {
         list = list.child(
             ui::text(div().text_color(c.muted), &t.text.row).child("Reading Agent Interface Core…"),
         );
@@ -166,7 +191,9 @@ pub(super) fn queue(
         && joining == 0
         && asking == 0
         && !has_commands
+        && !has_handovers
         && command_read == Some(true)
+        && held_read == Some(true)
         && !read.contains(&Some(false))
     {
         list = list.child(
@@ -198,15 +225,7 @@ pub(super) fn queue(
         let field = decision
             .note_accepted
             .then(|| note_field(pane, decision, window, cx));
-        // The first card is open until the person folds it; the rest fold
-        // until opened.
-        let unfolded = pane
-            .reports
-            .waiting
-            .open
-            .get(&decision.decision_id)
-            .copied()
-            .unwrap_or(at == 0);
+        let unfolded = pane.reports.waiting.unfolded(&decision.decision_id, at);
         list = list.child(card(
             pane,
             decision,
@@ -380,60 +399,12 @@ fn card(
     let (t, c) = (tokens(), colors());
     let waiting = &pane.reports.waiting;
     let id = decision.decision_id.clone();
-    let who = decision.asked_by.name().to_owned();
-    let fold = {
-        let id = id.clone();
-        cx.listener(move |pane, event: &gpui::ClickEvent, _, cx| {
-            if pane.selection.borrow().dragged(event) {
-                return;
-            }
-            pane.reports.waiting.open.insert(id.clone(), !open);
-            cx.notify();
-        })
-    };
-    let head = ui::text(
-        div()
-            .id(SharedString::from(format!("waiting-fold-{id}")))
-            .flex()
-            .items_center()
-            .gap(px(t.space.s8))
-            .text_color(c.muted)
-            .cursor_pointer(),
-        &t.text.status,
-    )
-    .child(ui::agent_tile(&who, t.size.decision_mark))
-    .child(
-        div()
-            .flex_shrink_0()
-            .text_color(c.text)
-            .font_weight(t.text.row_selected.weight())
-            .child(row_text(pane, &who, cx)),
-    )
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            // Folded it is one line; opened, the whole subject.
-            .when(!open, |el| el.overflow_hidden().whitespace_nowrap())
-            .child(row_text(pane, &decision.about, cx)),
-    )
-    .children(ready.then(|| {
-        div()
-            .debug_selector(|| format!("waiting-ready-{id}"))
-            .flex_shrink_0()
-            .child(ui::icon("check", t.size.icon - 1.0, c.ok))
-    }))
-    .child(div().flex_shrink_0().child(asked(&decision.asked_at)))
-    .child(ui::icon(
-        if open {
-            "chevron-down"
-        } else {
-            "chevron-right"
-        },
-        t.size.icon,
-        c.muted,
-    ))
-    .on_click(fold);
+    // Said beside a note that can be written alone: not once the decision
+    // takes none, nor while an answer is on its way, from any window.
+    let pictured = open
+        && note.is_some()
+        && !waiting.in_flight.contains(&id)
+        && waiting.pictured.as_ref() == Some(&id);
     let submitted = waiting.submitted_answer(&id);
     let over = over_limit(waiting, decision, cx);
     let stale = waiting.stale.contains(&id);
@@ -449,7 +420,7 @@ fn card(
         .bg(c.panel)
         .border(px(t.size.hairline))
         .border_color(ui::rule())
-        .child(head)
+        .child(head(pane, decision, ready, open, window, cx))
         .child(
             ui::text(div().text_color(c.text), &t.text.card_title).child(selectable(
                 pane,
@@ -466,6 +437,7 @@ fn card(
                 )
                 .child(selectable(pane, &decision.outline, cx)),
             )
+            .children(documents(pane, decision, cx))
             .children(context(pane, decision, cx))
             .child(choices(pane, decision, submitted, cx))
             .children(note.map(|field| {
@@ -490,6 +462,17 @@ fn card(
                 &t.text.row,
             )
             .child(selectable(pane, &decision.outline, cx)),
+        );
+    }
+    if pictured {
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status)
+                .debug_selector(|| "waiting-picture".into())
+                .child(selectable(
+                    pane,
+                    "The picture was not added: a note takes text only.",
+                    cx,
+                )),
         );
     }
     if let Some(count) = over {
@@ -770,6 +753,7 @@ fn option(
             .id(SharedString::from(format!(
                 "waiting-option-{id}-{option_id}"
             )))
+            .debug_selector(|| format!("waiting-option-{id}-{option_id}"))
             .min_h(px(t.size.decision_option))
             .flex()
             .items_start()
@@ -826,6 +810,7 @@ fn option(
 /// The prose blocks of a decision's details.
 pub(super) fn detail_prose<'a>(
     pane: &ViewPane,
+    decision: &Decision,
     details: impl IntoIterator<Item = &'a Block>,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
@@ -839,10 +824,69 @@ pub(super) fn detail_prose<'a>(
             .text_color(c.text_2),
         &t.text.doc_body,
     );
-    for block in details {
-        prose = prose.child(block_element(pane, block, cx));
+    for (at, block) in details.into_iter().enumerate() {
+        let key = format!("{}-{at}", decision.decision_id);
+        prose = prose.child(block_element(pane, &key, block, cx));
     }
     prose
+}
+
+/// The Documents and Videos the agent links to as its context, each opening
+/// from the question where the app can open it: what the person is to judge
+/// by stands neither behind the context nor among its sources. Nothing
+/// without one that is still there.
+fn documents(pane: &ViewPane, decision: &Decision, cx: &Context<ViewPane>) -> Option<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let links: Vec<&Link> = decision
+        .context
+        .iter()
+        .filter(|link| {
+            matches!(link.target, Target::Document { .. } | Target::Video { .. })
+                && link.state != decisions::LinkState::Missing
+        })
+        .collect();
+    if links.is_empty() {
+        return None;
+    }
+    let rows = ui::text(
+        div().flex().flex_col().items_start().gap(px(t.space.s6)),
+        &t.text.row,
+    );
+    Some(
+        rows.children(links.into_iter().enumerate().map(|(i, link)| {
+            let id = &decision.decision_id;
+            let title = row_text(pane, &link_text(link), cx);
+            let link = link.clone();
+            let icon = match link.target {
+                Target::Video { .. } => "film",
+                _ => "file-text",
+            };
+            let opens = opens(&link.target);
+            let color = if opens { c.info } else { c.text_2 };
+            div()
+                .id(SharedString::from(format!("waiting-document-{id}-{i}")))
+                .debug_selector(|| format!("waiting-document-{id}-{i}"))
+                .flex()
+                .max_w_full()
+                .gap(px(t.space.s6))
+                .text_color(color)
+                // On the first line of a title that wraps.
+                .child(ui::icon(icon, t.size.icon - 1.0, color).mt(px(t.space.s4)))
+                .child(title.min_w_0())
+                .when(opens, |el| {
+                    el.cursor_pointer()
+                        .hover(|el| el.underline())
+                        .on_click(
+                            cx.listener(move |pane, event: &gpui::ClickEvent, window, cx| {
+                                if pane.selection.borrow().dragged(event) {
+                                    return;
+                                }
+                                open_link(pane, &link, window, cx);
+                            }),
+                        )
+                })
+        })),
+    )
 }
 
 /// What the agent wrote behind its outline, shown until the person hides it:
@@ -900,7 +944,7 @@ fn context(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
         return Some(tier);
     }
     if !background.is_empty() {
-        tier = tier.child(detail_prose(pane, background, cx));
+        tier = tier.child(detail_prose(pane, decision, background, cx));
     }
     let mut foot = ui::text(
         div()
@@ -981,8 +1025,8 @@ pub(super) fn node_title(decision: &Decision, link: &Link) -> String {
         )
 }
 
-/// One text block, as plain text.
-pub(super) fn block_element(pane: &ViewPane, block: &Block, cx: &Context<ViewPane>) -> AnyElement {
+/// One block, its text as plain text. `key` names it among all drawn.
+fn block_element(pane: &ViewPane, key: &str, block: &Block, cx: &Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     match block {
         // Under the question, never over it: the body's size, in its weight.
@@ -995,6 +1039,8 @@ pub(super) fn block_element(pane: &ViewPane, block: &Block, cx: &Context<ViewPan
         Block::Lead { text } | Block::Paragraph { text } => {
             div().child(selectable(pane, text, cx)).into_any_element()
         }
+        Block::Image { .. } => pictures::image(pane, key, block, cx),
+        Block::Video { .. } => pictures::video(pane, key, block, cx),
         Block::List { ordered, items } => div()
             .flex()
             .flex_col()
@@ -1287,6 +1333,9 @@ fn submit_button(label: impl Into<SharedString>, enabled: bool) -> Stateful<gpui
     .when(enabled, |el| {
         el.bg(c.accent).text_color(c.on_accent).cursor_pointer()
     })
-    .when(!enabled, |el| el.bg(c.hover).text_color(c.muted))
+    // Wider than other buttons: the line is taken from its own padding.
+    .when(!enabled, |el| {
+        ui::button_off(el, ui::Button::Primary).px(px(t.space.s18 - t.size.hairline))
+    })
     .child(label.into())
 }

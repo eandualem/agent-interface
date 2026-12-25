@@ -35,7 +35,7 @@ mod words;
 pub(in crate::desktop) use first::{FirstSignIn, SignInEnded};
 pub(in crate::desktop) use render::{AccountTip, pane_choice};
 pub(super) use words::runtime_label;
-pub(in crate::desktop) use words::start_blocked;
+pub(in crate::desktop) use words::{signed_in_as, start_blocked};
 
 /// How often the pane reads Core again while shown, besides each change
 /// the stream announces.
@@ -2812,7 +2812,7 @@ impl Pane {
 
     pub(super) fn selection_key(&self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
         if let Some((dialog, _)) = &self.sign_in {
-            return dialog.update(cx, |dialog, cx| dialog.selection.borrow_mut().key(key, cx));
+            return dialog.update(cx, |dialog, cx| dialog.key(key, cx));
         }
         self.selection.borrow_mut().key(key, cx)
     }

@@ -6,8 +6,8 @@ use gpui::{
     relative,
 };
 
-use super::super::design::{colors, tokens};
-use super::{icon, keycap, mix, text, wash};
+use super::super::design::{Colors, colors, tokens};
+use super::{icon, keycap, mix, over, text, wash};
 
 // ---------------------------------------------------------------- views
 //
@@ -679,10 +679,20 @@ pub fn segments() -> Div {
 /// Made from the text and not from the theme's `line`, which may be far from
 /// the ground it lies on, so it stays quiet on any theme's ground.
 pub fn rule() -> Rgba {
-    Rgba {
-        a: 0.07,
-        ..colors().text
-    }
+    rule_in(colors())
+}
+
+fn rule_in(c: &Colors) -> Rgba {
+    Rgba { a: 0.07, ..c.text }
+}
+
+/// The edge of a pinned document's or sheet's card at rest, in the colours `c`. In
+/// a light theme the card is lighter than the pane, and a [`rule`] over it can come
+/// out as the pane's own colour, which a document's cover has too: there it is laid
+/// over the pane.
+pub fn card_edge(c: &Colors, light: bool) -> Rgba {
+    let rule = rule_in(c);
+    if light { over(rule, c.surface) } else { rule }
 }
 
 /// What an opened row and the lines under it stand on together: the text

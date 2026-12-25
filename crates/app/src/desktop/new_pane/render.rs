@@ -10,7 +10,7 @@ use super::super::{
     design::{colors, tokens},
     views::{self, Section, peer_rows},
 };
-use super::{NewPane, catalog::*};
+use super::{NewPane, NewPaneEvent, catalog::*};
 
 impl NewPane {
     /// The prompt over the listing.
@@ -311,6 +311,13 @@ impl Render for NewPane {
                     )
                     .child(format!("Choose what to open first in {name}")),
                 )
+                .when(self.agents.none_registered(), |el| {
+                    el.child(div().flex().pb(px(t.space.s12)).child(
+                        ui::start_orchestrator(ui::Button::Primary).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(NewPaneEvent::StartOrchestrator)),
+                        ),
+                    ))
+                })
             })
             .child(self.listing(cx))
             .capture_key_down(cx.listener(|chooser, event: &gpui::KeyDownEvent, _, cx| {
@@ -553,6 +560,15 @@ impl NewPane {
                 .map(|machine| ui::machine_tag(&machine.name, machine.presence.attention()))
         };
         let fill = || div().flex_1().min_w_0();
+        // The state an agent's row shows, as far as it is known, and its mark. A
+        // stale state is not shown as current, as the panel does.
+        let mark = |name: &str| {
+            let status = self.agents.known(name);
+            let shown = ui::shown_state(status.state, status.stale);
+            let symbol = ui::agent_symbol(shown)
+                .debug_selector(|| format!("new-pane-state-{name}-{}", shown.word()));
+            (shown, symbol)
+        };
         // A review's, browser's or swarm's symbol and label, as the panel's.
         let (symbol, label) = ui::tree_line(line).unzip();
         // A label that takes the room left.
@@ -567,14 +583,13 @@ impl NewPane {
         match line {
             agent_groups::Row::Agent {
                 name,
-                state,
                 machine,
                 counts,
                 children,
                 expanded,
+                ..
             } => {
                 let member = member(name);
-                let status = self.agents.get(name);
                 let toggled = name.clone();
                 let open = *expanded;
                 // A filter shows what matches and never folds: there the
@@ -601,7 +616,7 @@ impl NewPane {
                         ),
                     )
                 });
-                let shown = ui::shown_state(*state, status.stale);
+                let (shown, symbol) = mark(name);
                 let color = if shown.needs_you() {
                     c.attention_text
                 } else if shown.working() {
@@ -619,7 +634,7 @@ impl NewPane {
                 entry_row(
                     id,
                     selected,
-                    ui::agent_symbol(shown).into_any_element(),
+                    symbol.into_any_element(),
                     (
                         marked(name.clone(), &self.query_lower),
                         Some((shown.word(), color)),
@@ -635,15 +650,10 @@ impl NewPane {
             agent_groups::Row::Member {
                 name,
                 short,
-                state,
                 machine,
                 ..
             } => child()
-                // A stale state is not shown as current, as the panel does.
-                .child(ui::agent_symbol(ui::shown_state(
-                    *state,
-                    self.agents.get(name).stale,
-                )))
+                .child(mark(name).1)
                 .child(
                     ui::mono_with(marked(short.clone(), &self.query_lower))
                         .flex_shrink_0()

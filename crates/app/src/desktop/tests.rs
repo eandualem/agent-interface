@@ -35,6 +35,35 @@ std::thread_local! {
     static DRAWS: std::cell::RefCell<HashMap<gpui::EntityId, usize>> = Default::default();
 }
 
+/// Click `selector` and draw what that shows, without running what it sends: no
+/// background work begins, let alone ends, before the next click or key.
+#[track_caller]
+pub(in crate::desktop) fn click_unanswered(
+    selector: &'static str,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let position = cx.debug_bounds(selector).expect(selector).center();
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.update(|window, cx| {
+        let down = gpui::MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+        let up = gpui::MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        };
+        window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        window.refresh();
+    });
+}
+
 /// Count one drawing of a window or pane, for [`draws`].
 pub(in crate::desktop) fn count_draw(view: gpui::EntityId) {
     DRAWS.with_borrow_mut(|draws| *draws.entry(view).or_default() += 1);
@@ -44,6 +73,33 @@ pub(in crate::desktop) fn count_draw(view: gpui::EntityId) {
 /// what was drawn before.
 pub(in crate::desktop) fn draws(view: gpui::EntityId) -> usize {
     DRAWS.with_borrow(|draws| draws.get(&view).copied().unwrap_or(0))
+}
+
+std::thread_local! {
+    static PLANS: std::cell::RefCell<Option<gpui::ScrollHandle>> = Default::default();
+}
+
+/// Note the list in which a sign-in asks for a plan, for [`plans_in_sight`].
+pub(in crate::desktop) fn note_plans(list: &gpui::ScrollHandle) {
+    PLANS.set(Some(list.clone()));
+}
+
+/// Forget the list noted: it may be gone from the window by now.
+pub(in crate::desktop) fn forget_plans() {
+    PLANS.set(None);
+}
+
+/// How many plans the list last noted in this test shows, whole or in part.
+/// Pictures ask it: their context can't say where an element was drawn.
+pub(in crate::desktop) fn plans_in_sight() -> usize {
+    PLANS.with_borrow(|list| {
+        let Some(list) = list else { return 0 };
+        let (shown, moved) = (list.bounds(), list.offset().y);
+        (0..)
+            .map_while(|row| list.bounds_for_item(row))
+            .filter(|row| row.top() + moved < shown.bottom() && row.bottom() + moved > shown.top())
+            .count()
+    })
 }
 
 /// One API request captured by [`FakeCore`] (excluding auto-served
@@ -82,6 +138,8 @@ impl RecordedRequest {
 pub(in crate::desktop) struct FakeReply {
     pub status: u16,
     pub body: String,
+    /// Sent in place of `body`: one that is no text, such as a picture.
+    bytes: Option<Vec<u8>>,
 }
 
 impl FakeReply {
@@ -93,6 +151,7 @@ impl FakeReply {
         Self {
             status,
             body: body.borrow().to_string(),
+            bytes: None,
         }
     }
 
@@ -100,7 +159,20 @@ impl FakeReply {
         Self {
             status,
             body: body.into(),
+            bytes: None,
         }
+    }
+
+    pub fn bytes(body: Vec<u8>) -> Self {
+        Self {
+            status: 200,
+            body: String::new(),
+            bytes: Some(body),
+        }
+    }
+
+    fn sent(&self) -> &[u8] {
+        self.bytes.as_deref().unwrap_or(self.body.as_bytes())
     }
 
     pub fn refused(status: u16, code: &str, message: &str) -> Self {
@@ -193,6 +265,8 @@ struct ServerState {
     recorded: Vec<RecordedRequest>,
     peer_stream: bool,
     remote_terminals: std::collections::HashMap<String, RemoteTerminalConfig>,
+    /// Who has each name now, by registration, where a test says so.
+    registered: std::collections::HashMap<String, Option<String>>,
 }
 
 /// One thing the held peer streams do after their hello.
@@ -266,7 +340,7 @@ impl FakeCore {
         Self::start_with(label, tmux_socket, &[])
     }
 
-    fn start_with(label: &str, tmux_socket: Option<PathBuf>, capabilities: &[&str]) -> Self {
+    pub fn start_with(label: &str, tmux_socket: Option<PathBuf>, capabilities: &[&str]) -> Self {
         use agent_interface_roster::profiles::{MINIMUM_CORE, Profile};
         use agent_interface_test_support::unix_http;
         use serde_json::json;
@@ -318,8 +392,13 @@ impl FakeCore {
             peer_streams: Arc::clone(&peer_streams),
             sse_threads: Arc::clone(&sse_threads),
             upgraded_sockets: Arc::clone(&upgraded_sockets),
+            checks_registration: capabilities.contains(&"terminal_registration_v1"),
             identity_body: identity.to_string(),
-            health_body: json!({"version": MINIMUM_CORE.to_string()}).to_string(),
+            health_body: json!({
+                "version": MINIMUM_CORE.to_string(),
+                "started": "2026-12-24T23:36:30.917857248Z",
+            })
+            .to_string(),
         };
 
         let server = std::thread::Builder::new()
@@ -446,6 +525,15 @@ impl FakeCore {
     pub fn withdraw_remote_terminal(&self, agent: &str) {
         let mut state = self.shared.0.lock().expect("lock fake core state");
         state.remote_terminals.remove(agent);
+    }
+
+    /// From now on the name `agent` is that of the agent registered as
+    /// `registration`, or nobody's. One that lists `terminal_registration_v1`
+    /// refuses an open that expects another, as Core does.
+    pub fn register(&self, agent: &str, registration: Option<&str>) {
+        let mut state = self.shared.0.lock().expect("lock fake core state");
+        let registration = registration.map(str::to_owned);
+        state.registered.insert(agent.to_owned(), registration);
     }
 
     /// Tell the open terminal that output was lost, with no repaint after it.
@@ -693,6 +781,7 @@ struct ServeContext {
     peer_streams: std::sync::Arc<(std::sync::Mutex<PeerStreams>, std::sync::Condvar)>,
     sse_threads: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     upgraded_sockets: std::sync::Arc<std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    checks_registration: bool,
     identity_body: String,
     health_body: String,
 }
@@ -796,7 +885,15 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         let (lock, condvar) = &**shared;
         let mut state = lock.lock().expect("lock fake core state");
         let key = RouteKey::new(&recorded.method, &recorded.path);
-        let remote_upgrade = if key.method == "POST" && key.path == "/api/terminals/open" {
+        let opens = key.method == "POST" && key.path == "/api/terminals/open";
+        let changed = opens
+            && ctx.checks_registration
+            && serde_json::from_slice::<serde_json::Value>(&recorded.body).is_ok_and(|open| {
+                let named = open["agent"].as_str().and_then(|a| state.registered.get(a));
+                let expected = open["expected_registration_id"].as_str();
+                expected.is_some() && named.is_some_and(|now| now.as_deref() != expected)
+            });
+        let remote_upgrade = if opens && !changed {
             serde_json::from_slice::<serde_json::Value>(&recorded.body)
                 .ok()
                 .and_then(|v| v["agent"].as_str().map(str::to_owned))
@@ -812,7 +909,11 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
         } else {
             None
         };
-        let (action, is_boilerplate) = if let Some(upgrade) = remote_upgrade {
+        let (action, is_boilerplate) = if changed {
+            let said = "The agent's registration changed.";
+            let reply = FakeReply::refused(409, "registration_changed", said);
+            (Action::Reply(reply), false)
+        } else if let Some(upgrade) = remote_upgrade {
             (upgrade, false)
         } else if let Some(queued) = state.queues.get_mut(&key).and_then(|q| q.pop_front()) {
             let action = match queued {
@@ -852,7 +953,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
             } else {
                 (Action::Reply(FakeReply::raw(404, "")), true)
             }
-        } else if key.method == "POST" && key.path == "/api/terminals/open" {
+        } else if opens {
             // As the service answers for an agent without a session.
             let reply = FakeReply::refused(404, "not_found", "The agent has no running session.");
             (Action::Reply(reply), false)
@@ -885,7 +986,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
     match action {
         Action::Dynamic(_) => unreachable!("dynamic handler already resolved"),
         Action::Reply(reply) => {
-            let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+            let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
             drop(stream);
         }
         Action::Held {
@@ -902,7 +1003,7 @@ fn handle_connection(mut stream: std::os::unix::net::UnixStream, ctx: &ServeCont
                     while !*released {
                         released = condvar.wait(released).expect("wait on held reply gate");
                     }
-                    let _ = unix_http::write_response(&mut stream, reply.status, &reply.body);
+                    let _ = unix_http::write_bytes(&mut stream, reply.status, reply.sent());
                     drop(stream);
                 })
             {
@@ -1302,6 +1403,23 @@ fn refresh_keeps_local_navigation_and_read_errors_keep_the_last_good_layout() {
 pub(crate) fn allow_external_wakes(cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
     cx.executor().forbid_parking();
+}
+
+/// Whether the button `selector` was last drawn with a fill of its own, as one
+/// that is ready has. One that is off has none, only what it lies on.
+pub(crate) fn is_filled(selector: &'static str, cx: &mut gpui::VisualTestContext) -> bool {
+    let button = cx.debug_bounds(selector).expect(selector);
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let middle = button.center().scale(scale);
+        // What it lies on reaches past its corner.
+        let outside = (button.origin - gpui::point(gpui::px(2.0), gpui::px(2.0))).scale(scale);
+        window.painted_quads().iter().any(|quad| {
+            quad.bounds.contains(&middle)
+                && !quad.bounds.contains(&outside)
+                && quad.background.as_solid().is_some_and(|fill| fill.a > 0.0)
+        })
+    })
 }
 
 /// Shared GPUI test harness mounting a real [`Browser`] backed by an isolated

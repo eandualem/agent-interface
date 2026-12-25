@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
+pub mod swarm_states;
 mod swarms;
+use swarm_states::SwarmStates;
 pub use swarms::{SwarmAccess, SwarmGrant};
 
 /// The access record's schema this version reads and writes; a record of
@@ -808,9 +810,27 @@ pub struct TargetScope {
     /// No agent, the agents listed, or the whole profile.
     #[serde(deserialize_with = "or_default")]
     pub kind: ScopeKind,
-    /// The agents, by name, of a team.
-    #[serde(deserialize_with = "crate::lenient_strings")]
+    /// The agents, by name, of a team, those `placed` with them.
+    #[serde(deserialize_with = "names")]
     pub agents: Vec<String>,
+    /// Those of them who are in the team because they stand below the agent,
+    /// the members of swarms too. Core refuses to take one of them out by
+    /// hand. Empty from a Core that doesn't tell.
+    #[serde(deserialize_with = "names")]
+    pub placed: Vec<String>,
+}
+
+/// The names in a list, however many: a team holds every member of the swarms
+/// below its manager, and one left out here would be missing on the page.
+fn names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let Value::Array(items) = Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    let name = |item| match item {
+        Value::String(name) => Some(name),
+        _ => None,
+    };
+    Ok(items.into_iter().filter_map(name).collect())
 }
 
 /// One of the ten things an agent may manage.
@@ -1027,10 +1047,15 @@ pub struct AgentAccess {
     /// Only in the agent's own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub development_access: Option<Box<DevelopmentAccess>>,
-    /// What the swarms it starts from now on begin with, only in the agent's
+    /// What the swarms it starts from now on begin with, and what the running
+    /// ones are to have where Core has it count for them; only in the agent's
     /// own record. Missing or unreadable means unknown.
     #[serde(deserialize_with = "crate::lenient_object")]
     pub swarm_access: Option<Box<SwarmAccess>>,
+    /// How that stands in each swarm it runs now, only in the agent's own
+    /// record and from a Core that lists `swarm_access_running_v1`.
+    #[serde(skip)]
+    pub swarm_states: SwarmStates,
     /// Whether every part the record needs was read, of its own type.
     #[serde(skip)]
     complete: bool,
@@ -1067,8 +1092,10 @@ impl<'de> Deserialize<'de> for AgentAccess {
         }
         let value = Value::deserialize(deserializer)?;
         let complete = Required::deserialize(&value).is_ok();
+        let swarm_states = swarm_states::read(&value["swarm_access"]);
         let mut access = AgentAccess::deserialize(value).map_err(serde::de::Error::custom)?;
         access.complete = complete;
+        access.swarm_states = swarm_states;
         if let Some(swarms) = &mut access.swarm_access {
             swarms.revision = access.revision;
         }
@@ -1199,12 +1226,17 @@ pub struct Agent {
 impl Agent {
     /// Whether a swarm brought it ([`crate::is_swarm_agent`]).
     pub fn is_swarm_agent(&self) -> bool {
+        self.swarm().is_some()
+    }
+
+    /// The swarm that brought it; none for a standing agent.
+    pub fn swarm(&self) -> Option<&str> {
         let role = match self.role {
             Some(Role::SwarmCoordinator) => Some("swarm_coordinator"),
             Some(Role::SwarmMember) => Some("swarm_member"),
             _ => None,
         };
-        crate::is_swarm_agent(role, &self.tags)
+        crate::swarm_agents::swarm_of(role, &self.tags)
     }
 }
 

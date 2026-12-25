@@ -224,7 +224,7 @@ impl Browser {
     /// The card, over everything but a menu.
     pub(super) fn peek_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.peek.open.as_ref().filter(|open| open.shown)?;
-        let status = self.active_agents()?.get(&open.agent);
+        let status = self.active_agents()?.known(&open.agent);
         let t = tokens();
         let body = with_lifted(|| card(&open.agent, &status, open.read.as_ref(), open.planned));
         let drawn = self.peek.drawn.clone();
@@ -241,8 +241,9 @@ impl Browser {
                 }
             },
         )
+        // Over its border too, so the whole card is cut out.
         .absolute()
-        .size_full();
+        .inset(px(-t.size.hairline));
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -343,6 +344,12 @@ fn card(
                             )
                             .child(standing(status)),
                         ),
+                )
+                .children(
+                    status
+                        .silence
+                        .clone()
+                        .map(|why| quiet(why).debug_selector(|| "plan-peek-silence".into())),
                 )
                 .children(
                     peek.map(|peek| peek.purpose.trim())
@@ -614,7 +621,10 @@ mod tests {
                 assert_eq!(peek.plan.as_ref().unwrap().author_id, BUILDER);
             })
             .unwrap();
-        assert!(vcx.debug_bounds("plan-peek").is_some());
+        // Web pages are cut where the whole card lies.
+        let card = vcx.debug_bounds("plan-peek").expect("the card");
+        let cut = harness.window.read_with(&vcx, |b, _| b.peek.bounds());
+        assert_eq!(cut.unwrap(), Some(card));
 
         // Coming back before it goes keeps it; staying away closes it.
         hover(&mut vcx, false);
@@ -710,6 +720,43 @@ mod tests {
             );
         }
         harness.close(&mut vcx);
+    }
+
+    /// The home lists an agent as stopped, or as not known, until its machine has
+    /// reported it.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn the_card_of_an_agent_that_may_run_says_why_nothing_is_known(cx: &mut TestAppContext) {
+        for (label, state, source, silent) in [
+            ("peek-silent", "offline", "default", true),
+            ("peek-unknown", "unknown", "default", true),
+            ("peek-stopped", "offline", "push", false),
+        ] {
+            let mut snapshot = Snapshot::default();
+            let agents = json!({ "items": [{
+                "name": "builder", "registration_id": BUILDER,
+                "state": state, "state_source": source, "online": false,
+                "machine": { "id": "other-machine", "name": "laptop" },
+            }] });
+            snapshot.update(agents.to_string().as_bytes());
+            let (harness, mut vcx) = BrowserHarness::start(Some(label), true, snapshot, cx);
+            harness
+                .window
+                .update(&mut vcx, |browser, _, cx| {
+                    browser.peek_agent("builder", true, point(px(240.), px(200.)), cx);
+                })
+                .unwrap();
+            vcx.executor().advance_clock(REST);
+            harness.wait_until(&mut vcx, |browser| {
+                let open = browser.peek.open.as_ref();
+                open.is_some_and(|open| open.shown && open.read.is_some())
+            });
+            vcx.refresh().unwrap();
+            assert!(vcx.debug_bounds("plan-peek").is_some(), "{label}");
+            let says = vcx.debug_bounds("plan-peek-silence").is_some();
+            assert_eq!(says, silent, "{label}");
+            harness.close(&mut vcx);
+        }
     }
 
     #[test]

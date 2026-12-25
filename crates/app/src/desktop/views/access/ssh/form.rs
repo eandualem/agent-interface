@@ -582,7 +582,7 @@ impl Pane {
             return card.child(div().flex().child(if enabled {
                 add.on_click(cx.listener(|pane, _, window, cx| pane.open_ssh(window, cx)))
             } else {
-                add.opacity(colors().pane_dim)
+                add
             }));
         };
         if matches!(form.step, Step::Probing) {
@@ -614,7 +614,7 @@ impl Pane {
                     .child(if can_check {
                         check_button.on_click(cx.listener(|pane, _, _, cx| pane.check_ssh(cx)))
                     } else {
-                        check_button.opacity(colors().pane_dim)
+                        check_button
                     }),
             );
         let mut actions = div().flex().gap(px(tokens().space.s8));
@@ -647,12 +647,12 @@ impl Pane {
                         cx.listener(move |pane, _, _, cx| pane.send_ssh(seq, Action::Grant, cx)),
                     )
                 } else {
-                    submit.opacity(colors().pane_dim)
+                    submit
                 });
             }
             Step::RetryRead(_) => {
-                actions = actions.child(
-                    self.busy(
+                actions =
+                    actions.child(
                         ui::button_if(
                             self.sending.is_none(),
                             "ssh-read",
@@ -662,8 +662,7 @@ impl Pane {
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             pane.send_ssh(seq, Action::ReadAgain, cx)
                         })),
-                    ),
-                );
+                    );
             }
             _ => {}
         }
@@ -720,7 +719,7 @@ fn option(
                 .items_center()
                 .justify_center()
                 .border_1()
-                .border_color(if on { c.accent_text } else { c.line_strong })
+                .border_color(if on { c.accent_text } else { c.muted })
                 .when(matches!(choice, Choice::Key(_)), |el| el.rounded_full())
                 .children(on.then(|| ui::tick(t.size.icon - 2.0))),
         )

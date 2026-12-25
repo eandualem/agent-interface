@@ -27,6 +27,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
+use crate::desktop::reads::{contrast, luminance, step_that_reads};
 use crate::panes::{PaneLayout, Panes, Update};
 
 mod accessibility;
@@ -37,6 +38,7 @@ pub(crate) mod remote;
 use backend::Backend;
 mod clipboard;
 pub(crate) mod files;
+mod readable;
 mod scroll;
 mod selection;
 use scroll::WheelGesture;
@@ -66,19 +68,48 @@ pub struct Appearance {
 
 impl Appearance {
     /// The ground and the words of a message over the grid: the terminal's
-    /// own red, with whichever of its text and background colours reads
-    /// better on it, so a message shows in any theme.
+    /// own red, and words that read on it, so a message shows in any theme.
     fn alert(&self) -> (Rgba, Rgba) {
         let red = self.palette[1];
-        let reads = |colour| crate::desktop::reads::contrast(colour, red);
-        let words = if reads(self.background) >= reads(self.foreground) {
-            self.background
-        } else {
-            self.foreground
+        (red, alert_words(red, self.background, self.foreground))
+    }
+
+    /// The same of a message that is no error: the terminal's own text and
+    /// ground, with enough of the one laid over the other to stand apart.
+    fn notice(&self) -> (Rgba, Rgba) {
+        let (text, ground) = (self.foreground, self.background);
+        let washed = |ground: f32, text: f32| ground + (text - ground) * NOTICE_WASH;
+        let ground = Rgba {
+            r: washed(ground.r, text.r),
+            g: washed(ground.g, text.g),
+            b: washed(ground.b, text.b),
+            a: 1.0,
         };
-        (red, words)
+        (ground, text)
     }
 }
+
+/// Whichever of the terminal's `ground` and `text` reads better on its `red`. Where
+/// neither has 4.5:1 it goes on from the red, toward black or white, just as far
+/// as it needs, or to the end where that is not enough. It stays on its side:
+/// beyond a middling red, words can have more contrast and yet read worse.
+pub(crate) fn alert_words(red: Rgba, ground: Rgba, text: Rgba) -> Rgba {
+    let reads = |colour| contrast(colour, red);
+    let words = if reads(ground) >= reads(text) {
+        ground
+    } else {
+        text
+    };
+    let end = if luminance(words) < luminance(red) {
+        gpui::rgb(0x000000)
+    } else {
+        gpui::rgb(0xffffff)
+    };
+    step_that_reads(words, end, &[(red, 4.5)])
+}
+
+/// How much of the terminal's text colour the ground of a notice over it has.
+const NOTICE_WASH: f32 = 0.12;
 
 /// The size of one terminal cell, in pixels.
 pub fn cell_size(text_system: &TextSystem, appearance: &Appearance) -> Size<Pixels> {
@@ -139,7 +170,7 @@ pub(crate) fn terminal_font(text_system: &TextSystem, family: &SharedString) -> 
 /// past it and no text reaches the card's border.
 const SIDE_INSET: f32 = 6.0;
 
-const MONOSPACE_FAMILIES: [&str; 6] = [
+pub(crate) const MONOSPACE_FAMILIES: [&str; 6] = [
     "Menlo",
     "DejaVu Sans Mono",
     "Noto Sans Mono",
@@ -684,18 +715,18 @@ impl TerminalView {
         }
     }
 
-    /// The message painted over the terminal, if any.
+    /// The message painted over the terminal, if any. That files are on their
+    /// way is said only while nothing went wrong.
     pub(crate) fn message(&self) -> Option<String> {
         painted(
-            self.input_rejection
-                .as_deref()
-                .or(self.transferring.then_some("Sending files to the agent…")),
+            self.input_rejection.as_deref(),
             self.input_error.as_deref(),
             self.quiet_end,
             || self.panes().is_finished(),
             || self.panes().closed(),
             || self.panes().failure(),
         )
+        .or_else(|| self.transferring.then(|| SENDING_FILES.into()))
     }
 
     /// Take the place of the `lost` view of the same pane: the keys stay in it,
@@ -1677,10 +1708,17 @@ impl Render for TerminalView {
         let input = self.input.filter(|_| !self.panes().is_finished());
         let selection_move = Rc::new(cx.listener(Self::selection_move));
         let background = self.grid.borrow().appearance.background;
-        let (alert, alert_text) = self.grid.borrow().appearance.alert();
         let embedded = self.embedded;
         let panes = self.panes.clone();
-        let message = self.message();
+        let message = self.message().map(|message| {
+            let appearance = &self.grid.borrow().appearance;
+            let colours = if message == SENDING_FILES {
+                appearance.notice()
+            } else {
+                appearance.alert()
+            };
+            (message, colours)
+        });
         // Above a card over the last output, as the screen is.
         let foot = self.grid.borrow().clear_foot;
         div()
@@ -1929,7 +1967,7 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
-            .when_some(message, |el, message| {
+            .when_some(message, |el, (message, (ground, words))| {
                 el.child(
                     div()
                         .absolute()
@@ -1937,8 +1975,8 @@ impl Render for TerminalView {
                         .left_0()
                         // Where the grid begins.
                         .when(embedded, |el| el.px(px(SIDE_INSET)))
-                        .bg(alert)
-                        .text_color(alert_text)
+                        .bg(ground)
+                        .text_color(words)
                         .text_sm()
                         .child(
                             div()
@@ -1958,6 +1996,9 @@ fn unsent_in(message: Option<&str>) -> Option<&'static str> {
     let message = message?;
     UNSENT.into_iter().find(|said| message.starts_with(said))
 }
+
+/// What is said while files are on their way to the agent (`files.rs`).
+const SENDING_FILES: &str = "Sending files to the agent…";
 
 /// What a transfer that outlived its session says of its files (`files.rs`).
 const NOT_PASTED: &str = "The agent or pane changed. No paths were pasted.";
@@ -2626,12 +2667,7 @@ impl PaintStyle<'_> {
                 run.push_str(text);
                 continue;
             }
-            let mut style = self.text_run(cell.style);
-            if is_selected {
-                style.color = self.appearance.selection_text.into();
-            } else if is_cursor {
-                style.color = self.appearance.background.into();
-            }
+            let style = self.text_run(cell.style, text, is_selected, is_cursor);
             if plain && !is_cursor && run_style.as_ref() == Some(&style) {
                 run.push_str(text);
                 run_key = Some(key);
@@ -2716,8 +2752,9 @@ impl PaintStyle<'_> {
         }
     }
 
-    /// Returns the text style of a cell, with its length left at zero.
-    fn text_run(&self, style: Style) -> TextRun {
+    /// Returns the text style of a cell that shows `text`, with its length
+    /// left at zero.
+    fn text_run(&self, style: Style, text: &str, selected: bool, cursor: bool) -> TextRun {
         let mut font = self.font.clone();
         if style.attributes.contains(Attributes::BOLD) {
             font.weight = FontWeight::BOLD;
@@ -2725,12 +2762,27 @@ impl PaintStyle<'_> {
         if style.attributes.contains(Attributes::ITALIC) {
             font.style = FontStyle::Italic;
         }
-        let (mut color, _) = self.colors(style);
-        if style.attributes.contains(Attributes::INVISIBLE) {
-            color.a = 0.0;
-        } else if style.attributes.contains(Attributes::FAINT) {
+        let (mut color, ground) = self.colors(style);
+        // What covers a cell is the ground of the lines under and through its
+        // text; the text itself has a colour of its own there.
+        let ground = if selected {
+            self.appearance.selection
+        } else if cursor {
+            self.appearance.cursor
+        } else {
+            ground
+        };
+        let dim = style.attributes.contains(Attributes::FAINT);
+        if dim {
             color.a *= 0.5;
         }
+        if style.attributes.contains(Attributes::INVISIBLE) {
+            color.a = 0.0;
+        } else if !readable::is_drawing(text) {
+            let least = if dim { readable::DIM } else { readable::TEXT };
+            color = readable::readable(color, ground, least);
+        }
+        let color = Hsla::from(color);
         let underline = (style.underline != Underline::None).then_some(UnderlineStyle {
             thickness: px(1.0),
             color: Some(color),
@@ -2743,6 +2795,13 @@ impl PaintStyle<'_> {
                 thickness: px(1.0),
                 color: Some(color),
             });
+        let color = if selected {
+            self.appearance.selection_text.into()
+        } else if cursor {
+            self.appearance.background.into()
+        } else {
+            color
+        };
         TextRun {
             len: 0,
             font,
@@ -2753,24 +2812,25 @@ impl PaintStyle<'_> {
         }
     }
 
-    /// Returns a cell's text colour and, unless it is the default, its
-    /// background colour.
-    fn colors(&self, style: Style) -> (Hsla, Option<Hsla>) {
+    /// Returns the colour a program chose for a cell's text, and the colour
+    /// of the ground it is on.
+    fn colors(&self, style: Style) -> (Rgba, Rgba) {
         let appearance = &self.appearance;
         let foreground = self
             .color(style.foreground)
             .unwrap_or(appearance.foreground);
-        let background = self.color(style.background);
+        let background = self
+            .color(style.background)
+            .unwrap_or(appearance.background);
         if style.attributes.contains(Attributes::INVERSE) {
-            let text = background.unwrap_or(appearance.background);
-            (text.into(), Some(foreground.into()))
+            (background, foreground)
         } else {
-            (foreground.into(), background.map(Into::into))
+            (foreground, background)
         }
     }
 
-    /// The background half of [`Self::colors`], without converting the text
-    /// colour: most cells have the default background.
+    /// The background of [`Self::colors`], or `None` for the default one,
+    /// which most cells have and nothing paints.
     fn background(&self, style: Style) -> Option<Hsla> {
         if style.attributes.contains(Attributes::INVERSE) {
             let foreground = self
@@ -4225,6 +4285,80 @@ mod tests {
             dark.background = gpui::rgb(0x18191d);
             dark.foreground = gpui::rgb(0xffffff);
             assert_eq!(dark.alert(), (dark.palette[1], dark.background));
+        }
+
+        /// In six themes neither the terminal's ground nor its text reads on its
+        /// red. In the others a message is drawn as it was.
+        #[test]
+        fn a_message_on_the_terminals_red_is_moved_only_where_it_must() {
+            use crate::desktop::{
+                reads::contrast,
+                terminal_appearance,
+                themes::{BUNDLED, resolve},
+            };
+            const MOVED: [&str; 6] = [
+                "nord",
+                "one-dark",
+                "solarized-dark",
+                "gruvbox-dark",
+                "solarized-light",
+                "one-light",
+            ];
+            let themes = ["dark", "light"].into_iter();
+            for id in themes.chain(BUNDLED.iter().map(|(id, _)| *id)) {
+                let theme = terminal_appearance(&resolve(id).unwrap());
+                let (red, words) = theme.alert();
+                if id == "one-light" {
+                    // The end of its side, with 3.67:1.
+                    assert_eq!(words, gpui::rgb(0xffffff));
+                } else {
+                    assert!(contrast(words, red) >= 4.5, "{id}");
+                }
+                let (ground, text) = (theme.background, theme.foreground);
+                let own = if contrast(ground, red) >= contrast(text, red) {
+                    ground
+                } else {
+                    text
+                };
+                assert_eq!(words != own, MOVED.contains(&id), "{id}");
+            }
+        }
+
+        /// Files on their way are work, no error. What went wrong meanwhile is one
+        /// and is said first.
+        #[gpui::test]
+        fn only_what_went_wrong_is_said_on_the_terminals_red(cx: &mut TestAppContext) {
+            let (view, vcx) = mount_terminal(TestBackend::with_text(PaneId(1), b"$ "), cx);
+            let red = gpui::rgb(0xcc6666);
+            view.update(vcx, |view, _| {
+                view.grid.borrow_mut().appearance.palette[1] = red;
+            });
+            for (transferring, error, alarms) in [
+                (true, None, false),
+                (true, Some(remote::NOT_SENT), true),
+                (true, Some("The note was not dropped."), true),
+                (false, Some(remote::NOT_SENT), true),
+            ] {
+                view.update(vcx, |view, cx| {
+                    view.transferring = transferring;
+                    view.input_error = error.map(Into::into);
+                    cx.notify();
+                });
+                vcx.refresh().unwrap();
+                let words = vcx.debug_bounds("terminal-message-words").unwrap();
+                let on_red = vcx.update(|window, _| {
+                    let at = words.center().scale(window.scale_factor());
+                    window.painted_quads().iter().any(|quad| {
+                        quad.bounds.contains(&at) && quad.background.as_solid() == Some(red.into())
+                    })
+                });
+                assert_eq!(on_red, alarms, "{transferring} {error:?}");
+                let message = view.read_with(vcx, |view, _| view.message()).unwrap();
+                assert!(
+                    message.starts_with(error.unwrap_or(SENDING_FILES)),
+                    "{message}"
+                );
+            }
         }
 
         #[gpui::test]

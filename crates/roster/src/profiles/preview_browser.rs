@@ -1,6 +1,8 @@
-//! An agent's preview browser: the one a sandboxed agent opens through Agent
-//! Interface Core, to look at pages it serves itself on the ports set aside
-//! for it.
+//! An agent's preview browser: the one it opens through Agent Interface Core,
+//! to look at pages it serves itself. A sandboxed agent's opens only those, on
+//! the ports set aside for it. One without a sandbox has a browser of its own,
+//! without the person's sign-ins, which can open files and any site. The
+//! agent's mode says which of the two it is.
 //!
 //! It is read with `GET /api/agents/{name}/preview-browser`, from a Core that
 //! lists `preview_browsers_v1`; without that it is neither asked for nor
@@ -59,7 +61,7 @@ impl Connection {
     /// Whether the connected Core listed `preview_browsers_v1`. Set and kept
     /// as [`Self::document_streams_listed`] is.
     pub fn preview_browsers_listed(&self) -> bool {
-        self.local_machine.preview_browsers_listed
+        self.answers.said().preview_browsers_listed
     }
 
     /// Read `agent`'s preview browser, open or not. A refusal carries Core's

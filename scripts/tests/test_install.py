@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import io
 import json
+import re
 import shlex
 import shutil
 import socket
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install.sh"
 APP_ID = "io.github.eandualem.agent-interface"
 CORE_FIXTURE = []
+LINKED = ("libxcb.so.1", "libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libwebkit2gtk-4.1.so.0")
 
 
 def core_fixture():
@@ -51,6 +53,7 @@ class InstallTests(unittest.TestCase):
         self.env.pop("XDG_DATA_HOME", None)
         self.env.pop("XDG_CONFIG_HOME", None)
         self.env.pop("WSL_DISTRO_NAME", None)
+        self.env.pop("LD_LIBRARY_PATH", None)
         self.env.pop("AGENT_INTERFACE_CORE_DIR", None)
         self.env.pop("AGENT_INTERFACE_CORE_DATA_DIR", None)
         # Ordinary fixtures must never inspect or configure the host's sandbox
@@ -62,6 +65,7 @@ class InstallTests(unittest.TestCase):
         self.command("sudo", "exit 99")
         self.command("apt-get", "exit 99")
         self.command("apparmor_parser", "exit 99")
+        self.libraries(*LINKED)
         self.destination = self.home / ".local/lib/agent-interface"
         self.desktop_bin = self.destination / "bin/agent-interface-desktop"
         self.launcher = self.home / f".local/share/applications/{APP_ID}.desktop"
@@ -70,6 +74,11 @@ class InstallTests(unittest.TestCase):
         path = self.tools / name
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
+
+    def libraries(self, *names, abi="libc6,x86-64"):
+        """The loader's cache holds these, whatever this computer has."""
+        lines = "".join(f"\t{name} ({abi}) => /usr/lib/{name}\n" for name in names)
+        self.command("ldconfig", f"cat <<'EOF'\n{len(names)} libs found in cache `/etc/ld.so.cache'\n{lines}EOF")
 
     def package(self, version="0.0.0", target="x86_64-unknown-linux-gnu", extra=None):
         archive = self.root / "app.tar.gz"
@@ -95,7 +104,7 @@ class InstallTests(unittest.TestCase):
                 info = tarfile.TarInfo(name)
                 data = text.encode()
                 info.size = len(data)
-                info.mode = 0o755 if name == executable else 0o644
+                info.mode = 0o755 if name == executable or name.endswith("/Helpers/tmux") else 0o644
                 tar.addfile(info, io.BytesIO(data))
         archive.with_suffix(".gz.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  app.tar.gz\n")
         return archive
@@ -221,6 +230,7 @@ exec "$@"
 
     def test_wsl_installs_runtime_and_registers_start_menu_entry(self):
         shortcut = self.wsl()
+        self.libraries()  # the packages it installs bring them
         result = self.install(self.package())
         self.assertEqual(shortcut.read_bytes(), self.launcher.read_bytes())
         self.assertEqual(shortcut.stat().st_mode & 0o777, 0o644)
@@ -323,6 +333,42 @@ if [ "$write_status" = true ]; then printf 200; fi
         requests = (self.root / "downloads.args").read_text().splitlines()
         self.assertIn("--progress-bar", requests[2])
 
+    def test_missing_libraries_end_the_install_before_the_download(self):
+        guide = re.findall(r"^```sh\n(sudo .*?)\n```", (ROOT / "docs/INSTALL.md").read_text(), re.M | re.S)
+        documented = {block.split()[1]: " ".join(block.replace("\\\n", " ").split()) for block in guide}
+        self.mock_download(self.package())
+        self.libraries("libxcb.so.1", "libxkbcommon.so.0", "libwebkit2gtk-4.1.so.0")
+        self.command("sudo", 'echo "$*" >> "$HOME/sudo"')
+        (self.tools / "apt-get").unlink()
+        self.without("apt-get", "dnf", "pacman")
+        for manager, command in (("apt-get", "sudo apt update && " + documented["apt"]), ("dnf", documented["dnf"]),
+                                 ("pacman", documented["pacman"]), (None, "docs/INSTALL.md#runtime-prerequisites")):
+            with self.subTest(manager=manager):
+                if manager:
+                    self.command(manager, "exit 99")
+                result = self.install(None, success=False)
+                self.assertIn("needs: libxkbcommon-x11.so.0\n", result.stderr)
+                self.assertIn(command + "\n", result.stderr)
+                self.assertFalse((self.root / "downloads.args").exists())
+                self.assertEqual(list(self.home.iterdir()), [])
+                if manager:
+                    (self.tools / manager).unlink()
+
+    def test_libraries_for_another_architecture_do_not_count(self):
+        archive = self.package(target="aarch64-unknown-linux-gnu")
+        self.command("uname", 'case "$1" in -s) echo Linux;; -m) echo aarch64;; esac')
+        self.libraries(*LINKED, abi="libc6,hard-float")
+        self.assertIn("needs: " + " ".join(LINKED) + "\n", self.install(archive, success=False).stderr)
+        self.libraries(*LINKED, abi="libc6,AArch64")
+        self.install(archive)
+
+    def test_where_the_loader_cannot_be_asked_the_app_itself_shows_it(self):
+        self.command("ldconfig", "exit 1")
+        self.install(self.package())
+        self.libraries()
+        self.env["LD_LIBRARY_PATH"] = "/opt/example/lib"
+        self.install(self.package())
+
     def test_checksum_failure_does_not_change_installation(self):
         self.install(self.package("0.1.1"))
         # The release has no checksum: curl fails the fetch, so the archive is
@@ -386,7 +432,8 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
 ''')
         self.command("curl", f"exec {shlex.quote(sys.executable)} {shlex.quote(str(stub))} \"$@\"")
 
-    def real_curl_resume(self, reject_range=False):
+    def real_resume(self, tool='curl', reject_range=False):
+        repository = 'https://github.com/eandualem/agent-interface'
         archive = self.package()
         body = archive.read_bytes()
         checksum = Path(str(archive) + '.sha256').read_bytes()
@@ -401,7 +448,8 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
                 heads.append(self.path)
                 if self.path == '/releases/latest':
                     self.send_response(302)
-                    self.send_header('Location', '/releases/tag/vfixture')
+                    # GitHub names the whole address. curl follows it by itself, so it must be this server's.
+                    self.send_header('Location', f'{"" if tool == "curl" else repository}/releases/tag/vfixture')
                 elif self.path == '/releases/tag/vfixture':
                     self.send_response(200)
                 else:
@@ -443,26 +491,26 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
         server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        real_curl = shutil.which('curl')
-        self.assertIsNotNone(real_curl)
-        proxy = self.root / 'curl-proxy.py'
+        real = shutil.which(tool)
+        self.assertIsNotNone(real)
+        proxy = self.root / 'proxy.py'
         # Only this fixture routes GitHub requests through its local HTTP
-        # server. Real curl resolves HEAD redirects and transfers the archive;
+        # server. The real tool resolves HEAD redirects and transfers the archive;
         # translate its effective local URL back for production's origin check.
         local = f'http://127.0.0.1:{server.server_port}'
-        repository = 'https://github.com/eandualem/agent-interface'
+        direct = ['--noproxy', '*'] if tool == 'curl' else ['--no-proxy']
         proxy.write_text('import subprocess, sys\n' +
                          f'local, repository = {local!r}, {repository!r}\n' +
                          'args = [arg.replace("=https", "=http").replace(repository, local) for arg in sys.argv[1:]]\n' +
-                         f'result = subprocess.run([{real_curl!r}, "--noproxy", "*", *args], stdout=subprocess.PIPE)\n' +
+                         f'result = subprocess.run([{real!r}, *{direct!r}, *args], stdout=subprocess.PIPE)\n' +
                          'sys.stdout.buffer.write(result.stdout.replace(local.encode(), repository.encode()))\n' +
                          'sys.exit(result.returncode)\n')
-        self.command('curl', f'exec {shlex.quote(sys.executable)} {shlex.quote(str(proxy))} "$@"')
+        self.command(tool, f'exec {shlex.quote(sys.executable)} {shlex.quote(str(proxy))} "$@"')
         try:
             result = self.install(None)
             if reject_range:
                 self.assertIn('Server could not resume', result.stderr)
-            self.assertEqual(heads, ['/releases/latest', '/releases/tag/vfixture'])
+            self.assertEqual(heads[:2], ['/releases/latest', '/releases/tag/vfixture'])
             self.assertEqual(offsets, [0, 37, 0] if reject_range else [0, 37])
             self.assertEqual((self.destination.parent / '.agent-interface-download/archive.part').read_bytes(), body)
         finally:
@@ -471,10 +519,88 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
             thread.join(timeout=5)
 
     def test_real_curl_resumes_a_truncated_http_response(self):
-        self.real_curl_resume()
+        self.real_resume()
 
     def test_real_curl_range_rejection_starts_fresh(self):
-        self.real_curl_resume(reject_range=True)
+        self.real_resume(reject_range=True)
+
+    def without(self, *names):
+        """Everything on this computer's PATH but `names`, which a new one lacks."""
+        rest = self.root / 'rest'
+        rest.mkdir()
+        for folder in os.environ['PATH'].split(os.pathsep):
+            for found in Path(folder).iterdir() if Path(folder).is_dir() else ():
+                if found.name not in names and not (rest / found.name).is_symlink():
+                    (rest / found.name).symlink_to(found)
+        self.env['PATH'] = f'{self.tools}{os.pathsep}{rest}'
+        for name in names:
+            self.assertIsNone(shutil.which(name, path=self.env['PATH']))
+
+    # A new Ubuntu desktop has wget and no curl; a Mac has no wget.
+    @unittest.skipUnless(shutil.which('wget'), 'no wget here')
+    def test_without_curl_wget_resumes_a_truncated_response(self):
+        self.without('curl')
+        self.real_resume('wget')
+
+    @unittest.skipUnless(shutil.which('wget'), 'no wget here')
+    def test_without_curl_wget_starts_fresh_when_the_range_is_rejected(self):
+        self.without('curl')
+        self.real_resume('wget', reject_range=True)
+
+    def wget_answers(self, latest, archive=None):
+        """A wget that says as much as GitHub's answers make it say."""
+        self.without('curl', 'wget')
+        self.env.update(TEST_LATEST=latest, TEST_ARCHIVE=str(archive), TEST_ASKED=str(self.root / 'asked'))
+        self.command('wget', '''
+for last do :; done
+printf '%s\\n' "$*" >> "$TEST_ASKED"
+case "$*" in
+    *--spider*/releases/latest)
+        if [ -z "$TEST_LATEST" ]; then
+            printf '%s\\n' "ERROR: cannot verify github.com's certificate:" '  Issued certificate not yet valid.' \
+                "To connect to github.com insecurely, use \`--no-check-certificate'." >&2; exit 5
+        fi
+        printf '  HTTP/1.1 302 Found\\n  Location: %s\\r\\n' "$TEST_LATEST" >&2; exit 8;;
+    *--spider*) echo '  HTTP/1.1 200 OK' >&2; exit 0;;
+esac
+output= log=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --output-document ]; then output=$2; fi
+    if [ "$1" = --output-file ]; then log=$2; fi
+    shift
+done
+case "$last" in
+    *.sha256) cp "$TEST_ARCHIVE.sha256" "$output";;
+    *) : > "$output"; printf '  HTTP/1.1 404 Not Found\\n2026-01-01 00:00:00 ERROR 404: Not Found.\\n\\n' > "$log"; exit 8;;
+esac''')
+
+    def test_without_curl_only_https_is_followed(self):
+        self.wget_answers('http://github.com/eandualem/agent-interface/releases/tag/vfixture')
+        result = self.install(None, success=False)
+        self.assertIn('Could not find the latest release', result.stderr)
+        asked = (self.root / 'asked').read_text().splitlines()
+        self.assertEqual(len(asked), 1, asked)
+        self.assertIn('--max-redirect=0', asked[0])
+        self.assertIn('--secure-protocol=TLSv1_2', asked[0])
+
+    def test_without_curl_wget_says_why_it_failed(self):
+        self.wget_answers('')
+        result = self.install(None, success=False)
+        self.assertIn('Issued certificate not yet valid.', result.stderr)
+        self.assertNotIn('no-check-certificate', result.stderr)
+
+    def test_without_curl_a_missing_archive_ends_the_install(self):
+        self.wget_answers('https://github.com/eandualem/agent-interface/releases/tag/vfixture', self.package())
+        result = self.install(None, success=False)
+        self.assertIn('HTTP 404', result.stderr)
+        self.assertIn('ERROR 404: Not Found.', result.stderr)
+        self.assertNotIn('attempt 2/5', result.stderr)
+        self.assertFalse(self.destination.exists())
+
+    def test_without_curl_or_wget_the_installer_names_both(self):
+        self.without('curl', 'wget')
+        result = self.install(None, success=False)
+        self.assertIn('Install curl or wget and retry.', result.stderr)
 
     def test_download_resumes_after_reset_and_stall(self):
         self.unreliable_download(self.package(), ['56', '28', 'ok'])
@@ -627,6 +753,20 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
             "agent-interface-aarch64-apple-darwin.tar.gz.sha256",
             "agent-interface-aarch64-apple-darwin.tar.gz"])
 
+    @unittest.skipIf(any(os.path.exists(place + "/bin/tmux") for place in ("/opt/homebrew", "/usr/local")),
+                     "a tmux where the installer looks too")
+    def test_mac_app_with_its_own_tmux_needs_no_other(self):
+        self.without("tmux")
+        self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
+        self.command("codesign", "exit 0")
+        asks = "Install tmux 3.4 or newer"
+        # A release from before the app brought one still needs the person's.
+        older = self.install(self.package(target="aarch64-apple-darwin"))
+        self.assertIn(asks, older.stdout)
+        own = {"Agent Interface.app/Contents/Helpers/tmux": "#!/bin/sh\necho 'tmux 3.8a'\n"}
+        newer = self.install(self.package("0.0.1", target="aarch64-apple-darwin", extra=own))
+        self.assertNotIn(asks, newer.stdout)
+
     def test_rollback_after_launcher_failure(self):
         self.install(self.package())
         before = self.launcher.read_bytes()
@@ -778,6 +918,37 @@ if '--write-out' in args:
         share = self.home / ".local/share/agent-interface-core"
         self.assertEqual((share / "LICENSE").read_text(), "MIT\n")
         self.assertEqual((share / "THIRD-PARTY-NOTICES").read_text(), "Notices\n")
+
+    def home_with_every_quote(self):
+        self.home = self.root / 'it\'s a home, $user% "name"'
+        self.home.mkdir()
+        self.env["HOME"] = str(self.home)
+
+    def test_core_off_the_path_is_named_with_its_whole_path(self):
+        self.home_with_every_quote()
+        self.core_releases()
+        self.publish_core("0.2.0")
+        said = "this works at once: "
+        command = self.install(None).stdout.split(said, 1)[1].splitlines()[0]
+        ran = subprocess.run(["sh", "-c", command], env=self.env, capture_output=True, text=True)
+        self.assertEqual(ran.stdout, "agent-interface 0.2.0\n", ran.stderr)
+        self.env["PATH"] += os.pathsep + str(self.core_cli.parent)
+        self.assertNotIn(said, self.install(None).stdout)
+
+    def test_core_command_of_the_sandbox_note_works(self):
+        self.home_with_every_quote()
+        self.sandbox_fixture()
+        self.core_releases()
+        self.publish_core("0.2.0")
+        for on_path in (False, True):
+            with self.subTest(on_path=on_path):
+                if on_path:
+                    self.env["PATH"] = f"{self.core_cli.parent}{os.pathsep}{self.env['PATH']}"
+                said = self.install(None).stderr
+                command = said.split("and check with:\n", 1)[1].splitlines()[0].strip()
+                self.assertEqual(command.startswith("agent-interface "), on_path)
+                ran = subprocess.run(["sh", "-c", command], env=self.env, capture_output=True, text=True)
+                self.assertEqual(ran.stdout, "agent-interface 0.2.0\n", ran.stderr)
 
     def test_core_bad_signature_is_downloaded_again_once(self):
         self.core_releases()

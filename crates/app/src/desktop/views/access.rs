@@ -3,7 +3,10 @@
 //! Core, and the pane shows what Core returns, a refusal and its
 //! reason included.
 use super::{NameEvent, NameField, colors, tokens, ui};
-use crate::desktop::components::Scrolling as _;
+use crate::desktop::{
+    browser_orders::{BrowserOrders, Settled},
+    components::Scrolling as _,
+};
 use agent_interface_roster::{
     MachineState,
     profiles::{
@@ -12,16 +15,17 @@ use agent_interface_roster::{
             AgentAccess, AuthorityReason, BulkEdit, BulkResult, Capability, CleanupKind,
             CleanupNotice, Extra, Failure, Grant, GrantStatus, Mode, Overview, Placed, Preflight,
             Refusal, Revocation, RevocationStatus, Role, RoleDefaults, ScopeKind, SwarmAccess,
+            swarm_states::Known,
         },
-        browsers::{
-            self as served, Browsers, Complete, Create, Detail, Policies, Request, Save, Session,
-            SignInTo, Site,
-        },
+        browsers::{self as served, Browsers, Detail, Request, Session},
         github_identity::{AgentGitHub, Mode as GitHubMode},
     },
 };
 use futures::StreamExt as _;
-use gpui::{Context, Div, Entity, Render, Subscription, Task, Window, div, prelude::*, px};
+use gpui::{
+    Context, Div, Entity, Render, SharedString, Stateful, Subscription, Task, Window, div,
+    prelude::*, px,
+};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -42,6 +46,8 @@ mod preflight;
 mod restart;
 mod scope;
 mod ssh;
+mod state_row;
+mod swarm_lines;
 mod swarms;
 #[cfg(test)]
 mod tests;
@@ -115,7 +121,7 @@ enum Change {
     /// Allow an agent one of its CLI's extras, or not.
     RuntimeExtra(String, Extra, bool),
     DevelopmentAccess(String, bool),
-    /// All of what the swarms an agent starts from now on begin with.
+    /// All of an agent's Swarm access.
     SwarmAccess(String, SwarmAccess),
     Mode(String, Mode),
     /// Whether an unsandboxed agent skips its CLI's permission prompts.
@@ -130,32 +136,8 @@ enum Change {
     /// Set who an agent acts as on GitHub, or return it to the profile's
     /// default with none.
     GitHub(String, Option<GitHubMode>),
-    Browser(BrowserChange),
     /// Hide a cleanup notice, by its ID; what it names stays on disk.
     DismissCleanup(String),
-}
-
-/// A change to a named browser, by its ID.
-#[derive(Clone, Debug)]
-enum BrowserChange {
-    Create(Create),
-    Show(String),
-    Save(String, Save),
-    Check(String),
-    /// Its policies, as a change to the revision they were drawn from.
-    Policies(String, Policies, Option<u64>),
-    TakeBack(String),
-    Delete(String),
-    /// Open a browser's Chrome for the owner to sign in to a site.
-    SignIn(SignInTo),
-    /// Done: approve the sign-in's site, by the sign-in's ID.
-    Complete(String, Complete),
-    /// Cancel the sign-in, by its ID.
-    CancelSignIn(String),
-    /// Who may use one of its sites, as a change to the sites' revision.
-    Site(String, Site, Option<u64>),
-    /// Decline an agent's site request, by its ID.
-    Decline(String),
 }
 
 /// What Core returned for a change.
@@ -167,11 +149,6 @@ enum Applied {
     GitHub(String, AgentGitHub),
     /// How a bulk edit went for each agent.
     Bulk(Vec<BulkResult>),
-    /// A browser as Core returned it.
-    Browser(Box<Detail>),
-    /// A browser taken back or deleted, by its ID and whether it was
-    /// deleted.
-    Released(String, bool, bool),
     /// A change whose reply carries nothing: what it changed is read again.
     Settled,
 }
@@ -289,14 +266,15 @@ pub(super) struct Pane {
     pub(super) active_add_gen: u64,
     /// Last explicit cancel generation, by agent and form.
     add_cancelled_gen: HashMap<(String, Slot), u64>,
-    /// The control whose change is under way; one change at a time.
+    /// The control whose change to an agent is under way; one at a time.
+    /// The orders to the browsers wait in `orders`.
     sending: Option<String>,
     switching: Option<Switching>,
     placing: Option<Placing>,
     bulk: Option<bulk::Bulk>,
     restart: restart::State,
     notice: Option<Notice>,
-    /// Why the last change to what an agent's swarms begin with was refused,
+    /// Why the last change to an agent's Swarm access was refused,
     /// with that agent.
     swarm_error: Option<(String, String)>,
     /// What a new member of each agent's swarms gets, as far as the person
@@ -319,6 +297,8 @@ pub(super) struct Pane {
     dismissed: Option<(Menu, std::time::Instant)>,
     /// The browsers view: the chosen browser and the new browser sheet.
     browsing: browsers::Browsing,
+    /// The orders to the profile's browsers, from any view.
+    orders: Entity<BrowserOrders>,
     /// Whether the browsers' newest sessions are to be read again, and
     /// whether a read of them is under way.
     newest_due: bool,
@@ -345,6 +325,7 @@ pub(super) struct Pane {
     _poll: Option<Task<()>>,
     _stream: BrowserStream,
     _fields: [Subscription; 7],
+    _orders: [Subscription; 3],
 }
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
@@ -389,7 +370,7 @@ impl Pane {
 
     #[cfg(test)]
     pub(super) fn is_sending(&self) -> bool {
-        self.sending.is_some()
+        self.sending.is_some() || !self.browsing.pressed.is_empty()
     }
 
     #[cfg(test)]
@@ -638,6 +619,24 @@ impl Pane {
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
         let github = cx.new(|_| github::GitHub::new(connection.clone(), visible.clone()));
+        let orders = BrowserOrders::shared(&connection, cx);
+        let ordered = cx.observe(&orders, |pane, _, cx| {
+            if pane.visible.get() {
+                cx.notify();
+            }
+        });
+        let settled = cx.subscribe(&orders, |pane, _, settled: &Settled, cx| {
+            pane.settled(settled, cx);
+        });
+        let closed = cx.on_release(|pane, cx| {
+            pane.orders.update(cx, |orders, cx| orders.forget_seen(cx));
+        });
+        // Where what nobody has seen yet is said.
+        let shown = if orders.read(cx).unseen() > 0 {
+            Shown::Browsers
+        } else {
+            Shown::Agents
+        };
         let mut pane = Self {
             selection: Default::default(),
             connection,
@@ -655,7 +654,7 @@ impl Pane {
             again: false,
             writes: 0,
             fetch_seq: 0,
-            shown: Shown::Agents,
+            shown,
             filter: model::Filter::All,
             query,
             selected: None,
@@ -690,6 +689,7 @@ impl Pane {
             return_focus: None,
             dismissed: None,
             browsing: browsers::Browsing::default(),
+            orders,
             newest_due: true,
             reading_newest: false,
             reading_sites: false,
@@ -704,6 +704,7 @@ impl Pane {
             _poll: None,
             _stream: stream,
             _fields: [changed, added, into_find, into_add, named, opened, sited],
+            _orders: [ordered, settled, closed],
         };
         // Defer the initial read until after the caller applies the real window
         // visibility: a pane created in a hidden window starts with visible = true
@@ -761,6 +762,7 @@ impl Pane {
         // Shown again after being hidden: what was read before is read again.
         self.github.update(cx, |github, _| github.stale());
         self.cleanup_due = true;
+        self.see(cx);
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
@@ -775,6 +777,11 @@ impl Pane {
         }
         if self.shown == Shown::GitHub {
             self.github.update(cx, |github, cx| github.read(cx));
+            // The service is away while it restarts from that tab, which the
+            // band below would call an error. The next poll reads.
+            if self.github.read(cx).tools.restarting() {
+                return;
+            }
         }
         if self.reading {
             self.again = true;
@@ -826,6 +833,8 @@ impl Pane {
                     )
                 };
                 let before = small(pane);
+                let whole = browsers.as_ref().map(|browsers| !browsers.incomplete);
+                let asked = requests.is_some();
                 let mut changed = false;
                 if pane.writes != writes || pane.browsers_changed != forgotten {
                     // Read before a change's reply was applied, or before
@@ -856,6 +865,7 @@ impl Pane {
                             } else if requested_detail {
                                 changed |= replace(&mut pane.browsing.detail_fresh, false);
                             }
+                            pane.listed_now(whole, asked, cx);
                             pane.keep_new(cx);
                             pane.keep_browser();
                             pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
@@ -920,6 +930,7 @@ impl Pane {
                         pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
                     }
                     pane.error = read_error.map(failure);
+                    pane.listed_now(whole, asked, cx);
                     pane.keep_new(cx);
                     pane.keep_browser();
                     if overview_ok {
@@ -934,6 +945,7 @@ impl Pane {
                         }
                     }
                 }
+                pane.see(cx);
                 pane.sync_commands(cx);
                 pane.sync_ssh();
                 pane.poll_restart_jobs(cx);
@@ -1149,7 +1161,9 @@ impl Pane {
                 // Recheck same-name detail context registration before merging.
                 // Never recursively re-read detail against a still-old overview:
                 // invalidate the obsolete record and refresh overview once.
+                // Another agent's record says nothing of this one's.
                 if let Ok(ref rec) = record
+                    && rec.name == name
                     && let Some(Some(expected_reg)) = current.as_ref()
                     && rec.restart_context.as_deref().is_some_and(|ctx| {
                         !ctx.registration_id.is_empty() && ctx.registration_id != *expected_reg
@@ -1227,6 +1241,7 @@ impl Pane {
                         // What runs may have changed since the last record.
                         if let Some(model) = model {
                             model.forget_launch_settings(&name);
+                            model.doubt_swarms(&name);
                         }
                         if pane.selected.as_deref() == Some(name.as_str()) {
                             pane.record_retry = current.map(|reg| (name.clone(), reg));
@@ -1279,9 +1294,12 @@ impl Pane {
         }
     }
 
-    /// Both settings depend on the machine and can change without a new revision.
+    /// The first two depend on the machine, and what running swarms have on
+    /// their members: all can change without a new revision.
     fn has_launch_settings(&self) -> bool {
-        self.connection.runtime_extras_listed() || self.connection.development_access_listed()
+        self.connection.runtime_extras_listed()
+            || self.connection.development_access_listed()
+            || self.connection.swarm_access_running_listed()
     }
 
     fn settings_missing(&self, name: &str) -> bool {
@@ -1293,6 +1311,8 @@ impl Pane {
                     || (self.connection.development_access_listed()
                         && agent.access.development_access.is_none())
                     || (self.swarm_access_shown(agent) && agent.access.swarm_access.is_none())
+                    || (self.follows_swarms(agent)
+                        && agent.access.swarm_states.known != Known::Read)
             })
     }
 
@@ -1464,6 +1484,7 @@ impl Pane {
             if !mismatch_held
                 && (refresh_ssh
                     || self.restart.is_refreshing(agent)
+                    || self.swarms_unsettled(agent)
                     || restart::needs_detail_refresh(agent, pending_rev))
                 && !to_read.contains(&agent.name)
             {
@@ -1675,14 +1696,9 @@ impl Pane {
             _ => record_for.clone(),
         };
         let sent_to: Vec<_> = bound.iter().map(|name| registered(self, name)).collect();
-        // What the change would have an agent's swarms begin with.
+        // The Swarm access that the change would give an agent.
         let swarms_sent = match &change {
             Change::SwarmAccess(_, to) => Some(to.clone()),
-            _ => None,
-        };
-        // The browser whose policies the change sets.
-        let policies_for = match &change {
-            Change::Browser(BrowserChange::Policies(id, ..)) => Some(id.clone()),
             _ => None,
         };
         let ssh_revoke = matches!(&change, Change::Revoke(name, id)
@@ -1742,44 +1758,6 @@ impl Pane {
                 Change::GitHub(name, mode) => connection
                     .set_agent_github(&name, mode)
                     .map(|github| Applied::GitHub(name, github)),
-                Change::Browser(change) => match change {
-                    BrowserChange::Create(create) => connection
-                        .create_browser(&create)
-                        .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::Show(id) => connection
-                        .show_browser(&id)
-                        .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::Save(id, save) => connection
-                        .save_browser(&id, &save)
-                        .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::Check(id) => connection
-                        .check_browser(&id)
-                        .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::Policies(id, policies, revision) => connection
-                        .set_browser_policies(&id, &policies, revision)
-                        .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::TakeBack(id) => connection
-                        .take_back_browser(&id)
-                        .map(|confirmed| Applied::Released(id, false, confirmed)),
-                    BrowserChange::Delete(id) => connection
-                        .delete_browser(&id)
-                        .map(|()| Applied::Released(id, true, true)),
-                    BrowserChange::SignIn(to) => connection
-                        .sign_in_browser(&to)
-                        .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::Complete(id, complete) => connection
-                        .complete_sign_in(&id, &complete)
-                        .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::CancelSignIn(id) => {
-                        connection.cancel_sign_in(&id).map(|()| Applied::Settled)
-                    }
-                    BrowserChange::Site(id, site, revision) => connection
-                        .set_browser_site(&id, &site, revision)
-                        .map(|detail| Applied::Browser(Box::new(detail))),
-                    BrowserChange::Decline(id) => connection
-                        .decline_browser_request(&id)
-                        .map(|()| Applied::Settled),
-                },
                 Change::DismissCleanup(id) => connection
                     .dismiss_cleanup_notice(&id)
                     .map(|()| Applied::Settled),
@@ -1795,36 +1773,6 @@ impl Pane {
                         pane.cleanup.retain(|notice| notice.id != id);
                     }
                 }
-                let pending_draft = matches!(
-                    key.as_str(),
-                    "access-browser-create"
-                        | "access-browser-save"
-                        | "access-browser-cancel"
-                        | "access-browser-window"
-                )
-                .then(|| pane.browsing.pending_browser_draft.take())
-                .flatten()
-                .or_else(|| {
-                    (key == "access-browser-add-site")
-                        .then(|| pane.browsing.pending_site_draft.take())
-                        .flatten()
-                });
-                // A browser cancelled that is gone already is as good as
-                // deleted.
-                let result = match result {
-                    Err(Failure::Refused(refused))
-                        if key == "access-browser-cancel" && refused.code == "not_found" =>
-                    {
-                        let gone = pane
-                            .browsing
-                            .new
-                            .as_ref()
-                            .filter(|new| Some(new.draft_id) == pending_draft)
-                            .and_then(|new| new.id.clone());
-                        Ok(Applied::Released(gone.unwrap_or_default(), true, true))
-                    }
-                    other => other,
-                };
                 // Every change settled, made or not, outdates reads started
                 // before it.
                 pane.writes += 1;
@@ -2174,184 +2122,15 @@ impl Pane {
                     }
                     return;
                 }
-                let mut stale_policies = None;
-                // Done and Cancel settle the card of their own sign-in only.
-                let done_id = matches!(
-                    key.as_str(),
-                    "access-browser-done" | "access-browser-cancel-sign-in"
-                )
-                .then(|| pane.browsing.pending_done.take())
-                .flatten();
-                let done_request = done_id
-                    .is_some()
-                    .then(|| pane.browsing.pending_done_request.take())
-                    .flatten();
-                let deleted_id = (key == "access-browser-delete")
-                    .then(|| pane.browsing.pending_browser_delete.take())
-                    .flatten();
-                // A take-back that was refused, or whose reply was lost, is
-                // sent no longer: the list says whether its hold still
-                // stands, and that hold can be watched again.
-                if key == "access-browser-take-back" && !matches!(result, Ok(Applied::Released(..)))
-                {
-                    pane.browsing.pending_take_back = None;
-                }
-                // Done or Cancel ended its request, as Core confirmed, even
-                // if the next read of the requests fails.
-                if matches!(result, Ok(Applied::Browser(_) | Applied::Settled))
-                    && let Some(request) = &done_request
-                    && let Some(requests) = pane.model.as_mut().and_then(|m| m.requests.as_mut())
-                {
-                    requests.retain(|r| &r.id != request);
-                }
-                // A browser's reply is shown in the browsers view itself.
-                let mut released = None;
-                let unsettled = match result {
-                    Ok(Applied::Browser(detail)) => {
-                        if let Some(id) = &done_id {
-                            pane.browsing.done.remove(id);
-                        }
-                        pane.browsed(&key, *detail, pending_draft, cx);
-                        None
-                    }
-                    Ok(Applied::Released(id, deleted, confirmed)) => {
-                        released = pane.released(&id, deleted, confirmed, pending_draft, cx);
-                        None
-                    }
-                    Ok(Applied::Settled) => {
-                        if let Some(id) = &done_id {
-                            pane.browsing.done.remove(id);
-                        }
-                        // Ended as Core confirmed, even if the next read fails.
-                        if key == "access-browser-cancel-sign-in"
-                            && let Some(detail) = &mut pane.browsing.detail
-                            && detail.sign_in.as_ref().map(|s| &s.id) == done_id.as_ref()
-                        {
-                            detail.sign_in = None;
-                            // Its state after the sign-in is unknown until the
-                            // next read; left as signing in, a saved browser
-                            // would read as unsaved, whose Discard deletes it.
-                            let id = detail.browser.id.clone();
-                            detail.browser.state = served::State::Unknown;
-                            if let Some(model) = pane.model.as_mut() {
-                                for browser in &mut model.browsers.items {
-                                    if browser.id == id && browser.state == served::State::SigningIn
-                                    {
-                                        browser.state = served::State::Unknown;
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(id) = key.strip_prefix("access-request-decline-")
-                            && let Some(requests) =
-                                pane.model.as_mut().and_then(|m| m.requests.as_mut())
-                        {
-                            requests.retain(|r| r.id != id);
-                        }
-                        None
-                    }
-                    // Done refused, such as a sign-in Core can't confirm
-                    // yet: its card stays, saying why.
-                    Err(failure)
-                        if key == "access-browser-done"
-                            && done_id
-                                .as_ref()
-                                .is_some_and(|id| pane.browsing.done.contains_key(id)) =>
-                    {
-                        if let Some(done) = done_id
-                            .as_ref()
-                            .and_then(|id| pane.browsing.done.get_mut(id))
-                        {
-                            done.error = Some(refusal(failure));
-                        }
-                        None
-                    }
-                    Err(failure)
-                        if key == "access-browser-add-site"
-                            && pane.browsing.adding_site.is_some()
-                            && pending_draft == Some(pane.browsing.site_draft) =>
-                    {
-                        if let Some((_, error)) = &mut pane.browsing.adding_site {
-                            *error = Some(refusal(failure));
-                        }
-                        None
-                    }
-                    // Changed elsewhere since: no site is changed again
-                    // before the read that follows shows them as they are.
-                    Err(Failure::StaleSites) => {
-                        pane.browsing.detail_fresh = false;
-                        Some(Err(Failure::StaleSites))
-                    }
-                    // Changed elsewhere since: shown as they are now, and
-                    // the person decides again.
-                    Err(Failure::StalePolicies(current)) => {
-                        let id = policies_for.clone().unwrap_or_default();
-                        let shown = pane.browsing.policies_now(&id, current.as_deref())
-                            && pane.shown == Shown::Browsers
-                            && pane.browsing.is_open(&id);
-                        // By its name, with its ID when another shares it.
-                        let items = pane.model.as_ref().map(|m| &m.browsers.items[..]);
-                        let name = match items.and_then(|items| items.iter().find(|b| b.id == id)) {
-                            Some(b)
-                                if items.is_some_and(|items| {
-                                    items.iter().any(|o| o.id != b.id && o.name == b.name)
-                                }) =>
-                            {
-                                format!("{} ({id})", b.name)
-                            }
-                            Some(b) => b.name.clone(),
-                            None => id,
-                        };
-                        stale_policies = Some(format!(
-                            "The limits of {name} changed elsewhere, so the switch was not made.{}",
-                            if shown {
-                                " They are shown as they are now."
-                            } else {
-                                ""
-                            }
-                        ));
-                        None
-                    }
-                    Err(failure) if key == "access-browser-delete" => {
-                        let message = refusal(failure.clone());
-                        if let Some(deleted_id) = deleted_id {
-                            if let Some(slot) = pane.browsing.deleting.get_mut(&deleted_id) {
-                                *slot = Some(message.clone());
-                            }
-                            let inline = pane.shown == Shown::Browsers
-                                && pane.browsing.is_open(&deleted_id)
-                                && pane.browsing.deleting.contains_key(&deleted_id);
-                            (!inline).then_some(Err(failure))
-                        } else {
-                            Some(Err(failure))
-                        }
-                    }
-                    Err(failure)
-                        if matches!(
-                            key.as_str(),
-                            "access-browser-create"
-                                | "access-browser-save"
-                                | "access-browser-cancel"
-                                | "access-browser-window"
-                        ) && pending_draft.is_some()
-                            && pane.browsing.new.as_ref().map(|n| n.draft_id) == pending_draft =>
-                    {
-                        if let Some(new) = &mut pane.browsing.new {
-                            new.error = Some(refusal(failure));
-                        }
-                        None
-                    }
-                    other => Some(other),
-                };
-                let swarms_refused = match (&unsettled, &swarms_sent) {
-                    (Some(Err(Failure::Refused(refused))), Some(sent)) => {
+                let swarms_refused = match (&result, &swarms_sent) {
+                    (Err(Failure::Refused(refused)), Some(sent)) => {
                         Some(swarms::refusal(refused, sent, None))
                     }
                     _ => None,
                 };
-                pane.notice = match (unsettled, pane.model.as_mut()) {
+                pane.notice = match (result, pane.model.as_mut()) {
                     // Core distinguishes enabling (owner only) from turning it off.
-                    (Some(Err(Failure::Refused(reason))), _)
+                    (Err(Failure::Refused(reason)), _)
                         if key == development::SWITCH
                             && matches!(
                                 reason.code.as_str(),
@@ -2363,13 +2142,9 @@ impl Pane {
                             refused: true,
                         })
                     }
-                    (Some(result), Some(model)) => settle(model, result, started_seq),
-                    _ => released,
-                }
-                .or(stale_policies.map(|text| Notice {
-                    text,
-                    refused: true,
-                }));
+                    (result, Some(model)) => settle(model, result, started_seq),
+                    _ => None,
+                };
                 if swarms_sent.is_some()
                     && let Some(agent) = record_for.first()
                     && let Some(refused) = pane.notice.take_if(|notice| notice.refused)
@@ -2683,6 +2458,7 @@ impl Pane {
             }
         }
         self.leave_field(window, cx);
+        self.see(cx);
         self.read(cx);
     }
 
@@ -3078,7 +2854,7 @@ fn settle(
             }
             None
         }
-        Ok(Applied::Browser(_) | Applied::Released(..) | Applied::Settled) => None,
+        Ok(Applied::Settled) => None,
     };
     warning.map(|text| Notice {
         text,
@@ -3529,6 +3305,25 @@ fn line(first: bool) -> Div {
             }),
         &t.text.row,
     )
+}
+
+/// The chip of the machine `id`, which goes by `label`. Where Core has no name
+/// for it that is the ID itself: the chip says how it begins and ends, its tip
+/// the whole. `key` tells the chip from others on its card.
+fn machine_chip(key: &str, id: &str, label: String) -> Stateful<Div> {
+    let selector = SharedString::from(format!("access-machine-{key}"));
+    let unnamed = label == id.trim();
+    let words = if unnamed {
+        super::connections::short_id(&label, 8)
+    } else {
+        label.clone()
+    };
+    ui::machine_chip(words)
+        .id(selector.clone())
+        .debug_selector(move || selector.to_string())
+        .when(unnamed, |el| {
+            el.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label.clone())).into())
+        })
 }
 
 /// An inline refusal message inside a form or card.

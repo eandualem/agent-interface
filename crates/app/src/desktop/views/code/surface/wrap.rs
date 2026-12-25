@@ -27,7 +27,7 @@ pub(super) struct Wrap {
     widths: Widths,
     /// Whose font they were measured in.
     design: &'static Design,
-    /// The base text, which never changes, was looked through for them.
+    /// The base text there is was looked through for them.
     has_base: bool,
 }
 
@@ -83,6 +83,11 @@ impl Wrap {
         }
     }
 
+    /// The base text is another one, and is to be looked through as well.
+    pub(super) fn rebased(&mut self) {
+        self.has_base = false;
+    }
+
     /// Go on with the widths of another view of the same file, unless this one
     /// has its own by now.
     pub(super) fn go_on_from(&mut self, before: &Self) {
@@ -118,6 +123,31 @@ impl Surface {
         self.wrap = Some(Wrap::new());
         self.hold_first_frame(cx);
         self
+    }
+
+    /// Whether the lines are broken to fit the view.
+    pub(in super::super) fn is_wrapped(&self) -> bool {
+        self.wrap.is_some()
+    }
+
+    /// Break the lines from now on, or let them go on past the edge. This stays
+    /// the same view: it keeps its text and the steps of Undo, and the line at
+    /// its top.
+    pub(in super::super) fn set_wrapped(&mut self, wraps: bool, cx: &mut Context<Self>) {
+        if wraps == self.is_wrapped() {
+            return;
+        }
+        self.wrap = wraps.then(Wrap::new);
+        self.jobs.measure_again();
+        if wraps {
+            // The next frame says how much room there is.
+            self.across = 0.0;
+        }
+        self.change(cx, |open, _| {
+            if !wraps {
+                open.set_room(None);
+            }
+        });
     }
 
     /// What is to be measured for the text there is now. `None` in a file whose

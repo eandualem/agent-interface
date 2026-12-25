@@ -9,7 +9,7 @@
     "panel": "#010409",
     "surface": "#0d1117",
     "field": "#0d1117",
-    "hover": "#0c1015",
+    "hover": "#13181e",
     "selected": "#2d3239",
     "line": "#30363d",
     "line_strong": "#30363d",
@@ -45,7 +45,7 @@
     "mark_glyph": "#e7e8eb",
     "mark_eye": "#e8a85f",
     "mark_glow": "#e8a85f8c",
-    "pane_dim": 0.72
+    "pane_dim": 0.85
   },
   "terminal": {
     "text": "#e6edf3",

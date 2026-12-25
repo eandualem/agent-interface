@@ -459,7 +459,6 @@ pub(super) fn card(entity: &Entity<Requests>, request: &Request, cx: &App) -> Di
             .flex()
             .flex_wrap()
             .gap(px(t.space.s8))
-            .when(sending, |el| el.opacity(0.5))
             .child(
                 ui::button_if(
                     !sending,

@@ -9,7 +9,9 @@ use std::{
 };
 
 use agent_interface_roster::conversations::{self as stored, Author, Body, Kind};
-use gpui::{AnyElement, App, Context, Pixels, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Pixels, SharedString, Window, div, prelude::*, px,
+};
 
 use super::super::{
     clock::{Local, epoch},
@@ -27,8 +29,30 @@ use crate::desktop::{
     settings,
 };
 
+/// The Chat pill, also of a conversation that is still to be made. `label` says what a
+/// press does.
+pub(in crate::desktop::views) fn toggle_pill(
+    label: impl Into<SharedString>,
+    open: bool,
+    unread: u64,
+    state: ui::AgentState,
+    press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let button = div()
+        .id("conversation-open")
+        .debug_selector(|| "conversation-open".into())
+        .role(gpui::accesskit::Role::Button)
+        .aria_label(label)
+        .aria_expanded(open)
+        // Not focusable: a press would take the reader's keys, and a key
+        // opens it too.
+        .on_click(press);
+    ui::conversation_toggle(button, open, unread, state).into_any_element()
+}
+
 impl Conversation {
-    /// What a sent message points at. Cells in a workbook show on click.
+    /// What a sent message points at. Cells in a workbook and places in code show on
+    /// click.
     fn reference(
         id: String,
         label: Option<String>,
@@ -36,7 +60,8 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
         let label = label?;
-        let Some(anchor) = anchor.filter(|anchor| anchor.sheet.is_some()) else {
+        let can_show = |anchor: &&stored::Anchor| anchor.sheet.is_some() || anchor.code.is_some();
+        let Some(anchor) = anchor.filter(can_show) else {
             return Some(ui::message_reference(label));
         };
         let anchor = anchor.clone();
@@ -44,6 +69,7 @@ impl Conversation {
             div().child(
                 div()
                     .id(SharedString::from(id))
+                    .debug_selector(|| "conversation-reference".into())
                     .group(ui::MESSAGE_REFERENCE_GROUP)
                     .cursor_pointer()
                     .role(gpui::accesskit::Role::Button)
@@ -153,9 +179,9 @@ impl Conversation {
             .filter(|status| registered && (status.state.working() || status.state.needs_you()))
     }
 
-    /// Whether nobody has been chosen to ask yet.
+    /// Whether there is nobody to name yet as the one who is asked.
     pub(super) fn unchosen(&self) -> bool {
-        self.needs_recipient() && self.recipient.is_none()
+        (self.needs_recipient() && self.recipient.is_none()) || self.has_nobody()
     }
 
     /// The Chat pill that opens and closes the conversation, which its
@@ -163,6 +189,11 @@ impl Conversation {
     /// reader would cover the reader's own controls, or a document's system
     /// view. Closed, it counts new replies or shows the agent's state.
     pub fn toggle_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.pill(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)))
+    }
+
+    /// The same for a reader with something of its own to do as it opens.
+    pub fn pill(&self, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let agent = self.agent();
         let unread = self
             .stored
@@ -186,24 +217,16 @@ impl Conversation {
             (false, true) => format!("Open the conversation{said}"),
             (false, false) => format!("Open the conversation with {agent}{said}"),
         };
-        let button = div()
-            .id("conversation-open")
-            .debug_selector(|| "conversation-open".into())
-            .role(gpui::accesskit::Role::Button)
-            .aria_label(label)
-            .aria_expanded(self.open)
-            // Not focusable: a press would take the reader's keys, and C
-            // opens and closes it from the keyboard.
-            .on_click(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)));
-        ui::conversation_toggle(button, self.open, unread, state).into_any_element()
+        toggle_pill(label, self.open, unread, state, press)
     }
 
-    /// With nobody responsible, the agents the person can ask, one chosen.
+    /// The agents the person can ask, one chosen: with nobody responsible, or about code
+    /// once the person wants to ask another one.
     pub(super) fn chooser(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<crate::desktop::components::Scrolls> {
-        if !self.needs_recipient() {
+        if self.has_nobody() || !(self.needs_recipient() || self.is_choosing()) {
             return None;
         }
         let t = tokens();
@@ -213,12 +236,26 @@ impl Conversation {
             .role(gpui::accesskit::Role::RadioGroup)
             .aria_label("Who to ask")
             .max_h(px(t.size.chooser_height))
+            // The thumb stands beside a name as wide as the row, not on its end.
+            .pr(px(t.size.scroll_thumb + t.space.s4))
+            .track_focus(&self.chooser_focus)
+            .on_key_down(
+                cx.listener(|conversation, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.key == "escape" && !key.modifiers.modified() {
+                        // The choice that has them goes with the row.
+                        conversation.take_keys(window, cx);
+                        conversation.escape(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .scrolls_y()
             .flex()
             .flex_wrap()
             .gap(px(t.space.s6));
         for name in self.askable() {
-            let chosen = self.recipient.as_deref() == Some(name.as_str());
+            let chosen = self.is_marked(&name);
             let label = self
                 .interaction_roles
                 .get(&name)
@@ -229,6 +266,7 @@ impl Conversation {
                     SharedString::from(label.clone()),
                     chosen,
                 )
+                .debug_selector(|| format!("conversation-ask-{name}"))
                 .role(gpui::accesskit::Role::RadioButton)
                 .aria_selected(chosen)
                 .aria_label(label)
@@ -237,10 +275,12 @@ impl Conversation {
                     el.border(px(t.size.focus_ring))
                         .border_color(colors().focus)
                 })
-                .on_click(cx.listener(move |conversation, _, _, cx| {
-                    conversation.recipient = Some(name.clone());
-                    conversation.persist_draft_metadata(cx);
-                    cx.notify();
+                .on_click(cx.listener(move |conversation, _, window, cx| {
+                    conversation.choose(&name, cx);
+                    if conversation.code.is_some() {
+                        conversation.stop_choosing(cx);
+                        conversation.take_keys(window, cx);
+                    }
                 })),
             );
         }
@@ -248,8 +288,12 @@ impl Conversation {
     }
 
     /// The agent the header names: the conversation's responsible agent once
-    /// Core answers, else the record's author.
+    /// Core answers, else the record's author; about code the one the person chose,
+    /// also where another is responsible.
     pub(super) fn agent(&self) -> String {
+        if let Some(chosen) = self.chosen_for_code() {
+            return chosen;
+        }
         if self.needs_recipient() {
             return self
                 .recipient
@@ -553,7 +597,8 @@ impl Conversation {
                             latest: last_own == Some(at),
                             words: self.words(BodyKey::Stored(entry.id), text, true, cx),
                             look: look(&(
-                                *delivery == Some(stored::Delivery::Failed),
+                                (*delivery == Some(stored::Delivery::Failed))
+                                    .then(|| self.is_held_back()),
                                 redelivery.map(std::mem::discriminant),
                                 why,
                                 attachments.len(),
@@ -589,7 +634,7 @@ impl Conversation {
             }
         }
         let last = self.messages.iter().rposition(Message::is_shown);
-        let (retryable, editable) = (!self.sending_images(cx), self.takes_edit(cx));
+        let (retryable, editable) = (self.retryable(cx), self.takes_edit(cx));
         for (index, message) in self.messages.iter().enumerate() {
             if !message.is_shown() {
                 continue;
@@ -739,6 +784,7 @@ impl Conversation {
                 text,
                 delivery,
                 attachments,
+                changed_files,
                 ..
             } => {
                 if matches!(entry.author, Author::Owner) {
@@ -763,7 +809,7 @@ impl Conversation {
                                 Some(Redelivery::Note(why)) => format!("Not sent: {why}"),
                                 _ => "Not sent".to_owned(),
                             })
-                            .child(
+                            .children((!self.is_held_back()).then(|| {
                                 ui::link(
                                     div()
                                         .id(SharedString::from(format!(
@@ -775,8 +821,8 @@ impl Conversation {
                                             conversation.redeliver(id, cx)
                                         })),
                                 )
-                                .text_color(c.attention_text),
-                            )
+                                .text_color(c.attention_text)
+                            }))
                     } else {
                         self.actions(
                             &group,
@@ -842,11 +888,13 @@ impl Conversation {
                             let anchor = stored::Anchor {
                                 revision_id: Some(revision.to_owned()),
                                 sheet: Some(place.sheet.clone()),
+                                code: None,
                                 label: Some(place.label.clone()),
                             };
                             ui::changed_chip(
                                 format!("conversation-entry-{id}-changed-{occurrence}-{index}"),
                                 place.label.clone(),
+                                &place.label,
                             )
                             .on_click(cx.listener(
                                 move |_, _, _, cx| {
@@ -854,6 +902,10 @@ impl Conversation {
                                 },
                             ))
                         }))
+                    });
+                    let chips = chips.or_else(|| {
+                        let id = format!("conversation-entry-{id}-file-{occurrence}");
+                        self.changed_files(&id, changed_files, cx)
                     });
                     ui::message_reply(
                         group,
@@ -955,8 +1007,7 @@ impl Conversation {
     ) -> Option<gpui::Div> {
         let (t, c) = (tokens(), colors());
         let message = self.messages.get(index)?;
-        // A retry waits, like Send, while an earlier message's images go up.
-        let retryable = !self.sending_images(cx);
+        let retryable = self.retryable(cx);
         let time = row.time.map(|local| local.time()).unwrap_or_default();
         let group = BodyKey::Local(index).group();
         let action = |id: &str, label: &'static str| {
@@ -1280,7 +1331,7 @@ impl Conversation {
 
     /// Around what the chat says outside its message box: a press there
     /// takes focus from the message box, so the copy and select-all keys act
-    /// on the text selected in it.
+    /// on the text selected in it. Escape does here what it does in that box.
     fn reading(&self, el: gpui::Div, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         el.id("conversation-reading")
             .track_focus(&self.thread_focus)
@@ -1288,14 +1339,15 @@ impl Conversation {
                 window.focus(&conversation.thread_focus, cx);
             }))
             .on_key_down(
-                cx.listener(|conversation, event: &gpui::KeyDownEvent, _, cx| {
-                    if conversation
-                        .selection
-                        .borrow_mut()
-                        .key(&event.keystroke, cx)
-                    {
-                        cx.stop_propagation();
+                cx.listener(|conversation, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    let is_escape = key.key == "escape" && !key.modifiers.modified();
+                    if is_escape && !event.is_held {
+                        conversation.escape(window, cx);
+                    } else if !conversation.selection.borrow_mut().key(key, cx) {
+                        return;
                     }
+                    cx.stop_propagation();
                 }),
             )
             .on_action(
@@ -1335,6 +1387,7 @@ impl Conversation {
         let agent = self.agent();
         let chooser = self.chooser(cx);
         let reference = self.anchor.clone().map(ui::composer_reference);
+        let save_offer = self.save_offer(cx);
         let mut notices = Vec::new();
         if self.has_unresolved_refused() {
             notices.push(
@@ -1388,10 +1441,13 @@ impl Conversation {
                 .gap(px(t.space.s6))
                 .children(chooser)
                 .children(reference.map(|reference| div().flex().child(reference)))
+                .children(save_offer)
                 .children(pictures)
                 .scrolls_y()
         });
-        let placeholder = if self.unchosen() {
+        let placeholder = if self.has_nobody() {
+            "Write a message".to_owned()
+        } else if self.unchosen() {
             "Choose who to ask".to_owned()
         } else if self.has_thread() {
             format!("Reply to {agent}")
@@ -1414,13 +1470,19 @@ impl Conversation {
         } else if let Some(note) = self.image_note.clone() {
             Some(note)
         } else {
-            draft_notice
+            self.code_note().map(str::to_owned).or(draft_notice)
         };
         // What the chat says selects and copies as its messages do: drawn
         // again while a part that changed clears the selection.
         let (header, thread, alert, note) = loop {
             self.selection.borrow_mut().begin();
-            let header = (!self.unchosen()).then(|| selection::text(&*self, &agent, cx));
+            let header = (!self.unchosen()).then(|| {
+                if self.can_choose_another() {
+                    self.agent_button(&agent, cx).into_any_element()
+                } else {
+                    selection::text(&*self, &agent, cx).into_any_element()
+                }
+            });
             let thread = self.thread(cx);
             let alert = failed.map(|(error, earlier)| {
                 ui::thread_alert(
@@ -1516,6 +1578,14 @@ impl Conversation {
             .child(thread)
             .children(alert);
         let card = ui::conversation_card()
+            // Held on, Escape has put the agents to choose from away, and does no more.
+            .when(self.code.is_some(), |card| {
+                card.capture_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+                    if event.is_held && event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                    }
+                })
+            })
             .child(self.reading(said, cx))
             .child(composer);
         let covering = !self.fills && self.covers();

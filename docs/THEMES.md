@@ -43,7 +43,9 @@ group and token names below:
 - Without `extends`, a theme extends Dark. Without `name`, it is named after
   its file's id.
 - Anything left out comes from the extended theme, except a colour that
-  [follows from others](#colours-made-from-others) the theme sets. `type` (`"dark"` or
+  [follows from others](#colours-made-from-others) the theme sets. When an update
+  changes a bundled theme's colours, a theme over it takes the new ones wherever it
+  sets none itself; a copy made with **Customize…** sets them all. `type` (`"dark"` or
   `"light"`) is inherited too, so a theme over Light is light unless it sets
   `"type": "dark"`; it tells web views and window captions which kind of
   theme it is.
@@ -52,9 +54,9 @@ group and token names below:
   can contain up to 8 theme files, including the selected file, followed by the
   built-in Dark or Light base (cycles are rejected). Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
-  weights 100 to 900, and `pane_dim`, `chrome_fade`, `wash`, `wash_strong`,
-  `layout_agent` and `layout_pane` opacities. `terminal.palette` lists all
-  16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
+  weights 100 to 900, and `pane_dim`, `off_dim`, `chrome_fade`, `wash`,
+  `wash_strong`, `layout_agent` and `layout_pane` opacities. `terminal.palette`
+  lists all 16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
   value inherited from the extended theme, and `size.conversation_width` is
   4000 or less.
 - The terminal text size and the interface size stay in Settings, so
@@ -135,18 +137,19 @@ built-in settings that a theme file cannot override.
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
 | `faint` | Quiet shapes (idle ring, chevrons, the code view's line numbers, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
-| `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text and the tick of the one chosen; text on an accent fill; tint fills |
+| `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text, and the tick or icon of the one chosen; text on an accent fill; tint fills |
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
 | `ok` | Active presence dot, connected, done |
-| `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (and JSON syntax tokens in the theme editor). In the code view `info` is for types and `violet` for keywords |
+| `info`, `violet`, `green` | Inbound events, state and waiting accents, and cache reads; cache writes; output tokens (`info` and `violet` also in the theme editor's JSON). In the code view `info` is for types and `violet` for keywords |
 | `code` | Inline code in a document; functions in the code view |
-| `code_string`, `code_number` | Strings, and numbers and constants, in the code view |
+| `code_string`, `code_number` | Strings, and numbers and constants, in the code view; `code_string` also in the theme editor |
 | `added_wash`, `added_strong`, `removed_wash`, `removed_strong` | In the code view, behind a line put in and the words put in there; behind a line taken out and the words taken out there. Give them an alpha, since the code is drawn on top |
 | `shadow` | Popover shadow |
 | `menu`, `menu_line` | A menu's ground and its edge. |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
+| `off_dim` | Opacity of what is off or busy, and of what is being dragged |
 | `chrome_fade` | How far the window fades from `chrome` toward `accent` at its foot |
 | `wash`, `wash_strong` | Opacity of the text colour laid over the window for hover in the navigation panel and the closed Chat toggle; for its selection, keycaps, the status row's hover, a menu's row under the pointer or chosen, a bordered button under the pointer, and the Chat toggle open or hovered |
 | `well` | The shaded block the pinned tabs sit in |
@@ -208,6 +211,11 @@ background. Dark's 16 ANSI colours are Ghostty's defaults, with the app's own
 background, cursor and selection colours, and Light is Tomorrow, darkened so
 the default text and the red, green, yellow, blue, magenta and cyan colours
 (normal and bright) reach at least 4.5:1 against that background.
+
+Text that a program draws in a colour with less than 4.5:1 on its ground, or
+3:1 where the program asks for dim text, is shown a little lighter or darker,
+just as far as it needs to be read. That holds in every theme; colours that
+read already are shown exactly as the theme or the program has them.
 
 ### Fonts and type (`font`, `text`)
 

@@ -18,9 +18,11 @@ use ui::AgentState;
 mod agents;
 mod browser_rows;
 mod rail;
+mod roster;
 mod sections;
 #[cfg(test)]
 mod tests;
+mod tmux_line;
 
 #[derive(Clone)]
 pub(super) struct TabDrag {
@@ -64,7 +66,7 @@ pub(super) fn drag_preview(id: &'static str, name: String) -> gpui::Stateful<gpu
     ui::row(id, true)
         .bg(colors().panel)
         .text_color(colors().text)
-        .opacity(colors().pane_dim)
+        .opacity(colors().off_dim)
         .child(name)
 }
 
@@ -328,7 +330,9 @@ fn reorder_workspace_proposal(
         .then_some((base, proposed))
 }
 
-fn section_toggle(label: &'static str, collapsed: bool) -> gpui::Stateful<gpui::Div> {
+/// A section's heading, which folds it. Where the panel is too narrow for the
+/// label and what follows it, the label is cut if it `yields`.
+fn section_toggle(label: &'static str, collapsed: bool, yields: bool) -> gpui::Stateful<gpui::Div> {
     let (t, c) = (tokens(), colors());
     ui::text(
         div()
@@ -368,7 +372,12 @@ fn section_toggle(label: &'static str, collapsed: bool) -> gpui::Stateful<gpui::
         t.size.icon,
         c.muted,
     ))
-    .child(div().flex_1().child(label))
+    .child(
+        div()
+            .flex_1()
+            .when(yields, |el| el.min_w_0().truncate())
+            .child(label),
+    )
 }
 
 /// Whether a tab row can be dragged. A save that is running does not stop
@@ -907,9 +916,9 @@ impl Browser {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(c.accent);
+            .text_color(c.accent_text);
         match symbol {
-            Some(symbol) => tile.child(ui::icon(symbol, t.size.icon_large, c.accent)),
+            Some(symbol) => tile.child(ui::icon(symbol, t.size.icon_large, c.accent_text)),
             None => ui::text(tile, &t.text.row_selected)
                 .child(number.map_or(String::new(), |n| (n + 1).to_string())),
         }

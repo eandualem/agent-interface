@@ -1,5 +1,7 @@
-//! What the bar over an open repository has at its end: the arrows that lead
-//! from one change to the next, and the button that puts the files column away.
+//! What the bar over an open repository has beside the way back: the names, while
+//! the files column does not say them (`names`), and at its end the arrows that
+//! lead from one change to the next, the button that puts the files column away,
+//! the menu (`more`) and the pill that opens the conversation.
 
 use gpui::{Context, Focusable, Window, div, prelude::*, px};
 
@@ -10,26 +12,38 @@ use crate::desktop::{
     views::reader_bar,
 };
 
+mod menu;
+mod more;
+mod names;
+
+pub(super) use menu::Menu;
+
 impl Opened {
     /// Whether a step can lead to a change. It cannot where the same words stand
     /// in place of every file.
-    fn has_steps(&self) -> bool {
+    pub(super) fn has_steps(&self) -> bool {
         let says_why = self.worktree_gone || self.store_error.is_some() || self.error.is_some();
         !says_why && self.read.as_ref().is_some_and(|read| !read.rows.is_empty())
     }
 
     /// Whether there is nothing to read until the person has chosen a file.
-    fn needs_a_file(&self) -> bool {
+    pub(super) fn needs_a_file(&self) -> bool {
         self.file.is_none() && self.tree.is_some()
     }
 }
 
 impl Code {
     /// The controls of the bar: an arrow to the change before and one to the
-    /// change after, as long as there are any, and the button for the files
-    /// column, unless that has to be there.
-    pub(in crate::desktop::views) fn bar_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// change after, as long as there are any, the button for the files column,
+    /// unless that has to be there, the menu, while there is a text, and the pill of
+    /// the conversation. `room` is what is under the bar.
+    pub(in crate::desktop::views) fn bar_controls(
+        &self,
+        room: &reader_bar::Room,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let controls = reader_bar::controls();
+        let more = self.more_control(room, cx);
         let Some(open) = self.open.as_ref() else {
             return controls;
         };
@@ -39,25 +53,18 @@ impl Code {
                     .child(arrow(Step::Next, cx))
             })
             .when(!open.needs_a_file(), |el| {
-                el.child(files_button(self.files_away, cx))
+                el.child(files_button(!self.shows_files(), cx))
             })
+            .children(more)
+            .children(self.chat_pill(cx))
     }
 
-    /// Whether the files column is drawn. One that was put away is there again
-    /// while a file has to be chosen.
-    pub(super) fn shows_files(&self) -> bool {
-        !self.files_away || self.open.as_ref().is_some_and(Opened::needs_a_file)
-    }
-
-    /// The path of the open file, for the bar to name while the files column
-    /// does not.
-    pub(in crate::desktop::views) fn unlisted_file(&self) -> Option<String> {
-        let open = self.open.as_ref().filter(|_| !self.shows_files())?;
-        open.file.clone()
-    }
-
-    /// Leave the keyboard in the file after a click in the bar.
-    fn focus_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Give the file the keyboard, as after a click in the bar. A conversation over the
+    /// code closes, or nobody would see what is done and typed there.
+    pub(super) fn focus_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat_over(cx) {
+            chat.update(cx, |chat, cx| chat.toggle(window, cx));
+        }
         let focus = self.file.focus_handle(cx);
         window.focus(&focus, cx);
     }
@@ -83,9 +90,8 @@ fn files_button(is_away: bool, cx: &mut Context<Code>) -> gpui::Stateful<gpui::D
         ("panel-left-close", "Hide the files")
     };
     button("code-files-button", icon, words).on_click(cx.listener(|code, _, window, cx| {
-        code.files_away = !code.files_away;
+        code.toggle_files(cx);
         code.focus_file(window, cx);
-        cx.notify();
     }))
 }
 

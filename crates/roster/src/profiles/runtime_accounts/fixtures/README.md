@@ -7,6 +7,10 @@ machine's per-CLI strategies.
 
 The three `compat-052-*.json` files preserve the earlier list, agent requests
 and stream from Agent Interface revision `49fbd62`. These local fixtures cover
-the minimum supported Core version, 0.5.2, including `stop_and_wait` and
-responses without strategy origins or per-CLI rows. Keep them separate when
+Core 0.5.2, which is older than the app accepts now, including `stop_and_wait`
+and responses without strategy origins or per-CLI rows. Keep them separate when
 refreshing the current Core fixtures.
+
+`sign-in-choose-plan.json` is the reply that asks for a plan, word for word as
+Core's contract for the plan choice gives it, written before a Core that
+sends it.

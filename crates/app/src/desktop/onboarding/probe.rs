@@ -1,6 +1,9 @@
 //! What first-run setup checks on this computer: the tools a terminal finds
-//! and whether Agent Interface Core answers. Read-only; `install` holds the fixes.
+//! and whether Agent Interface Core answers. It only looks, but for the app's own
+//! tmux, which it puts in place where there is none; `install` holds the fixes.
 
+use super::super::own_tmux::{self, Placed};
+use agent_interface_roster::profiles::{Item, State};
 use std::{
     os::unix::{fs::FileExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -39,8 +42,10 @@ const OUTPUT_LIMIT: usize = 256 * 1024;
 /// Whether Agent Interface Core is set up and answering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Core {
-    /// No `agent-interface` CLI, or no profile served yet.
+    /// No `agent-interface` CLI, or none of its profiles is served.
     NotSetUp,
+    /// The local listing has no profile at all.
+    NoProfile,
     /// No local profile listing could be read.
     ListUnavailable,
     /// The local listing answered without the requested profile.
@@ -65,12 +70,33 @@ pub struct Probe {
     pub tmux: Option<PathBuf>,
     /// Why the tmux that terminals find can't be used.
     pub tmux_refused: Option<String>,
+    /// Why the app's own tmux can't be used either, in sentences.
+    pub tmux_failed: Option<String>,
     pub core: Core,
+    /// A profile this computer only joined, served or not, where it has no
+    /// other and Core says so.
+    pub joined: Option<String>,
+    /// The Core folder a test's client uses, not that of whoever runs it.
+    #[cfg(test)]
+    pub(super) core_dir: Option<PathBuf>,
 }
 
+/// What [`Probe::run`] finds in a test, in place of what is on the computer that
+/// runs it.
+#[cfg(test)]
+pub(in crate::desktop) static FOUND: std::sync::Mutex<Option<Probe>> = std::sync::Mutex::new(None);
+
 impl Probe {
-    /// Look everything up. Blocks for up to a few seconds; call off the UI thread.
+    /// Look everything up, and put the app's tmux in place where there is none.
+    /// Blocks for a few seconds, or about a minute where a tmux hangs; call off
+    /// the UI thread.
     pub fn run() -> Self {
+        // What a test says is on the computer, asked anew each time.
+        #[cfg(test)]
+        if let Some(mut probe) = FOUND.lock().unwrap().clone() {
+            probe.ask();
+            return probe;
+        }
         let (mut found, path_env) = shell_lookup()
             .unwrap_or_else(|| (Vec::new(), std::env::var("PATH").unwrap_or_default()));
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -92,26 +118,56 @@ impl Probe {
         if let Some(cli) = cli {
             found.push(("agent-interface", cli));
         }
-        let (tmux, tmux_refused) = match agent_interface_tmux::connection::tmux_binary() {
-            Ok(path) => usable_tmux(path),
-            Err(_) => (None, None),
-        };
+        let (mut tmux, mut tmux_refused, mut tmux_failed) = (None, None, None);
+        match own_tmux::place() {
+            Placed::Usable(path) => tmux = Some(path),
+            Placed::Failed(reason) => tmux_failed = Some(reason),
+            Placed::Nothing => {
+                if let Ok(path) = agent_interface_tmux::connection::tmux_binary() {
+                    (tmux, tmux_refused) = usable_tmux(path);
+                }
+            }
+        }
         let mut probe = Self {
             found,
             path_env,
             tmux,
             tmux_refused,
+            tmux_failed,
             core: Core::NotSetUp,
+            joined: None,
+            #[cfg(test)]
+            core_dir: None,
         };
         // The same executable and PATH a second login shell would find.
-        probe.core = answers(probe.client(), None);
+        probe.ask();
         probe
+    }
+
+    /// Ask the Agent Interface Core this check found how it stands. Blocks for a
+    /// moment; call off the UI thread.
+    pub(super) fn ask(&mut self) {
+        let client = self.client();
+        let items = client.as_ref().map(|client| client.list(&|| true));
+        self.joined = match &items {
+            Some(Ok(items)) => only_joined(items),
+            _ => None,
+        };
+        self.core = match (client, items) {
+            (Some(client), Some(items)) => standing(&client, items, None),
+            _ => Core::NotSetUp,
+        };
     }
 
     /// A profile client for the Agent Interface Core CLI this check found, with its PATH.
     pub fn client(&self) -> Option<crate::profiles::Client> {
         let executable = self.path("agent-interface")?.clone();
-        crate::profiles::Client::new(executable, self.path_env.clone().into()).ok()
+        let client = crate::profiles::Client::new(executable, self.path_env.clone().into()).ok()?;
+        #[cfg(test)]
+        if let Some(dir) = &self.core_dir {
+            return Some(client.with_core_dir(dir));
+        }
+        Some(client)
     }
 
     /// Where a terminal finds this command, if it does.
@@ -134,7 +190,10 @@ impl Probe {
             found,
             tmux,
             tmux_refused: None,
+            tmux_failed: None,
             core,
+            joined: None,
+            core_dir: None,
         }
     }
 }
@@ -362,8 +421,9 @@ fn parse(output: &str) -> Vec<(&'static str, PathBuf)> {
 
 /// Keep the shell's precedence, but also find tools installed while the app
 /// was open. Some login profiles do not source the installer's shell rc file.
-/// Use this same PATH for provider discovery and the submitted setup request.
-fn path_lookup(
+/// Use this same PATH for provider discovery and the submitted setup request. It
+/// is kept, so it names the usual folders before they are there ([`can_come`]).
+pub(super) fn path_lookup(
     path_env: &str,
     home: Option<&Path>,
     self_exe: Option<&Path>,
@@ -378,7 +438,7 @@ fn path_lookup(
         PathBuf::from("/usr/local/bin"),
     ]);
     for directory in extra {
-        if directory.is_dir()
+        if (directory.is_dir() || can_come(&directory))
             && !directories.contains(&directory)
             && directory.to_str().is_some_and(|path| !path.contains(':'))
         {
@@ -405,18 +465,52 @@ fn path_lookup(
     (found, path_env)
 }
 
+/// Whether the missing `directory` can still be made. Agent Interface Core refuses
+/// every start in a sandbox over a PATH with a folder it can't follow: so not
+/// where a file, a link to nowhere or a folder that can't be listed or entered is
+/// in the way.
+fn can_come(directory: &Path) -> bool {
+    // Homebrew has that folder on a Mac alone.
+    if !cfg!(target_os = "macos") && directory.starts_with("/opt/homebrew") {
+        return false;
+    }
+    let missing = |part: &Path| {
+        let found = part.symlink_metadata();
+        found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    let nearest = directory.ancestors().find(|part| !missing(part));
+    nearest.is_some_and(|part| part.read_dir().is_ok())
+}
+
 /// Whether `profile`, else the first profile Agent Interface Core serves,
 /// answers, read through its verified connection with a client already found,
 /// so the login shell is not asked again. Blocks for a moment; call off the UI
 /// thread.
 pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -> Core {
-    use agent_interface_roster::profiles::State;
+    match client {
+        Some(client) => standing(&client, client.list(&|| true), profile),
+        None => Core::NotSetUp,
+    }
+}
+
+/// The profile this computer joined, where every one it has is at home on
+/// another: the one served, else the first.
+fn only_joined(items: &[Item]) -> Option<String> {
+    let away = |item: &Item| item.home == Some(false);
+    let served = items.iter().find(|item| item.state == State::Ready);
+    let joined = served.or(items.first())?;
+    items.iter().all(away).then(|| joined.profile_id.clone())
+}
+
+/// [`answers`], from the listing already read.
+fn standing(
+    client: &crate::profiles::Client,
+    listed: Result<Vec<Item>, crate::profiles::Error>,
+    profile: Option<&str>,
+) -> Core {
     const UNANSWERED: &str = "The first serving profile is not answering";
     let live = || true;
-    let Some(client) = client else {
-        return Core::NotSetUp;
-    };
-    let items = match client.list(&live) {
+    let items = match listed {
         Ok(items) => items,
         Err(
             error @ crate::profiles::Error::Profile(
@@ -432,10 +526,10 @@ pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -
         None => item.state == State::Ready,
     });
     let Some(served) = served else {
-        return if profile.is_some() {
-            Core::Gone
-        } else {
-            Core::NotSetUp
+        return match profile {
+            Some(_) => Core::Gone,
+            None if items.is_empty() => Core::NoProfile,
+            None => Core::NotSetUp,
         };
     };
     if served.state != State::Ready {
@@ -476,7 +570,6 @@ pub fn saved_failure(
     client: Option<crate::profiles::Client>,
     saved: Option<&str>,
 ) -> Option<String> {
-    use agent_interface_roster::profiles::State;
     let client = client?;
     let Some(saved) = saved else {
         let items = client.list(&|| true).ok()?;
@@ -506,6 +599,17 @@ pub fn login_path() -> String {
         .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
     let home = std::env::var_os("HOME").map(PathBuf::from);
     path_lookup(&path_env, home.as_deref(), None).1
+}
+
+/// `path_env` for a tool's installer: without the folders that aren't there. An
+/// installer names its own folder in the shell's startup files only where the
+/// PATH lacks it.
+pub fn installer_path(path_env: &str) -> String {
+    let there = std::env::split_paths(path_env).filter(|folder| folder.is_dir());
+    std::env::join_paths(there)
+        .ok()
+        .and_then(|path| path.into_string().ok())
+        .unwrap_or_else(|| path_env.to_owned())
 }
 
 /// Resolve only the provider executable; never probe ambient provider content.
@@ -637,6 +741,58 @@ mod tests {
             resolve_core_cli_with(Some(&home), None, None, &found_other, None),
             Some(core_cli)
         );
+    }
+
+    #[test]
+    fn a_missing_folder_with_something_else_in_its_way_is_left_out() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(".local"), "").unwrap();
+        std::os::unix::fs::symlink("nowhere", home.path().join(".opencode")).unwrap();
+        let (_, path) = path_lookup("/usr/bin", Some(home.path()), None);
+        assert!(!path.contains(home.path().to_str().unwrap()), "{path}");
+    }
+
+    #[test]
+    fn a_missing_folder_below_one_that_cannot_be_followed_is_left_out() {
+        let home = tempfile::tempdir().unwrap();
+        // Entered but not listed, and listed but not entered.
+        let above = [(".local", 0o311), (".opencode", 0o600)];
+        let set = |name: &str, mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(home.path().join(name), mode).unwrap();
+        };
+        for (name, mode) in above {
+            std::fs::create_dir(home.path().join(name)).unwrap();
+            set(name, mode);
+        }
+        let (_, path) = path_lookup("/usr/bin", Some(home.path()), None);
+        for (name, _) in above {
+            set(name, 0o700);
+        }
+        assert!(!path.contains(home.path().to_str().unwrap()), "{path}");
+    }
+
+    #[test]
+    fn an_installer_gets_no_folder_that_is_not_there() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join(".opencode/bin");
+        let named = |path: &str| std::env::split_paths(path).any(|part| part == folder);
+        for there in [false, true] {
+            if there {
+                std::fs::create_dir_all(&folder).unwrap();
+            }
+            let (_, path) = path_lookup("/usr/bin", Some(home.path()), None);
+            assert!(named(&path), "{path}");
+            assert_eq!(named(&installer_path(&path)), there, "{path}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn homebrews_folder_of_a_mac_is_left_out_on_linux() {
+        let (_, path) = path_lookup("/usr/bin", None, None);
+        let there = Path::new("/opt/homebrew/bin").is_dir();
+        assert_eq!(path.contains("/opt/homebrew"), there, "{path}");
     }
 
     #[test]

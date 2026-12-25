@@ -10,7 +10,8 @@ use crate::{
             install::{self, home_relative},
             probe,
         },
-        views::{FirstSignIn, SignInEnded, start_blocked},
+        sandbox_help::SandboxHelp,
+        views::{FirstSignIn, SignInEnded, signed_in_as, start_blocked},
     },
     profiles::{Client, journal, setup_controller::Controller},
 };
@@ -38,7 +39,9 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod names;
 mod render;
+mod sandbox;
 
 pub(super) enum Event {
     Back,
@@ -61,14 +64,6 @@ enum State {
         pending: usize,
     },
     Failed,
-}
-/// What is open under a start the computer couldn't sandbox, one at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Help {
-    /// The commands that find and lift what stops the sandbox.
-    Fix,
-    /// Setup's own reason.
-    Details,
 }
 /// What another machine's tools are.
 enum Elsewhere {
@@ -99,9 +94,9 @@ pub(super) struct Form {
     place: Entity<NameField>,
     /// The profile's machines, this one first, when there is another.
     machines: Vec<ProfileMachine>,
-    /// The profile's agents, read with its machines: a start on another
-    /// machine under one of their names would move that agent instead.
-    agents: Vec<String>,
+    /// The profile's agents, read with its machines, each with its own where that
+    /// is known: see [`Self::taken`] and [`Self::used_elsewhere`].
+    agents: BTreeMap<String, Option<String>>,
     /// Another machine chosen, by its full ID; `None` is this one.
     machine: Option<String>,
     /// What that machine's tools are, once read.
@@ -138,6 +133,11 @@ pub(super) struct Form {
     /// Agent tools being installed or updated from their cards: none while it
     /// runs, or why it failed.
     installing: BTreeMap<String, Option<String>>,
+    /// How an installer is run: [`run_installer`], but in a test.
+    installer: fn(&str) -> (install::Outcome, String),
+    /// The tool an installer was last asked for, chosen as that ends: none once
+    /// the person went on with another one.
+    wanted: Option<String>,
     /// Select this tool once the catalog shows it ready, after an install.
     select: Option<String>,
     /// The profile's verified connection, to read which tools are signed in.
@@ -153,6 +153,15 @@ pub(super) struct Form {
     held: Option<Snapshot>,
     /// A read of a guide's accounts is under way: Start waits for it.
     accounts_due: bool,
+    /// How often they were read again by themselves, for a tool that is
+    /// [`Needs::Look`], since the tools were last read.
+    looks: u8,
+    /// The tool last installed, until the accounts were read after it or were
+    /// asked for often enough.
+    unread: Option<String>,
+    /// The tool last updated because it [`Self::needs_update`], while it still
+    /// does and until Core was asked often enough.
+    updated: Option<String>,
     /// The sign-in a guide's main button opened, in place of its choices.
     signing_in: Option<(Entity<FirstSignIn>, Subscription)>,
     /// Whether the window shows the form now, as whoever draws it says.
@@ -162,16 +171,18 @@ pub(super) struct Form {
     /// The revision of the start's saved request after which the tools and
     /// open setups were last read again.
     refreshed: Option<u64>,
+    /// The tool the last start was in, until it was signed in to after a
+    /// refusal for want of an account.
+    started_in: Option<String>,
     /// Something was changed since the start stopped, so Try again sends the
     /// new choices rather than the same request.
     changed: bool,
-    /// What is open under a refused sandbox.
-    help: Option<Help>,
-    /// The person switched on Run without a sandbox under a refusal. It holds
-    /// for one request, and only as [`Self::mode`] reads it.
+    /// What this computer lacks for the sandbox, and what was done about it.
+    /// Whoever shows the form begins it.
+    sandbox: Option<(Entity<SandboxHelp>, [Subscription; 2])>,
+    /// The person switched on Run without a sandbox. It holds for one
+    /// request, and only as [`Self::mode`] reads it.
     without_sandbox: bool,
-    /// The command under How to fix it that was copied last.
-    copied: Option<&'static str>,
     /// The person picked a tool. Unlike `changed`, a start never clears it,
     /// so a later account read never swaps it for a signed-in one.
     picked: bool,
@@ -193,7 +204,7 @@ impl Form {
         let place = cx.new(|cx| NameField::bare("", window, cx));
         let typed = cx.subscribe(&place, |form: &mut Self, _, event: &NameEvent, cx| {
             if let NameEvent::Changed(_) = event {
-                form.changed = true;
+                form.change();
                 let typed = form.place.read(cx).value().to_owned();
                 form.name_from(place_name(&typed), named_from(&typed), cx);
                 cx.notify()
@@ -205,7 +216,7 @@ impl Form {
                 // Only an edit changes the request; a click or caret move doesn't.
                 cx.subscribe(field, |form: &mut Self, _, event: &NameEvent, cx| {
                     if let NameEvent::Changed(_) = event {
-                        form.changed = true;
+                        form.change();
                         cx.notify()
                     }
                 })
@@ -223,7 +234,7 @@ impl Form {
             repository,
             place,
             machines: Vec::new(),
-            agents: Vec::new(),
+            agents: BTreeMap::new(),
             machine: None,
             elsewhere: None,
             tools_read: 0,
@@ -244,20 +255,25 @@ impl Form {
             guide: false,
             first: false,
             installing: BTreeMap::new(),
+            installer: run_installer,
+            wanted: None,
             select: None,
             connection: None,
             accounts: BTreeMap::new(),
             accounts_read: 0,
             held: None,
             accounts_due: false,
+            looks: 0,
+            unread: None,
+            updated: None,
             signing_in: None,
             shown: Rc::new(Cell::new(true)),
             start: None,
             refreshed: None,
+            started_in: None,
             changed: false,
-            help: None,
+            sandbox: None,
             without_sandbox: false,
-            copied: None,
             picked: false,
             focus: cx.focus_handle(),
         };
@@ -265,22 +281,31 @@ impl Form {
         form.read_machines(cx);
         form
     }
+    /// Connects to the profile's service as it runs now, off the UI thread: it may
+    /// have been restarted since the form opened, by its button or in a terminal.
+    fn connects(&self) -> impl FnOnce() -> Result<Connection, super::ProfileError> + Send + use<> {
+        let (client, profile) = (self.client.clone(), self.profile.clone());
+        move || {
+            let expected = profile.expected_identity().ok();
+            super::connect_anew(&client, &profile.item().profile_id, expected.as_ref())
+        }
+    }
     /// Read the profile's machines and agents, to offer another machine. A
     /// read that fails, or a profile of one machine, leaves the form as it
     /// was before machines could be chosen.
     fn read_machines(&mut self, cx: &mut Context<Self>) {
-        let profile = self.profile.clone();
+        let connect = self.connects();
         // A later load, or Check again, makes this read's answer stale.
         let ticket = self.ticket.0.clone();
         let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect().ok()?;
+            let connection = connect().ok()?;
             let local = connection.identity().installation_id.clone();
             let machines = machine_choices(connection.machines().ok()?, &local);
             // No other machine now: applied too, so the row goes.
             if machines.is_empty() {
-                return Some((machines, Vec::new()));
+                return Some((machines, BTreeMap::new()));
             }
-            Some((machines, connection.agent_names().ok()?))
+            Some((machines, connection.agent_machines().ok()?))
         });
         cx.spawn(async move |this, cx| {
             let Some((machines, agents)) = work.await else {
@@ -290,16 +315,18 @@ impl Form {
                 if form.finished || form.guide || !form.ticket.accepts(&ticket) {
                     return;
                 }
-                // A machine no longer listed, or no longer online, is never
-                // kept as the choice: the form goes back to this machine.
-                if form.machine.is_some() && !still_listed(form.machine.as_deref(), &machines) {
+                // The machine chosen stays while it is listed, also offline: the
+                // form never turns a start to this one by itself for that, and
+                // Core says why it can't go. One no longer listed can't stay.
+                let listed = |id: &String| machines.iter().any(|machine| &machine.id == id);
+                if form.machine.as_ref().is_some_and(|id| !listed(id)) {
                     form.machine = None;
                     form.elsewhere = None;
                     form.model = None;
                     form.runtime = form
                         .catalog()
                         .and_then(|catalog| first_choice(catalog, false));
-                    form.changed = true;
+                    form.change();
                     form.forget_accounts();
                     form.read_accounts(cx);
                 }
@@ -343,7 +370,7 @@ impl Form {
         {
             return;
         }
-        self.changed = true;
+        self.change();
         self.picked = false;
         self.runtime = None;
         self.model = None;
@@ -377,11 +404,10 @@ impl Form {
         self.tools_read += 1;
         let read_at = self.tools_read;
         let name = self.elsewhere_name().unwrap_or_default();
-        let profile = self.profile.clone();
+        let connect = self.connects();
         let asked = machine.clone();
         let work = cx.background_executor().spawn(async move {
-            profile
-                .connect()
+            connect()
                 .map_err(AddError::from)
                 .and_then(|connection| connection.machine_tools(&asked))
         });
@@ -486,10 +512,12 @@ impl Form {
                             if form.start.is_some()
                                 && (&form.runtime, &form.model) != (&before.0, &before.1)
                             {
-                                form.changed = true;
+                                form.change();
                             }
                         }
                         form.state = state;
+                        // Only now: without a new read nothing would look.
+                        form.looks = 0;
                         form.read_accounts(cx);
                     }
                     Err(error) => {
@@ -499,6 +527,8 @@ impl Form {
                             form.state = State::Failed;
                         }
                         form.error = Some(error);
+                        // One just updated is still waited for.
+                        form.look_again(form.accounts_read, cx);
                     }
                 }
                 cx.notify();
@@ -540,11 +570,12 @@ impl Form {
         self.connection = connection;
         // Read again as a guide's: its start is saved before it runs.
         self.load(false, cx);
+        self.begin_sandbox(cx);
         self.name = cx.new(|cx| NameField::bare(GUIDE, window, cx));
         self._fields.push(
             cx.subscribe(&self.name, |form: &mut Self, _, event: &NameEvent, cx| {
                 if let NameEvent::Changed(_) = event {
-                    form.changed = true;
+                    form.change();
                     cx.notify()
                 }
             }),
@@ -563,6 +594,13 @@ impl Form {
     /// one source for this machine and for another. A guide reads them all
     /// anew each time, since its Start depends on them.
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
+        self.ask_accounts(false, cx);
+    }
+
+    /// [`Self::read_accounts`], or `again` by itself for a tool that is
+    /// [`Needs::Look`]: that read holds no other tool's Start, and one that
+    /// fails changes nothing, but the last one ends the wait of [`Self::unread`].
+    fn ask_accounts(&mut self, again: bool, cx: &mut Context<Self>) {
         let Some(catalog) = self.catalog() else {
             return;
         };
@@ -579,14 +617,14 @@ impl Form {
         }
         // This read asks for all an earlier one still owes, so it replaces it.
         self.accounts_read += 1;
-        self.accounts_due = self.guide;
+        self.accounts_due = self.guide && !again;
         let asked = self.accounts_read;
-        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        let (held, connect) = (self.connection.clone(), self.connects());
         let machine = self.machine.clone();
         let work = cx.background_executor().spawn(async move {
             let connection = match held {
                 Some(connection) => connection,
-                None => profile.connect().ok()?,
+                None => connect().ok()?,
             };
             Some(match machine {
                 Some(machine) => super::read_machine_accounts(&connection, &machine, ids),
@@ -601,8 +639,56 @@ impl Form {
                 }
                 form.accounts_due = false;
                 let (read, held) = read.unwrap_or_default();
-                form.held = held.filter(|_| form.guide);
-                form.accounts_arrived(asked, read, cx);
+                if held.is_some() || form.looks >= LOOKS {
+                    form.unread = None;
+                }
+                if !again || held.is_some() {
+                    let refused = form
+                        .refused_in(cx)
+                        .filter(|id| form.needs(id) == Some(Needs::SignIn));
+                    form.held = held.filter(|_| form.guide);
+                    let still_old = form
+                        .updated
+                        .as_deref()
+                        .is_some_and(|id| form.needs_update(id));
+                    if form.held.is_some() && !still_old {
+                        form.updated = None;
+                    }
+                    form.accounts_arrived(asked, read, cx);
+                    // Only an account that came since ends that refusal: one
+                    // that was there all along would hide it unexplained.
+                    let signed_in = Some(&Authentication::Authenticated);
+                    if refused.is_some_and(|id| form.accounts.get(&id) == signed_in) {
+                        form.started_in = None;
+                    }
+                }
+                if form.looks >= LOOKS {
+                    form.updated = None;
+                }
+                form.look_again(asked, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Read the accounts again in a moment, after the read numbered `asked`,
+    /// while Core hasn't seen a tool that is installed, or the accounts
+    /// weren't read since. Another read ends this one's turn.
+    fn look_again(&self, asked: u64, cx: &mut Context<Self>) {
+        let unseen = self.catalog().is_some_and(|catalog| {
+            guide_tools(catalog).any(|r| r.available && self.needs(&r.id) == Some(Needs::Look))
+        });
+        if !unseen {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOOK_AGAIN).await;
+            let _ = this.update(cx, |form, cx| {
+                if !form.finished && asked == form.accounts_read {
+                    form.looks += 1;
+                    form.ask_accounts(true, cx);
+                }
             });
         })
         .detach();
@@ -634,7 +720,7 @@ impl Form {
                 .find(|r| {
                     eligible(r, self.guide)
                         && self.accounts.get(&r.id) == Some(&Authentication::Authenticated)
-                        && !matches!(self.needs(&r.id), Some(Needs::Other(_)))
+                        && self.usable(&r.id)
                 })
                 .map(|r| r.id.clone())
         {
@@ -643,12 +729,10 @@ impl Form {
         } else if self.guide
             && !self.picked
             && self.start.is_none()
-            && matches!(self.needed(), Some(Needs::Other(_)))
+            && self.runtime().is_some_and(|r| !self.usable(&r.id))
             && let Some(id) = self.catalog().and_then(|catalog| {
                 guide_tools(catalog)
-                    .find(|r| {
-                        eligible(r, true) && !matches!(self.needs(&r.id), Some(Needs::Other(_)))
-                    })
+                    .find(|r| eligible(r, true) && self.usable(&r.id))
                     .map(|r| r.id.clone())
             })
         {
@@ -659,21 +743,58 @@ impl Form {
     }
 
     /// What has to happen before a first agent can start in the tool `id`,
-    /// as this machine's accounts say: nothing when they don't.
+    /// as this machine's accounts say: nothing when they don't, but a tool
+    /// just installed waits for them.
     fn needs(&self, id: &str) -> Option<Needs> {
-        let pool = self
-            .held
-            .as_ref()?
-            .runtimes
-            .iter()
-            .find(|p| p.runtime == id)?;
-        if pool.cannot_start() {
-            return Some(Needs::Other(start_blocked(pool)));
+        let Some(held) = &self.held else {
+            return (self.unread.as_deref() == Some(id)).then_some(Needs::Look);
+        };
+        let pool = held.runtimes.iter().find(|p| p.runtime == id)?;
+        let update = self.needs_update(id);
+        if update || pool.cannot_start() {
+            let reason = pool.capabilities.reason.as_deref();
+            // The catalog, read on this machine, has the tool. The machine
+            // reports its tools to Core only about once a minute.
+            if self.looks < LOOKS
+                && matches!(reason, None | Some("not_installed" | "runtime_unsupported"))
+            {
+                return Some(Needs::Look);
+            }
+            if self.looks < LOOKS && self.updated.as_deref() == Some(id) {
+                return Some(Needs::Look);
+            }
+            let why = start_blocked(pool, update);
+            return Some(match reason {
+                _ if update => Needs::Update(why),
+                Some("not_installed") => Needs::Missed(why),
+                _ => Needs::Other(why),
+            });
         }
         // Without an account the app can add, the agent starts all the same
         // and is signed in in its terminal. So it does with accounts of which
         // none is the default: another one wouldn't become it either.
         (pool.items.is_empty() && pool.can_sign_in(true)).then_some(Needs::SignIn)
+    }
+
+    /// Whether no agent can start in the tool `id` until its official installer
+    /// has run: Core says that it is too old, or a script. A script never runs
+    /// in the sandbox, also where Core lists a start without one.
+    fn needs_update(&self, id: &str) -> bool {
+        let pool = self
+            .held
+            .as_ref()
+            .and_then(|held| held.runtimes.iter().find(|p| p.runtime == id));
+        installable(id)
+            && pool.is_some_and(|pool| match pool.capabilities.reason.as_deref() {
+                Some("unsupported_version") => pool.cannot_start(),
+                Some("native_executable_required") => true,
+                _ => false,
+            })
+    }
+
+    /// Whether an agent can start in the tool `id`, after a sign-in at most.
+    fn usable(&self, id: &str) -> bool {
+        matches!(self.needs(id), None | Some(Needs::SignIn))
     }
 
     /// [`Self::needs`] of the tool chosen, while a guide has no request open
@@ -685,24 +806,78 @@ impl Form {
     /// The tool the guide's main button signs in to, rather than starting in
     /// it: its ID, and its name for people.
     fn sign_in_first(&self, cx: &gpui::App) -> Option<(String, String)> {
+        self.waits_for(Needs::SignIn, cx)
+    }
+
+    /// The tool the guide's main button updates, rather than starting in it:
+    /// its ID, and its name for people.
+    fn update_first(&self, cx: &gpui::App) -> Option<(String, String)> {
+        let needed = self.needed()?;
+        matches!(needed, Needs::Update(_))
+            .then(|| self.waits_for(needed, cx))
+            .flatten()
+    }
+
+    /// Who the tool chosen is signed in as, by its default account, where Core
+    /// knows a name for it.
+    fn signed_in_as(&self) -> Option<&str> {
+        let id = &self.runtime()?.id;
+        if self.accounts.get(id) != Some(&Authentication::Authenticated) {
+            return None;
+        }
+        let mut pools = self.held.as_ref()?.runtimes.iter();
+        let pool = pools.find(|p| &p.runtime == id)?;
+        let default = pool.items.iter().find(|account| {
+            let named = pool.default_account_id.as_ref();
+            named.map_or(account.is_default, |id| *id == account.id)
+        })?;
+        signed_in_as(default)
+    }
+
+    /// The name of the tool chosen, while its installer runs.
+    fn updating(&self) -> Option<String> {
+        let tool = self.runtime()?;
+        (self.installing.get(&tool.id) == Some(&None)).then(|| tool.display_name.clone())
+    }
+
+    /// The tool chosen, its ID and its name for people, while it needs `what`
+    /// and no start is under way or open.
+    fn waits_for(&self, what: Needs, cx: &gpui::App) -> Option<(String, String)> {
         let open = self
             .start
             .as_ref()
             .is_some_and(|(pane, _)| pane.read(cx).saved_open().is_some());
-        (!open && !self.busy(cx) && self.needed() == Some(Needs::SignIn))
+        (!open && !self.busy(cx) && self.needed() == Some(what))
             .then(|| self.runtime())
             .flatten()
             .map(|r| (r.id.clone(), r.display_name.clone()))
     }
 
-    /// The guide's main button, and Enter: sign in to the tool chosen where
-    /// it needs that first, else start.
+    /// The guide's main button, and Enter: see to a sandbox this computer
+    /// lacks, update the tool chosen or sign in to it where it needs that
+    /// first, else start.
     fn go_on(
         &mut self,
         expected: &Arc<std::sync::atomic::AtomicBool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.sandbox_button(cx).is_some() {
+            if self.ticket.accepts(expected) {
+                self.mend_sandbox(cx);
+            }
+            return;
+        }
+        if self.updating().is_some() {
+            return;
+        }
+        if let Some((runtime, _)) = self.update_first(cx) {
+            if !self.accounts_due && self.ticket.accepts(expected) {
+                self.pick();
+                self.install(runtime, cx);
+            }
+            return;
+        }
         let Some((runtime, _)) = self.sign_in_first(cx) else {
             self.submit(expected, cx);
             return;
@@ -733,8 +908,16 @@ impl Form {
         );
         self.signing_in = Some((sign_in, ended));
         // Signing in to a tool is choosing it.
-        self.picked = true;
+        self.pick();
         cx.notify();
+    }
+
+    /// The person chose a tool: neither an account read later nor an installer
+    /// that ends moves the choice from now on.
+    fn pick(&mut self) {
+        self.picked = true;
+        self.wanted = None;
+        self.select = None;
     }
 
     /// Choose `model` of the tool chosen, or its default. Choosing a model
@@ -747,7 +930,7 @@ impl Form {
             return false;
         }
         self.model = model;
-        self.picked = true;
+        self.pick();
         true
     }
 
@@ -803,64 +986,118 @@ impl Form {
             None => 0,
         };
         if choose_tool(&mut self.runtime, &mut self.model, &ready[next]) {
-            self.changed = true;
+            self.change();
         }
-        self.picked = true;
+        self.pick();
         cx.notify();
     }
 
     /// Check the tools again after one was installed outside the app. Its
     /// installer may have added a folder to the PATH, so read that first.
     fn recheck_tools(&mut self, cx: &mut Context<Self>) {
+        // Why an installer failed is no news of a tool looked at anew.
+        self.installing.retain(|_, failed| failed.is_none());
         let work = cx
             .background_executor()
             .spawn(async { probe::login_path() });
         cx.spawn(async move |this, cx| {
             let path_env = work.await;
             let _ = this.update(cx, |form, cx| {
-                form.client = form.client.with_path(path_env.into());
+                form.use_path(path_env, cx);
                 form.load(true, cx);
             });
         })
         .detach();
     }
 
+    /// Run Core with this PATH from now on.
+    fn use_path(&mut self, path_env: String, cx: &mut Context<Self>) {
+        self.client = self.client.with_path(path_env.into());
+        if let Some((sandbox, _)) = &self.sandbox {
+            let client = self.client.clone();
+            sandbox.update(cx, |sandbox, _| sandbox.set_client(client));
+        }
+    }
+
     /// Install or update a tool with its official installer, using the PATH a
-    /// terminal would have, then read the profile's tools again and pick it.
+    /// terminal would have, then read the profile's tools again and choose it,
+    /// unless the person went on with another tool meanwhile.
     fn install(&mut self, runtime: String, cx: &mut Context<Self>) {
         let Some(&(_, _, command)) = probe::TOOLS.iter().find(|(id, ..)| *id == runtime) else {
             return;
         };
+        self.wanted = Some(runtime.clone());
         if self.installing.get(&runtime) == Some(&None) {
             return;
         }
+        let update = self.needs_update(&runtime);
         self.installing.insert(runtime.clone(), None);
-        let work = cx.background_executor().spawn(async move {
-            let outcome = install::tool(command, &probe::login_path());
-            // An installer can add a folder to the PATH that wasn't there.
-            (outcome, probe::login_path())
-        });
+        let installer = self.installer;
+        let work = cx
+            .background_executor()
+            .spawn(async move { installer(command) });
         cx.spawn(async move |this, cx| {
             let (outcome, path_env) = work.await;
             let _ = this.update(cx, |form, cx| {
-                form.client = form.client.with_path(path_env.into());
-                match outcome {
-                    install::Outcome::Failed(reason) => {
-                        form.installing.insert(runtime, Some(reason));
-                    }
-                    install::Outcome::Done | install::Outcome::Opened => {
-                        form.installing.remove(&runtime);
-                        form.select = Some(runtime);
-                        form.changed = true;
-                        form.picked = true;
-                        form.load(true, cx);
-                    }
-                }
-                cx.notify();
+                form.installed(runtime, update, outcome, path_env, cx);
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// What installing the tool `runtime`, or its `update` where it needed one,
+    /// came to, and the PATH since.
+    fn installed(
+        &mut self,
+        runtime: String,
+        update: bool,
+        outcome: install::Outcome,
+        path_env: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.use_path(path_env, cx);
+        let wanted = self.wanted.as_ref() == Some(&runtime);
+        match outcome {
+            install::Outcome::Failed(reason) => {
+                if wanted {
+                    self.wanted = None;
+                }
+                self.installing.insert(runtime, Some(reason));
+            }
+            install::Outcome::Done | install::Outcome::Opened => {
+                if matches!(outcome, install::Outcome::Done) {
+                    self.ask_core_to_look(cx);
+                    self.unread = Some(runtime.clone());
+                    if update {
+                        self.updated = Some(runtime.clone());
+                    }
+                    self.looks = 0;
+                }
+                self.installing.remove(&runtime);
+                if wanted {
+                    self.pick();
+                    self.select = Some(runtime);
+                    self.change();
+                }
+                self.load(true, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Ask Core to look at this computer's tools now, not at its next look.
+    /// Nothing waits for it, and nothing is said when it can't:
+    /// [`Self::look_again`] sees the tool either way.
+    fn ask_core_to_look(&self, cx: &mut Context<Self>) {
+        let (held, connect) = (self.connection.clone(), self.connects());
+        cx.background_executor()
+            .spawn(async move {
+                let connection = held.or_else(|| connect().ok())?;
+                let machine = &connection.identity().installation_id;
+                connection.refresh_accounts(machine).ok()
+            })
+            .detach();
     }
 
     /// Start the guide, or after it stopped, try again: the same request when
@@ -903,60 +1140,52 @@ impl Form {
                 if read_again(form.refreshed, settled) {
                     form.refreshed = settled;
                     form.load(true, cx);
+                    if form.sandbox_refused(cx).is_some() {
+                        form.start_refused(cx);
+                    }
                 }
                 cx.notify()
             }),
         ];
         self.refreshed = None;
+        self.started_in = self.runtime.clone();
         self.start = Some((pane, subscriptions));
         self.changed = false;
-        self.help = None;
+        if let Some((sandbox, _)) = &self.sandbox {
+            sandbox.update(cx, |sandbox, _| sandbox.start_begins());
+        }
         self.without_sandbox = false;
-        self.copied = None;
         self.error = None;
         cx.notify();
     }
 
-    /// Setup's reason the last start was refused, when this computer can't
-    /// sandbox the agent.
-    fn sandbox_refused(&self, cx: &gpui::App) -> Option<String> {
-        self.start.as_ref()?.0.read(cx).sandbox_refused()
-    }
-
-    /// [`Self::sandbox_refused`] while it speaks for what the screen shows.
-    /// Its request is closed, so once a choice changed, Start is an ordinary
-    /// new start again.
-    fn shown_refusal(&self, cx: &gpui::App) -> Option<String> {
-        self.sandbox_refused(cx).filter(|_| !self.changed)
-    }
-
-    /// Whether a refused sandbox may be answered with a start without one:
-    /// only where Core takes that choice.
-    fn offers_unsandboxed(&self, cx: &gpui::App) -> bool {
-        self.shown_refusal(cx).is_some()
-            && self
-                .connection
-                .as_ref()
-                .is_some_and(Connection::setup_agent_mode_listed)
-    }
-
-    /// Turn Run without a sandbox on or off. A click that lands once the
-    /// refusal it was shown under is gone says nothing about the next one.
-    fn switch_sandbox(&mut self, cx: &mut Context<Self>) {
-        if self.offers_unsandboxed(cx) {
-            self.without_sandbox = !self.without_sandbox;
-            cx.notify();
+    /// Why the last start stopped, in words. For want of a sandbox the step
+    /// says more than that, in its own place. For want of an account the main
+    /// button is what to do next. That holds, whatever else is changed, until
+    /// the tool was signed in to, and speaks for that tool alone.
+    fn shown_failure(&self, cx: &gpui::App) -> Option<String> {
+        let pane = self.start.as_ref()?.0.read(cx);
+        if pane.sandbox_refused().is_some() {
+            return None;
         }
-    }
-
-    /// How the next start asks for the agent: in a sandbox, unless the person
-    /// chose otherwise under the refusal the screen still shows.
-    fn mode(&self, cx: &gpui::App) -> Mode {
-        if self.without_sandbox && self.offers_unsandboxed(cx) {
-            Mode::Unsandboxed
+        let Some(why) = pane.account_required() else {
+            return pane.failure();
+        };
+        if self.started_in.is_none() || self.started_in != self.runtime {
+            return None;
+        }
+        if self.sign_in_first(cx).is_some() {
+            Some(why)
         } else {
-            Mode::Sandboxed
+            pane.failure()
         }
+    }
+
+    /// The tool the last start was refused in for want of an account, until it
+    /// was signed in to.
+    fn refused_in(&self, cx: &gpui::App) -> Option<String> {
+        self.start.as_ref()?.0.read(cx).account_required()?;
+        self.started_in.clone()
     }
 
     /// Where the agent works, and whether setup makes that folder: the one
@@ -1052,7 +1281,7 @@ impl Form {
             return None;
         }
         let runtime = elsewhere_tool(
-            self.agents.contains(&name),
+            self.taken(&name),
             self.elsewhere.as_ref(),
             self.runtime(),
             self.model.as_deref(),
@@ -1074,6 +1303,7 @@ impl Form {
     fn served_request(&self, request_id: String, cx: &Context<Self>) -> Option<setup::Request> {
         let (start, create) = self.served_start(cx)?;
         Some(setup::Request {
+            client: self.client.clone(),
             profile: self.profile.clone(),
             connection: self.connection.clone(),
             start,
@@ -1083,16 +1313,28 @@ impl Form {
         })
     }
 
+    /// A choice changed: Start is another request, and a yes to no sandbox
+    /// was for the last one.
+    fn change(&mut self) {
+        self.changed = true;
+        self.without_sandbox = false;
+    }
+
     /// Whether Start can send what the screen shows.
     fn can_start(&self, cx: &Context<Self>) -> bool {
         let saved_open = self
             .start
             .as_ref()
             .and_then(|(pane, _)| pane.read(cx).saved_open());
-        let held = self.guide
-            && (matches!(self.state, State::Ready { pending, .. } if pending > 0)
+        let held = if self.guide {
+            self.sandbox_button(cx).is_some()
+                || matches!(self.state, State::Ready { pending, .. } if pending > 0)
                 || self.accounts_due
-                || self.needed().is_some());
+                || self.updating().is_some()
+                || self.needed().is_some()
+        } else {
+            self.restarting(cx)
+        };
         may_start(saved_open, held, || {
             if !self.guide {
                 self.served_start(cx).is_some()
@@ -1123,7 +1365,7 @@ impl Form {
                         && matches!(form.state, State::Ready { .. })
                     {
                         form.project = paths.into_iter().next().filter(|p| p.is_absolute());
-                        form.changed = true;
+                        form.change();
                         let name = form.project.as_deref().and_then(folder_name);
                         form.name_from(name, FROM_FOLDER, cx);
                         cx.notify();
@@ -1150,6 +1392,8 @@ impl Form {
         if !self.ticket.accepts(expected) || !self.can_start(cx) {
             return;
         }
+        self.wanted = None;
+        self.select = None;
         if self.guide {
             self.start_guide(cx);
             return;
@@ -1180,6 +1424,15 @@ impl Form {
         if !self.finished {
             cx.emit(Event::Recover);
         }
+    }
+
+    /// Add agent's start didn't come through: its form goes on as it was left,
+    /// and its next start is a new request. Core keeps the agent of a start it
+    /// refused, so the agents are read again.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        self.finished = false;
+        self.ticket.begin();
+        self.read_machines(cx);
     }
 
     fn finish(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -1366,9 +1619,9 @@ fn machine_choices(mut machines: Vec<ProfileMachine>, local: &str) -> Vec<Profil
     machines.insert(0, this);
     machines
 }
-/// Whether another machine `chosen` can stay chosen with `machines`: still
-/// one of them (after this one, the first) and online, as choosing it
-/// needs. This machine (`None`) always can.
+/// Whether the machine `chosen` can be chosen of `machines`: another is one
+/// of them (after this one, the first) and online. This machine (`None`)
+/// always can.
 fn still_listed(chosen: Option<&str>, machines: &[ProfileMachine]) -> bool {
     chosen.is_none_or(|id| {
         machines
@@ -1435,10 +1688,22 @@ fn older_note(why: &str) -> String {
     let why = why.trim_end().trim_end_matches('.');
     format!("{why}. It starts in the profile's default tool.")
 }
-/// Why another machine can't be chosen, under the Machine row.
-fn unavailable(name: &str, state: MachineState, last_seen: Option<&str>, now: f64) -> String {
+/// Why another machine can't be chosen, under the Machine row: of the one that is
+/// `chosen` already, only how it is.
+fn unavailable(
+    name: &str,
+    chosen: bool,
+    state: MachineState,
+    last_seen: Option<&str>,
+    now: f64,
+) -> String {
+    let so = if chosen {
+        ""
+    } else {
+        ", so it can't be chosen"
+    };
     if state != MachineState::Offline {
-        return format!("{name}'s state isn't known, so it can't be chosen.");
+        return format!("{name}'s state isn't known{so}.");
     }
     let seen = last_seen
         .and_then(agent_interface_roster::views::epoch_seconds)
@@ -1451,7 +1716,7 @@ fn unavailable(name: &str, state: MachineState, last_seen: Option<&str>, now: f6
                 )
             },
         );
-    format!("{name} is offline ({seen}), so it can't be chosen.")
+    format!("{name} is offline ({seen}){so}.")
 }
 /// Choose the tool `clicked`. The one already chosen changes nothing; another
 /// starts on its default model. Returns whether the choice changed.
@@ -1472,6 +1737,13 @@ fn first_choice(catalog: &Catalog, setup: bool) -> Option<String> {
         .or_else(|| ready().next())
         .map(|r| r.id.clone())
 }
+/// Run a tool's official installer with the PATH a terminal would have: what it
+/// came to, and the PATH since.
+fn run_installer(command: &str) -> (install::Outcome, String) {
+    let outcome = install::tool(command, &probe::installer_path(&probe::login_path()));
+    // An installer can add a folder to the PATH that wasn't there.
+    (outcome, probe::login_path())
+}
 /// The tools a guide shows a card for: those setup starts a first agent in.
 fn guide_tools(catalog: &Catalog) -> impl Iterator<Item = &Runtime> {
     catalog
@@ -1484,6 +1756,12 @@ fn guide_tools(catalog: &Catalog) -> impl Iterator<Item = &Runtime> {
 enum Needs {
     /// An account signed in to, which the app can do.
     SignIn,
+    /// Core to see it, as after an install: the form looks again by itself.
+    Look,
+    /// The version its official installer brings: why, for people.
+    Update(String),
+    /// Core's service to find it, which the app does: that, for people.
+    Missed(String),
     /// Something the app can't do: why it can't be used, for people.
     Other(String),
 }
@@ -1494,21 +1772,36 @@ fn guide_card(
     needs: Option<&Needs>,
     installing: Option<&Option<String>>,
 ) -> (&'static str, bool, bool, Option<&'static str>) {
-    let installable = probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id);
     match installing {
+        Some(None) if runtime.available => ("Updating…", false, true, None),
         Some(None) => ("Installing…", false, true, None),
-        Some(Some(_)) => ("Couldn't install", true, false, Some("Try again")),
-        None if !runtime.available => (
+        Some(Some(_)) if !runtime.available => ("Couldn't install", true, false, Some("Try again")),
+        // The main button tries again.
+        Some(Some(_)) if matches!(needs, Some(Needs::Update(_))) => {
+            ("Couldn't update", true, false, None)
+        }
+        _ if !runtime.available => (
             "Not installed",
             false,
             false,
-            installable.then_some("Install"),
+            installable(&runtime.id).then_some("Install"),
         ),
-        None if matches!(needs, Some(Needs::Other(_))) => ("Can't be used yet", true, false, None),
-        None if signed_in => ("Signed in", false, false, None),
-        None if needs.is_some() => ("Not signed in", false, false, None),
-        None => ("Installed", false, false, None),
+        _ if needs == Some(&Needs::Look) => ("Checking…", false, true, None),
+        _ if matches!(
+            needs,
+            Some(Needs::Missed(_) | Needs::Update(_) | Needs::Other(_))
+        ) =>
+        {
+            ("Can't be used yet", true, false, None)
+        }
+        _ if signed_in => ("Signed in", false, false, None),
+        _ if needs.is_some() => ("Not signed in", false, false, None),
+        _ => ("Installed", false, false, None),
     }
+}
+/// Whether the app knows the official installer of the tool `id`.
+fn installable(id: &str) -> bool {
+    probe::TOOLS.iter().any(|(tool, ..)| *tool == id)
 }
 /// Whether an agent can start in `runtime`. Through setup (`setup`), as a
 /// guide starts: setup starts Claude Code, Codex and Antigravity only. Else
@@ -1519,27 +1812,11 @@ fn eligible(runtime: &Runtime, setup: bool) -> bool {
     }
     runtime.id != "shell" && runtime.available && runtime.launch_supported
 }
-/// What finds and lifts the reason a computer can't sandbox an agent: when
-/// to run each command, and the command. The app only shows them.
-const SANDBOX_FIX: &[(&str, &str)] = if cfg!(target_os = "linux") {
-    &[
-        ("See what blocks it", "agent-interface doctor"),
-        (
-            "1 means AppArmor does",
-            "sysctl kernel.apparmor_restrict_unprivileged_userns",
-        ),
-        (
-            "What the sandbox needs",
-            "agent-interface docs getting-started",
-        ),
-        ("Once it is fixed", "agent-interface service restart"),
-    ]
-} else {
-    &[
-        ("See what blocks it", "agent-interface doctor"),
-        ("Once it is fixed", "agent-interface service restart"),
-    ]
-};
+/// How long after an answer the accounts are read again for a tool Core hasn't
+/// seen, and how often: two minutes in all. After that its service doesn't find
+/// the tool, and the person has to know.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+const LOOKS: u8 = 24;
 /// The tools setup starts a first agent in.
 const SETUP_RUNTIMES: [&str; 3] = ["claude", "codex", "antigravity"];
 /// What a tool's card says about it: whether the agent can start signed in.
@@ -1553,7 +1830,8 @@ fn card_state(value: Authentication) -> &'static str {
 /// Whether Start may run, for its button and for Enter alike: a start's
 /// open request is sent again, or nothing is; another open request of the
 /// profile, `held`, holds a guide back until it is finished, cancelled or
-/// forgotten under Earlier setups, as admission would refuse it anyway;
+/// forgotten under Earlier setups, as admission would refuse it anyway, and
+/// a restart of the service holds Add agent;
 /// else the choices must make a request, which only then is tried.
 fn may_start(saved_open: Option<bool>, held: bool, preparable: impl FnOnce() -> bool) -> bool {
     match saved_open {

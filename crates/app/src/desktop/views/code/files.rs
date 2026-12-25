@@ -1,14 +1,14 @@
 //! The opened repository's files column: Changed / All files segments, a
 //! windowed 24 px row virtualizer inside `scrolls_y` (keeping `row_text`
 //! selection working without registering off-screen rows), and the Worktrees
-//! section at the foot.
+//! section (`worktrees`) at the foot.
 
 use std::ops::Range;
 
 use agent_interface_code::changes::ChangeStatus;
 use gpui::{AnyElement, Context, SharedString, Window, canvas, div, point, px};
 
-use super::*;
+use super::{saving::holders, *};
 use crate::desktop::{
     components::{self as ui, Scrolling as _},
     design::{colors, tokens},
@@ -19,8 +19,55 @@ pub(super) const FILE_ROW_HEIGHT: f32 = 24.0;
 
 /// Width/height of the leading icon slot shared by file rows and Worktrees
 /// rows so file names and worktree names align vertically.
-fn row_lead_size() -> f32 {
+pub(super) fn row_lead_size() -> f32 {
     tokens().size.icon - 1.0
+}
+
+/// How the words of a row are made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Words {
+    /// In the column, where a drag selects them.
+    Selectable,
+    /// In a menu of the bar. That is drawn by the pane, before this view begins to
+    /// count its texts: one more there would take the place of another, and what
+    /// is selected in the file would be lost.
+    Plain,
+}
+
+impl Words {
+    pub(super) fn of(self, code: &Code, text: &str, cx: &Context<Code>) -> AnyElement {
+        match self {
+            Self::Selectable => {
+                super::super::selection::row_text(code, text, cx).into_any_element()
+            }
+            Self::Plain => SharedString::from(text.to_owned()).into_any_element(),
+        }
+    }
+
+    /// `+n` and `−n` for lines put in and taken out, without what is nothing.
+    pub(super) fn counts(
+        self,
+        code: &Code,
+        (added, removed): (u64, u64),
+        cx: &Context<Code>,
+    ) -> Option<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let counts = [("+", added, c.ok), ("\u{2212}", removed, c.attention_text)];
+        let counts = counts.into_iter().filter(|(_, count, _)| *count > 0);
+        let counts: Vec<_> = counts
+            .map(|(sign, count, colour)| {
+                let text = format!("{sign}{}", format_count(count));
+                div().text_color(colour).child(self.of(code, &text, cx))
+            })
+            .collect();
+        let both = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s4))
+            .font_family(t.font.mono.clone());
+        (!counts.is_empty()).then(|| ui::text(both, &t.text.label).children(counts))
+    }
 }
 
 /// Width of the files column in a slim pane (px).
@@ -34,8 +81,20 @@ const OVERSCAN_ROWS: usize = 6;
 /// Indentation per tree nesting level in All files (px).
 const TREE_INDENT: f32 = 14.0;
 
-/// Maximum number of worktree rows shown before the Worktrees section scrolls.
-const MAX_VISIBLE_WORKTREES: usize = 5;
+/// The mark in the row of a file that has something unsaved, and the tip of the
+/// row, which says so too.
+fn unsaved_mark(
+    open: &Opened,
+    path: &str,
+    tip: String,
+    cx: &App,
+) -> (Option<gpui::Div>, SharedString) {
+    if !holders::is_unsaved(&open.top, path, cx) {
+        return (None, tip.into());
+    }
+    let dot = ui::dot(colors().attention).debug_selector(|| "code-unsaved".into());
+    (Some(dot), format!("{tip}\nNot saved").into())
+}
 
 /// Compute `[start..end)` row indices to draw inside a `FILE_ROW_HEIGHT`-tall
 /// scrolling column from its current scroll offset and last measured viewport
@@ -66,18 +125,35 @@ pub(super) fn scroll_offset_for_row(row_idx: usize, total: usize, viewport_h: f3
 
 impl Code {
     /// Full body when a repository is open: the files column on the left, unless
-    /// it is away, and the file area on the right, measuring pane width so slim
-    /// layout tracks pane resizes.
+    /// it is away, and the file area on the right or, in a narrow pane, under it.
+    /// Measures the width it has so that a slim layout follows it.
     pub(super) fn open_body(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let column = self.shows_files().then(|| self.files_column(cx));
+        let (over, beside) = if self.has_files_over() {
+            (column, None)
+        } else {
+            (None, column)
+        };
         div()
             .relative()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .w_full()
+            // The shadow of a column over the code stays off the bar.
+            .overflow_hidden()
             .flex()
-            .child(listing::measure(&self.width, &cx.entity()))
-            .children(self.shows_files().then(|| self.files_column(cx)))
+            .child(listing::measure_then(
+                &self.width,
+                &cx.entity(),
+                Self::follow_width,
+            ))
+            .children(beside)
             .child(self.file_area(cx))
+            .children(
+                over.into_iter()
+                    .flat_map(|column| self.laid_over(column, cx)),
+            )
             .into_any_element()
     }
 
@@ -93,26 +169,39 @@ impl Code {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .h_full();
+            .h_full()
+            .flex()
+            .flex_col();
+        let place = div().flex_1().min_h_0().w_full();
         if let Some(surface) = file.surface() {
-            return area.child(surface.clone());
+            let strip = self.strip(cx);
+            return area.child(place.child(surface.clone())).children(strip);
         }
         // The keyboard stays with the file where there is no text to have it.
         let area = area.track_focus(&file.focus_handle(cx));
         let Some(words) = file.message() else {
             return area;
         };
-        area.flex().items_center().justify_center().child(
-            ui::text(div().text_color(c.muted), &t.text.body)
-                .child(super::super::selection::row_text(self, words, cx)),
-        )
+        let words = ui::text(div().text_color(c.muted), &t.text.body)
+            .child(super::super::selection::row_text(self, words, cx));
+        let place = place.flex().items_center().justify_center().child(words);
+        let place = place
+            .id("code-words")
+            .on_click(cx.listener(|code, event, window, cx| {
+                let is_drag = code.text_selection.borrow().dragged(event);
+                let file = code.file.clone();
+                if !is_drag && file.update(cx, |file, cx| file.type_in_empty(window, cx)) {
+                    code.focus_file(window, cx);
+                }
+            }));
+        area.child(place).children(self.strip(cx))
     }
 
     /// Open the file whose row was clicked, and give it the keyboard.
     fn click_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.select_file(path, cx);
-        let focus = self.file.focus_handle(cx);
-        window.focus(&focus, cx);
+        self.close_files_over(cx);
+        self.focus_file(window, cx);
     }
 
     /// Left column of an open repository: Changed / All files segments, the
@@ -244,7 +333,10 @@ impl Code {
                     let range = visible_window(total, scroll_y, viewport_h);
                     let items = range
                         .clone()
-                        .map(|idx| self.changed_file_row(open, idx, &read.rows[idx], cx))
+                        .map(|idx| {
+                            let row = &read.rows[idx];
+                            self.changed_file_row(open, idx, row, Words::Selectable, cx)
+                        })
                         .collect();
                     (total, range, items)
                 }
@@ -333,12 +425,14 @@ impl Code {
             .child(scroll_list)
     }
 
-    fn changed_file_row(
+    /// The row of a changed file, which opens it.
+    pub(super) fn changed_file_row(
         &self,
         open: &Opened,
         index: usize,
         row: &ChangedRow,
-        cx: &mut Context<Self>,
+        words: Words,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let selected = open.file.as_deref() == Some(row.path.as_str());
@@ -351,19 +445,11 @@ impl Code {
             c.text_2
         };
 
-        let added = (!row.binary)
-            .then(|| row.added.filter(|&n| n > 0))
-            .flatten()
-            .map(|n| format!("+{}", format_count(n)));
-        let removed = (!row.binary)
-            .then(|| row.removed.filter(|&n| n > 0))
-            .flatten()
-            .map(|n| format!("\u{2212}{}", format_count(n)));
-
-        let tip = SharedString::from(match &row.from {
+        let tip = match &row.from {
             Some(old) => format!("{} (was {old})", row.path),
             None => row.path.clone(),
-        });
+        };
+        let (unsaved, tip) = unsaved_mark(open, &row.path, tip, cx);
         let path = row.path.clone();
         let id = SharedString::from(format!("code-changed-row-{index}"));
 
@@ -374,7 +460,7 @@ impl Code {
             .overflow_hidden()
             .text_ellipsis()
             .text_color(name_color)
-            .child(super::super::selection::row_text(self, &row.name, cx));
+            .child(words.of(self, &row.name, cx));
 
         let folder_el = row.folder.as_ref().map(|folder| {
             ui::text(
@@ -387,30 +473,11 @@ impl Code {
                     .text_color(c.muted),
                 &t.text.meta,
             )
-            .child(super::super::selection::row_text(self, folder, cx))
+            .child(words.of(self, folder, cx))
         });
-
-        let counts_el = (added.is_some() || removed.is_some()).then(|| {
-            ui::text(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .font_family(t.font.mono.clone()),
-                &t.text.label,
-            )
-            .children(added.map(|text| {
-                div()
-                    .text_color(c.ok)
-                    .child(super::super::selection::row_text(self, &text, cx))
-            }))
-            .children(removed.map(|text| {
-                div()
-                    .text_color(c.attention_text)
-                    .child(super::super::selection::row_text(self, &text, cx))
-            }))
-        });
+        let counts_el = row
+            .counts()
+            .and_then(|counts| words.counts(self, counts, cx));
 
         ui::text(
             div()
@@ -430,10 +497,14 @@ impl Code {
                 })
                 .hover(move |el| if selected { el } else { el.bg(ui::wash(false)) })
                 .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
+                .debug_selector(move || format!("code-changed-row-{index}"))
                 .on_click(cx.listener(move |code, event, window, cx| {
-                    if !code.text_selection.borrow().dragged(event) {
-                        code.click_file(path.clone(), window, cx);
+                    if words == Words::Plain {
+                        cx.stop_propagation();
+                    } else if code.text_selection.borrow().dragged(event) {
+                        return;
                     }
+                    code.click_file(path.clone(), window, cx);
                 })),
             &t.text.row,
         )
@@ -449,6 +520,7 @@ impl Code {
                 .child(name_el)
                 .children(folder_el),
         )
+        .children(unsaved)
         .children(counts_el)
         .into_any_element()
     }
@@ -480,10 +552,11 @@ impl Code {
                 .is_some_and(|ch| ch.status == ChangeStatus::Renamed))
         .then(|| open.renamed_from(row.path))
         .flatten();
-        let tip = SharedString::from(match renamed_from {
+        let tip = match renamed_from {
             Some(old) => format!("{} (was {old})", row.path),
             None => row.path.to_owned(),
-        });
+        };
+        let (unsaved, tip) = unsaved_mark(open, row.path, tip, cx);
 
         let leading = if row.is_dir {
             ui::icon(
@@ -584,185 +657,8 @@ impl Code {
         .children(guides)
         .child(leading)
         .child(name_el)
+        .children(unsaved)
         .children(trailing)
         .into_any_element()
-    }
-
-    /// Bottom Worktrees section: omitted when the repository has at most one
-    /// non-missing worktree; otherwise shows up to five rows then scrolls, in
-    /// the frozen order captured when the repository was opened (refreshed
-    /// only when a worktree comes or goes).
-    fn worktrees_section(&self, open: &Opened, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if open.worktree_order.tops.len() <= 1 {
-            return None;
-        }
-        let (t, c) = (tokens(), colors());
-        let repos = self.repos.read(cx);
-        let state = repos.repo_state(&open.common)?;
-        let common_key = open.common.to_string_lossy().into_owned();
-
-        let lead = row_lead_size();
-        let mut rows = Vec::with_capacity(open.worktree_order.tops.len());
-        for top in &open.worktree_order.tops {
-            let Some(wt) = state.known.worktrees.iter().find(|wt| &wt.top == top) else {
-                continue;
-            };
-            let selected = wt.top == open.top;
-            let working = repos.is_worktree_working(&wt.top);
-            let wt_error = repos.worktree_error(&open.common, &wt.top);
-            let show_counts = wt_error.is_none()
-                && wt.counts_known
-                && (wt.total_added > 0 || wt.total_removed > 0);
-            let added = (show_counts && wt.total_added > 0)
-                .then(|| format!("+{}", format_count(wt.total_added)));
-            let removed = (show_counts && wt.total_removed > 0)
-                .then(|| format!("\u{2212}{}", format_count(wt.total_removed)));
-
-            let folder_str = wt.top.to_string_lossy().into_owned();
-            let tip = SharedString::from(match wt_error {
-                Some(err) => format!("{folder_str}\n{err}"),
-                None => folder_str,
-            });
-            let id = SharedString::from(format!(
-                "code-wt-{common_key}\0{}",
-                wt.top.to_string_lossy()
-            ));
-            let click_common = open.common.clone();
-            let click_top = wt.top.clone();
-
-            let scroll_marker = selected.then(|| {
-                let scroll = open.worktrees_scroll.clone();
-                let pending = open.scroll_open_worktree.clone();
-                canvas(
-                    move |bounds, window, _| {
-                        if !pending.get() {
-                            return;
-                        }
-                        pending.set(false);
-                        let view = scroll.bounds();
-                        if view.size.height <= px(0.0) {
-                            return;
-                        }
-                        let mut offset = scroll.offset();
-                        let above = view.top() - bounds.top();
-                        let below = bounds.bottom() - view.bottom();
-                        if above > px(0.0) {
-                            offset.y += above;
-                        } else if below > px(0.0) {
-                            offset.y -= below;
-                        } else {
-                            return;
-                        }
-                        offset.y = offset.y.min(px(0.0)).max(-scroll.max_offset().y);
-                        scroll.set_offset(offset);
-                        window.on_next_frame(|window, _| window.refresh());
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full()
-            });
-
-            let row = ui::text(
-                div()
-                    .id(id)
-                    .relative()
-                    .flex_shrink_0()
-                    .h(px(FILE_ROW_HEIGHT))
-                    .px(px(t.space.s8))
-                    .rounded(px(t.radius.menu_item))
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s6))
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .when(selected, |el| {
-                        el.bg(ui::wash(true))
-                            .text_color(c.text)
-                            .font_weight(t.text.row_selected.weight())
-                    })
-                    .when(!selected, |el| el.text_color(c.text_2))
-                    .hover(move |el| if selected { el } else { el.bg(ui::wash(false)) })
-                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into())
-                    .on_click(cx.listener(move |code, event, _, cx| {
-                        if !code.text_selection.borrow().dragged(event) {
-                            code.open_worktree(click_common.clone(), click_top.clone(), cx);
-                        }
-                    })),
-                &t.text.row,
-            )
-            .children(scroll_marker)
-            .child(
-                div()
-                    .w(px(lead))
-                    .h(px(lead))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .children(working.then(|| ui::agent_symbol_in(ui::AgentState::Working, lead))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(super::super::selection::row_text(self, &wt.name, cx)),
-            )
-            .when(added.is_some() || removed.is_some(), |el| {
-                el.child(
-                    ui::text(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s4))
-                            .font_family(t.font.mono.clone()),
-                        &t.text.label,
-                    )
-                    .children(added.map(|text| {
-                        div()
-                            .text_color(c.ok)
-                            .child(super::super::selection::row_text(self, &text, cx))
-                    }))
-                    .children(removed.map(|text| {
-                        div()
-                            .text_color(c.attention_text)
-                            .child(super::super::selection::row_text(self, &text, cx))
-                    })),
-                )
-            });
-            rows.push(row);
-        }
-
-        if rows.len() <= 1 {
-            return None;
-        }
-
-        let max_list_h = MAX_VISIBLE_WORKTREES as f32 * FILE_ROW_HEIGHT;
-        Some(
-            div()
-                .debug_selector(|| "code-worktrees-section".into())
-                .flex_shrink_0()
-                .border_t(px(t.size.hairline))
-                .border_color(ui::rule())
-                .pb(px(t.space.s8))
-                .flex()
-                .flex_col()
-                .child(listing::side_label("Worktrees").mt(px(t.space.s2)))
-                .child(
-                    div()
-                        .id("code-worktrees-list")
-                        .w_full()
-                        .max_h(px(max_list_h))
-                        .scrolls_y()
-                        .track_scroll(&open.worktrees_scroll)
-                        .px(px(t.space.s6))
-                        .flex()
-                        .flex_col()
-                        .children(rows),
-                ),
-        )
     }
 }

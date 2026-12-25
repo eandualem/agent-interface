@@ -105,6 +105,25 @@ fn the_overview_lists_registered_agents_with_their_place_and_access() {
 }
 
 #[test]
+fn a_team_tells_all_who_are_in_it_by_their_place() {
+    use crate::profiles::access::TargetScope;
+    let read = |scope| serde_json::from_value::<TargetScope>(scope).unwrap();
+    // The members of a few swarms are more than any other list of names has.
+    let names: Vec<String> = (0..80).map(|n| format!("agent-{n}")).collect();
+    let team = read(json!({"kind": "team", "agents": names, "placed": names[1..]}));
+    assert_eq!((&team.agents, &team.placed[..]), (&names, &names[1..]));
+    // An older Core doesn't tell, and what can't be read is nobody.
+    for scope in [
+        json!({"kind": "team", "agents": ["a"]}),
+        json!({"kind": "team", "agents": ["a"], "placed": "a"}),
+        json!({"kind": "team", "agents": ["a"], "placed": null}),
+    ] {
+        let team = read(scope);
+        assert_eq!((team.agents, team.placed), (vec!["a".to_owned()], vec![]));
+    }
+}
+
+#[test]
 fn access_mutations_validate_inputs_and_surface_refusal_stale_and_incomplete_records() {
     use crate::profiles::access::{AgentAccess, AuthorityReason, BulkEdit, BulkRevoke, Failure};
 

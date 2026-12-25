@@ -2,7 +2,7 @@
 //! first one, in the order the files column has them.
 
 use agent_interface_code::changes::ChangeStatus;
-use gpui::{Context, Focusable, Window, point, px};
+use gpui::{Context, Window, point, px};
 
 use super::{
     Code,
@@ -93,14 +93,13 @@ impl Code {
         };
         open.show_row(&path);
         self.select_file(path, cx);
-        let focus = self.file.update(cx, |file, cx| {
+        self.file.update(cx, |file, _| {
             file.begin_at(match step {
                 Step::Next => GoTo::First,
                 Step::Previous => GoTo::Last,
             });
-            file.focus_handle(cx)
         });
-        window.focus(&focus, cx);
+        self.focus_file(window, cx);
     }
 }
 

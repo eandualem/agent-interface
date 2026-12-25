@@ -14,7 +14,7 @@ use gpui::{
 
 use super::super::design::{colors, tokens};
 use super::super::icons;
-use super::{Button, Tone, button, button_frame, button_if, icon, tag, text};
+use super::{Button, Tone, button, button_frame, button_if, icon, stop_quiet, tag, text};
 
 // ---------------------------------------------------------------- records
 //
@@ -695,23 +695,29 @@ pub fn setup_actions() -> Div {
 }
 
 pub fn setup_footer(first: bool, current: SetupStep, action: impl IntoElement) -> Div {
-    let (t, c) = (tokens(), colors());
-    let mut steps = div().flex().items_center().flex_wrap().gap(px(t.space.s8));
-    for (step, label) in [
+    let all = [
         (SetupStep::Terms, "Terms"),
         (SetupStep::Profile, "Profile"),
         (SetupStep::Orchestrator, "Orchestrator"),
-    ] {
-        if !first && step == SetupStep::Terms {
-            continue;
-        }
-        if step
-            > if first {
-                SetupStep::Terms
-            } else {
-                SetupStep::Profile
-            }
-        {
+    ];
+    footer(&all[usize::from(!first)..], current, action)
+}
+
+/// First run's footer for a join, whose profile has its orchestrator already.
+pub fn setup_join_footer(action: impl IntoElement) -> Div {
+    let steps = [(SetupStep::Terms, "Terms"), (SetupStep::Profile, "Profile")];
+    footer(&steps, SetupStep::Profile, action)
+}
+
+fn footer(
+    shown: &[(SetupStep, &'static str)],
+    current: SetupStep,
+    action: impl IntoElement,
+) -> Div {
+    let (t, c) = (tokens(), colors());
+    let mut steps = div().flex().items_center().flex_wrap().gap(px(t.space.s8));
+    for (index, &(step, label)) in shown.iter().enumerate() {
+        if index > 0 {
             steps = steps.child(
                 div()
                     .w(px(t.space.s12))
@@ -751,11 +757,13 @@ pub fn setup_footer(first: bool, current: SetupStep, action: impl IntoElement) -
     setup_actions().child(steps).child(action)
 }
 
-/// Where a first-run screen's column starts in a window `height` tall: centred
-/// on the tallest screen, but never under the title bar.
-pub fn setup_top(height: f32) -> f32 {
+/// How far under its stage's top a first-run screen's column starts: in a
+/// window `height` tall it is centred on the tallest screen, but never under
+/// the title bar. The stage starts under a title bar the app draws itself,
+/// `caption` tall, so the column stands at the same place with it.
+pub fn setup_top(height: f32, caption: f32) -> f32 {
     let t = tokens();
-    ((height - t.size.setup_stage) / 2.0).max(t.size.titlebar + t.space.s12)
+    ((height - t.size.setup_stage) / 2.0).max(t.size.titlebar + t.space.s12) - caption
 }
 
 /// A first-run screen: the app's mark, a title and a line, centred in one
@@ -890,7 +898,7 @@ pub fn text_action_if(
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    text(
+    let action = text(
         div()
             .id(id.into())
             .flex_shrink_0()
@@ -913,8 +921,9 @@ pub fn text_action_if(
                 }
             }),
         &t.text.meta,
-    )
-    .child(label.into())
+    );
+    let action = if ready { stop_quiet(action) } else { action };
+    action.child(label.into())
 }
 
 /// A primary button that is working: the label stays at full contrast, a

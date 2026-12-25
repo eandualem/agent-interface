@@ -34,14 +34,19 @@ use super::{
     agent_groups::{BrowserOf, Row},
     components as ui,
     design::{colors, tokens},
+    held_browsers::handover_view::HeldView,
     own_browsers::{BrowserRecords, BrowserRoute, OwnBrowser, OwnKind},
 };
 use agent_interface_roster::profiles::agent_browser::BrowserPage;
 
 use crate::agent_browser::{
     self, Session, Viewport,
-    stream::{ALT, Button, CTRL, Frame, Input, Key, KeyKind, META, Pointer, SHIFT, State, Stream},
+    stream::{ALT, Button, CTRL, Frame, Input, Key, KeyKind, META, SHIFT, State, Stream},
 };
+
+mod pointing;
+
+use pointing::Pointing;
 
 pub(super) struct BrowserView {
     pub agent: String,
@@ -94,6 +99,8 @@ pub(super) struct BrowserView {
     caret: Option<(f32, f32)>,
     /// The agent's own browser this view watches.
     own: Option<OwnView>,
+    /// The hold this view watches, of a browser that can be handed over.
+    pub(super) held: Option<HeldView>,
 }
 
 /// What a view of an agent's own browser shows of it.
@@ -150,32 +157,58 @@ impl BrowserView {
             marked: None,
             caret: None,
             own: None,
+            held: None,
         };
         view.set_session(session, cx);
         view
     }
 
     /// A view, under `key`, of the browser `name` Agent Interface Core runs,
-    /// through the DevTools `endpoint` it gives the owner: its page `target`
-    /// when one is named, else its first page; with `strict`, that page
-    /// only. Core sizes and shows its window, so this view does neither.
-    pub fn watching(
-        key: String,
-        name: String,
-        endpoint: String,
-        (target, strict): (Option<String>, bool),
-        shapes: Shapes,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    /// which it watches once told to [`Self::follow`] it. Core sizes and
+    /// shows its window, so this view does neither.
+    pub fn named(key: String, name: String, shapes: Shapes, cx: &mut Context<Self>) -> Self {
         let mut view = Self::new(key, None, shapes, cx);
         view.watched = Some(name);
-        let (wake, woken) = (view.wake.clone(), view.woken.clone());
-        view.stream = Some(Stream::open_endpoint(endpoint, target, strict, move || {
-            if !woken.swap(true, Ordering::Relaxed) {
-                let _ = wake.unbounded_send(());
-            }
-        }));
         view
+    }
+
+    /// Watch the browser anew through the DevTools `endpoint` Core gives the
+    /// owner: its page `target` when one is named, else its first page; with
+    /// `strict`, that page only. In a hold `held` that rests it watches
+    /// nothing.
+    pub fn follow(
+        &mut self,
+        held: Option<HeldView>,
+        endpoint: String,
+        (target, strict): (Option<String>, bool),
+        cx: &mut Context<Self>,
+    ) {
+        self.forget_page();
+        if !held.as_ref().is_some_and(HeldView::paused) {
+            let (wake, woken) = (self.wake.clone(), self.woken.clone());
+            self.stream = Some(Stream::open_endpoint(endpoint, target, strict, move || {
+                if !woken.swap(true, Ordering::Relaxed) {
+                    let _ = wake.unbounded_send(());
+                }
+            }));
+        }
+        self.held = held;
+        cx.notify();
+    }
+
+    /// Stop watching the page shown: no picture of it, and nothing the person
+    /// did in it, belongs to what the view shows next.
+    fn forget_page(&mut self) {
+        self.stream = None;
+        self.retired.extend(self.frame.take());
+        (self.live, self.attached) = (false, false);
+        self.pointing = Pointing::default();
+        (self.typed, self.marked, self.caret) = (None, None, None);
+    }
+
+    /// Whether the browser watched can't be reached where it was.
+    pub fn unreachable(&self) -> bool {
+        self.stream.as_ref().map(Stream::state) == Some(State::Unreachable)
     }
 
     /// Make this view one of `browser`, an agent's own.
@@ -195,8 +228,8 @@ impl BrowserView {
             None if self.watched.is_some() => {}
             None => return,
         }
-        self.stream = None;
-        self.retired.extend(self.frame.take());
+        self.forget_page();
+        self.held = None;
         cx.notify();
     }
 
@@ -208,8 +241,7 @@ impl BrowserView {
         let page = |session: &Option<Session>| session.as_ref().map(|s| (s.pid, s.target.clone()));
         let same_page = page(&self.session) == page(&session);
         if !same_page {
-            // A new browser or tab never shows the picture of the one before it.
-            self.retired.extend(self.frame.take());
+            self.forget_page();
             self.stream = session
                 .as_ref()
                 .and_then(|session| Some((session.pid, session.target.clone()?)))
@@ -222,11 +254,6 @@ impl BrowserView {
                     })
                 });
             self.window = None;
-            self.live = false;
-            self.attached = false;
-            // Nothing the person did in the old page belongs to the new one.
-            self.pointing = Pointing::default();
-            (self.typed, self.marked, self.caret) = (None, None, None);
             if let Some(pid) = session.as_ref().map(|session| session.pid) {
                 self.check_window(pid, false, None, cx);
             }
@@ -464,17 +491,19 @@ impl BrowserView {
         self.marked.is_some()
     }
 
-    /// A press at `at`, the page point under it, or beside the frame.
-    fn pressed(&mut self, event: &MouseDownEvent, at: Option<(f32, f32)>) {
-        let (Some(at), Some(button)) = (at, pressable(event.button, &event.modifiers)) else {
-            return;
+    /// A press at `at`, the page point under it, or beside the frame. Whether
+    /// the page is sent it.
+    fn pressed(&mut self, event: &MouseDownEvent, at: Option<(f32, f32)>) -> bool {
+        let pressed = at
+            .zip(pressable(event.button, &event.modifiers))
+            .filter(|_| self.showing())
+            .and_then(|(at, button)| self.pointing.press(at, button, event.click_count));
+        let Some(pressed) = pressed else {
+            return false;
         };
-        if !self.showing() {
-            return;
-        }
-        self.caret = Some(at);
-        let pressed = self.pointing.press(at, button, event.click_count);
+        self.caret = at;
         self.send(pressed);
+        true
     }
 
     /// A release, wherever it is, of a button pressed in the frame.
@@ -698,21 +727,25 @@ impl Render for BrowserView {
         if !(focused && live) {
             (self.typed, self.marked) = (None, None);
         }
+        if !self.showing() {
+            self.pointing.anew();
+        }
         let address = self.address();
         let site = site_name(self.title().as_deref(), address.as_deref());
         let refused = self.open_refused(address.as_deref());
         let pid = self.session.as_ref().map(|session| session.pid);
+        let arrow = if refused.is_none() { c.muted } else { c.faint };
         let open = ui::button_if(
             refused.is_none(),
             SharedString::from(format!("browser-open-{}", self.agent)),
             "Open in Chrome",
-            ui::Button::Secondary,
+            ui::Button::Quiet,
         )
-        .child(ui::icon("arrow-up-right", t.size.icon - 2.0, c.muted))
+        .debug_selector(|| format!("browser-open-{}", self.agent))
+        .h(px(t.size.chip))
+        .child(ui::icon("arrow-up-right", t.size.icon - 2.0, arrow))
         .when_some(refused, |button, why| {
-            button
-                .opacity(0.5)
-                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(why)).into())
+            button.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(why)).into())
         })
         .when_some(pid.filter(|_| refused.is_none()), |button, pid| {
             button.on_click(cx.listener(move |view, _, _, cx| {
@@ -752,8 +785,11 @@ impl Render for BrowserView {
         let tagged = self.stream.as_ref().is_some_and(Stream::still)
             && !(silent && self.frame.is_none())
             && state != Some(State::Unreachable);
+        let handed = self.handover_parts(cx);
         let header = ui::view_header("globe", "Browser")
+            .debug_selector(|| "browser-header".into())
             .child(names)
+            .children(handed.button)
             // Core's own browser is shown to the person from the Access quick view.
             .when(self.watched.is_none(), |header| header.child(open))
             .when(tagged, |header| header.child(view_only(stale, silent)))
@@ -855,6 +891,7 @@ impl Render for BrowserView {
             .overflow_hidden()
             .bg(c.surface)
             .child(header)
+            .children(handed.notice)
             .child(
                 div()
                     .flex_1()
@@ -864,7 +901,8 @@ impl Render for BrowserView {
                     .on_action(cx.listener(|view, _: &super::SelectAll, window, cx| {
                         view.select_all(window, cx);
                     }))
-                    .child(body),
+                    // While its hold rests, whom it waits for.
+                    .child(handed.body.unwrap_or(body)),
             )
     }
 }
@@ -967,10 +1005,10 @@ fn utf16_len(text: &str) -> usize {
 }
 
 /// Send the mouse in the frame `shown`, of a page of `page` CSS pixels, to
-/// the view for the next frame. A press in the frame gives the view the
-/// keyboard; one beside it, in the rest of `area`, does not. While a button
-/// pressed in the frame is held, moves and its release anywhere reach the
-/// page at the frame's nearest edge.
+/// the view for the next frame. A press the page gets gives the view the
+/// keyboard; one beside the frame, in the rest of `area`, does not. While a
+/// button pressed in the frame is held, moves and its release anywhere reach
+/// the page at the frame's nearest edge.
 fn listen(
     window: &mut Window,
     view: gpui::WeakEntity<BrowserView>,
@@ -984,11 +1022,15 @@ fn listen(
     window.on_mouse_event({
         let (view, focus, hitbox) = (view.clone(), focus.clone(), hitbox.clone());
         move |event: &MouseDownEvent, phase, window, cx| {
-            // This runs before the view's own focus on a press, which
-            // `prevent_default` stops.
-            if phase != DispatchPhase::Bubble {
+            if phase == DispatchPhase::Capture {
+                // The first of new presses, also one a control then keeps.
+                if event.click_count <= 1 {
+                    let _ = view.update(cx, |view, _| view.pointing.anew());
+                }
                 return;
             }
+            // This runs before the view's own focus on a press, which
+            // `prevent_default` stops.
             if !hitbox.is_hovered(window) {
                 // Beside the frame, in the pane's band, the view does not
                 // take the keyboard; anything drawn over the band does.
@@ -998,13 +1040,11 @@ fn listen(
                 return;
             }
             window.prevent_default();
-            // Only a press the page is sent takes the keyboard.
-            if pressable(event.button, &event.modifiers).is_none() {
-                return;
-            }
-            window.focus(&focus, cx);
             let at = point(event.position, false);
-            let _ = view.update(cx, |view, _| view.pressed(event, at));
+            // Only a press the page is sent takes the keyboard.
+            if let Ok(true) = view.update(cx, |view, _| view.pressed(event, at)) {
+                window.focus(&focus, cx);
+            }
         }
     });
     window.on_mouse_event({
@@ -1117,91 +1157,6 @@ fn wheel(delta: ScrollDelta, shown: Bounds<Pixels>, page: (f32, f32)) -> (f32, f
     }
 }
 
-/// The mouse as the page last heard of it: the buttons pressed in the frame,
-/// as bits, and the last point and buttons sent. The view sends only the
-/// left button (see [`button`]); the right and middle ones are tracked as
-/// groundwork for right-click.
-#[derive(Default)]
-struct Pointing {
-    held: u8,
-    last: Option<(f32, f32, u8)>,
-}
-
-impl Pointing {
-    /// The press of `button` at `at`, a point of the page.
-    fn press(&mut self, at: (f32, f32), button: Button, clicks: usize) -> Input {
-        self.held |= button.bit();
-        self.last = Some((at.0, at.1, self.held));
-        Input::Pressed(Pointer {
-            x: at.0,
-            y: at.1,
-            button,
-            buttons: self.held,
-            clicks,
-            modifiers: CLICK,
-        })
-    }
-
-    /// The release of `button` at `at`, if it was pressed in the frame;
-    /// the other buttons stay held.
-    fn release(&mut self, at: (f32, f32), button: Button, clicks: usize) -> Option<Input> {
-        if self.held & button.bit() == 0 {
-            return None;
-        }
-        self.held &= !button.bit();
-        self.last = Some((at.0, at.1, self.held));
-        Some(Input::Released(Pointer {
-            x: at.0,
-            y: at.1,
-            button,
-            buttons: self.held,
-            clicks,
-            modifiers: CLICK,
-        }))
-    }
-
-    /// A move to `at`, a point of the page, or beside the frame, with
-    /// `pressed` when the platform reports a button down. Buttons released
-    /// while no frame was drawn are released in the page first. A pointer
-    /// that leaves the frame with no button held moves just outside the page,
-    /// so its hover ends; a drag that began elsewhere is not the page's, and
-    /// a point sent already is not sent again, as the platform repeats a
-    /// drag held still.
-    fn moved(&mut self, at: Option<(f32, f32)>, pressed: bool, modifiers: u8) -> Vec<Input> {
-        let mut sent = Vec::new();
-        if !pressed && self.held != 0 {
-            let point = at.or(self.last.map(|(x, y, _)| (x, y))).unwrap_or_default();
-            for button in [Button::Left, Button::Right, Button::Middle] {
-                sent.extend(self.release(point, button, 1));
-            }
-        }
-        let (x, y) = match at {
-            Some(_) if self.held == 0 && pressed => return sent,
-            Some(at) => at,
-            None if self.held == 0 && self.last.is_some_and(|(x, y, _)| x >= 0. && y >= 0.) => {
-                (-1., -1.)
-            }
-            None => return sent,
-        };
-        if self.last.replace((x, y, self.held)) == Some((x, y, self.held)) {
-            return sent;
-        }
-        let button = [Button::Left, Button::Right, Button::Middle]
-            .into_iter()
-            .find(|button| self.held & button.bit() != 0)
-            .unwrap_or(Button::None);
-        sent.push(Input::Moved(Pointer {
-            x,
-            y,
-            button,
-            buttons: self.held,
-            clicks: 0,
-            modifiers,
-        }));
-        sent
-    }
-}
-
 /// The page's name for a mouse button the view sends: the left one only. A
 /// right or middle press could open Chrome's own menu, or a link in a new
 /// tab, in a browser window the view never shows.
@@ -1215,11 +1170,6 @@ fn button(button: MouseButton) -> Option<Button> {
 fn pressable(pressed: MouseButton, held: &Modifiers) -> Option<Button> {
     button(pressed).filter(|_| !(held.control || held.platform))
 }
-
-/// The modifier keys a press or release carries: none, since a Shift-click
-/// opens a link in a new window and an Option-click downloads it, outside the
-/// view. The wheel carries Shift only, which scrolls across.
-const CLICK: u8 = 0;
 
 /// The page's bits for the modifier keys held while the mouse moves: Shift
 /// and Option only, as a press with Ctrl or Cmd is not sent.
@@ -2055,6 +2005,7 @@ impl super::Browser {
     ) {
         self.end_closed_own_browsers(cx);
         self.end_let_go_browsers(cx);
+        self.follow_handovers(cx);
         if let Some(model) = self.layout.as_ref().map(|layout| layout.model()) {
             // A pane opened by a save that has not landed is not in the model yet.
             let settled = !self.saving && self.pending_save.is_none();
@@ -2103,27 +2054,18 @@ impl super::Browser {
                 let shapes = self.browser_shapes.clone();
                 let view = match self.watched_browsers.get(&agent) {
                     Some(watched) => {
-                        let target = watched.target.clone().or_else(|| {
-                            let session = watched.session.as_deref()?;
-                            self.agent_browser(session)?.target.clone()
-                        });
-                        let target = (target, watched.strict);
-                        let (name, endpoint) = (watched.name.clone(), watched.endpoint.clone());
-                        let (own, ended) = (watched.own.clone(), watched.ended);
+                        let held = self.held_view(&agent, watched, cx);
+                        let (watched, page) = (watched.clone(), self.first_page(watched));
                         cx.new(|cx| {
-                            let mut view = if ended {
-                                // Closed: it says so, and nothing is watched.
-                                let mut view = BrowserView::new(agent, None, shapes, cx);
-                                view.watched = Some(name);
-                                view
-                            } else {
-                                BrowserView::watching(agent, name, endpoint, target, shapes, cx)
-                            };
-                            if let Some(own) = own {
+                            let mut view = BrowserView::named(agent, watched.name, shapes, cx);
+                            if let Some(own) = watched.own {
                                 view.set_own(own);
                             }
-                            if ended {
+                            // Closed: it says so, and nothing is watched.
+                            if watched.ended {
                                 view.end(cx);
+                            } else {
+                                view.follow(held, watched.endpoint, page, cx);
                             }
                             view
                         })
@@ -2153,65 +2095,20 @@ impl super::Browser {
         }
     }
 
-    /// Show a browser Agent Interface Core runs, through the DevTools endpoint it
-    /// gives the owner, as an agent's browser is shown. A view of it at an
-    /// earlier endpoint is made anew.
-    /// Watch `watch`, one of `profile`'s named browsers: their IDs are only
-    /// unique within a profile.
-    pub(super) fn watch_browser(
-        &mut self,
-        profile: &str,
-        watch: &super::views::WatchBrowser,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = named_key(profile, &watch.id);
-        // The latest choice: a row pressed before it, and still being read,
-        // does not take the person back, and an older answer of a chooser for
-        // this same browser changes no choice.
-        for asked in [asker(None), key.clone()] {
-            *self.clean_asks.entry(asked).or_default() += 1;
-        }
-        // A hold the held browsers read here do not list yet is read for
-        // again: only that read says whether it is still there.
-        let listed_after = self
-            .held_requests()
-            .filter(|(of, _)| of == profile)
-            .zip(watch.since.as_ref())
-            .map_or(0, |((_, requests), since)| {
-                requests.update(cx, |requests, cx| {
-                    let listed = requests
-                        .held
-                        .iter()
-                        .any(|held| held.id == watch.id && &held.since == since);
-                    if listed {
-                        return 0;
-                    }
-                    let asked = requests.asked;
-                    requests.refresh(cx);
-                    asked
-                })
-            });
-        // It keeps the page a row chose while that page is still open, else
-        // shows the page its holder is on.
-        let chosen = self.kept_page(&key, &watch.endpoint, watch.pages.as_deref(), cx);
-        let watched = Watched {
-            name: watch.name.clone(),
-            endpoint: watch.endpoint.clone(),
-            session: watch.session.clone(),
-            strict: chosen.is_some(),
-            target: chosen.or_else(|| watch.target.clone()),
-            own: None,
-            ended: false,
-            hold: watch.since.clone().map(|since| (watch.id.clone(), since)),
-            listed_after,
-        };
-        self.watch(key, watched, None, window, cx);
+    /// The page a view of `watched` begins with, the one its holder is on
+    /// when the service names none, and whether it shows no other.
+    pub(super) fn first_page(&self, watched: &Watched) -> (Option<String>, bool) {
+        let target = watched.target.clone().or_else(|| {
+            let session = watched.session.as_deref()?;
+            self.agent_browser(session)?.target.clone()
+        });
+        (target, watched.strict)
     }
 
-    /// Show `watched` in the empty pane `place` when given, else in the
-    /// Browser pane that holds `key`. A view of it at an earlier endpoint is
-    /// made anew.
+    /// Show `watched`, a browser Agent Interface Core runs, through the
+    /// DevTools endpoint it gives the owner: in the empty pane `place` when
+    /// given, else in the Browser pane that holds `key`, as an agent's browser
+    /// is shown. A view of it at an earlier endpoint is made anew.
     pub(super) fn watch(
         &mut self,
         key: String,
@@ -2220,6 +2117,7 @@ impl super::Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.follow_anew(&key);
         // Nothing changes where the browser cannot be placed: the pane was
         // taken meanwhile, or the library cannot save a new tab now.
         match place {
@@ -2228,6 +2126,7 @@ impl super::Browser {
             _ => {}
         }
         if self.watched_browsers.insert(key.clone(), watched.clone()) != Some(watched) {
+            self.unfollow(&key);
             let stale: Vec<String> = self
                 .browser_views
                 .iter()
@@ -2278,6 +2177,7 @@ impl super::Browser {
         if let Some(watched) = self.watched_browsers.get_mut(key) {
             watched.ended = true;
         }
+        self.unfollow(key);
         for view in self.browser_views.values() {
             if view.read(cx).agent == key {
                 view.update(cx, |view, cx| view.end(cx));
@@ -2629,54 +2529,6 @@ mod tests {
     }
 
     #[test]
-    fn pointing_deduplicates_moves_and_tracks_pressed_drag_state() {
-        let mut pointing = Pointing::default();
-
-        let press = pointing.press((50.0, 60.0), Button::Left, 1);
-        assert!(matches!(
-            press,
-            Input::Pressed(Pointer { x, y, button: Button::Left, buttons, clicks: 1, .. })
-                if x == 50.0 && y == 60.0 && buttons == Button::Left.bit()
-        ));
-
-        // Identical coordinates are deduplicated.
-        assert!(pointing.moved(Some((50.0, 60.0)), true, 0).is_empty());
-
-        let drag = pointing.moved(Some((70.0, 80.0)), true, SHIFT);
-        assert_eq!(drag.len(), 1);
-        assert!(matches!(
-            drag[0],
-            Input::Moved(Pointer { x, y, button: Button::Left, modifiers, .. })
-                if x == 70.0 && y == 80.0 && modifiers == SHIFT
-        ));
-    }
-
-    #[test]
-    fn pointing_ignores_outside_drag_and_synthesizes_release_on_leave() {
-        let mut pointing = Pointing::default();
-
-        // A drag that started outside the frame is ignored.
-        assert!(pointing.moved(Some((10.0, 10.0)), true, 0).is_empty());
-
-        let _ = pointing.press((50.0, 60.0), Button::Left, 1);
-        // Leaving with no button held synthesizes a release followed by off-page (-1, -1) hover end.
-        let left = pointing.moved(None, false, 0);
-        assert_eq!(left.len(), 2);
-        assert!(matches!(
-            left[0],
-            Input::Released(Pointer {
-                button: Button::Left,
-                ..
-            })
-        ));
-        assert!(matches!(
-            left[1],
-            Input::Moved(Pointer { x, y, button: Button::None, buttons: 0, .. })
-                if x == -1.0 && y == -1.0
-        ));
-    }
-
-    #[test]
     fn key_press_gates_ctrl_enter_clipboard_passthrough_and_mac_commands_by_platform() {
         let ctrl_enter = Keystroke::parse("ctrl-enter").unwrap();
         assert!(matches!(
@@ -2831,14 +2683,10 @@ mod tests {
         let url = format!("ws://127.0.0.1:{port}/devtools/browser/test");
         let window = cx.add_window(|_, cx| {
             let page = Some("PAGE".into());
-            BrowserView::watching(
-                "coder".into(),
-                "Chrome".into(),
-                url,
-                (page, false),
-                Shapes::default(),
-                cx,
-            )
+            let mut view =
+                BrowserView::named("coder".into(), "Chrome".into(), Shapes::default(), cx);
+            view.follow(None, url, (page, false), cx);
+            view
         });
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         vcx.refresh().unwrap();

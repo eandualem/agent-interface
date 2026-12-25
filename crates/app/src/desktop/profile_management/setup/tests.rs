@@ -28,6 +28,7 @@ fn event(s: &Snapshot) -> Event {
         ready_agent: None,
         launch_id: None,
         message: None,
+        tool_unusable: false,
     }
 }
 #[test]
@@ -237,6 +238,7 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     ]);
     let first = "019a7c105c407a108b203c40d5e6f708";
     let mut request = Request {
+        client: no_client(),
         connection: Some(profile.connect().unwrap()),
         profile,
         start: Start::new("guide", std::path::Path::new("/a"), "claude", None, None).unwrap(),
@@ -251,7 +253,7 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     request.request_id = "019a7c105c407a108b203c40d5e6f709".into();
     assert_eq!(
         attempt(&request, false),
-        Answer::Stopped("guide is taken".into())
+        Answer::Refused("guide is taken".into())
     );
     let requests = server.join().unwrap();
     let id = |at: usize| {
@@ -263,6 +265,11 @@ fn an_unknown_served_outcome_is_asked_again_under_its_own_request_id() {
     assert_eq!(id(1).as_deref(), Some(first));
     assert_eq!(id(2).as_deref(), Some(first));
     assert_eq!(id(3).as_deref(), Some("019a7c105c407a108b203c40d5e6f709"));
+}
+
+/// For a request with a connection, which asks none.
+fn no_client() -> Client {
+    Client::for_test("no-client".into(), "/".into(), Vec::new())
 }
 
 #[test]
@@ -354,7 +361,7 @@ fn setup_status_outcomes_main_button_and_answer_mapping_cover_recovery_states() 
     ));
     assert_eq!(
         answer(Err(AddError::Refused("bad folder".into()))),
-        Answer::Stopped("bad folder".into())
+        Answer::Refused("bad folder".into())
     );
     assert_eq!(
         answer(Err(AddError::Connection(ProfileError::Refused(422)))),
@@ -463,6 +470,7 @@ fn served_start_creates_requested_folder_and_emits_open_agent_and_back(
     );
     let request_id = "019a7c105c407a108b203c40d5e6f701";
     let request = Request {
+        client: no_client(),
         profile: server.profile(),
         connection: Some(server.connection()),
         start: Start::new("worker", &folder, "claude", None, None).unwrap(),
@@ -515,9 +523,10 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
     server.enqueue(
         "POST",
         "/api/agents/start",
-        crate::desktop::tests::FakeReply::ok(started_reply("worker")),
+        crate::desktop::tests::FakeReply::ok(started_reply("worker-2")),
     );
     let request = Request {
+        client: no_client(),
         profile: server.profile(),
         connection: Some(server.connection()),
         start: Start::on_machine(
@@ -559,6 +568,9 @@ fn served_start_on_another_machine_stays_open_without_opening_local_pane_until_e
         assert!(view.running());
         assert!(!view.finished);
     });
+    // Core gave it a number, as the profile had a worker.
+    cx.refresh().unwrap();
+    assert!(cx.debug_bounds("worker-2 started").is_some(), "by its name");
     assert!(!opened.get());
     assert!(!backed.get());
 
@@ -590,6 +602,7 @@ fn served_start_unknown_outcome_retries_under_same_request_id(cx: &mut gpui::Tes
     );
     let request_id = "019a7c105c407a108b203c40d5e6f703";
     let request = Request {
+        client: no_client(),
         profile: server.profile(),
         connection: Some(server.connection()),
         start: Start::new("worker", dir.path(), "claude", None, None).unwrap(),

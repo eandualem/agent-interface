@@ -423,7 +423,7 @@ fn answered(
         });
     }
     let details = (!decision.details.is_empty())
-        .then(|| detail_prose(pane, &decision.details, cx).pt(px(t.space.s8)));
+        .then(|| detail_prose(pane, decision, &decision.details, cx).pt(px(t.space.s8)));
     let mut next = div()
         .flex()
         .flex_col()

@@ -179,14 +179,16 @@ fn profile_in(processes: &str, daemon: u32) -> Option<PathBuf> {
     (!folder.is_empty()).then(|| PathBuf::from(folder))
 }
 
-/// Bring the windows of the Chrome process `pid` to the front. Only that
-/// process is activated: no other Chrome window is touched, and no
-/// permission is asked for. Called on the main thread.
+/// Bring the windows of the app with the process `pid` to the front: an
+/// agent's Chrome, or Apple's installer in first run. Only that process is
+/// activated: no other window of the same app is touched, and no permission
+/// is asked for. `true` says that the system took the request, not that the
+/// app is in front. Called on the main thread.
 #[cfg(target_os = "macos")]
 pub fn bring_forward(pid: u32) -> bool {
     use objc2::{MainThreadMarker, runtime::NSObjectProtocol, sel};
     use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
-    let Some(chrome) = i32::try_from(pid)
+    let Some(app) = i32::try_from(pid)
         .ok()
         .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
     else {
@@ -196,13 +198,13 @@ pub fn bring_forward(pid: u32) -> bool {
     // Since macOS 14 activation is cooperative: the active app yields to the
     // app it activates.
     if let Some(main) = MainThreadMarker::new()
-        && chrome.respondsToSelector(sel!(activateFromApplication:options:))
+        && app.respondsToSelector(sel!(activateFromApplication:options:))
     {
-        NSApplication::sharedApplication(main).yieldActivationToApplication(&chrome);
-        return chrome
+        NSApplication::sharedApplication(main).yieldActivationToApplication(&app);
+        return app
             .activateFromApplication_options(&NSRunningApplication::currentApplication(), options);
     }
-    chrome.activateWithOptions(options)
+    app.activateWithOptions(options)
 }
 
 /// `address` if it is a web page's, with a host: Open in Chrome opens

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use agent_interface_roster::{
     Machine, MachineState, ProfileMachine, Swarm,
-    profiles::setup::one_line,
+    profiles::{browsers::handover::HandoverState, setup::one_line},
     views::{epoch_seconds, now},
 };
 
@@ -60,6 +60,8 @@ pub(super) struct HeldRow {
     pub page: Option<String>,
     /// The machine it is on, by name, when that is not this one.
     pub elsewhere: Option<String>,
+    /// Where its handover to the person stands, on the browser's first row.
+    pub handover: Option<HandoverState>,
 }
 
 impl Started {
@@ -75,6 +77,12 @@ impl Started {
         let own: HashSet<OwnKind> = self.browsers.iter().map(|row| row.kind).collect();
         own.len() + held.len()
     }
+
+    /// Whether it asks the person to take over a browser it holds.
+    fn asks(&self) -> bool {
+        let asked = Some(HandoverState::Asked);
+        self.held.iter().any(|row| row.handover == asked)
+    }
 }
 
 /// What an agent's row counts of everything under it, open or folded.
@@ -87,6 +95,8 @@ pub(super) struct Counts {
     pub members_working: bool,
     pub members_need_you: bool,
     pub browsers: usize,
+    /// Whether the person is asked to take one of them over.
+    pub browsers_ask: bool,
 }
 
 /// Which of an agent's browsers a row is of.
@@ -142,7 +152,12 @@ impl Counts {
         }
         if self.browsers > 0 {
             let shown = (self.browsers > 1).then_some(self.browsers as u64);
-            items.push((Glance::Browsers, shown, Tone::Muted));
+            let tone = if self.browsers_ask {
+                Tone::Attention
+            } else {
+                Tone::Muted
+            };
+            items.push((Glance::Browsers, shown, tone));
         }
         if let Some(runs) = runs {
             if runs.running > 0 {
@@ -188,6 +203,8 @@ pub(super) enum Row {
         /// The machine of a signed-in browser, by name, when that is not
         /// this one: it is watched there and opens nothing here.
         elsewhere: Option<String>,
+        /// Where a signed-in browser's handover to the person stands.
+        handover: Option<HandoverState>,
     },
     /// A swarm under its expanded initiator, with every member for its tab.
     Swarm {
@@ -328,6 +345,7 @@ pub(super) fn tree(
             members_need_you: members.values().any(|state| state.needs_you()),
             browsers: mine.browser_count()
                 + theirs.values().map(Started::browser_count).sum::<usize>(),
+            browsers_ask: mine.asks() || theirs.values().any(Started::asks),
         };
         let children = !mine.reviews.is_empty() || mine.browses() || !own.is_empty();
         let open = children && expanded.contains(name);
@@ -347,7 +365,7 @@ pub(super) fn tree(
                         .or_insert_with(|| machine(member))
                         .is_none()
             });
-        let rank = if state.needs_you() || counts.members_need_you {
+        let rank = if state.needs_you() || counts.members_need_you || counts.browsers_ask {
             Urgency::NeedsYou
         } else if state.working() || counts.members_working || counts.reviews > 0 {
             Urgency::Working
@@ -435,6 +453,7 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
         page: own.page,
         browser: BrowserOf::Own(own.kind),
         elsewhere: None,
+        handover: None,
     }));
     rows.extend(started.held.into_iter().map(|held| Row::Browser {
         agent: agent.to_owned(),
@@ -443,6 +462,7 @@ fn push_started(rows: &mut Vec<Row>, agent: &str, swarm: Option<&str>, started: 
         page: held.page,
         browser: BrowserOf::Held(held.hold.0, held.hold.1),
         elsewhere: held.elsewhere,
+        handover: held.handover,
     }));
 }
 
@@ -693,6 +713,7 @@ mod tests {
                     hold: ("work".into(), "T1".into()),
                     page: None,
                     elsewhere: Some("Remote".into()),
+                    handover: None,
                 }],
             },
             _ => Started::default(),
@@ -800,6 +821,58 @@ mod tests {
             },
         );
         assert_eq!(leads, vec!["restarting-lead"]);
+    }
+
+    /// An agent that asks for the person with a browser it holds needs them,
+    /// and so does the one its swarm sits under: it sorts first and, folded,
+    /// says so in its count of browsers. One whose browser they have does not.
+    #[test]
+    fn an_agent_that_asks_with_its_browser_sorts_first_and_says_so_folded() {
+        let entries = vec![
+            ("alpha".into(), AgentState::Working),
+            ("lead".into(), AgentState::Idle),
+            ("solo".into(), AgentState::Idle),
+            ("web-coder".into(), AgentState::Idle),
+        ];
+        let started = |name: &str| {
+            let handover = match name {
+                "alpha" => HandoverState::WithPerson,
+                "solo" | "web-coder" => HandoverState::Asked,
+                _ => return Started::default(),
+            };
+            Started {
+                held: vec![HeldRow {
+                    label: "Work".into(),
+                    hold: (name.into(), "T1".into()),
+                    page: None,
+                    elsewhere: None,
+                    handover: Some(handover),
+                }],
+                ..Started::default()
+            }
+        };
+        let swarms = [swarm("web", "lead", &["web-coder"])];
+        let folded = HashSet::new();
+        let rows = tree(&entries, &swarms, started, |_| None, &folded, &folded);
+        let browsers: Vec<(&str, Tone)> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Agent { name, counts, .. } => counts
+                    .items(None)
+                    .into_iter()
+                    .find(|(glance, ..)| *glance == Glance::Browsers)
+                    .map(|(_, _, tone)| (name.as_str(), tone)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            browsers,
+            [
+                ("lead", Tone::Attention),
+                ("solo", Tone::Attention),
+                ("alpha", Tone::Muted),
+            ]
+        );
     }
 
     #[test]
