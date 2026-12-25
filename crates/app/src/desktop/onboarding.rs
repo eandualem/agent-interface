@@ -309,6 +309,14 @@ enum NeedsChoice {
     ToggleDetails,
 }
 
+/// What installs Git or tmux. No test runs the computer's own installer: one
+/// that would has to say what stands for it.
+const INSTALLER: fn(&'static str, &str) -> install::Outcome = if cfg!(test) {
+    |name, _| panic!("a test would install {name}")
+} else {
+    install::package
+};
+
 /// The agent service, as first run sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Service {
@@ -338,6 +346,7 @@ pub(in crate::desktop) struct Onboarding {
     recheck: bool,
     service: Service,
     installing: Option<Installing>,
+    installer: fn(&'static str, &str) -> install::Outcome,
     watching: bool,
     /// Brings the system installer that opened to the front; dropping it stops that.
     raising: Option<Task<()>>,
@@ -403,6 +412,7 @@ impl Onboarding {
             recheck: false,
             service: Service::Checking,
             installing: None,
+            installer: INSTALLER,
             watching: false,
             raising: None,
             clock: Default::default(),
@@ -974,13 +984,13 @@ impl Onboarding {
         if names.is_empty() || self.installing == Some(Installing::Running) {
             return;
         }
-        let path_env = probe.path_env.clone();
+        let (installer, path_env) = (self.installer, probe.path_env.clone());
         self.installing = Some(Installing::Running);
         self.raising = None;
         let work = cx.background_executor().spawn(async move {
             let mut outcome = install::Outcome::Done;
             for name in names {
-                outcome = install::package(name, &path_env);
+                outcome = installer(name, &path_env);
                 if outcome != install::Outcome::Done {
                     break;
                 }
@@ -1129,20 +1139,24 @@ impl Onboarding {
         };
         match self.needs_screen()? {
             NeedsScreen::OpenFailed { open, reason } => {
-                let body = ui::setup_card(div().w_full().flex().flex_col().child(
-                    ui::setup_button("open-again", "Try again", true, false).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx)
-                        },
-                    )),
-                ))
-                .child(ui::setup_actions().justify_end().child(
-                    ui::text_action("terminals-only", "Use a terminal instead").on_click(
-                        cx.listener(|view, _, _, cx| {
-                            view.apply_choice(NeedsChoice::OpenFailedTerminals, cx)
-                        }),
+                let body = ui::setup_card(
+                    div().w_full().flex().flex_col().child(
+                        ui::setup_button("open-again", "Try again", true, false)
+                            .debug_selector(|| "open-again".into())
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx)
+                            })),
                     ),
-                ))
+                )
+                .child(
+                    ui::setup_actions().justify_end().child(
+                        ui::text_action("terminals-only", "Use a terminal instead")
+                            .debug_selector(|| "terminals-only".into())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::OpenFailedTerminals, cx)
+                            })),
+                    ),
+                )
                 .into_any_element();
                 Some((
                     "Your orchestrator couldn\u{2019}t open".into(),
@@ -1275,16 +1289,21 @@ impl Onboarding {
                 let body = ui::setup_card(
                     div().w_full().flex().flex_col().child(
                         ui::setup_button("terminals-only", "Continue with terminals", true, false)
+                            .debug_selector(|| "terminals-only".into())
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
                             })),
                     ),
                 )
-                .child(ui::setup_actions().justify_end().child(
-                    ui::text_action("service-again", "Check again").on_click(cx.listener(
-                        |view, _, _, cx| view.apply_choice(NeedsChoice::CheckCoreAgain, cx),
-                    )),
-                ))
+                .child(
+                    ui::setup_actions().justify_end().child(
+                        ui::text_action("service-again", "Check again")
+                            .debug_selector(|| "service-again".into())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::CheckCoreAgain, cx)
+                            })),
+                    ),
+                )
                 .into_any_element();
                 Some((
                     "Agent Interface Core isn\u{2019}t installed".into(),
@@ -1302,11 +1321,11 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("service-again", "Try again", true, false).on_click(
-                                cx.listener(|view, _, _, cx| {
+                            ui::setup_button("service-again", "Try again", true, false)
+                                .debug_selector(|| "service-again".into())
+                                .on_click(cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::RetryService, cx)
-                                }),
-                            ),
+                                })),
                         )
                         .when(self.details, |body| {
                             body.child(
@@ -1333,11 +1352,11 @@ impl Onboarding {
                         .justify_between()
                         .gap(px(t.space.s20))
                         .child(
-                            ui::text_action("terminals-only", "Continue with terminals").on_click(
-                                cx.listener(|view, _, _, cx| {
+                            ui::text_action("terminals-only", "Continue with terminals")
+                                .debug_selector(|| "terminals-only".into())
+                                .on_click(cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
-                                }),
-                            ),
+                                })),
                         )
                         .child(
                             ui::text_action(
@@ -1357,6 +1376,7 @@ impl Onboarding {
                                 t.size.icon - t.space.s2,
                                 c.muted,
                             ))
+                            .debug_selector(|| "service-details".into())
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.apply_choice(NeedsChoice::ToggleDetails, cx)
                             })),
