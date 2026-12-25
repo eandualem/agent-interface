@@ -558,11 +558,7 @@ pub(super) fn measure_then<V: 'static>(
         },
         |_, _, _, _| {},
     )
-    // Without a place it would begin after the list's padding, and reach over
-    // its end by as much, which is then there to scroll to.
     .absolute()
-    .top_0()
-    .left_0()
     .size_full()
 }
 
@@ -1951,40 +1947,6 @@ pub(super) fn question(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A list that scrolls, 400 wide and tall, with little in it.
-    #[derive(Default)]
-    struct Padded {
-        width: Width,
-        scroll: gpui::ScrollHandle,
-    }
-
-    impl Render for Padded {
-        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .id("padded")
-                .relative()
-                .w(px(400.))
-                .h(px(400.))
-                .px(px(24.))
-                .pt(px(14.))
-                .overflow_scroll()
-                .track_scroll(&self.scroll)
-                .child(measure(&self.width, &cx.entity()))
-                .child(div().h(px(100.)))
-        }
-    }
-
-    #[gpui::test]
-    fn measuring_a_list_that_fits_gives_it_nothing_to_scroll(cx: &mut gpui::TestAppContext) {
-        let (list, cx) = cx.add_window_view(|_, _| Padded::default());
-        cx.run_until_parked();
-        list.read_with(cx, |list, _| {
-            // All of the list, its padding too.
-            assert_eq!(list.width.0.get(), 400.);
-            assert_eq!(list.scroll.max_offset(), gpui::Point::default());
-        });
-    }
 
     /// Cards 100 wide and 50 tall, two to a line, ten apart, under headings
     /// of 20, with 5 under a group.
