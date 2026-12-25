@@ -831,6 +831,14 @@ Return presses what has the keys, else the main button. Esc is Back where there
 is one, and never gives a running join up. A key still held from the screen
 before does nothing.
 
+In Settings, a machine whose one profile nobody used has an offer over the
+Join page's fields: a sentence and a secondary button ending in "…". It turns
+into a title, what goes with the sign-ins it takes along, a Danger button and
+Keep it. While the removal runs one
+line says so and nothing leaves the page, and Join and Back are drawn as not ready;
+then one line says where the folder lies. Why a removal didn't go through stands right under
+its buttons, in the attention colour.
+
 A divider separates the footer from the form. The first-run footer tracks
 Terms, Profile and Orchestrator with checks for completed steps, an accent
 ring and dot for the current step and empty rings for later steps. The

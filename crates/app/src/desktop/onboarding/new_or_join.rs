@@ -86,6 +86,22 @@ impl Onboarding {
         cx.notify();
     }
 
+    /// Settings removed the profile `id`: where first run made or kept it, its
+    /// guide stands on nothing, and the question is asked anew.
+    pub(in crate::desktop) fn profile_removed(&mut self, id: &str, cx: &mut Context<Self>) {
+        let ours = self.resume.as_deref() == Some(id)
+            || self
+                .flow
+                .as_ref()
+                .is_some_and(|(flow, _)| flow.read(cx).profile_id() == Some(id));
+        if ours && self.leaving.is_none() {
+            (self.flow, self.pending_flow, self.resume) = (None, None, None);
+            self.asked = true;
+            self.way = Some(Way::Asked);
+            cx.notify();
+        }
+    }
+
     /// Whether the name screen can go back to the question: it came from there,
     /// and nothing was sent for the new profile.
     pub(super) fn can_ask_again(&self, cx: &gpui::App) -> bool {

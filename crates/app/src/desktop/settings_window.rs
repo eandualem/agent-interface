@@ -277,6 +277,7 @@ pub fn show(cx: &mut App) {
     let Some(host) = active.or_else(|| super::browser_window(cx)) else {
         return;
     };
+    let mut looks = false;
     if let Some((open_host, view)) = open(cx) {
         if open_host.window_id() == host.window_id() {
             view.update(cx, |settings, cx| {
@@ -296,9 +297,20 @@ pub fn show(cx: &mut App) {
             bring_forward(open_host, &view, cx);
             return;
         }
-        let _ = open_host.update(cx, |browser, _, cx| browser.close_settings(cx));
+        // A look at the computer waiting for Settings to close goes along, within
+        // the default library: the window left would look at once.
+        let default = host.read(cx).is_ok_and(|b| b.directory.is_none());
+        let _ = open_host.update(cx, |browser, _, cx| {
+            if default && browser.directory.is_none() {
+                looks = browser.deferred_upgrade_onboarding.take().is_some();
+            }
+            browser.close_settings(cx)
+        });
     }
     let _ = host.update(cx, |browser, window, cx| {
+        if looks {
+            browser.deferred_upgrade_onboarding = Some(browser.library_generation);
+        }
         window.activate_window();
         browser.open_settings(origin, window, cx);
         if let Some((view, _)) = &browser.settings {

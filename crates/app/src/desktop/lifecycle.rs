@@ -461,6 +461,8 @@ impl Browser {
         self.first_open = false;
         self.first_open_saving = false;
         self.first_bind = None;
+        self.removed_profile = None;
+        self.unbound_workspace = None;
         self.library_generation += 1;
         self.pending_profile = None;
         self.bind_after_save = None;
@@ -1447,6 +1449,7 @@ impl Browser {
         // fail the same way and leave nothing else to do.
         self.pending_profile = None;
         self.binding_report = None;
+        self.discard_removed_profile();
         let bind = self.bind_after_save.take();
         self.pending_save = None;
         self.queued_reorder = None;

@@ -52,6 +52,10 @@ enum Entry {
         accounts: Option<Accounts>,
         #[serde(default, deserialize_with = "flag")]
         home: Option<bool>,
+        #[serde(default, deserialize_with = "flag")]
+        unused: Option<bool>,
+        #[serde(default, deserialize_with = "names")]
+        signed_in: Vec<String>,
     },
     Failed {
         profile_id: String,
@@ -110,9 +114,21 @@ fn flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool
     Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
 }
 
+/// Names to show, where anything that is no plain name reads as not given.
+fn names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let names = value.as_array().into_iter().flatten();
+    Ok(names
+        .filter_map(|name| name.as_str())
+        .filter(|name| crate::is_one_line(name))
+        .map(str::to_owned)
+        .collect())
+}
+
 impl Entry {
     fn profile(self) -> Result<Option<Profile>, Error> {
         let mut locked = false;
+        let mut free = (false, Vec::new());
         let (profile_id, display_name, binding, reason, failure, accounts, home) = match self {
             Self::Unknown => return Ok(None),
             Self::Inactive {
@@ -153,8 +169,11 @@ impl Entry {
                 tmux_socket,
                 accounts,
                 home,
+                unused,
+                signed_in,
                 ..
             } => {
+                free = (unused == Some(true), signed_in);
                 if protocol_version != 2 {
                     return Err(Error::Unsupported);
                 }
@@ -199,6 +218,8 @@ impl Entry {
             failure,
             accounts: accounts.unwrap_or_default(),
             home,
+            unused: free.0,
+            signed_in: free.1,
         };
         validate_item(&item)?;
         Ok(Some(Profile { item, binding }))

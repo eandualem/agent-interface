@@ -474,8 +474,12 @@ impl ProfilePicker {
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.finish(Choice::Cancel, cx);
     }
-    fn row_meta(&self, item: &Item) -> (SharedString, bool) {
+    fn row_meta(&self, item: &Item, cx: &gpui::App) -> (SharedString, bool) {
         let id = item.profile_id.as_str();
+        // Its service has it as failed meanwhile, which is no failure.
+        if super::workspace_profiles::being_removed(id, cx).is_some() {
+            return ("Removing…".into(), false);
+        }
         if self.selection.pending() == Some(id) {
             return ("Connecting…".into(), false);
         }
@@ -698,7 +702,7 @@ impl Render for ProfilePicker {
         for item in &self.catalog.items {
             let id = item.profile_id.clone();
             let locked = item.state == State::Locked;
-            let (meta, attention) = self.row_meta(item);
+            let (meta, attention) = self.row_meta(item, cx);
             let selected = !self.on_new && self.catalog.focused.as_deref() == Some(id.as_str());
             let key = SharedString::from(format!("profile-{id}"));
             // The keys' row is checked, as a menu's current choice.
@@ -790,6 +794,8 @@ mod tests {
             failure: None,
             accounts: Default::default(),
             home: None,
+            unused: false,
+            signed_in: Vec::new(),
         }
     }
     #[test]
@@ -836,6 +842,20 @@ mod tests {
         drop(catalog);
         assert!(!fresh.load(Ordering::Acquire));
         assert!(!large.load(Ordering::Acquire));
+    }
+
+    #[gpui::test]
+    fn a_profile_being_removed_is_not_shown_as_failed(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let client = fake_cli(dir.path(), None, None);
+        let (picker, cx) =
+            cx.add_window_view(|window, cx| ProfilePicker::new(client, None, window, cx));
+        let stopped = item("a", State::Failed);
+        let meta = picker.read_with(cx, |view, cx| view.row_meta(&stopped, cx));
+        assert_eq!(meta, ("Didn't finish".into(), true));
+        cx.update(|_, cx| crate::desktop::workspace_profiles::removal_began("a", "A", cx));
+        let meta = picker.read_with(cx, |view, cx| view.row_meta(&stopped, cx));
+        assert_eq!(meta, ("Removing…".into(), false));
     }
 
     fn serving_entry(
