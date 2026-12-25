@@ -775,7 +775,7 @@ offers what you copied since it opened and sends it only once you choose
 offering the page again. An Antigravity account with more than one plan asks
 for one after the code: choose it under **Choose a plan**, then **Continue**.
 Closing the dialog asks Core to cancel a sign-in
-under way. If Core can't confirm, you can close again to leave the dialog.
+under way. If Core can't confirm, choose **Cancel** again to leave the dialog.
 Closing the window, or quitting the app, also cancels one this dialog started
 that is still waiting for you. A renewal that was already under way when you opened the dialog, or
 that the app found again after losing the reply that started it, keeps waiting:

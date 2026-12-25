@@ -1941,7 +1941,7 @@ impl Dialog {
                         } else {
                             dialog.unconfirmed = true;
                             dialog.note = Some(format!(
-                                "{} Close again to leave it; it ends when it expires.",
+                                "{} Choose Cancel again to leave it; it ends when it expires.",
                                 dialog.refusal(failure)
                             ));
                         }
@@ -2358,14 +2358,17 @@ impl Dialog {
             (true, Some(runtime)) => format!("Add {} {runtime} account", words::article(runtime)),
             _ => "Add an account".into(),
         };
-        let mut card = card.child(title(self, cx, heading)).child(line(
-            self,
-            cx,
-            format!(
-                "Your first account becomes the default for this CLI on {}. To use an existing account, choose it in Agents.",
-                words::on_machine(&self.place.name, self.place.local)
-            ),
-        ));
+        let mut first = format!(
+            "Your first account becomes the default for this CLI on {}.",
+            words::on_machine(&self.place.name, self.place.local)
+        );
+        // Alone it stands in a first run, which has no Agents tab yet.
+        if !self.alone {
+            first.push_str(" To use an existing account, choose it in Agents.");
+        }
+        let mut card = card
+            .child(title(self, cx, heading))
+            .child(line(self, cx, first));
         if self.machines.len() > 1 {
             card = card.child(self.machine_list(cx));
         }

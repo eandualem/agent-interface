@@ -1655,7 +1655,9 @@ pub(super) fn sign_in_body(action: &SignIn, runtime: &str) -> String {
         (SignInState::CodeReceived, _) => "Code received. Signing in…".into(),
         (SignInState::SignedIn, _) => "Signed in.".into(),
         (SignInState::Failed, _) => sign_in_failed(action, action.account_id.is_some()),
-        (SignInState::Expired, _) => "The sign-in took too long. Start again to sign in.".into(),
+        (SignInState::Expired, _) => {
+            "The sign-in took too long. Close this, then sign in again.".into()
+        }
         (SignInState::Cancelled, _) => "Nothing was kept.".into(),
         (SignInState::SigningIn | SignInState::Unknown, _) => "Signing in…".into(),
     }
