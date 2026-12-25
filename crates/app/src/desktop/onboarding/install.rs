@@ -754,8 +754,6 @@ mod tests {
         assert_eq!(request, None);
     }
 
-    /// A Mac without Homebrew was a dead end: the only way on was to install
-    /// Homebrew first. With it, one click is enough whatever is wrong with ours.
     #[test]
     fn a_core_that_misses_the_apps_tmux_is_too_old_for_it() {
         let (directory, core) =
