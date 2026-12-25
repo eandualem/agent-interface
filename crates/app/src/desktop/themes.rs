@@ -11,7 +11,7 @@ mod made;
 pub mod vscode;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
@@ -228,14 +228,14 @@ struct Read {
     light: bool,
     name: String,
     /// The colours its files set, such as `color.menu`.
-    set: HashSet<String>,
+    set: HashMap<String, made::Chosen>,
 }
 
 impl Read {
     fn design(&self) -> Result<Design, design::TokenError> {
         let design = Design::from_table(&self.table, &self.name, self.light)?;
         Ok(Design {
-            own_colors: self.set.iter().any(|name| name.starts_with("color.")),
+            own_colors: self.set.keys().any(|name| name.starts_with("color.")),
             ..design
         })
     }
@@ -277,7 +277,7 @@ fn table(id: &str, chain: &mut Vec<String>) -> Result<Read, Error> {
             table: design::base(light).clone(),
             light,
             name: name.into(),
-            set: HashSet::new(),
+            set: HashMap::new(),
         });
     }
     if chain.iter().any(|seen| seen == id) {
@@ -377,9 +377,8 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<Read, Error>
             }
         }
     }
-    made::fill(&mut table, &open, &own);
-    set.extend(own);
-    if !set.contains("terminal.palette") {
+    made::fill(&mut table, &open, &mut set, &own);
+    if !set.contains_key("terminal.palette") {
         made::palette(&mut table);
     }
     let name = name.unwrap_or_else(|| {
