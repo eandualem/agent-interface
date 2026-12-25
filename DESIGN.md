@@ -957,7 +957,11 @@ with terminals as text actions; or
 "Agents can't start yet" with Try again, Continue with terminals and Details,
 whose reason is `meta` in the mono font on `field`. Without Agent Interface Core,
 "Agent Interface Core isn't installed" has Continue with terminals as its button and
-Check again as a text action.
+Check again as a text action. Where the app brings its own tmux and it can't be used,
+nobody is asked to install one: "Terminals can't start yet" has only Try again, which
+says Checking and turns while it looks, and under it the reason in `attention_text`.
+With Homebrew there, and unless the disk is full, `brew install tmux` stands below on
+`field` with Copy. Git, if it is missing too, has its screen after that.
 
 When the orchestrator's pane opens, the card expands toward the focused pane
 as the stage fades over `reveal_ms`. The navigation panel eases in from 24 px

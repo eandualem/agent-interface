@@ -317,7 +317,9 @@ With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Interface Core, then
 continues with onboarding. Onboarding offers to install Git or tmux when one
 is missing. On macOS the app's own tmux needs no step: only if it can't be put in
-place does onboarding say why, with **Try again**. Git counts as missing there until
+place does onboarding say why, with **Try again**, which looks again and installs
+nothing. If you have Homebrew, it also offers its command to copy, unless the disk is
+full. Git counts as missing there until
 the command line tools are installed, and **Install Git** opens Apple's installer for
 them. After you install one yourself in a terminal, choose **Check again**. On a
 computer without a profile it then asks whether to set up a new one or join one

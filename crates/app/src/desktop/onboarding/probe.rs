@@ -72,6 +72,8 @@ pub struct Probe {
     pub tmux_refused: Option<String>,
     /// Why the app's own tmux can't be used either, in sentences.
     pub tmux_failed: Option<String>,
+    /// Homebrew is here and can give this computer a tmux instead of that one.
+    pub brew: bool,
     pub core: Core,
     /// A profile this computer only joined, served or not, where it has no
     /// other and Core says so.
@@ -128,12 +130,16 @@ impl Probe {
                 }
             }
         }
+        let brew = tmux_failed
+            .as_ref()
+            .is_some_and(|reason| brew_helps(reason, &path_env));
         let mut probe = Self {
             found,
             path_env,
             tmux,
             tmux_refused,
             tmux_failed,
+            brew,
             core: Core::NotSetUp,
             joined: None,
             #[cfg(test)]
@@ -191,11 +197,17 @@ impl Probe {
             tmux,
             tmux_refused: None,
             tmux_failed: None,
+            brew: false,
             core,
             joined: None,
             core_dir: None,
         }
     }
+}
+
+/// Whether Homebrew is here and can cure that the app's tmux failed for `reason`.
+fn brew_helps(reason: &str, path_env: &str) -> bool {
+    reason != own_tmux::DISK_FULL && super::install::find("brew", path_env).is_some()
 }
 
 /// The tmux at `path` if terminals can use its version, else why not.
@@ -628,6 +640,15 @@ pub(in crate::desktop) fn profile_client() -> Option<crate::profiles::Client> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn homebrew_is_offered_where_it_is_and_the_disk_has_room() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::desktop::tests::write_test_script(dir.path(), "brew", "#!/bin/sh\n");
+        let path = dir.path().to_str().unwrap();
+        assert!(brew_helps("It doesn't run.", path));
+        assert!(!brew_helps(own_tmux::DISK_FULL, path));
+    }
 
     #[test]
     fn a_tmux_too_old_for_terminals_counts_as_missing_and_says_why() {

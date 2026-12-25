@@ -836,8 +836,11 @@ Interface Core isn't installed" offers Continue with terminals and Check again. 
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
 graphical password prompt; without a package manager or that prompt, the
-screen says so. For tmux on macOS the button first tries the app's own again, and
-turns to Homebrew only if there is still none to use. Installs run off the UI thread with a fifteen-minute deadline,
+screen says so. Where the app has its own tmux and that can't be used, a screen before
+this one says why, whether Git is missing or not. Its Try again is the check itself,
+which puts the app's tmux in place and takes any other that works; it installs
+nothing. The check also looks for Homebrew then, whose command the screen only
+offers to copy. Installs run off the UI thread with a fifteen-minute deadline,
 write their output to a temporary file, and explain a failure with its last
 line. Apple's installer opens behind the app, so first run brings it forward:
 it looks for that program every 200 ms for five seconds, asks macOS to activate

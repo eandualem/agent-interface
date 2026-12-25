@@ -661,6 +661,48 @@ fn a_profile_that_answers_after_first_run_was_left_brings_nothing_back(cx: &mut 
     assert!(brought_back.is_empty(), "{brought_back:?}");
 }
 
+/// Terminals are a way past a missing Git, not past it for good: what Settings
+/// offers for a computer without a profile asks for it again.
+#[gpui::test]
+fn setup_from_settings_offers_git_again_after_terminals(cx: &mut TestAppContext) {
+    let seen = Settings {
+        intro_seen: true,
+        ..Settings::default()
+    };
+    seen.apply();
+    let machine = Machine::fresh();
+    let core = vec![("agent-interface", machine.core.clone())];
+    let tmux = Some(PathBuf::from("/usr/bin/tmux"));
+    let no_git = Probe::for_test("/usr/bin:/bin", core, tmux, Core::NotSetUp);
+    *probe::FOUND.lock().unwrap() = Some(no_git.clone());
+    let library = tempfile::tempdir().unwrap();
+    let source = Err("no standalone tmux source".into());
+    let (window, mut vcx) = open_browser(Some(library.path().to_owned()), source, None, cx);
+    let cx = &mut vcx;
+    window
+        .update(cx, |browser, window, cx| {
+            browser.start_onboarding_with_probe(no_git, true, window, cx)
+        })
+        .unwrap();
+    settle(cx);
+    assert!(shows("install-missing", cx));
+    click("terminals-only", cx);
+    first_run_ends(window, cx);
+
+    window
+        .update(cx, |browser, window, cx| {
+            browser.start_core_recovery(window, cx)
+        })
+        .unwrap();
+    wait_until(cx, window, |browser, cx| {
+        let setup = browser.onboarding.as_ref();
+        setup.is_some_and(|(view, _)| view.read(cx).needs_screen().is_some())
+    });
+    settle(cx);
+    assert!(shows("install-missing", cx) && shows("terminals-only", cx));
+    close_browser(window, cx);
+}
+
 #[gpui::test]
 fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
