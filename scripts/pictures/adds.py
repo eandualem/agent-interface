@@ -108,16 +108,19 @@ def beside(ui, word):
 
 def start(ui, said):
     """Start the agent, by the keys, or by its button where they aren't in the form. The
-    page that comes says `said`."""
-    ui.key("ctrl+Return", settle=5)
-    if not ui.find("Back"):
+    first line under the title of the page that comes has the word `said`."""
+    ui.key("ctrl+Return")
+    if not ui.poll(lambda: ui.find(said), 20):
         beside(ui, "Cancel")
-    need(ui.wait("Back", tries=20) and ui.wait(said), "the page after a refused start")
+    need(ui.wait(said, tries=20), "the page after a refused start")
 
 
-def try_again(ui):
-    beside(ui, "Back")
-    need(ui.wait("Cancel"), "the form after Try again")
+def try_again(ui, said, lines):
+    """Press Try again, by where it stands under the last of the `lines` that begin with
+    the one of `said`. What stands on it and on Back can't be read in every theme."""
+    _, y = ui.middle(need(ui.wait(said), "the page after a refused start"))
+    ui.click_at(677, y + 35 + 19 * (lines - 1), settle=5)
+    need(ui.wait("Runs"), "the form after Try again")
 
 
 def check_again(ui):
@@ -180,18 +183,18 @@ def page(ui, answers, behind, reason):
     reason[0] = ORDINARY
     start(ui, "running")
     shot(ui, "4-refused-nothing-missing", low=40)
-    try_again(ui)
+    try_again(ui, "running", 1)
     answers(THREE)
     reason[0] = NO_SANDBOX
-    start(ui, "start")
+    start(ui, "cannot")
     need(ui.wait("Copy"), "what is missing")
     shot(ui, "5-refused", low=40)
     behind()
     check_again(ui)
     shot(ui, "6-refused-restart", low=40)
-    try_again(ui)
+    try_again(ui, "cannot", 2)
     shot(ui, "7-form-back", low=4)
-    start(ui, "start")
+    start(ui, "cannot")
     restart(ui)
     shot(ui, "8-refused-restarting", low=40)
 
