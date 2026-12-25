@@ -437,6 +437,36 @@ fn second_workspace(harness: &BrowserHarness, cx: &mut gpui::VisualTestContext) 
     harness.wait_for_save(cx);
 }
 
+fn window_model(
+    harness: &BrowserHarness,
+    cx: &mut gpui::VisualTestContext,
+) -> agent_interface_model::Layout {
+    let model = harness.window.read_with(cx, |browser, _| {
+        browser.layout.as_ref().unwrap().model().clone()
+    });
+    model.unwrap()
+}
+
+/// The guide's agent is up: what the window has once its tab is there.
+fn agent_is_up(
+    flow: &Entity<Flow>,
+    harness: &BrowserHarness,
+    cx: &mut gpui::VisualTestContext,
+) -> agent_interface_model::Layout {
+    flow.update(cx, |flow, cx| {
+        let profile_id = flow.connected_profile().unwrap().to_owned();
+        cx.emit(Event::Open(Open::Agent {
+            profile_id,
+            name: "orchestrator".into(),
+        }));
+    });
+    harness.wait_until(cx, |browser| {
+        let model = browser.layout.as_ref().unwrap().model();
+        !browser.saving && model.workspaces.iter().any(|space| !space.tabs.is_empty())
+    });
+    window_model(harness, cx)
+}
+
 /// Skip for now ends where the person began: nothing was made meanwhile.
 #[gpui::test]
 fn a_workspace_without_tabs_starts_the_orchestrator_while_its_profile_has_no_agent(
@@ -564,27 +594,10 @@ fn the_orchestrator_opens_in_the_workspace_it_was_started_from(cx: &mut gpui::Te
     listed(&harness, serde_json::json!([]), true);
     let flow = press_start(&harness, None, cx);
     leave_and_return(&flow, false, cx);
-    let model = |cx: &mut gpui::VisualTestContext| {
-        let model = harness.window.read_with(cx, |browser, _| {
-            browser.layout.as_ref().unwrap().model().clone()
-        });
-        model.unwrap()
-    };
-    let before = model(cx);
+    let before = window_model(&harness, cx);
     assert_eq!(before.selected, before.workspaces[1].id);
 
-    flow.update(cx, |flow, cx| {
-        let profile_id = flow.connected_profile().unwrap().to_owned();
-        cx.emit(Event::Open(Open::Agent {
-            profile_id,
-            name: "orchestrator".into(),
-        }));
-    });
-    harness.wait_until(cx, |browser| {
-        let model = browser.layout.as_ref().unwrap().model();
-        !browser.saving && model.workspaces.iter().any(|space| !space.tabs.is_empty())
-    });
-    let after = model(cx);
+    let after = agent_is_up(&flow, &harness, cx);
     let tabs = |space: usize| -> Vec<_> {
         let tabs = after.workspaces[space].tabs.iter();
         tabs.map(|tab| tab.name.clone()).collect()
@@ -719,6 +732,15 @@ fn settings_starts_the_orchestrator_of_a_profile_without_a_workspace(
     });
     let model = harness.reload_model();
     assert!(model.workspaces.len() == 1 && model.workspaces[0].profile_id.is_none());
+
+    let after = agent_is_up(&flow, &harness, cx);
+    assert_eq!(after.workspaces.len(), 2);
+    let (left, made) = (&after.workspaces[0], &after.workspaces[1]);
+    assert_eq!(made.profile_id.as_deref(), Some(profile));
+    assert_eq!(after.selected, made.id);
+    assert_eq!(made.tabs.len(), 1);
+    assert_eq!(made.tabs[0].name, "orchestrator");
+    assert!(left.profile_id.is_none() && left.tabs.is_empty());
     harness.close(&mut vcx);
 }
 
