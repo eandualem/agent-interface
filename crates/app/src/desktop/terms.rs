@@ -133,8 +133,7 @@ fn unfinished(error: &std::io::Error) -> String {
 
 /// Why the acceptance couldn't be saved in the settings, and what to do.
 fn unsaved(error: &std::io::Error) -> String {
-    let path = settings::path();
-    let Some(folder) = path.as_deref().and_then(std::path::Path::parent) else {
+    let Some(folder) = settings::saved_in() else {
         return format!("Your settings can't be saved. ({error})");
     };
     format!(
