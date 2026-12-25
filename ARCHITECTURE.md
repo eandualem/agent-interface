@@ -765,7 +765,7 @@ or in a tool the app can't sign in to.
 Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
 and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
 official installer and the login shell's PATH; OpenCode, which setup can't
-start, is not offered. While Claude Code or Codex shows as not installed, Check again
+start, is not offered. While Claude Code or Codex shows as not installed, Check tools again
 reads the login shell's PATH again and reloads the tools, so one installed
 outside the app is found. The first choice is a signed-in tool, else an installed one.
 Folder, instructions, model, greeting and orchestrator sit under More options; the
@@ -784,6 +784,24 @@ pane's bounds. Skip for now on either step continues to the workspace without st
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
+
+What the computer lacks for the sandbox is Core's to say: `agent-interface
+sandbox check --json`, read by `profiles/sandbox.rs` in the roster crate and run
+off the main thread by the app's module of that name. `choices/sandbox.rs` asks
+as the step loads, on Check again, after a start refused for want of a sandbox,
+and after a restart; only the latest answer counts. The app shows the answer's
+command and never runs it. The answer looks at the machine, while the running
+service looked only as it started, so the service is asked at the same time:
+`cannot_confine` in `GET /health` on the profile's socket is its own reason
+(`Connection::health`), left out where it can sandbox an agent. While it
+gives one on a computer that is ready, the main button runs `agent-interface
+service restart` instead of a start, after asking where `Client::agents_running`
+finds agents on this computer in any profile, or can't tell. Where Core has no
+such command, or a restart changed nothing, nothing starts either: the step shows
+that reason, and the main button asks again. The main button waits for both
+answers, 15 seconds at most, because a start can fail for want of a sandbox
+without saying so. What can't be read claims nothing: without either answer the
+start goes ahead.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from

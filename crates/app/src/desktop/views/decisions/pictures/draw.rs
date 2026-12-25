@@ -132,8 +132,7 @@ fn frame(
         .w_full()
         .max_h(px(t.size.decision_picture))
         .overflow_hidden()
-        // Gives the room its height.
-        .child(div().w_full().aspect_ratio(ROOM))
+        .child(height_of(ROOM))
         .child(
             div()
                 .absolute()
@@ -145,6 +144,14 @@ fn frame(
                 .justify_end()
                 .child(inside),
         )
+}
+
+/// Gives what it stands in the height that goes with its width at `shape`,
+/// width by height. With the shape on that element itself, the column around
+/// it would be measured with the height of its full width, and stay open by
+/// the difference where it is drawn narrower.
+fn height_of(shape: f32) -> gpui::Div {
+    div().w_full().aspect_ratio(shape)
 }
 
 /// The quiet ground where a picture is not, or not yet.
@@ -300,10 +307,10 @@ pub(in crate::desktop::views::decisions) fn video(
             .debug_selector(move || id.to_string())
             .relative()
             .flex_shrink_0()
-            .w(px(across * fit))
-            .max_w_full()
-            .aspect_ratio(across / down)
-            .child(still)
+            .w_full()
+            .max_w(px(across * fit))
+            .child(height_of(across / down))
+            .child(div().absolute().inset_0().child(still))
             .children(play)
             .child(long)
             .when(opens, |el| {

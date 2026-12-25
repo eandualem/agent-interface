@@ -31,6 +31,7 @@ pub mod runs;
 pub mod runtime_accounts;
 pub mod runtime_catalog;
 pub mod runtime_context;
+pub mod sandbox;
 pub mod secrets;
 mod served;
 pub mod setup;
@@ -369,6 +370,12 @@ impl Connection {
     /// The authenticated identity retained by every operation on this connection.
     pub fn identity(&self) -> &Identity {
         &self.identity
+    }
+
+    /// Ask the service on this computer anew what it says of itself. Runs on
+    /// an I/O worker.
+    pub fn health(&self) -> Result<Health, Error> {
+        Health::read(&self.socket)
     }
 
     /// Display name from the profile entry used to establish this connection.
@@ -971,31 +978,54 @@ pub fn is_shell(session: &str) -> bool {
         .is_some_and(|id| crate::is_lower_hex(id, 12))
 }
 
-/// Refuse a service older than [`MINIMUM_CORE`], or one whose `GET /health`
-/// gives no version this app can read. `/health` names no profile.
+/// What a service says of itself in `GET /health`, which names no profile.
+/// What it leaves out, or doesn't give as text, is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Health {
+    /// Its version, as it reports it.
+    pub version: Option<String>,
+    /// Why it starts no agent in a sandbox on its machine, as it found when it
+    /// started. That holds until it starts again.
+    pub cannot_confine: Option<String>,
+}
+
+impl Health {
+    fn read(socket: &Path) -> Result<Self, Error> {
+        let response = local::service_response(
+            socket.to_str().ok_or(Error::Invalid)?,
+            "/health",
+            RESPONSE_LIMIT,
+            Duration::from_secs(15),
+        )
+        .map_err(|_| Error::Unavailable)?;
+        // A service without `/health` predates the version check.
+        if response.status == 404 {
+            return Err(Error::VersionUnknown);
+        }
+        if response.body.len() > RESPONSE_LIMIT {
+            return Err(Error::Invalid);
+        }
+        successful(&response)?;
+        Self::parse(&response.body)
+    }
+
+    fn parse(body: &[u8]) -> Result<Self, Error> {
+        let health: serde_json::Value =
+            serde_json::from_slice(body).map_err(|_| Error::VersionUnknown)?;
+        let text = |name: &str| Some(health.get(name)?.as_str()?.to_owned());
+        Ok(Self {
+            version: text("version"),
+            cannot_confine: text("cannot_confine"),
+        })
+    }
+}
+
+/// Refuse a service older than [`MINIMUM_CORE`], or one whose [`Health`] gives
+/// no version this app can read.
 fn supported(socket: &Path) -> Result<(), Error> {
-    let response = local::service_response(
-        socket.to_str().ok_or(Error::Invalid)?,
-        "/health",
-        RESPONSE_LIMIT,
-        Duration::from_secs(15),
-    )
-    .map_err(|_| Error::Unavailable)?;
-    // A service without `/health` predates the version check.
-    if response.status == 404 {
-        return Err(Error::VersionUnknown);
-    }
-    if response.body.len() > RESPONSE_LIMIT {
-        return Err(Error::Invalid);
-    }
-    successful(&response)?;
-    let health: serde_json::Value =
-        serde_json::from_slice(&response.body).map_err(|_| Error::VersionUnknown)?;
-    // Only an object's string `version` counts.
-    let version = health
-        .as_object()
-        .and_then(|health| health.get("version")?.as_str())
-        .and_then(|version| semver::Version::parse(version).ok())
+    let version = Health::read(socket)?
+        .version
+        .and_then(|version| semver::Version::parse(&version).ok())
         .ok_or(Error::VersionUnknown)?;
     // Full semantic precedence: a pre-release of the minimum is older than it.
     if version < MINIMUM_CORE {
