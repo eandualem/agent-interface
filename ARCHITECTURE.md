@@ -175,7 +175,7 @@ opening the terminal. A home may also list such an agent as `unknown` with `onli
 false until its machine has reported it: that is read the same way. With `online`
 true the machine reported a session and cannot tell its state, so it is only unknown.
 `agent.state` in the stream has no `online`; it comes of a report, so the roster then
-has the agent online unless the state is `offline`.
+has the agent online unless the state is `offline`, and drops the source `default`.
 Plans, the card of what an agent is on, Team and an agent's menu ask
 `LiveAgents::known`, which gives such an agent the state unknown and the pane's
 words for why (`Silence::words`), so none of them calls it stopped or offers to
