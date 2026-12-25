@@ -162,6 +162,45 @@ fn an_offline_agent_is_found_by_its_name_after_all_that_run() {
     assert_eq!(untyped, listed(&[("AGENTS", "old-lint-helper")]));
 }
 
+/// After a restart the home lists an agent as unknown until its machine has
+/// reported it. Jump says why, as it does of one that is listed as offline.
+#[test]
+fn an_agent_says_why_its_state_is_not_known() {
+    let mut browser = browser(&[]);
+    let mut snapshot = Snapshot::default();
+    snapshot.update(
+        br#"{"items":[
+            {"name":"away","state":"unknown","online":false,"state_source":"default",
+             "machine":{"id":"far","name":"studio"}},
+            {"name":"quiet","state":"unknown","online":false,"state_source":"default",
+             "machine":{"id":"near","name":"build-box"}},
+            {"name":"runs","state":"idle","machine":{"id":"near","name":"build-box"}},
+            {"name":"stale","state":"busy","state_source":"stale",
+             "machine":{"id":"far","name":"studio"}}
+        ]}"#,
+    );
+    let machines = r#"{"machines":[
+        {"id":"far","name":"studio","home":false,"state":"offline"},
+        {"id":"near","name":"build-box","home":false,"state":"online"}
+    ]}"#;
+    snapshot.update_machines(Some(machines.as_bytes()));
+    let _folder = join_read(&mut browser, snapshot);
+
+    let mut hits = browser.jump_hits_for("");
+    hits.retain(|hit| hit.group == "AGENTS");
+    let rows: Vec<_> = hits.iter().map(|hit| (&*hit.label, &*hit.meta)).collect();
+    assert_eq!(
+        rows,
+        [
+            ("away", "studio is out of reach"),
+            ("quiet", "No report from its machine yet · build-box"),
+            ("runs", "idle · build-box"),
+            // An old state stays, with the reason behind it, as in Team.
+            ("stale", "working · stale · studio is out of reach"),
+        ]
+    );
+}
+
 /// Going to an offline agent starts nothing: its pane leaves that to the person.
 #[gpui::test]
 #[cfg_attr(
