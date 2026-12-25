@@ -429,7 +429,6 @@ impl Form {
             self.model = None;
         }
         self.error = None;
-        self.looks = 0;
         let ticket = self.ticket.begin();
         let worker = ticket.clone();
         let client = self.client.clone();
@@ -485,6 +484,8 @@ impl Form {
                             }
                         }
                         form.state = state;
+                        // Only now: without a new read nothing would look.
+                        form.looks = 0;
                         form.read_accounts(cx);
                     }
                     Err(error) => {
