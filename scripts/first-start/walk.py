@@ -91,10 +91,12 @@ def bare(out):
     log = out / "bare.txt"
     for command in ("sudo apt-get update -q", "sudo apt-get install -y -q wget",
                     "sudo apt-get remove -y -q curl git tmux libxkbcommon-x11-0 libwebkit2gtk-4.1-0",
-                    "for each in curl tmux git wget; do echo \"$each: $(command -v $each || echo none)\"; done",
-                    "! ldconfig -p | grep -e libxkbcommon-x11.so.0 -e libwebkit2gtk-4.1.so.0"):
+                    "for each in curl tmux git wget; do echo \"$each: $(command -v $each || echo none)\"; done"):
         if code := shell(command, log):
             return code
+    if not shell("ldconfig -p | grep -e libxkbcommon-x11.so.0 -e libwebkit2gtk-4.1.so.0", log):
+        print("The libraries are still there, so the installer has nothing to miss: this round shows nothing.")
+        return 1
     return 0
 
 
