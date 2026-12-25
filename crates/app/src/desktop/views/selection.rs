@@ -752,6 +752,41 @@ pub(super) fn events<V: Selectable>(cx: &Context<V>) -> impl IntoElement {
 mod tests {
     use super::*;
 
+    /// A page 400 wide and tall that scrolls, with a little in it.
+    #[derive(Default)]
+    struct Page {
+        selection: std::cell::RefCell<Selection>,
+        scroll: gpui::ScrollHandle,
+    }
+
+    impl Selectable for Page {
+        fn selection(&self) -> &std::cell::RefCell<Selection> {
+            &self.selection
+        }
+    }
+
+    impl gpui::Render for Page {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .id("page")
+                .w(gpui::px(400.))
+                .h(gpui::px(400.))
+                .p(gpui::px(20.))
+                .overflow_scroll()
+                .track_scroll(&self.scroll)
+                .child(gpui::div().h(gpui::px(100.)))
+                .child(events(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_page_whose_text_can_be_selected_is_no_larger_for_it(cx: &mut gpui::TestAppContext) {
+        let (page, cx) = cx.add_window_view(|_, _| Page::default());
+        cx.run_until_parked();
+        let most = page.read_with(cx, |page, _| page.scroll.max_offset());
+        assert_eq!(most, gpui::Point::default());
+    }
+
     #[test]
     fn only_a_drag_started_on_row_text_suppresses_a_mouse_click() {
         let mut selection = Selection::default();

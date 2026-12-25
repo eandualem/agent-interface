@@ -1567,6 +1567,7 @@ impl GitHub {
         let t = tokens();
         let body = div()
             .id("access-github")
+            .debug_selector(|| "access-github".into())
             .relative()
             .flex_1()
             .min_h_0()
