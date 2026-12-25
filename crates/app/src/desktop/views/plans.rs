@@ -1293,7 +1293,8 @@ mod tests {
     use crate::desktop::{
         agent_status::{LiveAgents, start_bound},
         views::{
-            Section, ViewPane,
+            Section, TeamAgentAction, ViewPane,
+            team_notices::tests::{lines, listed, roster, take},
             test_core::{
                 FakeCore, FakeReply, TEST_TIMEOUT, close_window, draw_window, drive_until_request,
                 open_window, test_folders, wait_until,
@@ -1849,6 +1850,46 @@ mod tests {
 
         focus(&mut h, None);
         assert_eq!(offset(&h), (before, most));
+        h.finish();
+    }
+
+    /// Its button knows only the agent's name, and another agent can have that.
+    #[gpui::test]
+    fn what_a_resume_left_goes_with_the_agent_that_had_the_name(cx: &mut gpui::TestAppContext) {
+        const REFUSED: &str = "builder has no saved conversation.";
+        const OTHER_ID: &str = "019a7b201f007a528b136c4d2e9f0a99";
+        let agent = listed("builder", BUILDER_ID, "offline");
+        let list = json!({ "items": [&agent] });
+        let mut h = PlansHarness::open(cx, "plans-notice", |core| {
+            core.route("GET", "/api/agents", FakeReply::ok(list));
+            let refused = FakeReply::refused(409, "start_refused", REFUSED);
+            core.route("POST", "/api/agents/builder/start", refused);
+        });
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            pane.agents.registration_id("builder").is_some()
+        });
+        h.agents.stop_updates();
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let resume = TeamAgentAction::Start { resume: true };
+                pane.run_team_action("builder".into(), None, resume, cx);
+            })
+            .unwrap();
+        wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+            !pane.team_actions_in_flight.contains("builder")
+        });
+        draw_window(&mut h.visual);
+
+        let other = listed("builder", OTHER_ID, "offline");
+        for (agent, expected) in [(agent, vec![REFUSED]), (other, vec![])] {
+            h.window
+                .update(&mut h.visual, |pane, _, cx| {
+                    take(pane, roster(std::time::Instant::now(), &[agent]), cx);
+                })
+                .unwrap();
+            let says = h.window.read_with(&h.visual, |pane, _| lines(pane));
+            assert_eq!(says.unwrap(), expected);
+        }
         h.finish();
     }
 }

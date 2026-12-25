@@ -95,6 +95,7 @@ mod sheets;
 mod skills;
 pub(super) mod source;
 mod team;
+mod team_notices;
 #[cfg(test)]
 mod test_core;
 mod usage;

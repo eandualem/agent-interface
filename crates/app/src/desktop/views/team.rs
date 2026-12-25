@@ -628,6 +628,7 @@ mod tests {
     use super::*;
     use crate::desktop::views::{
         Data,
+        team_notices::tests::lines,
         test_core::{BoundViewHarness, FakeReply},
     };
     use agent_interface_model::ViewKind;
@@ -769,10 +770,7 @@ mod tests {
         assert_eq!(req.json(), json!({ "resume": false, "wait": false }));
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("worker"));
         harness.draw();
-        assert_eq!(
-            harness.read(|pane, _| pane.team_notice.clone()),
-            Some("Starting…".into())
-        );
+        assert_eq!(harness.read(|pane, _| lines(pane)), ["Starting worker…"]);
         harness.finish();
     }
 
@@ -819,10 +817,7 @@ mod tests {
         harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
         harness.draw();
         assert_eq!(harness.posts(since), 1);
-        assert_eq!(
-            harness.read(|pane, _| pane.team_notice.clone()),
-            Some("Stopped coord.".into())
-        );
+        assert_eq!(harness.read(|pane, _| lines(pane)), ["Stopped coord."]);
         harness.finish();
     }
 
@@ -1015,10 +1010,7 @@ mod tests {
             assert_eq!(req.json(), json!({ "resume": resume, "start": true }));
             harness.wait_until(|pane, _| !pane.team_actions_in_flight.contains("coord"));
             harness.draw();
-            assert_eq!(
-                harness.read(|pane, _| pane.team_notice.clone()),
-                Some("Restarting coord…".into())
-            );
+            assert_eq!(harness.read(|pane, _| lines(pane)), ["Restarting coord…"]);
         }
         harness.finish();
     }
