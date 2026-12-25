@@ -591,21 +591,32 @@ mod tests {
             cx.run_until_parked();
         };
 
-        accept(&mut cx);
-        let said = format!(
-            "Your settings can't be saved in {}. Make sure that you can write there and that \
-             the disk isn't full, then choose Accept again. ({reason})",
-            folder.display()
-        );
-        let problem = terms
-            .read_with(&cx, |view, _| view.problem.clone())
-            .unwrap();
-        // debug_bounds wants a name that lives as long as the program.
-        let shown = cx.debug_bounds(Box::leak(said.into_boxed_str()));
-        assert!(shown.is_some(), "instead: {problem:?}");
-        assert!(pending() && !opened.get(), "opened without an acceptance");
+        let refused = |folder: &std::path::Path,
+                       reason: std::io::Error,
+                       cx: &mut VisualTestContext| {
+            accept(cx);
+            let said = format!(
+                "Your settings can't be saved in {}. Make sure that you can write there and that \
+                 the disk isn't full, then choose Accept again. ({reason})",
+                folder.display()
+            );
+            let problem = terms.read_with(cx, |view, _| view.problem.clone()).unwrap();
+            // debug_bounds wants a name that lives as long as the program.
+            let shown = cx.debug_bounds(Box::leak(said.clone().into_boxed_str()));
+            assert!(shown.is_some(), "not said: {said}\ninstead: {problem:?}");
+            assert!(pending() && !opened.get(), "opened without an acceptance");
+        };
+        refused(&folder, reason, &mut cx);
 
+        // A linked file is saved where the link leads, here to a missing folder.
+        let gone = folder.with_file_name("gone");
         std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(gone.join("own.toml"), folder.join("settings.toml")).unwrap();
+        let reason = std::fs::File::create(gone.join("own.toml")).unwrap_err();
+        refused(&gone, reason, &mut cx);
+
+        std::fs::create_dir(&gone).unwrap();
         accept(&mut cx);
         assert!(opened.get() && !pending());
         assert!(accepted(&settings::load()));
