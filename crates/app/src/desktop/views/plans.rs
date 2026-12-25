@@ -1280,7 +1280,7 @@ pub(super) fn body(
         .child(listing::measure(&pane.split, &cx.entity()))
         .children(stale)
         .children(lost)
-        .children(actions)
+        .children(pane.team_notices.boxed(actions))
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::quick_frame(
         pane,

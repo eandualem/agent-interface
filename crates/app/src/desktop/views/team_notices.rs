@@ -6,9 +6,13 @@
 use std::time::Instant;
 
 use agent_interface_roster::lifecycle;
+use gpui::{Div, ScrollHandle, div, prelude::*, relative};
 
 use super::TeamAgentAction;
-use crate::desktop::agent_status::LiveAgents;
+use crate::desktop::{
+    agent_status::LiveAgents,
+    components::{Scrolling as _, Scrolls},
+};
 
 /// How a [`TeamAgentAction`] went.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,11 +118,30 @@ impl Notice {
 
 /// The lines of one pane, in the order in which their agents were first acted on.
 #[derive(Default)]
-pub(super) struct Notices(Vec<Notice>);
+pub(super) struct Notices {
+    lines: Vec<Notice>,
+    scroll: ScrollHandle,
+}
 
 impl Notices {
     pub fn iter(&self) -> impl Iterator<Item = &Notice> {
-        self.0.iter()
+        self.lines.iter()
+    }
+
+    /// The lines as `drawn`, one for each, in a box of their own: many together
+    /// scroll in it and leave the view's list its room.
+    pub fn boxed(&self, drawn: Vec<Div>) -> Option<Scrolls> {
+        (!drawn.is_empty()).then(|| {
+            div()
+                .id("team-notices")
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .max_h(relative(0.4))
+                .scrolls_y()
+                .track_scroll(&self.scroll)
+                .children(drawn)
+        })
     }
 
     /// `action` was asked for.
@@ -150,31 +173,35 @@ impl Notices {
         });
     }
 
-    /// In the place of the agent's line, or last.
+    /// In the place of the agent's line, or last, and in sight: of a line higher
+    /// than the box, its start.
     fn put(&mut self, notice: Notice) {
         let registration = notice.registration.as_deref();
-        let mut lines = self.0.iter();
-        match lines.position(|line| line.is_of(&notice.name, registration)) {
-            Some(at) => self.0[at] = notice,
-            None => self.0.push(notice),
+        let mut lines = self.lines.iter();
+        let own = lines.position(|line| line.is_of(&notice.name, registration));
+        let at = own.unwrap_or(self.lines.len());
+        match own {
+            Some(at) => self.lines[at] = notice,
+            None => self.lines.push(notice),
         }
+        self.scroll.scroll_to_item(at);
     }
 
     pub fn dismiss(&mut self, key: &str) {
-        self.0.retain(|notice| notice.key() != key);
+        self.lines.retain(|notice| notice.key() != key);
     }
 
     /// Take away the lines that the roster has gone past, and say whether any
     /// went. Only a read that began after a line's answer says anything of it.
     pub fn read(&mut self, agents: &LiveAgents) -> bool {
-        let before = self.0.len();
+        let before = self.lines.len();
         let asked = agents.asked_at();
-        self.0.retain(|notice| {
+        self.lines.retain(|notice| {
             let since = notice.answered.zip(asked);
             let since = since.is_some_and(|(answered, asked)| asked > answered);
             !since || notice.stands(agents)
         });
-        self.0.len() != before
+        self.lines.len() != before
     }
 }
 

@@ -5859,7 +5859,9 @@ stale, no silence), and any line whose agent it no longer lists under that name,
 that of a stopped agent that was renamed. Only a read that was asked for after the action's
 answer counts, since an earlier one can show how the agent was before. Every read is looked
 at, also one that changes nothing, and a start that has its answer asks for one at once
-(`LiveAgents::read_now`).
+(`LiveAgents::read_now`). The lines stand in a box of at most two fifths of the view, so
+that many leave the list its room. It scrolls to an agent's line when something is asked for
+that agent and when the answer comes.
 
 ### Runtime accounts
 

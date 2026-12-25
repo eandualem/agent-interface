@@ -98,7 +98,7 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         .flex_col()
         // The header spans the panel, clear of its buttons.
         .child(header)
-        .children(notices)
+        .children(pane.team_notices.boxed(notices))
         .child(ui::grouped_page("team-rows", column).debug_selector(|| "team-rows".into()))
         .into_any_element()
 }
