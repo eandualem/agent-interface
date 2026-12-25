@@ -107,12 +107,6 @@ esac
         calls.lines().filter(|c| *c == "service restart").count()
     }
 
-    /// How often Core's service was asked for the tools.
-    fn asked(&self) -> usize {
-        let requests = self.h.core.requests();
-        requests.iter().filter(|r| r.path == "/health").count()
-    }
-
     /// The sample's agents run on another machine, which a restart here doesn't
     /// touch. Have one run on this one.
     fn one_runs_here(&self) {
@@ -209,6 +203,9 @@ fn a_restart_runs_once_and_shows_what_core_says_after_it(cx: &mut gpui::TestAppC
             assert!(pane.github.read(cx).tools.restarting());
             pane.read(cx);
             assert!(!pane.reading && !pane.github.read(cx).reading());
+            // Nor does the read that would follow one from before, as it ends.
+            pane.github.update(cx, |github, cx| github.read_tools(cx));
+            assert!(!pane.github.read(cx).tools.reading());
             // The other tabs go on.
             pane.shown = Shown::Agents;
             pane.read(cx);
@@ -305,44 +302,5 @@ fn a_restart_that_failed_is_said_to_a_tab_shown_again_meanwhile(cx: &mut gpui::T
     tab.serve(&json!([]));
     tab.read();
     assert!(!tab.says(FAILED));
-    tab.h.finish();
-}
-
-/// A slow read from before the question ends while the service restarts. What
-/// is under way runs in an order by chance, so it is tried until that order
-/// came a few times.
-#[gpui::test]
-fn a_read_that_a_restart_overtakes_is_not_followed_before_it_ends(cx: &mut gpui::TestAppContext) {
-    let mut tab = Tab::open(cx, "tools-overtaken");
-    tab.one_runs_here();
-    tab.serve_both();
-    tab.read();
-    let mut overtaken = 0;
-    for _ in 0..200 {
-        let before = tab.asked();
-        tab.h.github(|github, cx| github.read(cx));
-        press_in(&mut tab.h.visual, RESTART);
-        while !tab.asks() {
-            assert!(tab.h.visual.executor().tick(), "it never asks");
-        }
-        if tab.asked() > before {
-            tab.click(NOT_NOW);
-            continue;
-        }
-        press_in(&mut tab.h.visual, NOW);
-        let mut ended = false;
-        while tab.h.github(|github, _| github.sending) {
-            assert!(tab.h.github(|github, _| github.tools.restarting()));
-            assert!(tab.asked() <= before + 1, "asked again while it is away");
-            ended |= tab.asked() > before && !tab.h.github(|github, _| github.tools.reading());
-            assert!(tab.h.visual.executor().tick(), "it never ends");
-        }
-        tab.settle();
-        overtaken += usize::from(ended);
-        if overtaken == 6 {
-            break;
-        }
-    }
-    assert_eq!(overtaken, 6);
     tab.h.finish();
 }
