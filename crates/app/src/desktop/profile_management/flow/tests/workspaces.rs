@@ -24,6 +24,18 @@ impl Guide {
         meanwhile: impl FnOnce(&BrowserHarness, &mut gpui::VisualTestContext),
         cx: &mut gpui::TestAppContext,
     ) -> Self {
+        let mut guide = Self::begin(label, meanwhile, cx);
+        guide.saved();
+        assert_eq!(guide.here(), (true, true));
+        guide
+    }
+
+    /// The profile is asked for, and its workspace is not saved yet.
+    fn begin(
+        label: &str,
+        meanwhile: impl FnOnce(&BrowserHarness, &mut gpui::VisualTestContext),
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let server = FakeCore::start(label);
@@ -55,16 +67,13 @@ impl Guide {
         vcx.simulate_input("Staging");
         meanwhile(&harness, &mut vcx);
         vcx.simulate_keystrokes("enter");
-        let mut guide = Self {
+        Self {
             server,
             harness,
             vcx,
             flow,
             _dir: dir,
-        };
-        guide.saved();
-        assert_eq!(guide.here(), (true, true));
-        guide
+        }
     }
 
     fn saved(&mut self) {
@@ -159,6 +168,36 @@ fn the_guide_shows_in_the_workspace_made_again_after_a_conflict(cx: &mut gpui::T
     let spaces = guide.harness.reload_model().workspaces;
     assert_eq!(spaces.len(), 2);
     assert_eq!(spaces[0].name, "Theirs", "the saves did not conflict");
+    guide.close();
+}
+
+/// The workspace made for the profile can't be saved, and the person discards
+/// that: New profile goes on in one that is there.
+#[gpui::test]
+fn the_guide_is_in_reach_once_the_save_of_its_workspace_is_discarded(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    let writable = |library: &Path, mode| {
+        fs::set_permissions(library.join("layouts.db"), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut guide = Guide::begin(
+        "flow-discarded",
+        |harness, _| writable(harness.dir.path(), 0o400),
+        cx,
+    );
+    guide
+        .harness
+        .wait_until(&mut guide.vcx, |browser| browser.save_failed);
+    writable(guide.harness.dir.path(), 0o600);
+    guide
+        .harness
+        .window
+        .update(&mut guide.vcx, |browser, _, cx| browser.discard_save(cx))
+        .unwrap();
+    guide.saved();
+    let (shown, _) = guide.here();
+    assert!(shown, "New profile is drawn in no workspace");
     guide.close();
 }
 
