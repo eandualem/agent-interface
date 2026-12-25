@@ -525,7 +525,9 @@ impl Width {
 }
 
 /// Records the width it is drawn at into `width`, and on the next frame
-/// when it changed redraws `owner`.
+/// when it changed redraws `owner`. It is as large as the box it stands in, so
+/// it goes beside what scrolls with padding, never into it: GPUI adds the
+/// padding to what the children span, and would find as much to scroll to.
 pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl IntoElement {
     measure_then(width, owner, |_| {})
 }

@@ -744,8 +744,11 @@ pub(super) fn events<V: Selectable>(cx: &Context<V>) -> impl IntoElement {
             });
         },
     )
+    // It listens to the whole window, so it needs no size. With one, a page with
+    // padding would have as much to scroll to: GPUI adds the padding to what
+    // the children span.
     .absolute()
-    .size_full()
+    .size_0()
 }
 
 #[cfg(test)]

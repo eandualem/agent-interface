@@ -1555,7 +1555,15 @@ impl Render for GitHub {
             }
             self.try_autofill_token(window, cx);
         }
-        selection::blocks(self, cx, |cx| self.body(cx)).child(selection::events(cx))
+        let body = selection::blocks(self, cx, |cx| self.body(cx)).child(selection::events(cx));
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(super::super::listing::measure(&self.width, &cx.entity()))
+            .child(body)
     }
 }
 
@@ -1577,8 +1585,7 @@ impl GitHub {
             .gap(px(t.space.s14))
             .px(px(t.space.s24))
             .pt(px(t.space.s14))
-            .pb(px(t.space.s20))
-            .child(super::super::listing::measure(&self.width, &cx.entity()));
+            .pb(px(t.space.s20));
         let Some(read) = &self.read else {
             // Nothing is read until a restart from here ends.
             return body.child(match self.tools.restarting() {
