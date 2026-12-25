@@ -838,6 +838,11 @@ ring and dot for the current step and empty rings for later steps. The
 opposite end holds Quit or Skip for now. New profile tracks just Profile
 and Orchestrator with Cancel or Skip for now.
 
+Where Agent Interface Core's service doesn't find a tool that is installed, one
+sentence under the tool cards says so, then on `field` where to run the command
+and two of them, each with when it is the right one and Copy. Check tools again
+stands below.
+
 Errors are `meta` in `attention_text` under the button. What this computer lacks
 for the sandbox shows there as the step loads: one sentence, then on `field` the
 title and reason of each thing in Agent Interface Core's own words, its one

@@ -4,7 +4,8 @@ agent yet: three things missing with one long command for all, before and after 
 is copied, one that Core knows no command for, the restart offered once nothing is
 missing, and an older Core, which can't say what is missing, only its service's
 reason. Then a profile the service doesn't serve, and on a computer that can, a
-tool that Core hasn't seen yet and a start refused for want of an account.
+tool that Core hasn't seen yet, the same once its service is known to miss it, and a
+start refused for want of an account.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -120,6 +121,9 @@ def not_served(ui, core):
 
 def unseen(ui, _):
     step(ui, "8-checking-a-tool", "Checking", moving=True)
+    # It is asked about for two minutes; the turning arc stops after that.
+    time.sleep(120)
+    step(ui, "10-missed-tool", "again")
 
 
 def refused(ui, core):
