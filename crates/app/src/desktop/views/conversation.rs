@@ -52,7 +52,7 @@ pub(super) use attachments::viewer as image_viewer;
 pub(super) use images::{FULL as FULL_IMAGE, Shown as ShownImage};
 /// Image reading shared with Notes.
 pub(in crate::desktop) use images::{
-    Source as ImageSource, THUMBNAIL, load as load_image, read as read_image,
+    Source as ImageSource, THUMBNAIL, jpeg as image_jpeg, load as load_image, read as read_image,
     sources as image_sources, still as image_still,
 };
 mod render;
@@ -3727,7 +3727,7 @@ impl Conversation {
             _ => {}
         }
         if inside && let Some(surface) = &self.surface {
-            surface.borrow().focus();
+            surface.borrow().placing.focus();
         }
         cx.notify();
     }

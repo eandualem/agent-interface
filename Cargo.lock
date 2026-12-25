@@ -148,6 +148,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "soup3",
  "tempfile",
  "toml 0.8.23",
  "tracing",

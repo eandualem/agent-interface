@@ -124,7 +124,7 @@ in native panes too; see [Agents on other machines](#agents-on-other-machines).
 
 A **workspace** is a collection of tabs. A **tab** contains one or more
 **panes**. Each pane holds a terminal session or a native view such as an
-agent's card, Connections, or Documents, Sheets and Code.
+agent's card, Connections, or Documents, Sheets, Code and Videos.
 A session is the running work shown inside a terminal pane; closing its pane
 does not send a session-termination command, except for the shell a profile's
 workspace opened for that pane (see Close Pane below).
@@ -859,7 +859,7 @@ revision, rereading only if there is one or its last read failed; the Sheets lis
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads the documents list only while it shows, not under Sheets, and reads it
 again at once when you return to it. It reopens on the section it last showed,
-Documents, Sheets or Code, when you open the library again.
+Documents, Sheets, Code or Videos, when you open the library again.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -2832,10 +2832,28 @@ fallback with a short inline note explaining why. Documents kept from a peer's
 share still render tagged JSON lazily while leaving Git figures untouched
 without reading local checkouts.
 
+A Document can also show a published video as a card with its still, title,
+length and an **Open** button. Publish the video first and name the `video_id`
+that `videos publish --json` returns:
+
+```html
+<figure data-agent-interface-video="1" data-video="VIDEO_ID">
+  <figcaption>optional caption</figcaption>
+</figure>
+```
+
+**Open** shows the video, paused, in the Document's place. **Document** in the bar
+or Escape goes back to where you were. Each card shows and opens the version
+that was the newest when that card appeared. If the card says that the
+video can't be reached right now, **Read it again** in the **More** menu or opening
+the Document again tries once more. A Document kept from a peer's share says that
+its video stayed there. What playing needs on Linux is under [Videos](#videos).
+
 An Agent Interface Core that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
-Images, audio and video published as named assets show in place. When Agent
+Images, audio and video published as named assets show in place. Audio and
+video pause when you leave the Document's tab. When Agent
 Interface Core can stream Documents, they open at any size. The exceptions are
 a Document kept from a peer's share and every Document on a Core that does not
 stream Documents: those open up to 32 MiB of HTML, inline assets included, and
@@ -3356,3 +3374,30 @@ not UTF-8 text, show a clear notice instead of a blank page. Code never follows
 symlinks, and all it writes to your repositories are the files you save. Returning to the list keeps your
 search, filter, sort order, and scroll position, and switching to another
 section and back keeps the repository open.
+
+## Videos
+
+Choose **videos** under **VIEWS** in an empty pane, or switch to **Videos** in the
+workspace bar, to see the videos this profile's agents have published, the latest
+version of each, grouped by day. A card shows the video's still with its length, its
+title, who made it and when. In the left column (or the bar's search and choices
+menu in a narrow pane) search by title, or choose one agent under **Made by**. The
+button in the bar orders the list by newest, oldest or title. Press `/` to focus the
+search and the arrow keys to move over the cards. A video published while you look at
+the list appears in it by itself. If you have scrolled down, nothing moves until you
+are back at the top.
+
+Click a card, or press Enter on the chosen one, to play its video in the pane. The
+controls are the system's own: play and pause, the place in the video, sound and full
+screen. Escape leaves full screen first; another Escape, or **Videos** in the bar,
+goes back to the list.
+
+One video plays at a time: opening another one, also in another window, closes the
+one before. A video pauses when you go to another tab or minimise the window, and
+stays paused until you play it again. While another window only covers it, it plays
+on. Choosing another section of the pane closes it.
+
+Playing needs an MP4. On Linux it also needs WebKitGTK 2.54.5 or later, which your
+distribution updates, and a GStreamer decoder for H.264. There a video doesn't fill the
+screen, and it plays on in a minimised window. When a video can't be played, for
+instance because the machine that has it is offline, the pane says why.

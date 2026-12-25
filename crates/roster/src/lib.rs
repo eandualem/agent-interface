@@ -54,7 +54,7 @@ pub(crate) fn is_one_line(value: &str) -> bool {
 
 /// Whether `value` is a lowercase UUID as Core writes one: 32 hex digits,
 /// or the same digits hyphenated 8-4-4-4-12.
-pub(crate) fn is_uuid(value: &str) -> bool {
+pub fn is_uuid(value: &str) -> bool {
     let hex = |part: &str| {
         part.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

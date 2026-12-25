@@ -1,4 +1,4 @@
-//! Diff and code pointers in a Document's HTML, found as a browser tokenizes
+//! Diff, code and video pointers in a Document's HTML, found as a browser tokenizes
 //! the page, with the byte ranges a view replaces. Anything malformed is not
 //! a pointer and stays as authored. A caption holds text and only these
 //! elements, each closed in the order opened, with no link inside a link:
@@ -13,6 +13,7 @@
 //! </figure>
 //! <figure data-agent-interface-code="1" data-repo="owner/name"
 //!         data-commit="<40 hex>" data-path="src/a.rs" data-lines="40-58"></figure>
+//! <figure data-agent-interface-video="1" data-video="<the video's ID>"></figure>
 //! ```
 
 use std::{
@@ -30,7 +31,7 @@ use html5ever::{
     },
 };
 
-use super::{Until, json};
+use super::{Markers, Until, json};
 
 /// The most bytes fed to the tokenizer at once. The tokenizer compares each
 /// new attribute of a tag with all before it, so a step's cost grows with
@@ -88,11 +89,19 @@ impl Pointer {
     }
 }
 
+/// What a figure shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Names {
+    Git(Pointer),
+    /// The published video with this ID.
+    Video(String),
+}
+
 /// One pointer and where it sits in the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     /// What it asks for.
-    pub pointer: Pointer,
+    pub names: Names,
     /// The figure's content, between its start and end tags: what a view replaces.
     pub content: Range<usize>,
     /// The content of its figcaption, exactly as authored.
@@ -105,7 +114,13 @@ pub struct Found {
 /// `</figure>`. None are found once `until` passes.
 #[cfg(test)]
 pub fn find(html: &str, until: &Until) -> Vec<Found> {
-    scan(html, until, true, false, html.len()).pointers
+    let wanted = Markers {
+        json: false,
+        git: true,
+        video: true,
+        last_end: html.len(),
+    };
+    scan(html, until, wanted).pointers
 }
 
 /// Decoded body of a text-only tagged JSON `<pre>` block.
@@ -122,14 +137,9 @@ pub(super) struct Blocks {
     pub json: Vec<(Range<usize>, JsonBody)>,
 }
 
-pub(super) fn scan(
-    html: &str,
-    until: &Until,
-    include_pointers: bool,
-    include_json: bool,
-    stop_after: usize,
-) -> Blocks {
-    if until.passed() || (!include_pointers && !include_json) {
+/// The blocks of the `wanted` kinds, up to the last marker.
+pub(super) fn scan(html: &str, until: &Until, wanted: Markers) -> Blocks {
+    if until.passed() || !wanted.any() {
         return Blocks::default();
     }
     let tokenizer = Tokenizer::new(
@@ -141,8 +151,7 @@ pub(super) fn scan(
                 json: None,
                 containers: VecDeque::new(),
                 text_namespace: Namespace::Html,
-                include_pointers,
-                include_json,
+                wanted,
                 found: Blocks::default(),
             }),
             end: Cell::new(0),
@@ -190,7 +199,7 @@ pub(super) fn scan(
         }
         {
             let scan = tokenizer.sink.scan.borrow();
-            if scan.markup_end >= stop_after && scan.open.is_none() && scan.json.is_none() {
+            if scan.markup_end >= wanted.last_end && scan.open.is_none() && scan.json.is_none() {
                 break;
             }
         }
@@ -433,8 +442,7 @@ struct Scan<'a> {
     containers: VecDeque<Container>,
     /// Tokenization of raw text can return to HTML inside an authored foreign block.
     text_namespace: Namespace,
-    include_pointers: bool,
-    include_json: bool,
+    wanted: Markers,
     found: Blocks,
 }
 
@@ -506,7 +514,7 @@ struct JsonBlock {
 
 /// A pointer figure whose end tag has not been reached.
 struct Open {
-    pointer: Pointer,
+    names: Names,
     content: usize,
     caption: Caption,
 }
@@ -583,7 +591,7 @@ impl Scan<'_> {
                         && &*parent.name == "annotation-xml"
                         && parent.foreign == foreign
                 });
-            let json_container = (self.include_json || self.json.is_some())
+            let json_container = (self.wanted.json || self.json.is_some())
                 && CONTAINERS.contains(&tag.name.as_ref());
             // Track the direct child of an annotation even if it is otherwise
             // uninteresting: only a direct SVG child switches namespace here.
@@ -718,17 +726,20 @@ impl Scan<'_> {
                     return;
                 }
             }
-        } else if self.include_pointers
-            && let Event::Start(tag, true) = &event
+        } else if let Event::Start(tag, true) = &event
             && &*tag.name == "figure"
-            && let Some(pointer) = pointer(tag)
+            && let Some(names) = names(tag)
+            && match names {
+                Names::Git(_) => self.wanted.git,
+                Names::Video(_) => self.wanted.video,
+            }
         {
             self.open = Some(Open {
-                pointer,
+                names,
                 content: end,
                 caption: Caption::Before,
             });
-        } else if self.include_json
+        } else if self.wanted.json
             && let Event::Start(tag, true) = &event
             && &*tag.name == "pre"
             && !tag.had_duplicate_attributes
@@ -824,7 +835,7 @@ impl Scan<'_> {
                     return Step::Rejected;
                 };
                 self.found.pointers.push(Found {
-                    pointer: open.pointer,
+                    names: open.names,
                     content: open.content..stop,
                     caption: match open.caption {
                         Caption::After(caption) => Some(caption),
@@ -854,8 +865,8 @@ pub(crate) fn tag_start(html: &str, from: usize, to: usize, name: &str) -> Optio
     })
 }
 
-/// The pointer a figure's attributes describe, if they are valid.
-fn pointer(tag: &Tag) -> Option<Pointer> {
+/// What a figure's attributes point to, if they are valid.
+fn names(tag: &Tag) -> Option<Names> {
     // A browser keeps the first of a repeated attribute; a pointer must not
     // depend on that.
     if tag.had_duplicate_attributes {
@@ -867,11 +878,12 @@ fn pointer(tag: &Tag) -> Option<Pointer> {
             .find(|attribute| &*attribute.name.local == name)
             .map(|attribute| &*attribute.value)
     };
-    match (
+    let pointer = match (
         value("data-agent-interface-diff"),
         value("data-agent-interface-code"),
+        value("data-agent-interface-video"),
     ) {
-        (Some("1"), None) => Some(Pointer::Diff {
+        (Some("1"), None, None) => Pointer::Diff {
             repo: repo(value("data-repo")?)?,
             base: commit(value("data-base")?)?,
             head: commit(value("data-head")?)?,
@@ -879,8 +891,8 @@ fn pointer(tag: &Tag) -> Option<Pointer> {
                 Some(json) => Some(paths(json)?),
                 None => None,
             },
-        }),
-        (None, Some("1")) => Some(Pointer::Code {
+        },
+        (None, Some("1"), None) => Pointer::Code {
             repo: repo(value("data-repo")?)?,
             commit: commit(value("data-commit")?)?,
             path: value("data-path").filter(|path| is_path(path))?.to_owned(),
@@ -888,9 +900,14 @@ fn pointer(tag: &Tag) -> Option<Pointer> {
                 Some(range) => Some(lines(range)?),
                 None => None,
             },
-        }),
-        _ => None,
-    }
+        },
+        (None, None, Some("1")) => {
+            let id = value("data-video").filter(|id| agent_interface_roster::is_uuid(id))?;
+            return Some(Names::Video(id.to_owned()));
+        }
+        _ => return None,
+    };
+    Some(Names::Git(pointer))
 }
 
 /// A GitHub `owner/name`.
@@ -970,11 +987,32 @@ mod tests {
         Until::new(std::time::Instant::now() + std::time::Duration::from_secs(10))
     }
 
-    fn pointers(html: &str) -> Vec<Pointer> {
+    fn pointers(html: &str) -> Vec<Names> {
         find(html, &later())
             .into_iter()
-            .map(|found| found.pointer)
+            .map(|found| found.names)
             .collect()
+    }
+
+    #[test]
+    fn a_video_figure_names_one_video_and_nothing_else() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let video = |attributes: &str| {
+            format!(r#"<figure data-agent-interface-video="1" {attributes}></figure>"#)
+        };
+        let good = video(&format!(r#"data-video="{id}""#));
+        assert_eq!(pointers(&good), [Names::Video(id.into())]);
+        for html in [
+            video(""),
+            video(r#"data-video="../../notes""#),
+            video(&format!(r#"data-video="{id}" data-video="{id}""#)),
+            video(&format!(
+                r#"data-video="{id}" data-agent-interface-diff="1""#
+            )),
+            good.replace(r#"video="1""#, r#"video="2""#),
+        ] {
+            assert_eq!(pointers(&html), vec![], "{html}");
+        }
     }
 
     #[test]

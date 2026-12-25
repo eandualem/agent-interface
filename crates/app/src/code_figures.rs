@@ -1,4 +1,5 @@
-//! Lazy static inline views for Git pointers and tagged JSON in Documents.
+//! Lazy static inline views for Git pointers and tagged JSON in Documents, and
+//! the places of the published videos they name.
 //!
 //! Preparation scans a verified Document once off the UI thread (bounded by an
 //! 8-second scan deadline) into a page-local table of prevalidated Git pointers
@@ -18,6 +19,7 @@ use std::{
 pub use agent_interface_code::Until;
 
 use agent_interface_code::git;
+use agent_interface_roster::videos::Record;
 
 mod checkout;
 #[cfg(test)]
@@ -26,9 +28,10 @@ mod json;
 mod pointer;
 pub(crate) use pointer::tag_start;
 mod render;
+pub(crate) use render::escape;
 
 use checkout::Checkout;
-use pointer::{JsonBody, Pointer};
+use pointer::{JsonBody, Names, Pointer};
 
 /// Per-figure rendered HTML byte limit for a single Git figure (unmeasured
 /// legacy per-figure guard; UI-thread insertion also JSON-encodes this HTML).
@@ -50,6 +53,9 @@ const CACHE_LIMIT: usize = 64 * 1024 * 1024;
 pub enum Rendered {
     /// Static HTML replacing the marked element's inner HTML.
     Html(String),
+    /// The card of a video that can be opened. Its first button asks for it
+    /// ([`Prepared::opens`]).
+    Video { html: String, record: Arc<Record> },
     /// A per-figure resource guard refused rendering; preserve the original
     /// fallback content and show this plain-text note beside the element.
     Refused(String),
@@ -84,6 +90,10 @@ struct Caption {
 enum Entry {
     Git {
         pointer: Pointer,
+        caption: Option<Caption>,
+    },
+    Video {
+        video_id: String,
         caption: Option<Caption>,
     },
     Json {
@@ -122,12 +132,41 @@ impl Prepared {
             if let Entry::Git {
                 caption: Some(caption),
                 ..
+            }
+            | Entry::Video {
+                caption: Some(caption),
+                ..
             } = entry
                 && let Some(html) = render(caption.range.clone())
             {
                 caption.html = html;
             }
         }
+    }
+
+    /// The ID of the published video that figure `id` names, and its caption
+    /// as HTML. The Document makes its card.
+    pub fn video(&self, id: usize) -> Option<(&str, Option<&str>)> {
+        match self.entries.get(id)? {
+            Entry::Video { video_id, caption } => {
+                Some((video_id, caption.as_ref().map(|c| c.html.as_str())))
+            }
+            _ => None,
+        }
+    }
+
+    /// The figure whose video the page asks for with `word`, as
+    /// [`Self::apply_script`]'s button says it. This is no proof that a person
+    /// pressed it: nobody has shown that authored code can't say the same.
+    pub fn opens(&self, word: &str) -> Option<usize> {
+        let (id, token) = word.strip_prefix("open:")?.split_once(':')?;
+        id.parse().ok().filter(|_| token == self.token)
+    }
+
+    /// What the button of figure `id` says.
+    #[cfg(test)]
+    pub(crate) fn word(&self, id: usize) -> String {
+        format!("open:{id}:{}", self.token)
     }
 
     #[cfg(test)]
@@ -160,6 +199,7 @@ impl Prepared {
     pub fn apply_script(&self, id: usize, rendered: &Rendered) -> String {
         let (kind, payload) = match rendered {
             Rendered::Html(html) => ("html", html.as_str()),
+            Rendered::Video { html, .. } => ("video", html.as_str()),
             Rendered::Refused(reason) => ("refused", reason.as_str()),
             Rendered::Unchanged => ("unchanged", ""),
         };
@@ -266,6 +306,9 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
   const nextSiblingGet = (getDesc(Node.prototype, "nextSibling") || {{}}).get;
   const textContentSet = (getDesc(Node.prototype, "textContent") || {{}}).set;
   const insertBefore = Node.prototype.insertBefore;
+  const querySelector = Element.prototype.querySelector;
+  const ipc = window.ipc;
+  const postMessage = ipc && ipc.postMessage;
   const readyStateGet =
     (getDesc(Document.prototype, "readyState") || getDesc(document, "readyState") || {{}}).get;
   const scrollingElGet = (getDesc(Document.prototype, "scrollingElement") || {{}}).get;
@@ -487,9 +530,16 @@ fn build_init_script(marker_attr: &str, bridge_name: &str, token: &str, count: u
       const beforeRect = applyFn(getRect, el, []);
       const above = scrollBefore > 0 && beforeRect.bottom <= 0;
       const beforeHeight = above ? docScrollHeight() : 0;
-      if (kind === "html") {{
+      if (kind === "html" || kind === "video") {{
         if (!innerHTMLSet || typeof payload !== "string") return false;
         applyFn(innerHTMLSet, el, [payload]);
+        const button = kind === "video" && applyFn(querySelector, el, ["button"]);
+        if (button) {{
+          const open = (event) => {{
+            if (event.isTrusted) applyFn(postMessage, ipc, ["open:" + id + ":" + TOKEN]);
+          }};
+          applyFn(addEventListener, button, ["click", open]);
+        }}
       }} else if (kind === "refused") {{
         const parent = parentNodeGet ? applyFn(parentNodeGet, el, []) : null;
         if (!parent || !textContentSet || typeof payload !== "string") return false;
@@ -684,41 +734,57 @@ static CACHE: LazyLock<Mutex<(Answers, usize)>> = LazyLock::new(Default::default
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Markers {
     json: bool,
-    pointer: bool,
-    /// Byte offset immediately after the last `data-agent-interface-{json,code,diff}`
+    git: bool,
+    video: bool,
+    /// Byte offset immediately after the last `data-agent-interface-{json,code,diff,video}`
     /// marker, so `pointer::scan` can stop once all open blocks close past it.
     last_end: usize,
+}
+
+impl Markers {
+    fn any(self) -> bool {
+        self.json || self.git || self.video
+    }
 }
 
 const MARKER_PREFIX: &[u8] = b"data-agent-interface-"; // 'f'/'F' is at index 16.
 const MARKER_F_OFFSET: usize = 16;
 const MARKER_KIND_OFFSET: usize = MARKER_PREFIX.len() - MARKER_F_OFFSET; // 5
-const MARKER_TAIL_NEEDED: usize = MARKER_KIND_OFFSET + 4; // 9
-const MARKER_FULL_LEN: usize = MARKER_PREFIX.len() + 4; // 25
+const MARKER_FULL_LEN: usize = MARKER_PREFIX.len() + 5; // The longest kind: `video`.
 
+/// Marks what `bytes` holds whole. A marker cut off at their end is found in
+/// the next piece, which begins with this one's last `MARKER_FULL_LEN - 1`.
 fn scan_markers_slice(bytes: &[u8], base_offset: usize, markers: &mut Markers) {
     for pos in memchr::memchr2_iter(b'f', b'F', bytes) {
-        if pos < MARKER_F_OFFSET || pos + MARKER_TAIL_NEEDED > bytes.len() {
-            continue;
-        }
-        if !bytes[pos - MARKER_F_OFFSET..pos + MARKER_KIND_OFFSET]
-            .eq_ignore_ascii_case(MARKER_PREFIX)
+        let kind_at = pos + MARKER_KIND_OFFSET;
+        if pos < MARKER_F_OFFSET
+            || !bytes
+                .get(pos - MARKER_F_OFFSET..kind_at)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(MARKER_PREFIX))
         {
             continue;
         }
-        let kind = &bytes[pos + MARKER_KIND_OFFSET..pos + MARKER_TAIL_NEEDED];
-        if kind.eq_ignore_ascii_case(b"json") {
-            markers.json = true;
-            markers.last_end = markers.last_end.max(base_offset + pos + MARKER_TAIL_NEEDED);
-        } else if kind.eq_ignore_ascii_case(b"code") || kind.eq_ignore_ascii_case(b"diff") {
-            markers.pointer = true;
-            markers.last_end = markers.last_end.max(base_offset + pos + MARKER_TAIL_NEEDED);
-        }
+        let is = |kind: &str| {
+            bytes
+                .get(kind_at..kind_at + kind.len())
+                .is_some_and(|found| found.eq_ignore_ascii_case(kind.as_bytes()))
+        };
+        let (found, len) = if is("json") {
+            (&mut markers.json, 4)
+        } else if is("code") || is("diff") {
+            (&mut markers.git, 4)
+        } else if is("video") {
+            (&mut markers.video, 5)
+        } else {
+            continue;
+        };
+        *found = true;
+        markers.last_end = markers.last_end.max(base_offset + kind_at + len);
     }
 }
 
 /// Single-pass `memchr`-accelerated ASCII case-insensitive precheck for
-/// `data-agent-interface-json`, `data-agent-interface-code`, and `data-agent-interface-diff`.
+/// `data-agent-interface-json`, `-code`, `-diff` and `-video`.
 /// Ordinary `<figure>` elements without a pointer attribute bypass `html5ever`.
 fn scan_markers(html: &str, until: &Until) -> Markers {
     const CHUNK: usize = 256 * 1024;
@@ -773,8 +839,8 @@ fn scan_markers_staged(
 }
 
 /// Scan `body` (in memory or staged in a verified temporary file) for eligible
-/// Git pointers (when `allow_git` is true) and tagged JSON blocks, returning
-/// `None` when the page holds none or when `until` passes before scanning
+/// Git pointers (when `allow_git` is true), named videos and tagged JSON blocks,
+/// returning `None` when the page holds none or when `until` passes before scanning
 /// finishes. Call this off the UI thread.
 pub fn prepare_body(
     body: &agent_interface_roster::views::DocumentBody,
@@ -786,41 +852,34 @@ pub fn prepare_body(
             prepare(html, allow_git, until)
         }
         agent_interface_roster::views::DocumentBody::Staged(staged) => {
-            let markers = scan_markers_staged(staged, until);
-            let want_pointers = allow_git && markers.pointer;
-            let want_json = markers.json;
-            if (!want_pointers && !want_json) || until.passed() {
+            let mut markers = scan_markers_staged(staged, until);
+            markers.git &= allow_git;
+            if !markers.any() || until.passed() {
                 return None;
             }
             let html = staged.read_html_string().ok()?;
             if until.passed() {
                 return None;
             }
-            prepare_with_markers(&html, markers, allow_git, until)
+            prepare_with_markers(&html, markers, until)
         }
     }
 }
 
-/// Scan `html` for eligible Git pointers (when `allow_git` is true) and tagged
-/// JSON blocks, returning `None` when the page holds none or when `until`
+/// Scan `html` for eligible Git pointers (when `allow_git` is true), named videos
+/// and tagged JSON blocks, returning `None` when the page holds none or when `until`
 /// passes before scanning finishes. Call this off the UI thread.
 pub fn prepare(html: &str, allow_git: bool, until: &Until) -> Option<Prepared> {
-    let markers = scan_markers(html, until);
-    prepare_with_markers(html, markers, allow_git, until)
+    let mut markers = scan_markers(html, until);
+    markers.git &= allow_git;
+    prepare_with_markers(html, markers, until)
 }
 
-fn prepare_with_markers(
-    html: &str,
-    markers: Markers,
-    allow_git: bool,
-    until: &Until,
-) -> Option<Prepared> {
-    let want_pointers = allow_git && markers.pointer;
-    let want_json = markers.json;
-    if !want_pointers && !want_json {
+fn prepare_with_markers(html: &str, wanted: Markers, until: &Until) -> Option<Prepared> {
+    if !wanted.any() {
         return None;
     }
-    let found = pointer::scan(html, until, want_pointers, want_json, markers.last_end);
+    let found = pointer::scan(html, until, wanted);
     if until.passed() || (found.pointers.is_empty() && found.json.is_empty()) {
         return None;
     }
@@ -837,13 +896,11 @@ fn prepare_with_markers(
             html: html[range.clone()].to_owned(),
             range,
         });
-        items.push((
-            insert_at,
-            Entry::Git {
-                pointer: item.pointer,
-                caption,
-            },
-        ));
+        let entry = match item.names {
+            Names::Git(pointer) => Entry::Git { pointer, caption },
+            Names::Video(video_id) => Entry::Video { video_id, caption },
+        };
+        items.push((insert_at, entry));
     }
     for (range, body) in found.json {
         let Some(insert_at) = range.start.checked_sub(1) else {
@@ -918,6 +975,8 @@ impl Resolver {
             return Rendered::Unchanged;
         };
         match entry {
+            // Its card is made from `Prepared::video`.
+            Entry::Video { .. } => Rendered::Unchanged,
             Entry::JsonTooLarge => {
                 Rendered::Refused("JSON figure exceeded the 1 MiB source limit.".into())
             }
@@ -1373,6 +1432,35 @@ mod tests {
         assert_eq!(resolver.resolve(1, &later()), Rendered::Unchanged);
     }
 
+    /// A marker of four letters or five is found wherever the border of two
+    /// pieces cuts it, in memory and staged, with nothing after it.
+    #[test]
+    fn a_marker_across_two_pieces_is_found() {
+        const PIECE: usize = 256 * 1024;
+        for kind in ["diff", "video"] {
+            let marker = format!("data-agent-interface-{kind}");
+            for before in 0..=marker.len() {
+                let html = format!("{}{marker}", " ".repeat(PIECE - before));
+                let place = format!("{kind}, {before} bytes before the border");
+                let found = scan_markers(&html, &later());
+                assert_eq!(found.last_end, html.len(), "{place}");
+
+                let mut file = tempfile::tempfile().unwrap();
+                std::io::Write::write_all(&mut file, html.as_bytes()).unwrap();
+                let staged = agent_interface_roster::views::StagedDocument::from_file(
+                    file,
+                    html.len() as u64,
+                    Vec::new(),
+                    Vec::new(),
+                    &|| true,
+                )
+                .unwrap();
+                let found = scan_markers_staged(&staged, &later());
+                assert_eq!(found.last_end, html.len(), "{place}, staged");
+            }
+        }
+    }
+
     #[test]
     fn removes_64_git_and_16_json_page_count_limits() {
         let root = tempfile::tempdir().unwrap();
@@ -1466,6 +1554,29 @@ mod tests {
         let mut resolver = Resolver::new(prepared, Vec::new());
         assert!(matches!(resolver.resolve(0, &later()), Rendered::Html(_)));
         assert_eq!(resolver.resolve(1, &later()), Rendered::Unchanged);
+    }
+
+    /// A copy kept from a peer is searched for videos, though not for Git. What
+    /// a page asks for counts only with its token and a figure's number.
+    #[test]
+    fn a_page_can_only_ask_with_its_token() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let html = format!(
+            r#"<pre data-agent-interface-json="1">1</pre><figure data-agent-interface-video="1" data-video="{id}"><figcaption>A <b>boat</b></figcaption></figure>"#
+        );
+        let prepared = prepare(&html, false, &later()).unwrap();
+        assert_eq!(prepared.video(0), None);
+        assert_eq!(prepared.video(1), Some((id, Some("A <b>boat</b>"))));
+        assert_eq!(prepared.opens(&prepared.word(1)), Some(1));
+        for word in [
+            "open:1".to_owned(),
+            "open:1:".to_owned(),
+            format!("open:1:{}", "0".repeat(32)),
+            prepared.word(1).replace("open:1", "open:-1"),
+            prepared.word(1).replace("open", "focus"),
+        ] {
+            assert_eq!(prepared.opens(&word), None, "{word}");
+        }
     }
 
     #[test]

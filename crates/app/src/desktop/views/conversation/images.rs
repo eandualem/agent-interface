@@ -281,6 +281,16 @@ pub(in crate::desktop) fn still(bytes: &[u8], side: u32) -> Option<Arc<RenderIma
     Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
 }
 
+/// `bytes` as a JPEG no longer than `side` on either side, or `None` when they
+/// are not an image this app reads.
+pub(in crate::desktop) fn jpeg(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
+    let (decoded, orientation) = decode(bytes)?;
+    let picture = upright(decoded, orientation, side).into_rgb8();
+    let mut jpeg = Cursor::new(Vec::new());
+    picture.write_to(&mut jpeg, image::ImageFormat::Jpeg).ok()?;
+    Some(jpeg.into_inner())
+}
+
 /// `image` no longer than `side` on either side, then turned upright. It
 /// shrinks first, by averaging areas, so neither step needs room beyond a
 /// copy of the result; the square bound fits either way it ends up turned.
