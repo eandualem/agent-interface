@@ -969,6 +969,7 @@ exit 2
                     Choice::NewProfile { name } => format!("new:{name}"),
                     Choice::Selected { name, .. } => format!("selected:{name}"),
                     Choice::Plain { name } => format!("plain:{name}"),
+                    Choice::SetUpCore => "set up core".into(),
                     Choice::Cancel => "cancel".into(),
                 };
                 recorded.borrow_mut().push(label);
