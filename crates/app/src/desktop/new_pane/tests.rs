@@ -671,6 +671,171 @@ mod gpui_tests {
         harness.close(&mut vcx);
     }
 
+    /// Let the finder have these agents and sessions, and type `query`: the
+    /// note over AGENTS and the top-level agents under it.
+    fn found_agents_for(
+        pane: &mut NewPane,
+        (agents, sessions): (&serde_json::Value, &[&str]),
+        query: &str,
+    ) -> (String, Vec<String>) {
+        let members = agents["items"].clone();
+        pane.team = Some(Team {
+            members: serde_json::from_value(members).unwrap(),
+        });
+        pane.sessions = sessions.iter().map(|name| (*name).to_owned()).collect();
+        pane.query = query.into();
+        pane.query_lower = query.to_lowercase();
+        let (mut note, mut names) = (String::new(), Vec::new());
+        for row in pane.rows() {
+            match row {
+                Row::Heading("AGENTS", shown) => note = shown,
+                Row::Tree(line, ..) => {
+                    if let agent_groups::Row::Agent { name, .. } = *line {
+                        names.push(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (note, names)
+    }
+
+    fn roster(agents: &serde_json::Value) -> Snapshot {
+        let mut snapshot = Snapshot::default();
+        snapshot.update(agents.to_string().as_bytes());
+        snapshot
+    }
+
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn an_offline_agent_is_found_by_its_name_after_all_that_run(cx: &mut TestAppContext) {
+        let agents = serde_json::json!({ "items": [
+            { "name": "lint", "state": "offline" },
+            { "name": "lint-coder", "state": "offline", "role": "swarm_member", "tags": ["swarm:fix"] },
+            { "name": "lint-far", "state": "offline", "machine": { "id": "other", "name": "studio" } },
+            { "name": "lint-lead", "state": "offline" },
+            { "name": "old-lint-helper", "state": "idle" },
+        ] });
+        let mut snapshot = roster(&agents);
+        let machines =
+            r#"{"machines":[{"id":"other","name":"studio","home":false,"state":"offline"}]}"#;
+        snapshot.update_machines(Some(machines.as_bytes()));
+        snapshot.swarms = vec![Swarm {
+            name: "fix".into(),
+            initiator: "lint-lead".into(),
+            members: vec!["lint-coder".into()],
+            integration: None,
+        }];
+        let (harness, mut vcx) = Harness::start("np-offline", snapshot, cx);
+        harness
+            .window
+            .update(&mut vcx, |pane, window, _| {
+                let list = (&agents, &["old-lint-helper"][..]);
+                let (_, untyped) = found_agents_for(pane, list, "");
+                assert_eq!(untyped, ["old-lint-helper", "lint-far"]);
+                let (_, typed) = found_agents_for(pane, list, "lint");
+                // The swarm of a stopped lead goes on, so it stays with those that
+                // run, though its swarm's row does not match.
+                let running = ["lint-lead", "old-lint-helper"];
+                assert_eq!(typed[..2], running, "{typed:?}");
+                assert_eq!(typed[2..], ["lint", "lint-far"], "{typed:?}");
+                window.refresh();
+            })
+            .unwrap();
+        for mark in [
+            "new-pane-state-lint-offline",
+            "new-pane-state-lint-far-unknown",
+        ] {
+            assert!(vcx.debug_bounds(mark).is_some(), "no {mark}");
+        }
+        harness.close(&mut vcx);
+    }
+
+    #[gpui::test]
+    fn an_agent_typed_in_full_is_not_cut_off_nor_behind_a_longer_name(cx: &mut TestAppContext) {
+        let agents = serde_json::json!({ "items": [
+            { "name": "lint", "state": "offline" },
+            { "name": "lint-1", "state": "idle" },
+            { "name": "lint-2", "state": "idle" },
+            { "name": "lint-3", "state": "idle" },
+            { "name": "lint-4", "state": "idle" },
+            { "name": "lint-5", "state": "idle" },
+            { "name": "lint-6", "state": "idle" },
+            { "name": "plan", "state": "idle" },
+            { "name": "plan-b", "state": "busy" },
+        ] });
+        let sessions = [
+            "lint-1", "lint-2", "lint-3", "lint-4", "lint-5", "lint-6", "plan", "plan-b",
+        ];
+        let (harness, mut vcx) = Harness::start("np-in-full", roster(&agents), cx);
+        harness
+            .window
+            .update(&mut vcx, |pane, _, _| {
+                let list = (&agents, &sessions[..]);
+                let (note, names) = found_agents_for(pane, list, "lint");
+                let shown = ["lint-1", "lint-2", "lint-3", "lint-4", "lint-5", "lint"];
+                assert_eq!(names, shown);
+                assert_eq!(note, "6 of 7");
+                // The one that works comes first in the tree.
+                let (note, names) = found_agents_for(pane, list, "Plan");
+                assert_eq!(names, ["plan", "plan-b"]);
+                assert_eq!(note, "");
+            })
+            .unwrap();
+        harness.close(&mut vcx);
+    }
+
+    /// Choosing an offline agent starts nothing: its pane leaves that to the person.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "debug_bounds is recorded only with debug assertions"
+    )]
+    fn an_offline_agent_chosen_in_a_new_pane_is_offered_to_start(cx: &mut TestAppContext) {
+        use crate::desktop::scenarios::{
+            close_browser, open_bound_browser, route_default_core, wait_until,
+        };
+        let core = FakeCore::start("np-start-offline");
+        route_default_core(&core);
+        let worker = serde_json::json!({ "items": [{ "name": "worker", "state": "offline" }] });
+        core.route("GET", "/api/agents", FakeReply::ok(worker));
+        let (_dir, window, mut vcx) = open_bound_browser(&core, true, cx);
+        wait_until(&mut vcx, window, |browser, _| {
+            !browser.new_panes.is_empty() && browser.quick_connection().is_some()
+        });
+        let finder = window
+            .read_with(&vcx, |browser, _| {
+                let (finder, _) = browser.new_panes.values().next().unwrap();
+                finder.clone()
+            })
+            .unwrap();
+        finder.update_in(&mut vcx, |finder, window, cx| {
+            finder.focus_search_for_test(window, cx);
+        });
+        vcx.refresh().unwrap();
+        vcx.simulate_input("worker");
+        wait_until(&mut vcx, window, |_, cx| {
+            finder.read(cx).offers_agent("worker")
+        });
+        vcx.simulate_keystrokes("enter");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while vcx.debug_bounds("resume-agent").is_none() {
+            assert!(Instant::now() < deadline, "no pane offers Resume");
+            vcx.run_until_parked();
+            vcx.refresh().unwrap();
+            std::thread::yield_now();
+        }
+        assert!(vcx.debug_bounds("start-agent").is_some());
+        let sent = core.requests();
+        let started = sent.iter().any(|request| request.path.ends_with("/start"));
+        assert!(!started, "{sent:?}");
+        close_browser(window, &mut vcx);
+    }
+
     #[gpui::test]
     fn typing_document_query_and_pressing_enter_emits_document_open_link(cx: &mut TestAppContext) {
         let (harness, mut vcx) = Harness::start("np-doc", Snapshot::default(), cx);
