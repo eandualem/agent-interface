@@ -872,7 +872,9 @@ into a title, what goes with the sign-ins it takes along, a Danger button and
 Keep it. While the removal runs one
 line says so and nothing leaves the page, and Join and Back are drawn as not ready;
 then one line says where the folder lies. Why a removal didn't go through stands right under
-its buttons, in the attention colour.
+its buttons, in the attention colour. Where an open terminal, or Core being busy
+with the profile, is all that stands in the way, the offer's place has one sentence
+that says so and a secondary Look again, not ready while it looks.
 
 A divider separates the footer from the form. The first-run footer tracks
 Terms, Profile and Orchestrator with checks for completed steps, an accent

@@ -1294,7 +1294,9 @@ one an earlier first run made, the page offers to remove it and join instead, so
 that no Pro is needed. It asks once more before anything goes, then says where
 the profile's folder lies now. Agent tools signed in to in that profile have to be
 signed in to again in the next one; those in your own terminal are not affected. The workspace that was on it keeps its tabs, and
-the joined profile opens in it. If Agent Interface Core finds the profile in use
+the joined profile opens in it. If only a terminal is open in the profile, the page
+says so: close it, then choose **Look again**. The same button is there while Agent
+Interface Core is busy with the profile. If Agent Interface Core finds the profile in use
 after all, the page says why and nothing changes. When Agent Interface Core refuses the
 folder, as one that overlaps another profile's, the page shows its reason:
 choose another and then **Join with this folder**. To join with a code from the command line, run
