@@ -169,10 +169,13 @@ impl Environment {
         OsString::from_vec(command)
     }
 
-    /// The tmux of the captured PATH, else at the usual places.
-    fn tmux(&self) -> io::Result<PathBuf> {
+    /// The tmux for the server at `socket`, or to start one there: that of the
+    /// captured PATH, else at the usual places. A shell on a server that no
+    /// tmux here can open would be one nobody sees, so that is an error.
+    fn tmux(&self, socket: &Path) -> io::Result<PathBuf> {
         let path = self.variables.get(OsStr::new("PATH"));
-        crate::own::choose(path.map_or(OsStr::new(""), OsString::as_os_str))
+        crate::own::Places::here(path.map_or(OsStr::new(""), OsString::as_os_str))
+            .for_server(socket, true)
     }
 
     /// Run `tmux` with the captured environment.
@@ -264,7 +267,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
     }
     // Before the lock: a tmux may take long to say its version, and other
     // windows give up on the lock after ten seconds.
-    let tmux = environment.tmux()?;
+    let tmux = environment.tmux(socket)?;
     let mut lock_path = socket.as_os_str().to_owned();
     lock_path.push(".viewer-lock");
     let lock = OpenOptions::new()

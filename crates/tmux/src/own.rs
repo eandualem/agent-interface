@@ -60,10 +60,13 @@ impl From<io::Error> for Failure {
 /// Where the app's tmux lies; Agent Interface Core looks there too. `None`
 /// without a home directory.
 pub fn place() -> Option<PathBuf> {
+    home().map(|home| home.join(".local/lib/agent-interface-tools/tmux"))
+}
+
+fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
-        .map(|home| home.join(".local/lib/agent-interface-tools/tmux"))
 }
 
 /// Put `carried`, the tmux in the app's own package, in its [`place`], unless
@@ -84,7 +87,24 @@ pub(crate) fn choose(path: &OsStr) -> io::Result<PathBuf> {
     Places::here(path).choose()
 }
 
-struct Places<'a> {
+/// A tmux that is new enough: the file, and the version it says.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Tmux {
+    pub path: PathBuf,
+    pub file: FileState,
+    pub version: String,
+}
+
+impl Tmux {
+    /// Whether this very file is still in its place.
+    pub(crate) fn is_there(&self) -> bool {
+        self.path
+            .metadata()
+            .is_ok_and(|file| state(&file) == self.file)
+    }
+}
+
+pub(crate) struct Places<'a> {
     path: &'a OsStr,
     fixed: Vec<PathBuf>,
     own: Option<PathBuf>,
@@ -93,16 +113,31 @@ struct Places<'a> {
 }
 
 impl<'a> Places<'a> {
-    fn here(path: &'a OsStr) -> Self {
-        // An app started from the Finder does not have Homebrew on its PATH.
-        let fixed: &[&str] = if cfg!(target_os = "macos") {
-            &["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux"]
-        } else {
-            &[]
-        };
+    pub(crate) fn here(path: &'a OsStr) -> Self {
+        // An app started from the Finder has a short PATH, without Homebrew,
+        // MacPorts or Nix. Agent Interface Core has the login shell's, so its
+        // server may run on a tmux from there.
+        let mut fixed: Vec<PathBuf> = Vec::new();
+        if cfg!(target_os = "macos") {
+            fixed.extend(
+                [
+                    "/opt/homebrew/bin/tmux",
+                    "/usr/local/bin/tmux",
+                    "/opt/local/bin/tmux",
+                ]
+                .map(PathBuf::from),
+            );
+            fixed.extend(home().map(|home| home.join(".nix-profile/bin/tmux")));
+            fixed.extend(std::env::var_os("USER").map(|user| {
+                Path::new("/etc/profiles/per-user")
+                    .join(user)
+                    .join("bin/tmux")
+            }));
+            fixed.push("/run/current-system/sw/bin/tmux".into());
+        }
         Self {
             path,
-            fixed: fixed.iter().map(PathBuf::from).collect(),
+            fixed,
             own: place(),
             answer: ANSWER,
             rest: REST,
@@ -135,11 +170,43 @@ impl<'a> Places<'a> {
         Some((own, file))
     }
 
-    fn choose(&self) -> io::Result<PathBuf> {
+    /// Whether the app, or Agent Interface Core, has ever put a tmux here.
+    pub(crate) fn brought(&self) -> bool {
+        self.folder().is_some_and(Path::is_dir)
+    }
+
+    fn folder(&self) -> Option<&Path> {
+        self.own.as_deref()?.parent()
+    }
+
+    /// Every tmux here that is new enough: the person's own, the app's, and
+    /// those kept from before an update.
+    pub(crate) fn all(&self) -> Vec<Tmux> {
+        let kept = self
+            .folder()
+            .and_then(|folder| fs::read_dir(folder).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| {
+                let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+                name.starts_with(b"tmux-")
+                    && path.symlink_metadata().is_ok_and(|file| executable(&file))
+            });
         let mut found = self.theirs();
         found.extend(self.ours().map(|(own, _)| own.to_owned()));
-        // The only one there is gets no question: its user checks its version.
-        let usable = (found.len() > 1)
+        found.extend(kept);
+        found.iter().filter_map(|tmux| self.asked(tmux)).collect()
+    }
+
+    pub(crate) fn choose(&self) -> io::Result<PathBuf> {
+        let mut found = self.theirs();
+        // The person's only one gets no question: its user checks its version.
+        // The app's does, as its first start since the computer's can take
+        // longer than its user waits.
+        let ask = found.len() != 1 || self.ours().is_some();
+        found.extend(self.ours().map(|(own, _)| own.to_owned()));
+        let usable = ask
             .then(|| found.iter().position(|tmux| self.usable(tmux)))
             .flatten();
         found.into_iter().nth(usable.unwrap_or(0)).ok_or_else(|| {
@@ -150,28 +217,38 @@ impl<'a> Places<'a> {
         })
     }
 
-    /// Whether this tmux is new enough. A yes holds for as long as the file is
+    fn usable(&self, tmux: &Path) -> bool {
+        self.asked(tmux).is_some()
+    }
+
+    /// This tmux, if it is new enough. A yes holds for as long as the file is
     /// the same. A no is asked again after a while: a version manager's shim
     /// stays the same file while the tmux behind it changes.
-    fn usable(&self, tmux: &Path) -> bool {
-        static ASKED: Mutex<BTreeMap<PathBuf, (FileState, Option<Instant>)>> =
-            Mutex::new(BTreeMap::new());
+    pub(crate) fn asked(&self, tmux: &Path) -> Option<Tmux> {
+        /// The version it said, or when it last said none that is new enough.
+        type Answer = (FileState, Result<String, Instant>);
+        static ASKED: Mutex<BTreeMap<PathBuf, Answer>> = Mutex::new(BTreeMap::new());
         let asked = || ASKED.lock().unwrap_or_else(PoisonError::into_inner);
-        let Ok(file) = tmux.metadata() else {
-            return false;
+        let file = state(&tmux.metadata().ok()?);
+        let is = |version: &String| Tmux {
+            path: tmux.to_owned(),
+            file,
+            version: version.clone(),
         };
-        let state = (identity(&file), file.mtime(), file.mtime_nsec());
         match asked().get(tmux) {
-            Some((then, None)) if *then == state => return true,
-            Some((then, Some(refused))) if *then == state && refused.elapsed() < self.rest => {
-                return false;
+            Some((then, Ok(version))) if *then == file => return Some(is(version)),
+            Some((then, Err(refused))) if *then == file && refused.elapsed() < self.rest => {
+                return None;
             }
             _ => {}
         }
-        let usable = ask(tmux, self.answer)
-            .is_ok_and(|output| version(&output).is_some_and(|(_, new_enough)| new_enough));
-        let refused = (!usable).then(Instant::now);
-        asked().insert(tmux.to_owned(), (state, refused));
+        let said = ask(tmux, self.answer).ok().and_then(|output| {
+            let (version, new_enough) = version(&output)?;
+            new_enough.then(|| version.to_owned())
+        });
+        let answer = said.ok_or_else(Instant::now);
+        let usable = answer.as_ref().ok().map(is);
+        asked().insert(tmux.to_owned(), (file, answer));
         usable
     }
 
@@ -234,7 +311,11 @@ impl<'a> Places<'a> {
 }
 
 /// Which file it is, and when it was last written.
-type FileState = ((u64, u64), i64, i64);
+pub(crate) type FileState = ((u64, u64), i64, i64);
+
+pub(crate) fn state(file: &Metadata) -> FileState {
+    (identity(file), file.mtime(), file.mtime_nsec())
+}
 
 fn identity(file: &Metadata) -> (u64, u64) {
     (file.dev(), file.ino())
@@ -242,6 +323,17 @@ fn identity(file: &Metadata) -> (u64, u64) {
 
 fn executable(file: &Metadata) -> bool {
     file.is_file() && file.permissions().mode() & 0o111 != 0
+}
+
+/// Orders versions by age: major, minor, and what follows them, as in 3.8a.
+pub(crate) fn newness(version: &str) -> (u32, u32, &str) {
+    let version = version.strip_prefix("next-").unwrap_or(version);
+    let (major, rest) = version.split_once('.').unwrap_or((version, ""));
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let number = |text: &str| text.parse().unwrap_or(0);
+    (number(major), number(&rest[..end]), &rest[end..])
 }
 
 /// Run `tmux -V`.
@@ -355,4 +447,4 @@ impl Drop for Held {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

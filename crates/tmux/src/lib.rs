@@ -16,6 +16,7 @@ pub mod layout;
 pub mod own;
 pub mod preflight;
 pub mod recovery;
+pub mod server;
 
 pub mod connection;
 

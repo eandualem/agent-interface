@@ -286,13 +286,13 @@ shown yet, and counts like a 500 after that. An expired view stays ended.
 ### The app's own tmux
 
 `crates/tmux/src/own.rs` has the choice of the tmux program and the way the
-app's own gets to its place. `tmux_binary` looks on `PATH`, then on macOS in
-`/opt/homebrew/bin` and `/usr/local/bin`, then at
-`~/.local/lib/agent-interface-tools/tmux`, and takes the first of 3.4 or newer.
-If none is, it takes the first it found, and whoever uses that one says what is
-wrong with it. A single candidate is taken without a question. With several,
-each is asked with `-V` and has 15 seconds, since macOS checks a file at its
-first start. A good answer holds as long as the file keeps its path, inode and
+app's own gets to its place. `tmux_binary` looks on `PATH`, then on macOS in the
+folders of Homebrew, MacPorts and Nix, which an app opened from the Dock does not
+have on its `PATH`, then at `~/.local/lib/agent-interface-tools/tmux`, and takes
+the first of 3.4 or newer. If none is, it takes the first it found, and whoever
+uses that one says what is wrong with it. A person's own tmux, if it is the only
+one here, is taken without a question. Otherwise each is asked with `-V` and has
+15 seconds, since macOS checks a file at its first start. A good answer holds as long as the file keeps its path, inode and
 modification time. Any other answer, or none, is asked for again after 30
 seconds, because a version manager's shim stays the same file while the tmux
 behind it changes. Whoever creates or recovers a shell asks before taking a lock
@@ -312,6 +312,30 @@ the next start: its version is unknown, and a server may still need it. A link
 in the place counts as no tmux and is replaced. What fails leaves the present
 file as it was; so far it is only logged. A build without `Helpers/tmux`, such
 as `cargo run` or a Linux package, brings nothing.
+
+`tmux_binary` is for starting a server. One that runs already gets its tmux from
+`crates/tmux/src/server.rs`, because an update of tmux leaves the server as it
+was, and a client gets into a server only close to its own version. Without the
+folder `agent-interface-tools` it is that of `tmux_binary`, without a question.
+With it, the newest tmux here asks the server for its version, for up to three
+seconds, and the tmux of exactly that version is used, else the newest. All of
+the person's own, the app's and the kept ones count. The choice is remembered for
+as long as the socket keeps its device, inode and modification time and the
+chosen file is the same. A socket nobody listens on has no server.
+
+Where a tmux and a server lie on different sides of tmux 3.6, one of two things
+happens. A server older than the client answers every command and even lists the
+control client, but that never says a byte, so `connect` takes a client for
+attached only once it is listed and has said something. If the client still runs
+after three seconds, silent, while the server answers, the same tmux asks for the
+server's version. A server newer than the client drops each command unheard. Both
+become an error of their own (`server::mismatched`) when the versions differ, and
+then every tmux here counts as tried, but for one of the server's version. The
+next opening says the sentence at once, and only a new or changed file is tried.
+A client that ended by itself, or a server too busy to answer, is not
+remembered. The error passes unchanged through session discovery and the start of
+a shell, and no shell is started on such a server. A local agent's pane shows
+Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
 
 ## Crate boundaries
 
@@ -460,7 +484,8 @@ command-line modes, keep their environment.
 Before attaching, the app reads the selected session’s layout and then its
 window list in separate tmux queries, so output from a user's hooks cannot mix
 into the window records. It checks the server and session identity on both
-replies and verifies the new control client after attachment. Bounded tmux
+replies and verifies the new control client after attachment, as
+[above](#the-apps-own-tmux). Bounded tmux
 command captures drain stdout and stderr via event-driven OS polling (`poll` on
 Unix) instead of a sleep loop.
 

@@ -572,7 +572,7 @@ pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Opt
     // to say its version, and other windows give up on the lock after ten seconds.
     // Opening a library seldom needs one, and its first content waits for this.
     if !matches!(mode, Use::Open) {
-        let _ = agent_interface_tmux::connection::tmux_binary();
+        agent_interface_tmux::server::prepare();
     }
     let _lock = lock(root)?;
     let mut records = registry(root)?;

@@ -18,7 +18,8 @@ const CAPTURE_LIMIT: usize = 1024 * 1024;
 /// spelling, including spaces and a leading `=`; they are not command targets.
 ///
 /// An absent server is a successful empty list. Other failures return the fixed
-/// diagnostic "Session list unavailable", never stderr or environment values.
+/// diagnostic "Session list unavailable", never stderr or environment values,
+/// except that no tmux here can open the server ([`crate::server::mismatched`]).
 /// Call this on the app's worker, not its UI thread. Failed reads must replace
 /// previous availability; cached names are not evidence that sessions are online.
 pub fn read_sessions(socket: &Path) -> io::Result<Vec<String>> {
@@ -53,18 +54,20 @@ pub fn live_pane_pids(socket: &Path, session: &str) -> io::Result<Vec<String>> {
     if names(session).as_slice() != [session] {
         return Err(unavailable());
     }
-    let mut command = command(socket).ok_or_else(unavailable)?;
-    command.args([
-        "list-panes",
-        "-s",
-        "-t",
-        &format!("={session}:"),
-        "-f",
-        "#{==:#{pane_dead},0}",
-        "-F",
-        "#{pane_pid}",
-    ]);
-    let output = capture(command, TIMEOUT).map_err(|_| unavailable())?;
+    let output = query(
+        socket,
+        &[
+            "list-panes",
+            "-s",
+            "-t",
+            &format!("={session}:"),
+            "-f",
+            "#{==:#{pane_dead},0}",
+            "-F",
+            "#{pane_pid}",
+        ],
+    )
+    .map_err(|error| said_or(error, unavailable()))?;
     let stdout = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
     let stderr = std::str::from_utf8(&output.stderr).map_err(|_| unavailable())?;
     if !output.status.success() {
@@ -86,9 +89,7 @@ pub fn live_pane_pids(socket: &Path, session: &str) -> io::Result<Vec<String>> {
 }
 
 fn list(socket: &Path, args: &[&str]) -> io::Result<String> {
-    let mut command = command(socket).ok_or_else(unavailable)?;
-    command.args(args);
-    let output = capture(command, TIMEOUT).map_err(|_| unavailable())?;
+    let output = query(socket, args).map_err(|error| said_or(error, unavailable()))?;
     let stdout = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
     let stderr = std::str::from_utf8(&output.stderr).map_err(|_| unavailable())?;
     if !output.status.success() {
@@ -125,15 +126,17 @@ fn current_path(socket: &Path, session: &str) -> Option<String> {
     if names(session).as_slice() != [session] {
         return None;
     }
-    let mut command = command(socket)?;
-    command.args([
-        "display-message",
-        "-p",
-        "-t",
-        &format!("={session}:"),
-        "#{pane_current_path}",
-    ]);
-    let output = capture(command, TIMEOUT).ok()?;
+    let output = query(
+        socket,
+        &[
+            "display-message",
+            "-p",
+            "-t",
+            &format!("={session}:"),
+            "#{pane_current_path}",
+        ],
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -163,7 +166,7 @@ pub fn session_gone(error: &io::Error) -> bool {
 }
 
 /// Whether no server listens at `socket`. Never waits for one that is busy.
-fn no_server(socket: &Path) -> bool {
+pub(crate) fn no_server(socket: &Path) -> bool {
     use rustix::io::{Errno, FdFlags, fcntl_setfd};
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, connect};
     let connected = || {
@@ -192,13 +195,15 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
     if names(session).as_slice() != [session] {
         return Err(unavailable());
     }
-    let mut command = command(socket).ok_or_else(unavailable)?;
-    command.args([
-        "list-sessions",
-        "-F",
-        "#{session_id}|#{pid}|#{session_name}",
-    ]);
-    let output = capture(command, TIMEOUT).map_err(|_| unavailable())?;
+    let output = query(
+        socket,
+        &[
+            "list-sessions",
+            "-F",
+            "#{session_id}|#{pid}|#{session_name}",
+        ],
+    )
+    .map_err(|error| said_or(error, unavailable()))?;
     if !output.status.success() {
         tracing::debug!(
             event = "session_query_failed",
@@ -282,11 +287,36 @@ fn policy(line: &str) -> Option<AttachmentPolicy> {
 }
 
 /// Every query uses the same isolated, non-starting client and bounded capture.
-fn command(socket: &Path) -> Option<Command> {
-    if !socket.is_absolute() {
-        return None;
+/// A server newer than the tmux used gets another one, if one here fits it.
+fn query(socket: &Path, args: &[&str]) -> io::Result<Output> {
+    let run = || {
+        let mut command = command(socket)?;
+        command.args(args);
+        capture(command, TIMEOUT)
+    };
+    let output = run()?;
+    if crate::server::refuses(socket, &output) {
+        crate::server::look(socket)?;
+        return run();
     }
-    let mut command = Command::new(crate::connection::tmux_binary().ok()?);
+    Ok(output)
+}
+
+/// A server that no tmux here can open is said as it is; the rest is `fixed`.
+fn said_or(error: io::Error, fixed: io::Error) -> io::Error {
+    if crate::server::mismatched(&error) {
+        error
+    } else {
+        fixed
+    }
+}
+
+fn command(socket: &Path) -> io::Result<Command> {
+    let parent = socket
+        .parent()
+        .filter(|_| socket.is_absolute())
+        .ok_or_else(unavailable)?;
+    let mut command = Command::new(crate::server::tmux_for(socket)?);
     command
         .env_clear()
         .envs(std::env::vars_os().filter(|(key, _)| {
@@ -309,11 +339,11 @@ fn command(socket: &Path) -> Option<Command> {
         }))
         // -S is authoritative. Also keep temporary socket state in this explicit
         // namespace; fixture callers supply an existing private parent directory.
-        .env("TMUX_TMPDIR", socket.parent()?)
+        .env("TMUX_TMPDIR", parent)
         // These machine-readable replies are UTF-8, even in a POSIX locale.
         .args(["-u", "-N", "-S"])
         .arg(socket);
-    Some(command)
+    Ok(command)
 }
 
 fn unavailable() -> io::Error {

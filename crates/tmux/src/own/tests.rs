@@ -3,14 +3,14 @@ use tempfile::TempDir;
 
 /// A computer of its own: a home, one folder on PATH and one fixed place. A
 /// small script that answers `-V` stands for each tmux.
-struct Computer {
+pub(crate) struct Computer {
     root: TempDir,
     answer: Duration,
     rest: Duration,
 }
 
 impl Computer {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         for folder in ["home", "path", "fixed", "package"] {
             fs::create_dir(root.path().join(folder)).unwrap();
@@ -22,19 +22,19 @@ impl Computer {
         }
     }
 
-    fn at(&self, path: &str) -> PathBuf {
+    pub(crate) fn at(&self, path: &str) -> PathBuf {
         self.root.path().join(path)
     }
 
-    fn own(&self) -> PathBuf {
+    pub(crate) fn own(&self) -> PathBuf {
         self.at("home/.local/lib/agent-interface-tools/tmux")
     }
 
-    fn kept(&self, version: &str) -> PathBuf {
+    pub(crate) fn kept(&self, version: &str) -> PathBuf {
         self.own().with_file_name(format!("tmux-{version}"))
     }
 
-    fn places<T>(&self, then: impl FnOnce(&Places<'_>) -> T) -> T {
+    pub(crate) fn places<T>(&self, then: impl FnOnce(&Places<'_>) -> T) -> T {
         then(&Places {
             path: self.at("path").as_os_str(),
             fixed: vec![self.at("fixed/tmux")],
@@ -66,7 +66,7 @@ impl Computer {
     }
 }
 
-fn script(path: &Path, body: &str) {
+pub(crate) fn script(path: &Path, body: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
@@ -84,7 +84,7 @@ fn hangs(path: &Path, asked: &Path) {
     );
 }
 
-fn lines(path: &Path) -> usize {
+pub(crate) fn lines(path: &Path) -> usize {
     fs::read_to_string(path).unwrap_or_default().lines().count()
 }
 
@@ -234,6 +234,20 @@ fn a_present_one_that_gives_no_answer_is_not_replaced() {
     assert!(matches!(failure, Err(Failure::Other(_))), "{failure:?}");
     assert_eq!(fs::read(computer.own()).unwrap(), before);
     assert_eq!(computer.there(), ["tmux"]);
+}
+
+/// Its first start since the computer's can take longer than its user waits.
+#[test]
+fn the_apps_only_tmux_is_asked_before_it_is_used() {
+    let computer = Computer::new();
+    let asked = computer.at("asked");
+    script(
+        &computer.own(),
+        &format!("echo >>'{}'\necho 'tmux 3.8a'", asked.display()),
+    );
+    assert_eq!(computer.choose(), computer.own());
+    assert_eq!(computer.choose(), computer.own());
+    assert_eq!(lines(&asked), 1);
 }
 
 #[test]

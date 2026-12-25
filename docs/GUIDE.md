@@ -824,8 +824,13 @@ data, rather than treating the last successful state as current. When Agent
 Interface Core does not answer in time, the sidebar says "not answering" and how long
 ago it last read the agents. When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
-the agents, until they do. These are
-polled observations, so changes appear after the next successful response.
+the agents, until they do, and an agent's pane that cannot be opened says the same.
+These are polled observations, so changes appear after the next successful response.
+
+Another terminal says so itself when it runs on a tmux that no tmux on this computer
+can open, as after an update of tmux. It goes on running. Install the tmux version it
+names to open it, or restart the computer: the pane then opens with a new shell in its
+saved folder, and what ran in it has ended.
 
 ## Organize workspaces and tabs
 
