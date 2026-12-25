@@ -205,7 +205,8 @@ and profile, its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
 every workspace. Parts of words are enough, in any order: `ri spl` finds
 **Split right**. Each group shows its best answer first, and an agent is found
-by its machine too. Each tab shows a small picture of its panes, coloured where an
+by its machine too. An offline agent is listed once you type, after those that
+run; choose it to open its pane, which offers **Resume** and **Start new**. Each tab shows a small picture of its panes, coloured where an
 agent needs you or is working. Pinned tabs stay at the top in a shaded block,
 which scrolls only when the window is too short for it; the rest scroll under them once twelve tabs are in sight, and **New tab** stays
 below. When a tab that needs you is scrolled out of sight, an arrow at the end
@@ -218,6 +219,8 @@ each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
+The section lists an offline agent only while its reviews or swarms go on, or
+while its browser asks for you. Jump finds the others by name.
 
 If a session ends before you choose **Stop agent**, the notice says no
 session was running. If Core confirms it cleared a previous session record,
@@ -1233,7 +1236,7 @@ runs: its mark in the list is a question mark, and the menu says so. It offers
 **Resume** and **Start new** then, last and in grey, only while Core itself lists the
 agent as unknown and its machine is connected. This holds for an agent on this machine
 too. The Team view can group agents by **Machine**, and Jump shows each agent's
-state and machine.
+state and machine, or why its state is not known.
 
 An offline machine can still have a running agent. If the agent's menu
 offers **Stop**, once you confirm it the app shows **Stopping** with the

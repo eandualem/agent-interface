@@ -551,6 +551,23 @@ impl LiveAgents {
         current.names.clone()
     }
 
+    /// The registered agents that the home calls offline, so those that are not in
+    /// [`Self::active`], sorted by name. Without the ones a swarm brought, as in
+    /// Team. None until a roster read without an error. What is known of each,
+    /// [`Self::known`] says: it may run all the same.
+    pub fn offline(&self) -> Option<Vec<String>> {
+        let names = self.names()?;
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref()?;
+        let offline = names.iter().filter(|name| {
+            let status = current.statuses.get(*name);
+            let details = snapshot.details.get(*name);
+            status.is_some_and(|status| status.state == AgentState::Offline)
+                && !details.is_some_and(|details| details.swarm_agent)
+        });
+        Some(offline.cloned().collect())
+    }
+
     pub fn get(&self, name: &str) -> Rc<Status> {
         let current = self.0.current.borrow();
         if name.is_empty() {
