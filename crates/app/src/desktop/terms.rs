@@ -422,12 +422,14 @@ impl Terms {
             body = div().child(problem.clone());
         }
         body = body.when_some(self.problem.clone(), |body, problem| {
+            let words = format!("Setup could not finish. {problem}");
             body.child(
                 ui::text(
                     div().pt(px(t.space.s10)).text_color(c.attention_text),
                     &t.text.meta,
                 )
-                .child(format!("Setup could not finish. {problem}")),
+                .child(words.clone())
+                .debug_selector(move || words),
             )
             .when(self.choice.is_some() || self.earlier.is_none(), |body| {
                 body.child("Choose Accept to try again.")
@@ -527,4 +529,64 @@ pub(super) fn exercise_skip(handle: gpui::AnyWindowHandle, cx: &mut gpui::Visual
         .unwrap();
     clock.set(tokens().motion.scene_ms);
     cx.refresh().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::VisualTestContext;
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    #[gpui::test]
+    fn an_acceptance_that_cannot_be_saved_says_where_and_what_to_do(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        Settings::default().apply();
+        let folder = settings::path().unwrap().parent().unwrap().to_path_buf();
+        // A file in the folder's place: not even root can save there.
+        std::fs::write(&folder, "").unwrap();
+        let reason = std::fs::create_dir_all(&folder).unwrap_err();
+
+        let opened = Rc::new(Cell::new(false));
+        let opens = opened.clone();
+        cx.update(|cx| show(Ok(None), false, move |_| opens.set(true), cx))
+            .unwrap();
+        let window = cx.update(|cx| cx.windows()[0]);
+        let terms = window.downcast::<Terms>().unwrap();
+        let mut cx = VisualTestContext::from_window(window, cx);
+        // The save runs on a thread of its own.
+        let accept = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while terms.read_with(cx, |view, _| view.saving).unwrap_or(false) {
+                assert!(Instant::now() < deadline, "the save did not end");
+                std::thread::sleep(Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            cx.run_until_parked();
+        };
+
+        accept(&mut cx);
+        let said = format!(
+            "Your settings can't be saved in {}. Make sure that you can write there and that \
+             the disk isn't full, then choose Accept again. ({reason})",
+            folder.display()
+        );
+        let problem = terms
+            .read_with(&cx, |view, _| view.problem.clone())
+            .unwrap();
+        // debug_bounds wants a name that lives as long as the program.
+        let shown = cx.debug_bounds(Box::leak(said.into_boxed_str()));
+        assert!(shown.is_some(), "instead: {problem:?}");
+        assert!(pending() && !opened.get(), "opened without an acceptance");
+
+        std::fs::remove_file(&folder).unwrap();
+        accept(&mut cx);
+        assert!(opened.get() && !pending());
+        assert!(accepted(&settings::load()));
+    }
 }
