@@ -129,6 +129,23 @@ impl<'a> Adds<'a> {
         form.update(self.cx, |form, cx| form.can_start(cx))
     }
 
+    /// What the form holds: its name, folder, place, repository, machine, tool.
+    fn filled(&mut self) -> [Option<String>; 6] {
+        self.form().read_with(self.cx, |form, cx| {
+            let typed = |field: &Entity<NameField>| Some(field.read(cx).value().to_owned());
+            [
+                typed(&form.name),
+                form.project
+                    .as_ref()
+                    .map(|folder| folder.display().to_string()),
+                typed(&form.place),
+                typed(&form.repository),
+                form.machine.clone(),
+                form.runtime.clone(),
+            ]
+        })
+    }
+
     /// What the page after a start says of it, once it didn't start.
     fn failure(&mut self) -> Option<String> {
         self.page.read_with(self.cx, |page, cx| {
@@ -324,5 +341,35 @@ fn only_a_start_core_refused_here_brings_the_help(cx: &mut gpui::TestAppContext)
         adds.starts();
         assert_eq!(adds.sent(), 1);
         assert!(adds.failure().is_some() && !adds.shows("sandbox-help"));
+    }
+}
+
+#[gpui::test]
+fn try_again_brings_the_form_back_as_it_was_filled_in(cx: &mut gpui::TestAppContext) {
+    for machine in [None, Some(REMOTE)] {
+        let mut adds = Adds::open(Some(ready()), false, cx);
+        if machine.is_some() {
+            adds.choose(machine);
+        }
+        adds.form().update(adds.cx, |form, cx| {
+            form.more = true;
+            for (field, typed) in [
+                (&form.name, "helper"),
+                (&form.place, "acme/backend"),
+                (&form.repository, "acme/app"),
+            ] {
+                field.update(cx, |field, cx| field.set_value(typed, cx));
+            }
+        });
+        adds.settle();
+        let filled = adds.filled();
+        adds.starts();
+        assert_eq!(adds.failure().as_deref(), Some(REFUSED));
+
+        adds.click("setup-try-again");
+        assert_eq!(adds.filled(), filled);
+        // By the keys, which are in the form again.
+        adds.starts();
+        assert_eq!(adds.sent(), 2, "{machine:?}");
     }
 }

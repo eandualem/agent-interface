@@ -1297,6 +1297,13 @@ impl Form {
         }
     }
 
+    /// Add agent's start didn't come through: its form goes on as it was left,
+    /// and its next start is a new request.
+    pub fn reopen(&mut self) {
+        self.finished = false;
+        self.ticket.begin();
+    }
+
     fn finish(&mut self, event: Event, cx: &mut Context<Self>) {
         if self.finished {
             return;

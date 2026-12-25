@@ -913,6 +913,8 @@ start there as well. Where Agent Interface Core refused a start on this computer
 the page that says NAME didn't start asks the computer again and shows the help
 under Try again and Back, below Core's reason, without saying that it was the
 reason; there the restart holds Try again. A start that failed otherwise shows none.
+Try again brings the form back as it was filled in, unless what came of the start
+isn't known: it then asks about that same start.
 
 When
 something needs the person, the same shape holds the screen for it: under

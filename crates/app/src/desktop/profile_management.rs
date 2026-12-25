@@ -267,6 +267,8 @@ pub(super) struct Management {
     profile_id: Option<String>,
     directory: Option<PathBuf>,
     setup: Option<(gpui::Entity<setup::Pane>, gpui::Subscription)>,
+    /// Where the page is scrolled to, also after a setup stood in its place.
+    scroll: gpui::ScrollHandle,
     choices: Option<(gpui::Entity<choices::Form>, gpui::Subscription)>,
     /// A shell in a profile on the Rust service, with Git's commands to run there.
     sign_in: Option<(gpui::Entity<sign_in::Pane>, gpui::Subscription)>,
@@ -306,6 +308,7 @@ impl Management {
             profile_id: profile.clone(),
             directory: None,
             setup: None,
+            scroll: gpui::ScrollHandle::new(),
             choices: None,
             sign_in: None,
             secrets: None,
@@ -501,21 +504,33 @@ impl Management {
         self.ticket.begin();
         let profile = self.profile_id.clone();
         let setup = cx.new(|cx| setup::Pane::new(client, directory, profile, cx));
-        self.attach_setup(setup, window, cx);
+        self.attach_setup(setup, None, window, cx);
     }
+    /// Show `setup`. The `form` it was started from comes back, as it was
+    /// filled in, when the person tries again.
     fn attach_setup(
         &mut self,
         setup: gpui::Entity<setup::Pane>,
+        mut form: Option<(gpui::Entity<choices::Form>, gpui::Subscription)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&setup.read(cx).focus.clone(), cx);
         cx.subscribe(&setup, |_, _, open: &Open, cx| cx.emit(open.clone()))
             .detach();
-        cx.subscribe(&setup, |pane, _, _: &setup::Again, cx| {
-            pane.setup = None;
-            cx.notify();
-        })
+        cx.subscribe_in(
+            &setup,
+            window,
+            move |pane, _, _: &setup::Again, window, cx| {
+                pane.setup = None;
+                pane.choices = form.take();
+                if let Some((form, _)) = &pane.choices {
+                    form.update(cx, |form, _| form.reopen());
+                    window.focus(&form.read(cx).focus.clone(), cx);
+                }
+                cx.notify();
+            },
+        )
         .detach();
         let subscription = cx.subscribe_in(&setup, window, |pane, setup, _: &Back, window, cx| {
             if !pane
@@ -591,9 +606,10 @@ impl Management {
                         }))
                     }
                 };
-                pane.choices = None;
+                let form = pane.choices.take();
                 if let Some(setup) = setup {
-                    pane.attach_setup(setup, window, cx);
+                    let form = form.filter(|_| matches!(event, choices::Event::Submit));
+                    pane.attach_setup(setup, form, window, cx);
                 } else {
                     window.focus(&pane.focus, cx);
                 }
@@ -1771,6 +1787,7 @@ impl Render for Management {
             .id("profile-management-body")
             .size_full()
             .scrolls_y()
+            .track_scroll(&self.scroll)
             .pb(px(t.space.s24))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
