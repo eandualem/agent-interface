@@ -91,6 +91,37 @@ fn a_profile_is_joined_with_keys_only(cx: &mut TestAppContext) {
     assert_eq!(sent[0]["join"]["root"], json!(folder));
 }
 
+/// Held on from the screen before, Space would press the button that has the keys
+/// now as it is let go. In a field it goes on writing.
+#[gpui::test]
+fn a_held_space_presses_no_button_and_writes_on_in_a_field(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (_view, _bound, cx) = alone(&machine, None, cx);
+    tabs(2, cx);
+    held("space", cx);
+    assert_asked(cx);
+    press("space", cx);
+    assert!(shows("join-folder", cx));
+
+    // Past the code to the folder.
+    tabs(1, cx);
+    let goes_on = cx.update(|window, cx| {
+        let keystroke = Keystroke {
+            key: "space".into(),
+            key_char: Some(" ".into()),
+            ..Keystroke::default()
+        };
+        let event = KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(gpui::PlatformInput::KeyDown(event), cx)
+    });
+    // The platform writes it where nobody took it.
+    assert!(goes_on.propagate);
+}
+
 #[gpui::test]
 fn tab_stays_in_first_run_and_reaches_skip(cx: &mut TestAppContext) {
     let machine = Machine::fresh();

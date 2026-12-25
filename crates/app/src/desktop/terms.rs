@@ -783,6 +783,7 @@ mod tests {
         // Move folders, then Open library in place.
         keys.press("tab", 2);
         keys.held("enter");
+        keys.held("space");
         assert!(keys.choice().is_none());
         keys.press("enter", 1);
         assert!(keys.choice() == Some(Choice::InPlace));
