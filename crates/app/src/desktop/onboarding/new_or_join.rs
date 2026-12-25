@@ -221,6 +221,10 @@ impl Onboarding {
             // What failed, or is still to be answered, is about it.
             (self.joined, self.starting, self.opening) = (None, None, None);
             self.service = Service::Ready;
+            // The last check still lists it. Core ran to remove it.
+            if let Some(probe) = &mut self.probe {
+                (probe.core, probe.joined) = (Core::NoProfile, None);
+            }
             self.ask();
             cx.notify();
         }

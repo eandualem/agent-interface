@@ -754,9 +754,11 @@ looks the same. So where the list can't be read, Set up a new profile first has
 Core start its service, with the `start_service` below (`Onboarding::start_stopped`):
 if Core then lists a profile, first run goes on with that one as if it had been
 listed at once, and else with the name. A join is answered by Core. A list with a
-profile in it, also a failed or locked one, asks nothing. Once the question shows, no later check changes the way; only the
-person does. Back from the name screen drops the flow, while nothing was sent
-(`Flow::unsent`).
+profile in it, also a failed or locked one, asks nothing. Once the question
+shows, no later check changes the way; only the person does. Back from the name
+screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
+removes the profile setup goes on with, the question is asked anew, as on a
+computer without one.
 
 These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
