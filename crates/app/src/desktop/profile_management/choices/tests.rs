@@ -1590,6 +1590,40 @@ fn a_tool_that_is_too_old_is_updated_and_waited_for_until_core_has_seen_it(
     too_old(cx);
 }
 
+#[gpui::test]
+fn an_installer_that_ends_leaves_the_tool_chosen_meanwhile(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-chosen-meanwhile", &root, None, &[]);
+    let old = json!({"sign_in": false, "managed_modes": [], "reason": "unsupported_version",
+                     "installed_version": "0.1.0", "minimum_version": "0.2.0"});
+    server.route(
+        "GET",
+        ACCOUNTS,
+        pools((json!("a"), old), usable(json!("b"))),
+    );
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    form.update_in(cx, |view, window, cx| {
+        view.installer = |_| (install::Outcome::Done, "/usr/bin:/bin".into());
+        view.step_tool(1, cx);
+        assert_eq!(view.runtime.as_deref(), Some("codex"));
+        let ticket = view.ticket.0.clone();
+        view.go_on(&ticket, window, cx);
+        // It still runs as the person goes on with the other tool.
+        assert_eq!(view.updating().as_deref(), Some("Codex"));
+        view.step_tool(1, cx);
+        assert!(view.can_start(cx));
+    });
+    settle(cx);
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.installing.is_empty(), "it ended");
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+        assert!(view.can_start(cx));
+        assert_eq!(view.needs("codex"), Some(Needs::Look));
+    });
+}
+
 /// A guide whose tools are all installed, while Core still answers for the
 /// machine as it was before.
 fn guide_not_seen_yet<'a>(
