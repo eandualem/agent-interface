@@ -619,7 +619,7 @@ with tempfile.TemporaryDirectory(prefix="ai-writing-") as d:
                                      next_before_id=None, older=None, requests=[], runs=[], browsers=[],
                                      sign_ins=[], total=0)
             if path == "/health":
-                body = dict(status="ok", version="0.5.2")
+                body = dict(status="ok", version="0.5.6")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/agents":

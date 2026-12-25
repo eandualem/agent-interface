@@ -255,7 +255,7 @@ esac
 exit 2
 """)
         replies = {
-            "/health": dict(healthy=True, version="0.5.5", **(dict(cannot_confine=cannot) if cannot else {})),
+            "/health": dict(healthy=True, version="0.5.6", **(dict(cannot_confine=cannot) if cannot else {})),
             "/api/profile": dict(served, capabilities=capabilities),
             "/api/status/services": dict(machines=[dict(served["machine"], name="laptop", home=True, state="online")]),
             "/api/runtime-accounts": held,

@@ -208,7 +208,7 @@ exit 2
             path = self.path.partition("?")[0]
             status, body = 200, dict(items=[], has_more=False, next_cursor=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
             if path == "/health":
-                body = dict(status="ok", version="0.5.5")
+                body = dict(status="ok", version="0.5.6")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/agents":

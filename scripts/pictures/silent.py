@@ -84,7 +84,7 @@ PLANS = [plan(name) for name in AGENTS if AGENTS[name][3]]
 
 def answers(served):
     return {
-        "/health": dict(status="ok", version="0.5.5", **(dict(tmux_mismatch=TMUX) if misfit.is_set() else {})),
+        "/health": dict(status="ok", version="0.5.6", **(dict(tmux_mismatch=TMUX) if misfit.is_set() else {})),
         "/api/profile": served,
         "/api/agents": dict(items=[agent(name) for name in AGENTS]),
         "/api/swarms": dict(items=[SWARM]),

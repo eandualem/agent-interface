@@ -164,7 +164,7 @@ def swarm(hold):
 
 def answers():
     return {
-        "/health": dict(status="ok", version="0.5.5"),
+        "/health": dict(status="ok", version="0.5.6"),
         "/api/agents": dict(items=[agent(hold) for hold in HOLDS]),
         "/api/swarms": dict(items=[swarm(hold) for hold in HOLDS if "lead" in hold]),
         "/api/status/services": dict(machines=[dict(machine, home=machine is HERE, state="online") for machine in (HERE, BUILD, LONG)]),

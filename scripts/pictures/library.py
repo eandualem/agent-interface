@@ -178,7 +178,7 @@ with tempfile.TemporaryDirectory(prefix="ai-library-") as d:
             parts = path.strip("/").split("/")
             status, body = 200, dict(items=[], has_more=False, next_cursor=None, next_before_id=None)
             if path == "/health":
-                body = dict(status="ok", version="0.5.2")
+                body = dict(status="ok", version="0.5.6")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/documents":
