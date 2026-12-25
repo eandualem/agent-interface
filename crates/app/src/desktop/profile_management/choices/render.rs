@@ -1048,6 +1048,11 @@ impl Form {
                     // arrow keys never change the tool.
                     let repository = form.repository.read(cx).focus.is_focused(window);
                     match event.keystroke.key.as_str() {
+                        // Each press asks for the next step: a key held on goes
+                        // through none of them. The instructions take its lines.
+                        key @ ("enter" | "escape")
+                            if (key == "escape" || !brief)
+                                && crate::desktop::held::is_held(event) => {}
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
                         "enter" if !brief => form.press(&expected, window, cx),
                         // Up and down move between the tools that can run.

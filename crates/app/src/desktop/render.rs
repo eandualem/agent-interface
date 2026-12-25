@@ -1272,6 +1272,7 @@ impl Render for Browser {
                 browser.close_peek(cx);
                 browser.peer_click = None;
             }))
+            .capture_key_up(super::held::let_go)
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
                     browser.peer_click = None;
