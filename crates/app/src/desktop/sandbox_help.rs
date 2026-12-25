@@ -14,7 +14,7 @@ use super::{
 use crate::profiles::Client;
 use agent_interface_roster::profiles::{
     Connection, ToolMissing,
-    sandbox::{Check, Then},
+    sandbox::{Check, Then, What},
 };
 use gpui::{Context, EventEmitter, SharedString, div, prelude::*, px};
 
@@ -236,6 +236,12 @@ impl SandboxHelp {
     /// after a restart since.
     pub fn tool_unusable(&self) -> bool {
         self.tool_unusable
+    }
+
+    /// Whether Core names Git among what is missing.
+    pub fn git_missing(&self) -> bool {
+        let check = self.check.as_ref();
+        check.is_some_and(|check| check.missing.iter().any(|one| one.what == What::Git))
     }
 
     /// The command that adds what is missing, until it was copied.

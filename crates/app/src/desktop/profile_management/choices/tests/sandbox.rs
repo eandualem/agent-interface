@@ -424,7 +424,7 @@ fn a_missing_git_offers_no_start_without_a_sandbox(cx: &mut gpui::TestAppContext
         .update(guide.cx, |form, cx| form.check_sandbox(cx));
     settle(guide.cx);
     assert!(guide.shows("sandbox-missing-1"));
-    assert!(!guide.offers() && !guide.shows("without-sandbox"));
+    assert!(!guide.offers());
     let mode = |form: &Form, cx: &gpui::App| form.mode(cx);
     assert_eq!(guide.form.read_with(guide.cx, mode), Mode::Sandboxed);
     assert_eq!(guide.button(), Some("Copy the command"));

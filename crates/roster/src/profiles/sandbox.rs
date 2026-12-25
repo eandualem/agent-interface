@@ -18,9 +18,24 @@ pub enum Then {
     Nothing,
 }
 
+/// Which thing is missing, where this app has to know it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    /// A Git that agents can use.
+    Git,
+    /// Another one, or one that Core doesn't name.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 /// One thing the computer lacks, in Core's words.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Missing {
+    /// Which one it is.
+    #[serde(default)]
+    pub what: What,
     /// What it is, in a few words.
     pub title: String,
     /// Why the sandbox needs it, and what adding it means.
@@ -69,6 +84,7 @@ mod tests {
             Check {
                 ready: false,
                 missing: vec![Missing {
+                    what: What::Other,
                     title: "Example title".into(),
                     why: "Example reason.".into(),
                 }],
