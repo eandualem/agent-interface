@@ -45,6 +45,22 @@ pub(super) fn resume_profile(probe: &Probe, kept: &mut Kept, id: &str) -> Result
     }
 }
 
+/// This computer once Core has started its service, for a person who asked for
+/// that. What it lists then decides, so a list that still can't be read is a
+/// failure.
+pub(super) fn started(probe: &Probe, kept: &mut Kept) -> Result<Probe, String> {
+    let client = probe
+        .client()
+        .ok_or("Agent Interface Core couldn't be reached.")?;
+    start_service(probe, &client, kept)?;
+    let mut now = probe.clone();
+    now.ask();
+    if now.core == Core::ListUnavailable {
+        return Err("Agent Interface Core stopped answering after it was started.".into());
+    }
+    Ok(now)
+}
+
 /// Have Core start this computer's service, or say why it didn't. A Core from
 /// before `start_service` is asked for `discover_profiles` instead, which
 /// starts the service too; what else that finds is never used.

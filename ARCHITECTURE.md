@@ -750,11 +750,15 @@ Which of the two it is, is asked once nothing is missing
 (`desktop/onboarding/new_or_join.rs`), and nothing is sent while it is asked. The
 question shows where Core lists no profile at all, or no list can be read: on a
 fresh computer Core's service doesn't run, and a stopped one with a profile
-looks the same. A new profile then keeps the one there is, and a join is
-answered by Core. A list with a profile in it, also a failed or locked one, asks
-nothing. Once the question shows, no later check changes the way; only the
-person does. Back from the name screen drops the flow, while nothing was sent
-(`Flow::unsent`).
+looks the same. So where the list can't be read, Set up a new profile first has
+Core start its service, with the `start_service` below (`Onboarding::start_stopped`):
+if Core then lists a profile, first run goes on with that one as if it had been
+listed at once, and else with the name. A join is answered by Core. A list with a
+profile in it, also a failed or locked one, asks nothing. Once the question
+shows, no later check changes the way; only the person does. Back from the name
+screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
+removes the profile setup goes on with, the question is asked anew, as on a
+computer without one.
 
 These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
@@ -7019,7 +7023,15 @@ New workspace is one popover: a name, the profiles to bind it to, and New
 profile. Without Agent Interface Core the name is typed in place. Where Core is
 installed but its service can't be reached (`Error::NotRunning`, exit code 3 of its
 command), the popover says so and leads to Core's setup, as Settings › Profiles
-does; Core answers the same whether it was never set up or is stopped. Choosing a
+does; Core answers the same whether it was never set up or is stopped. That click
+starts the service before anything is asked (`onboarding::SetUpFrom`,
+`Clicked::SetUp`), once tmux and Git are there. If Core then lists a profile, served
+yet or not, setup closes and what was clicked in is there again: New workspace with
+the name typed, the popover for a workspace's profile, or Settings › Profiles; no
+workspace is made. An empty list asks for a new profile or one to join, and a service
+that doesn't start, or whose list still can't be read, is "Agents can't start yet",
+whose Try again starts it again. The app never starts it without such a click, but
+for a saved profile that first run carries on with. Choosing a
 profile runs the authenticated selection before the workspace is saved; the
 workspace takes the typed name, or the profile's when none was typed.
 

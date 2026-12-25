@@ -41,8 +41,11 @@ pub(super) enum Choice {
     Plain {
         name: String,
     },
-    /// Agent Interface Core doesn't run here: open its setup.
-    SetUpCore,
+    /// Agent Interface Core doesn't run here: open its setup, and come back
+    /// with `name`.
+    SetUpCore {
+        name: String,
+    },
     Cancel,
 }
 
@@ -209,6 +212,10 @@ impl ProfilePicker {
         };
         picker.refresh(cx);
         picker
+    }
+    /// Type `name`, as it was before the popover went.
+    pub fn type_name(&self, name: &str, cx: &mut Context<Self>) {
+        self.name.update(cx, |field, cx| field.set_value(name, cx));
     }
     fn typed(&self, cx: &gpui::App) -> String {
         self.name.read(cx).value().trim().to_owned()
@@ -689,7 +696,10 @@ impl Render for ProfilePicker {
                                     )
                                     .debug_selector(|| "profiles-set-up-core".into())
                                     .on_click(cx.listener(
-                                        |picker, _, _, cx| picker.finish(Choice::SetUpCore, cx),
+                                        |picker, _, _, cx| {
+                                            let name = picker.typed(cx);
+                                            picker.finish(Choice::SetUpCore { name }, cx)
+                                        },
                                     )),
                                 )
                             })
@@ -970,7 +980,7 @@ exit 2
                     Choice::NewProfile { name } => format!("new:{name}"),
                     Choice::Selected { name, .. } => format!("selected:{name}"),
                     Choice::Plain { name } => format!("plain:{name}"),
-                    Choice::SetUpCore => "set up core".into(),
+                    Choice::SetUpCore { name } => format!("set up core:{name}"),
                     Choice::Cancel => "cancel".into(),
                 };
                 recorded.borrow_mut().push(label);
