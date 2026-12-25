@@ -1798,11 +1798,6 @@ impl Browser {
                     }
                     browser.save_keys_for_quick(window, cx);
                     browser.quick.keyed = true;
-                    // A page pressed before holds the native keyboard (X11
-                    // gives it to the page's own window): take it back.
-                    for (view, _) in browser.views.values() {
-                        view.read(cx).release_native();
-                    }
                     if let Some(focus) = &browser.navigation {
                         window.focus(focus, cx);
                     }

@@ -82,8 +82,11 @@ build it on your computer.
 With the runtime prerequisites installed, install the latest release with:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -nv -O- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
+
+It downloads with curl, or with wget where there is no curl, as on a new Ubuntu
+desktop; the shell then says first that it can't find curl.
 
 The installer downloads the matching archive and checks its SHA-256 checksum
 before extracting or running it. You can also download and inspect `install.sh`
@@ -109,7 +112,8 @@ example uses Apple silicon; substitute the filename you downloaded for your
 computer.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh -o install.sh ||
+  wget -nv -O install.sh https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh
 sh install.sh --archive "$HOME/Downloads/agent-interface-aarch64-apple-darwin.tar.gz"
 ```
 
@@ -230,7 +234,7 @@ Open your **Ubuntu 24.04 or newer** distribution from the Windows Start menu.
 Run the installer in its Linux terminal, not PowerShell:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh || wget -nv -O- https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh)"
 ```
 
 The installer installs missing runtime packages, downloads the prebuilt app,
@@ -281,6 +285,10 @@ manifest can't be downloaded, the installer tries once more five seconds later,
 then finishes with the app installed, leaves any Agent Interface Core already
 installed as it is, and says Agent Interface Core was not installed or not
 updated.
+
+If your terminal does not look for programs in `~/.local/bin`, the installer
+gives the whole path, `~/.local/bin/agent-interface`, which works at once. It
+changes no shell's settings. Ubuntu looks there from the next time you log in.
 
 Agent Interface Core keeps its data in its own PostgreSQL server, which comes
 with it and starts with its service; there is no database to install or set up.

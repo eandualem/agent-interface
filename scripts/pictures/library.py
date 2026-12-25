@@ -6,12 +6,13 @@ Usage: xvfb-run -a -s "-screen 0 1800x1100x24" dbus-run-session \
 Everything (HOME, XDG, tmux) is private to this run; the provider is fake and
 every name and text below is invented sample data.
 """
-import hashlib, json, sys, tempfile, time
+import hashlib, json, os, sys, tempfile, time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1])]
 ROOT, OUT = Path(sys.argv[1]), Path(sys.argv[2])
+VIEW = sys.argv[3] if len(sys.argv) > 3 else "-"
 THEME = sys.argv[4] if len(sys.argv) > 4 else "dark"
 W, H = (int(sys.argv[5]), int(sys.argv[6])) if len(sys.argv) > 6 else (1710, 1076)
 OUT.mkdir(parents=True, exist_ok=True)
@@ -20,9 +21,11 @@ for old in OUT.glob("*.png"):
 import http.server
 from linux_smoke import (DEFAULT_MACHINE, DEFAULT_PROFILE, prepare_profile_env, send_json,
                          start_unix_server, wait_for, write_library)
+from change import over_a_change
 from window import open_window, window_manager
 
-NOW = datetime.now(timezone.utc)
+# One clock for the runs of one draw.sh: change.py compares two of them.
+NOW = datetime.fromtimestamp(int(os.environ.get("CLOCK", time.time())), timezone.utc)
 
 
 def ago(hours):
@@ -243,10 +246,29 @@ with tempfile.TemporaryDirectory(prefix="ai-library-") as d:
              tabs=[docs_tab, sheets_tab, split])])
     library = write_library(root, model)
 
-    try:
-        with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
-            PANEL = 250
+    def opened(ui):
+        """Wait for the list, or open a document of it. Returns what went wrong."""
+        wait_for(lambda: "/api/documents" in " ".join(requests), "documents read", 60)
+        if VIEW == "change:library":
+            # None is opened first: a card's picture is by design gone in another theme (tests in views/pictures.rs).
+            if not ui.wait("Overnight", tries=30, min_x=PANEL):
+                return "the list did not come"
+        elif not ui.click("sandboxed", tries=30, min_x=PANEL):
+            return "the document was not found"
+        elif not ui.poll((root / "config/agent-interface/pictures.json").exists, 60):
+            return "no picture of the document's page was kept"
+        # The number beside Responses, which moves what follows it, comes long after the rest. A read
+        # can come to nothing, but the newest is asked for alone only once the app holds a page.
+        wait_for(lambda: "/api/responses?limit=1" in requests, "responses held", 120)
+        return None
 
+    PANEL = 250
+    try:
+        if VIEW.startswith("change:"):
+            with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
+                wrong = opened(ui) or over_a_change(ui, root, THEME)
+            sys.exit(wrong)
+        with window_manager(env, OUT), open_window(ROOT, env, library, OUT, (W, H)) as ui:
             def tab(n):
                 ui.key(f"alt+{n}")
 

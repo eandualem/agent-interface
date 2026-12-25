@@ -18,8 +18,12 @@
 //! `letters` beside `frames` types at the caret, as the input method does. After each
 //! letter the whole file is compared, counted and coloured before the next one, so there
 //! are fewer of them, and each series ends in time also where that takes long.
+//!
+//! On Linux the wide characters are drawn with Noto Sans CJK from the folder
+//! that `AI_TEST_FONTS` names. Without it they may all be boxes.
 
 use std::{
+    iter,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -77,13 +81,25 @@ fn code(lines: usize, every: usize) -> String {
         .collect()
 }
 
+/// The characters of a Japanese sentence, 47 different ones.
+fn japanese() -> Vec<char> {
+    "春の海を渡る船が朝の港に着くと、町の人々は荷物を持って集まり、\
+     遠い国から来た手紙と新しい本を読みながら、次の便を静かに待っていた。"
+        .chars()
+        .collect()
+}
+
+/// As many different Chinese characters as a long text has, and as many signs
+/// between them: one in ten.
+fn chinese() -> Vec<char> {
+    let signs = "、。，「」".chars().cycle().take(170);
+    let characters = ('\u{4e00}'..).step_by(10).take(1500);
+    characters.chain(signs).collect()
+}
+
 /// Lines of 4,800 wide characters each. They come in an order of their own
 /// everywhere, or a piece would look like one that is shaped already.
-fn wide(lines: usize) -> String {
-    let common: Vec<char> = "春の海を渡る船が朝の港に着くと、町の人々は荷物を持って集まり、\
-                             遠い国から来た手紙と新しい本を読みながら、次の便を静かに待っていた。"
-        .chars()
-        .collect();
+fn wide(lines: usize, common: &[char]) -> String {
     let mut state = 1_u32;
     let mut any = || {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -134,6 +150,19 @@ fn fonts() -> Arc<dyn PlatformTextSystem> {
     }
 }
 
+/// The fonts for the wide characters: Noto Sans CJK alone, and with others that
+/// have some of its signs, so that these are looked for in all of them.
+fn wide_fonts(system: &Arc<dyn PlatformTextSystem>) -> [Arc<dyn PlatformTextSystem>; 2] {
+    #[cfg(target_os = "linux")]
+    if let (Some(noto), Some(others)) = (
+        crate::cjk::sets(false).into_iter().nth(1),
+        crate::cjk::with_narrow_signs().into_iter().nth(1),
+    ) {
+        return [noto, others];
+    }
+    [system.clone(), system.clone()]
+}
+
 /// One very long line, number 100 of its file, and a page of long lines in wide
 /// characters.
 fn long_files() -> [(&'static str, String); 2] {
@@ -141,7 +170,7 @@ fn long_files() -> [(&'static str, String); 2] {
     let minified = code(100, 0) + &long + "\n" + &code(1000, 0);
     [
         ("one line of 100000, down only the 99th counts", minified),
-        ("wide characters", wide(1000)),
+        ("wide characters", wide(1000, &japanese())),
     ]
 }
 
@@ -185,6 +214,11 @@ impl Bench {
             let lines = surface.lines.as_ref().unwrap();
             (lines.shapes, lines.frames)
         })
+    }
+
+    /// How many words were measured alone.
+    fn measured(&self) -> usize {
+        self.with(|surface| surface.lines.as_ref().unwrap().alone.measured)
     }
 
     fn dispatch(&mut self, event: PlatformInput) {
@@ -463,25 +497,56 @@ fn frames() {
     let open = compared(Text::new(&base), Text::new(&text), Mode::Changed);
     Bench::new(&fonts, SIZES[1], open).down_over_changes();
 
-    // Far to the right, each line in sight shapes the pieces near its start too.
-    // Going down, the one long line is in few of the frames: some 40 of the
-    // small steps. So there only the 99th says what it takes.
-    for (what, text) in long_files() {
+    // Far to the right, each line in sight needs the widths of the pieces near its
+    // start too. Going down, the one long line is in few of the frames: some 40 of
+    // the small steps. So there only the 99th says what it takes.
+    let [minified, japanese] = long_files();
+    let [noto, others] = wide_fonts(&fonts);
+    let other = "1500 Chinese characters, many fonts";
+    for ((what, text), fonts) in [
+        (minified, &fonts),
+        (japanese, &noto),
+        (("1500 Chinese characters", wide(1000, &chinese())), &noto),
+        ((other, wide(1000, &chinese())), &others),
+    ] {
         let size = SIZES[1];
         println!("{what}, {size:?}");
-        let open = compared(Text::new(&text), Text::new(&text), Mode::Whole);
-        let mut bench = Bench::new(&fonts, size, open);
-        // The long line comes into sight.
-        bench.wheel(0.0, 1500.0);
+        let new = || {
+            let open = compared(Text::new(&text), Text::new(&text), Mode::Whole);
+            let mut bench = Bench::new(fonts, size, open);
+            // The long line comes into sight.
+            bench.wheel(0.0, 1500.0);
+            bench
+        };
+        let far = |surface: &Surface| 0.6 * surface.last.across - surface.across;
+        let page = 1.1 * f64::from(size.1);
+        let and = |twice: Option<String>| twice.map_or("", |_| ", two frames");
+        // Words that add up are measured when they are first met.
+        let mut bench = new();
+        let way = bench.with(far);
+        print!("  the first jump far to the right, ten pages down (words measured):");
+        let jumps = iter::once((way, 0.0)).chain([(0.0, page); 10]);
+        for (n, (across, down)) in jumps.enumerate() {
+            let before = bench.measured();
+            let (time, twice) = bench.sample(n, |bench| bench.wheel(across, down));
+            print!(" {time:.2} ({}{})", bench.measured() - before, and(twice));
+        }
+        println!();
+        let mut bench = new();
+        let (time, twice) = bench.sample(0, |bench| bench.wheel(12.5, 0.0));
+        println!(
+            "  the first small step to the right: {time:.2}{}",
+            and(twice)
+        );
         bench.across("sideways, small steps", 12.5);
         bench.across("sideways, jumps, cold", 1.1 * f64::from(size.0));
-        let far = bench.with(|surface| 0.6 * surface.last.across - surface.across);
-        bench.wheel(far, 0.0);
+        let way = bench.with(far);
+        bench.wheel(way, 0.0);
         // An edit has every line in sight read again, the long one as well.
         let typed = bench.letters();
         assert!(typed.contains(&100), "the long line is out of sight");
         bench.down("far to the right, small steps", 12.5);
-        bench.down("far to the right, jumps, cold", 1.1 * f64::from(size.1));
+        bench.down("far to the right, jumps, cold", page);
     }
 }
 
@@ -504,15 +569,16 @@ fn letters() {
     }
     // Each line of wide characters is 14 KB long, in a page of them and by itself.
     let [minified, page] = long_files();
-    let alone = code(100, 0) + &wide(1) + &code(1000, 0);
-    for (what, text) in [
-        minified,
-        page,
-        ("one line of 14 KB, wide characters", alone),
+    let [noto, _] = wide_fonts(&fonts);
+    let alone = code(100, 0) + &wide(1, &japanese()) + &code(1000, 0);
+    for ((what, text), fonts) in [
+        (minified, &fonts),
+        (page, &noto),
+        (("one line of 14 KB, wide characters", alone), &noto),
     ] {
         println!("{what}, {:?}", SIZES[1]);
         let open = compared(Text::new(&text), Text::new(&text), Mode::Whole);
-        let mut bench = Bench::new(&fonts, SIZES[1], open);
+        let mut bench = Bench::new(fonts, SIZES[1], open);
         // The long line comes into sight, and then its middle.
         bench.wheel(0.0, 1500.0);
         bench.go_along(100);
