@@ -514,7 +514,9 @@ impl Form {
             .collect()
     }
 
-    /// A command to copy, shown and copied whole. The app never runs it.
+    /// A command to copy, shown and copied whole. The app never runs it. Shown,
+    /// what follows a `&&` starts a line with it: gpui breaks a line before any
+    /// `&`, so also between the two.
     fn command(
         &self,
         id: String,
@@ -533,7 +535,7 @@ impl Form {
                     div()
                         .text_color(c.code)
                         .font_family(t.font.mono.clone())
-                        .child(command.clone()),
+                        .child(command.replace(" && ", "\n&& ")),
                 ),
             )
             .child(

@@ -833,8 +833,8 @@ and Orchestrator with Cancel or Skip for now.
 Errors are `meta` in `attention_text` under the button. What this computer lacks
 for the sandbox shows there as the step loads: one sentence, then on `field` the
 title and reason of each thing in Agent Interface Core's own words, its one
-command in the mono font with Copy, wrapped and never shortened, and what to do
-after it. The button is Copy the command until the command was copied, there or
+command in the mono font with Copy, wrapped and never shortened, each `&&` at the
+start of a line, and what to do after it. The button is Copy the command until the command was copied, there or
 with Copy, then Check again. Without a command it is Check again from the start.
 Until the answer is there it is Checking this computer…. When only the service
 has to restart, the button is Restart the service; where agents run, the sentence says so first and
