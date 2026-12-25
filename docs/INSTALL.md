@@ -377,7 +377,8 @@ On first launch after updating, when Agent Interface Core is installed and not
 already running, Agent Interface preserves your layouts and settings and opens
 setup so you can initialize Agent Interface Core's service and create or adopt a
 profile (or choose **Skip for now** / **Continue with terminals** and select
-**Set up Agent Interface Core** later in **Settings → Profiles**). If Agent
+**Set up Agent Interface Core** later in **New workspace** or **Settings →
+Profiles**). If Agent
 Interface Core is not installed (for example after an `--archive` update or if
 the Core download did not complete), Agent Interface opens your existing
 workspace directly.
