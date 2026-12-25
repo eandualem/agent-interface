@@ -220,3 +220,28 @@ fn a_long_page_of_a_refused_start_begins_at_its_top(cx: &mut TestAppContext) {
     assert!(settings.in_sight("setup-title"), "it begins further down");
     settings.close();
 }
+
+#[gpui::test]
+fn what_is_said_under_a_name_stays_in_its_card_in_a_low_window(cx: &mut TestAppContext) {
+    let away = "build-box has an agent with this name and is offline. Choose another name.";
+    let mut settings = InSettings::open(ready(), LOW, cx);
+    let server = &settings.service.server;
+    let here = server.connection().identity().installation_id.clone();
+    let machines = json!({"machines": [
+        {"id": here, "name": "laptop", "home": true, "state": "online"},
+        {"id": "remotedesk01", "name": "build-box", "home": false, "state": "offline"},
+    ]});
+    let agents = json!({"items": [
+        {"name": "worker", "machine": {"id": "remotedesk01", "name": "build-box"}},
+    ]});
+    server.route("GET", "/api/profile/machines", FakeReply::ok(machines));
+    server.route("GET", "/api/agents", FakeReply::ok(agents));
+    let form = settings.form();
+    form.update(&mut settings.cx, |form, cx| form.read_machines(cx));
+    settings.settle();
+    // The page's right edge, by the button that stands there.
+    let edge = settings.place("new-agent-setup").right();
+    let said = settings.place(away);
+    assert!(said.right() <= edge, "{said:?} goes past {edge:?}");
+    settings.close();
+}

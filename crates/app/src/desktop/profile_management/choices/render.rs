@@ -30,15 +30,16 @@ fn line(label: &'static str, control: gpui::AnyElement) -> gpui::Div {
                 .child(control),
         )
 }
-/// A note in the form, in muted text.
+/// A note in the form, in muted text. In a narrow window it breaks its line, as
+/// [`attention`] does, rather than run out of the form.
 fn note(text: SharedString) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.muted), &t.text.meta).child(text)
+    ui::text(div().min_w_0().text_color(c.muted), &t.text.meta).child(text)
 }
 /// A note in the form that asks for attention.
 fn attention(text: SharedString) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    ui::text(div().text_color(c.attention_text), &t.text.meta).child(text)
+    ui::text(div().min_w_0().text_color(c.attention_text), &t.text.meta).child(text)
 }
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
