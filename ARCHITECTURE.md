@@ -760,8 +760,13 @@ These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
 GPUI walks the stops of the whole window, so Tab passes over what lies under
 first run, and it scrolls nothing, so the stop reached scrolls itself into view.
-It presses a focused button as the key is let go, if it went down there; first
-run drops a held Enter or Esc for the rest. When a focused button or field goes,
+It presses a focused button as the key is let go, if it went down there, and a
+repeat counts for that too. So a screen drops a held Enter or Esc, and a held Space
+where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
+press of its own, so `desktop::held` says which press is none: it notes the three
+keys for the whole app, by the releases GPUI tells and by asking the X server
+whether the key is down, at a release and as a window of ours gets the keys. The
+guards of first run, the Terms and the profile's screens ask it. When a focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
 (`Browser::keep_lost_focus`): the Join page, or first run itself, which
 therefore holds its focus also while it gets things ready. The Terms window is

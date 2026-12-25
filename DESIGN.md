@@ -864,7 +864,7 @@ the screen; what they land on scrolls into view and has a `focus_ring` border in
 `focus`, on an accent button in `on_accent`, as `focus` is the accent too.
 Return presses what has the keys, else the main button. Esc is Back where there
 is one, and never gives a running join up. A key still held from the screen
-before does nothing.
+before does nothing, a held Space included where a button has the keys.
 
 Terms works the same way, but for the links in its sentence, which need the
 pointer. Return is Accept only where Accept shows: at the choice about an earlier
