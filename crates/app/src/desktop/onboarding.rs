@@ -1107,7 +1107,7 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("install-missing", label, true, busy).on_click(
+                            ui::setup_button("install-missing", label.clone(), true, busy).on_click(
                                 cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::InstallMissing, cx)
                                 }),
@@ -1115,7 +1115,7 @@ impl Onboarding {
                         )
                         .children(match &self.installing {
                             Some(Installing::Opened) => Some(note(
-                                "Finish Apple’s installer. If you don’t see it, choose Install Git again. This screen moves on by itself."
+                                format!("Finish Apple’s installer. If you don’t see it, choose {label} again. This screen moves on by itself.")
                                     .into(),
                                 false,
                             )),
