@@ -483,6 +483,24 @@ impl Pane {
         self.follow();
     }
 
+    /// The line under the stage, such as Core's reason.
+    #[cfg(test)]
+    pub(super) fn note_for_try(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// Whether the service restarts now, from this page.
+    #[cfg(test)]
+    pub(super) fn restarts_for_try(&self, cx: &gpui::App) -> bool {
+        !self.opens(cx)
+    }
+
+    /// Clear it to stop the request under way, as the app closing does.
+    #[cfg(test)]
+    pub(super) fn live_for_try(&self) -> Arc<AtomicBool> {
+        self.live.clone()
+    }
+
     #[cfg(test)]
     pub(super) fn joined(&self) -> Option<&str> {
         match &self.stage {

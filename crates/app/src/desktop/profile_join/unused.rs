@@ -156,6 +156,42 @@ impl Pane {
         .detach();
     }
 
+    /// For the real try: what the page says stands in the way.
+    #[cfg(test)]
+    pub(in crate::desktop) fn held_for_try(&self) -> Option<String> {
+        match &self.unused {
+            Unused::Held(item, _) => Some(held(item).1),
+            _ => None,
+        }
+    }
+
+    /// For the real try: the CLIs the profile to go is signed in to.
+    #[cfg(test)]
+    pub(in crate::desktop) fn signed_in_for_try(&self) -> Option<&[String]> {
+        match &self.unused {
+            Unused::Asked(item, _) => Some(&item.signed_in),
+            _ => None,
+        }
+    }
+
+    /// For the real try: why the last removal did not go through.
+    #[cfg(test)]
+    pub(in crate::desktop) fn kept_for_try(&self) -> Option<&str> {
+        match &self.unused {
+            Unused::Asked(_, why) => why.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// For the real try: where the removed profile lies, once it is gone.
+    #[cfg(test)]
+    pub(in crate::desktop) fn set_aside_for_try(&self) -> Option<Option<PathBuf>> {
+        match &self.unused {
+            Unused::Gone(_, folder) => Some(folder.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn ask_to_remove(&mut self, cx: &mut Context<Self>) {
         if let Unused::Offered(item) = &self.unused {
             self.unused = Unused::Asked(item.clone(), None);

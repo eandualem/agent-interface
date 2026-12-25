@@ -75,6 +75,20 @@ pub struct Probe {
     /// The Core folder a test's client uses, not that of whoever runs it.
     #[cfg(test)]
     pub(super) core_dir: Option<PathBuf>,
+    #[cfg(test)]
+    pub(super) given: Given,
+}
+
+/// The client of the real try, in place of one from this process.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct Given(pub Option<crate::profiles::Client>);
+
+#[cfg(test)]
+impl std::fmt::Debug for Given {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Given")
+    }
 }
 
 /// What [`Probe::run`] finds in a test, in place of what is on the computer that
@@ -125,6 +139,8 @@ impl Probe {
             joined: None,
             #[cfg(test)]
             core_dir: None,
+            #[cfg(test)]
+            given: Given::default(),
         };
         // The same executable and PATH a second login shell would find.
         probe.ask();
@@ -148,6 +164,10 @@ impl Probe {
 
     /// A profile client for the Agent Interface Core CLI this check found, with its PATH.
     pub fn client(&self) -> Option<crate::profiles::Client> {
+        #[cfg(test)]
+        if let Some(client) = &self.given.0 {
+            return Some(client.clone());
+        }
         let executable = self.path("agent-interface")?.clone();
         let client = crate::profiles::Client::new(executable, self.path_env.clone().into()).ok()?;
         #[cfg(test)]
@@ -180,6 +200,7 @@ impl Probe {
             core,
             joined: None,
             core_dir: None,
+            given: Given::default(),
         }
     }
 }

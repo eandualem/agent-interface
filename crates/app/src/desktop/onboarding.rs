@@ -9,6 +9,8 @@ pub(super) mod install;
 mod joined;
 mod new_or_join;
 pub(super) mod probe;
+#[cfg(test)]
+mod real_try;
 mod resume;
 pub(super) mod scene;
 
@@ -46,8 +48,8 @@ const CORNER: f32 = 216.;
 /// How often first run checks again while a system installer it opened runs.
 const WATCH: Duration = Duration::from_secs(4);
 /// How long the agent service gets to answer after the app starts it.
-const SERVICE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-const SERVICE_POLL: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
+const SERVICE_WAIT: Duration = Duration::from_secs(30);
+const SERVICE_POLL: Duration = Duration::from_secs(1);
 
 /// Whether this launch opens with first run: only a completed setup with no
 /// unfinished resumed profile skips it.

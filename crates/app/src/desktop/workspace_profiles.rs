@@ -1382,7 +1382,7 @@ impl Browser {
         self.attach_onboarding(onboarding, true, window, cx);
     }
 
-    fn attach_onboarding(
+    pub(super) fn attach_onboarding(
         &mut self,
         onboarding: Entity<super::onboarding::Onboarding>,
         first_run: bool,

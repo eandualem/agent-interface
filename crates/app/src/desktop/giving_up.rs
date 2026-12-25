@@ -44,6 +44,12 @@ fn settle(limit: Duration) {
     }
 }
 
+/// Wait as quitting does, for the real try.
+#[cfg(test)]
+pub(super) fn settle_for_try() {
+    settle(Duration::from_secs(60));
+}
+
 /// Asks Core to cancel what it started.
 pub(super) type Cancel = Box<dyn FnOnce() + Send>;
 

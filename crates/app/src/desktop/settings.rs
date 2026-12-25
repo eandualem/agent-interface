@@ -793,6 +793,10 @@ pub fn font_size() -> f32 {
 pub fn path() -> Option<PathBuf> {
     #[cfg(test)]
     {
+        // The real try starts the app twice over one state.
+        if let Some(state) = std::env::var_os("TRY_STATE") {
+            return Some(PathBuf::from(state).join("config/settings.toml"));
+        }
         // A new private folder per test process, so no run reads another's files.
         static TESTS: std::sync::LazyLock<Option<agent_interface_test_support::ProcessDir>> =
             std::sync::LazyLock::new(|| {
