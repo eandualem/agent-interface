@@ -761,9 +761,11 @@ agent can start in the tool: Core's `reason` stands under the cards, and
 another tool is chosen while the person hasn't picked one. A tool the
 catalogue has while Core says that it isn't installed, or hasn't looked yet, is
 `Needs::Look`: a machine reports its tools to Core about once a minute, so one
-just installed is reported late. The guide then reads the accounts again every 5
-seconds (`Form::look_again`), and the card and the main button say that it is
-being checked. After two minutes Core's reason stands there like any other.
+just installed is reported late. After an install that ended well the form asks
+Core once to look now (`Form::ask_core_to_look`) and waits for no answer. The
+guide reads the accounts again every 5 seconds (`Form::look_again`), and the card
+and the main button say that it is being checked. After two minutes Core's
+reason stands there like any other.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
 sign-in dialog in place of the guide's choices and gives them back when it

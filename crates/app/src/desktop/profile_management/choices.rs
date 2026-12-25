@@ -917,6 +917,9 @@ impl Form {
                 self.installing.insert(runtime, Some(reason));
             }
             install::Outcome::Done | install::Outcome::Opened => {
+                if matches!(outcome, install::Outcome::Done) {
+                    self.ask_core_to_look(cx);
+                }
                 self.installing.remove(&runtime);
                 self.select = Some(runtime);
                 self.change();
@@ -925,6 +928,20 @@ impl Form {
             }
         }
         cx.notify();
+    }
+
+    /// Ask Core to look at this computer's tools now, not at its next look.
+    /// Nothing waits for it, and nothing is said when it can't:
+    /// [`Self::look_again`] sees the tool either way.
+    fn ask_core_to_look(&self, cx: &mut Context<Self>) {
+        let (held, profile) = (self.connection.clone(), self.profile.clone());
+        cx.background_executor()
+            .spawn(async move {
+                let connection = held.or_else(|| profile.connect().ok())?;
+                let machine = &connection.identity().installation_id;
+                connection.refresh_accounts(machine).ok()
+            })
+            .detach();
     }
 
     /// Start the guide, or after it stopped, try again: the same request when
