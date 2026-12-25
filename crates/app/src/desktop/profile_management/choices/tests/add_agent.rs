@@ -441,3 +441,25 @@ fn a_start_goes_to_a_service_restarted_in_a_terminal(cx: &mut gpui::TestAppConte
     assert_eq!(adds.failure().as_deref(), Some(REFUSED), "not sent");
     assert_eq!(adds.sent(), 1);
 }
+
+#[gpui::test]
+fn the_form_that_comes_back_knows_the_agent_a_refused_start_left(cx: &mut gpui::TestAppContext) {
+    let mut adds = Adds::open(Some(ready()), false, cx);
+    adds.starts();
+    // Core keeps it, offline.
+    let agents = json!({"items": [{"name": "existing"}, {"name": "worker"}]});
+    adds.server
+        .route("GET", "/api/agents", FakeReply::ok(agents));
+    adds.click("setup-try-again");
+    adds.choose(Some(REMOTE));
+    // A start there under its name would move it.
+    for (name, free) in [("worker", false), ("another", true)] {
+        adds.form().update(adds.cx, |form, cx| {
+            form.place
+                .update(cx, |place, cx| place.set_value("acme/backend", cx));
+            form.name.update(cx, |field, cx| field.set_value(name, cx));
+        });
+        adds.settle();
+        assert_eq!(adds.can_start(), free, "{name}");
+    }
+}

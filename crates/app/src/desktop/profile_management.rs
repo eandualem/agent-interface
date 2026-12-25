@@ -548,7 +548,7 @@ impl Management {
                 pane.setup = None;
                 pane.choices = form.take();
                 if let Some((form, _)) = &pane.choices {
-                    form.update(cx, |form, _| form.reopen());
+                    form.update(cx, |form, cx| form.reopen(cx));
                     window.focus(&form.read(cx).focus.clone(), cx);
                 }
                 cx.notify();

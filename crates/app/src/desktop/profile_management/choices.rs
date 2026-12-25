@@ -1311,10 +1311,12 @@ impl Form {
     }
 
     /// Add agent's start didn't come through: its form goes on as it was left,
-    /// and its next start is a new request.
-    pub fn reopen(&mut self) {
+    /// and its next start is a new request. Core keeps the agent of a start it
+    /// refused, so the agents are read again.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
         self.finished = false;
         self.ticket.begin();
+        self.read_machines(cx);
     }
 
     fn finish(&mut self, event: Event, cx: &mut Context<Self>) {
