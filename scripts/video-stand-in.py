@@ -228,7 +228,7 @@ class Service(http.server.BaseHTTPRequestHandler):
         if self.command not in ("GET", "HEAD") or parts[:2] in (["api", "conversations"], ["api", "stream"]):
             self.reply(404, {})
         elif parts == ["health"]:
-            self.reply(200, dict(status="ok", version="0.5.2"))
+            self.reply(200, dict(status="ok", version="0.5.6"))
         elif parts == ["api", "profile"]:
             self.reply(200, self.served)
         elif parts[:2] == ["api", "videos"]:
