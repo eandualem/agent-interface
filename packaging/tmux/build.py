@@ -136,6 +136,7 @@ def main(out):
     foreign = [each for each in libraries if not each.startswith(("/usr/lib/", "/System/"))]
     need(libraries and not foreign, f"it needs more than macOS has: {foreign}")
     need(output("lipo", "-archs", file).split() == [platform.machine()], "it is for another processor")
+    need(os.fsencode(out) not in file.read_bytes(), "it names the folder it was built in")
     licenses(folder, out / "licenses")
     print(f"tmux {SOURCES['tmux']['version']} for {platform.machine()}: {file.stat().st_size} bytes, "
           f"SHA-256 {hashlib.sha256(file.read_bytes()).hexdigest()}")

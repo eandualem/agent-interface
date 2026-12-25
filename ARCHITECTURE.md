@@ -3228,6 +3228,21 @@ build-time advisory exception are described below.
   Core Graphics. They are the versions GPUI's macOS backend uses, so they add
   no second copies.
 
+The tmux inside the macOS package is C code outside Cargo's graph, so
+`packaging/tmux/sources.json` pins it and its libraries, all linked statically:
+
+- **tmux 3.8a:** the terminal multiplexer. ISC, with BSD-licensed stand-ins for
+  functions a system may lack.
+- **libevent 2.1.13:** its event loop. BSD-3-Clause; built without OpenSSL.
+- **utf8proc 2.12.0:** the width of wide characters and emoji. MIT, with data
+  under the Unicode licence.
+- **jemalloc 5.4.0:** memory for the whole process. BSD-2-Clause. On macOS 26
+  tmux crashed on entering copy mode, as the system's allocator returned memory
+  that was not zero (tmux issue 5385), and tmux recommends jemalloc there.
+  jemalloc takes the system allocator's place in `zone.o`, which nothing refers
+  to, so the build has the linker take in the whole archive and stops if that
+  part is missing.
+
 `deny.toml` ignores eight advisories, each for an unmaintained crate with no
 known vulnerability: `proc-macro-error` (RUSTSEC-2024-0370, through GTK, above),
 `paste` (RUSTSEC-2024-0436, through GPUI's `metal` and `image`), `rustybuzz`
@@ -3281,9 +3296,22 @@ packages embedded UI assets, the app icon from `packaging/icon/`, dependency
 notices and source/build metadata.
 macOS receives an ad-hoc-signed `Agent Interface.app` bundle; Linux receives a glibc
 binary linked to the system desktop libraries. Neither package includes a
-language runtime, build toolchain, tmux server or application daemon. The
+language runtime, build toolchain or application daemon. The
 installer then installs Agent Interface Core from its signed release, as described
 below; first run finds the `agent-interface` command and runs its own setup.
+
+The macOS bundle also carries tmux 3.8a, at `Contents/Helpers/tmux`, for a Mac
+that has none. Nothing runs it yet. `packaging/tmux/build.py` builds it on the
+Mac that builds the package, for that Mac's processor, from the archives that
+`packaging/tmux/sources.json` pins by SHA-256. It is one file, linked against
+the system's libraries alone, for the app's own minimum of macOS 11.0, and
+signed ad hoc under an identifier that stays the same between builds. The build
+stops if one of these does not hold, if another memory page size than the
+processor's was chosen, or if the file names the folder it was built in. The
+parts inside it are listed under [Dependencies](#dependencies-and-licences).
+`scripts/check_package.py` unpacks the finished archive and checks that this
+tmux runs, that both signatures hold and that every part's licence is there.
+The Linux packages have no tmux.
 
 Archive transfers use curl's progress bar; quiet commands emit elapsed-time
 updates from a shell helper that is stopped and reaped when the command
@@ -3387,7 +3415,8 @@ notices. Packaging checks downloaded notices for uucode, Unicode, Hoehrmann,
 simdutf and Highway against the hashes in `packaging/native-licenses.json`.
 Ghostty's licence comes from the prepared source, the X11 color table notice
 from `packaging/extra-notices.txt` and the Zig and musl notices from the
-installed Zig toolchain. The package retains Lucide's ISC notice and SQLite's
+installed Zig toolchain. The notices of tmux and its libraries come from the
+sources it was built from. The package retains Lucide's ISC notice and SQLite's
 public-domain dedication.
 The manual package workflow (`.github/workflows/packages.yml`) leaves
 `upload_artifacts` off by default; when enabled, it uploads archives with

@@ -4,8 +4,9 @@ These scripts automate work in this repository: preparing native sources,
 packaging, keeping build output small, the Linux checks and the installer's
 tests.
 
-This folder holds the only Python in the repository. None of it ships in the app
-or its packages, and neither the app nor `install.sh` runs Python.
+This folder and `packaging/tmux/build.py`, which `package.py` runs on a Mac,
+hold the only Python in the repository. None of it ships in the app or its
+packages, and neither the app nor `install.sh` runs Python.
 
 | Script | What it does |
 |---|---|
@@ -13,6 +14,7 @@ or its packages, and neither the app nor `install.sh` runs Python.
 | `sweep_target.py` | Defaults `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`, runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --no-run` and `cargo build`, prunes unused `target/debug` artifacts (and `target/debug/incremental` once over 1 GiB), then runs `cargo nextest run` (forwarding arguments after `--`). It skips pruning if the target directory is outside the checkout or another build is using it. |
 | `prune_ci_cache.py` | Prunes workspace and unused dependency artifacts from `target/debug` before CI saves its Cargo cache. |
 | `package.py` | Builds the optimized app for this computer and packs it with its notices into an installable archive and checksum in `dist/`. |
+| `check_package.py` | On a Mac, unpacks a finished archive and checks the tmux inside it: its mode, licences, signature and version. |
 | `test-linux-desktop.py` | Opens the real Linux window with a private terminal fixture in a disposable Xvfb desktop, checks Motif and theme hints, captures a screenshot and verifies clean close. CI runs it. |
 | `test-linux-documents.py` | Renders a retained Document in a disposable Xvfb desktop for a given zoom and DPI setting, checking WebRTC and network isolation, WebKit's process sandbox, and (at 100%/96 DPI) file-chooser, navigation and popup denial and fail-closed sandbox override refusal. CI runs it across four zoom/DPI pairs. |
 | `accepted_terms.py` | Returns a `[terms]` table accepting the current `TERMS_VERSION` from `crates/core/src/lib.rs`, used by tests that open past the terms screen. |
