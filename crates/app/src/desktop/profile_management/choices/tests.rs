@@ -1624,6 +1624,26 @@ fn an_installer_that_ends_leaves_the_tool_chosen_meanwhile(cx: &mut gpui::TestAp
         assert_eq!(view.needs("codex"), Some(Needs::Look));
     });
 
+    // Nor is it taken back later, where the tools couldn't be read as it ended.
+    let tools = std::fs::read(root.join("runtimes.json")).unwrap();
+    std::fs::write(root.join("runtimes.json"), "").unwrap();
+    form.update_in(cx, |view, _, cx| {
+        view.step_tool(1, cx);
+        view.install("codex".into(), cx);
+    });
+    settle(cx);
+    std::fs::write(root.join("runtimes.json"), tools).unwrap();
+    form.update_in(cx, |view, _, cx| {
+        assert!(view.installing.is_empty() && view.error.is_some());
+        view.step_tool(1, cx);
+        view.load(true, cx);
+    });
+    settle(cx);
+    form.update_in(cx, |view, _, _| {
+        assert_eq!(view.error, None);
+        assert_eq!(view.runtime.as_deref(), Some("claude"));
+    });
+
     // Start in the tool that was chosen all along is going on with it too.
     form.update_in(cx, |view, window, cx| {
         view.install("codex".into(), cx);

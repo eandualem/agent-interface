@@ -882,6 +882,7 @@ impl Form {
     fn pick(&mut self) {
         self.picked = true;
         self.wanted = None;
+        self.select = None;
     }
 
     /// Choose `model` of the tool chosen, or its default. Choosing a model
@@ -1353,6 +1354,7 @@ impl Form {
             return;
         }
         self.wanted = None;
+        self.select = None;
         if self.guide {
             self.start_guide(cx);
             return;
