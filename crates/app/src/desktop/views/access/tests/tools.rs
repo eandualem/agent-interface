@@ -114,19 +114,12 @@ esac
     }
 
     /// The sample's agents run on another machine, which a restart here doesn't
-    /// touch: have the worker run on this one.
-    fn one_runs(&self) {
+    /// touch. Have one run on this one.
+    fn one_runs_here(&self) {
         let mut agents = self.h.agents_json.clone();
-        let worker = agents["items"][0].as_object_mut().unwrap();
-        worker.remove("machine");
-        self.h
-            .core
-            .route("GET", "/api/agents", FakeReply::ok(&agents));
-    }
-
-    fn nobody_runs(&self) {
-        let nobody = FakeReply::ok(json!({"items": []}));
-        self.h.core.route("GET", "/api/agents", nobody);
+        agents["items"][0]["machine"] = self.h.core.identity_json()["machine"].clone();
+        let agents = FakeReply::ok(&agents);
+        self.h.core.route("GET", "/api/agents", agents);
     }
 }
 
@@ -200,7 +193,8 @@ fn what_core_says_of_a_tool_stands_whole_above_the_rest_of_the_tab(cx: &mut gpui
 #[gpui::test]
 fn a_restart_runs_once_and_shows_what_core_says_after_it(cx: &mut gpui::TestAppContext) {
     let mut tab = Tab::open(cx, "tools-restart");
-    tab.nobody_runs();
+    // An agent runs, but on another machine: it is no reason to ask.
+    assert_eq!(tab.h.agents_json["items"][0]["online"], json!(true));
     tab.serve_both();
     tab.read();
     assert!(!tab.h.drawn(NO_BUTTON));
@@ -246,7 +240,7 @@ fn a_restart_runs_once_and_shows_what_core_says_after_it(cx: &mut gpui::TestAppC
 #[gpui::test]
 fn a_restart_asks_first_where_agents_run_and_says_when_it_failed(cx: &mut gpui::TestAppContext) {
     let mut tab = Tab::open(cx, "tools-asks");
-    tab.one_runs();
+    tab.one_runs_here();
     tab.serve_both();
     tab.read();
     tab.click(RESTART);
@@ -295,7 +289,7 @@ fn a_restart_asks_first_where_agents_run_and_says_when_it_failed(cx: &mut gpui::
 #[gpui::test]
 fn a_read_that_a_restart_overtakes_is_not_followed_before_it_ends(cx: &mut gpui::TestAppContext) {
     let mut tab = Tab::open(cx, "tools-overtaken");
-    tab.one_runs();
+    tab.one_runs_here();
     tab.serve_both();
     tab.read();
     let mut overtaken = 0;
@@ -315,7 +309,7 @@ fn a_read_that_a_restart_overtakes_is_not_followed_before_it_ends(cx: &mut gpui:
         while tab.h.github(|github, _| github.sending) {
             assert!(tab.h.github(|github, _| github.tools.restarting()));
             assert!(tab.asked() <= before + 1, "asked again while it is away");
-            ended |= tab.asked() > before;
+            ended |= tab.asked() > before && !tab.h.github(|github, _| github.tools.reading());
             assert!(tab.h.visual.executor().tick(), "it never ends");
         }
         tab.settle();

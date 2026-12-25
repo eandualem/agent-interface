@@ -57,6 +57,11 @@ impl Tools {
         self.working == Some(Working::Restarting)
     }
 
+    #[cfg(test)]
+    pub fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
     /// Forget what was read and asked, and an answer still under way. A restart
     /// goes on.
     pub(super) fn forget(&mut self) {
