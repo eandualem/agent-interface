@@ -42,7 +42,7 @@ impl InSettings {
         let (window, mut cx) = open_browser(folder, source, Some(client.clone()), cx);
         cx.simulate_resize(gpui::size(px(size.0), px(size.1)));
         // Outside any update, or the window's own library can't be read.
-        let origin = TestAppContext::update(&mut cx, |cx| Origin::capture(cx));
+        let origin = TestAppContext::update(&cx, |cx| Origin::capture(cx));
         let settings = window
             .update(&mut cx, |browser, window, cx| {
                 browser.open_settings(origin, window, cx);
