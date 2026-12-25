@@ -829,7 +829,8 @@ change. Short windows scroll the entire column.
 The raised card has 20 px of padding. Terms groups its three points in a
 recessed well. Fields and the primary button are `setup_control` (36) tall.
 The profile field shows its initial and the orchestrator field shows a bot.
-Change opens the Git name and email fields. Runs in shows two tools per row
+The line of the Git name and email has its room from the start, empty until they are
+read. Change opens the Git name and email fields. Runs in shows two tools per row
 with a checked circle and accent border on the selection. More options sits
 above Start and expands in place.
 

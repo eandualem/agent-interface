@@ -1104,6 +1104,21 @@ impl Flow {
         {
             window.focus(&self.focus, cx);
         }
+        // As high from the start as it is once that is read, with an action in it or
+        // not, so nothing under it moves as it comes.
+        let git_line = || {
+            ui::text(
+                div()
+                    .pt(px(t.space.s12))
+                    .h(px(t.space.s12 + t.size.revision_step))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(t.space.s8))
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+        };
         let git = if self.git.open && sent.is_none() {
             let field = |entity: &Entity<NameField>, hint: &'static str| {
                 let empty = entity.read(cx).value().is_empty();
@@ -1175,80 +1190,65 @@ impl Flow {
         {
             // A computer without a Git name and email: first run asks for
             // none, and offers to add them.
-            ui::text(
-                div()
-                    .pt(px(t.space.s12))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(t.space.s8))
-                    .text_color(c.muted),
-                &t.text.meta,
-            )
-            .child("Git name and email, optional")
-            .when(!locked, |el| {
-                el.child(ui::text_action("git-add", "Add").on_click(cx.listener(
-                    |flow, _, window, cx| {
-                        flow.git.open = true;
-                        window.focus(&flow.git.name.read(cx).focus.clone(), cx);
-                        cx.notify();
-                    },
-                )))
-            })
-            .into_any_element()
-        } else if let Some((name, email)) = sent.as_ref().or(self.git.computer.as_ref()) {
-            ui::text(
-                div()
-                    .pt(px(t.space.s12))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(t.space.s8))
-                    .text_color(c.muted),
-                &t.text.meta,
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s4))
-                    .whitespace_nowrap()
-                    .child(div().flex_shrink_0().child("Git commits as"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_color(c.text)
-                            .child(name.clone()),
+            git_line()
+                .child("Git name and email, optional")
+                .when(!locked, |el| {
+                    el.child(
+                        ui::text_action("git-add", "Add")
+                            .debug_selector(|| "git-add".into())
+                            .on_click(cx.listener(|flow, _, window, cx| {
+                                flow.git.open = true;
+                                window.focus(&flow.git.name.read(cx).focus.clone(), cx);
+                                cx.notify();
+                            })),
                     )
-                    .when(!email.is_empty(), |el| {
-                        el.child(
+                })
+                .into_any_element()
+        } else if let Some((name, email)) = sent.as_ref().or(self.git.computer.as_ref()) {
+            git_line()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s4))
+                        .whitespace_nowrap()
+                        .debug_selector(|| "git-commits-as".into())
+                        .child(div().flex_shrink_0().child("Git commits as"))
+                        .child(
                             div()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(email.clone()),
+                                .text_color(c.text)
+                                .child(name.clone()),
                         )
-                    }),
-            )
-            // The first profile shares this computer's existing Git identity.
-            .when(!locked && !self.first, |el| {
-                el.child(
-                    ui::text_action("git-change", "Change")
-                        .debug_selector(|| "git-change".into())
-                        .on_click(cx.listener(|flow, _, window, cx| {
-                            flow.git.open = true;
-                            window.focus(&flow.git.name.read(cx).focus.clone(), cx);
-                            cx.notify();
-                        })),
+                        .when(!email.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(email.clone()),
+                            )
+                        }),
                 )
-            })
-            .into_any_element()
+                // The first profile shares this computer's existing Git identity.
+                .when(!locked && !self.first, |el| {
+                    el.child(
+                        ui::text_action("git-change", "Change")
+                            .debug_selector(|| "git-change".into())
+                            .on_click(cx.listener(|flow, _, window, cx| {
+                                flow.git.open = true;
+                                window.focus(&flow.git.name.read(cx).focus.clone(), cx);
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element()
         } else {
-            div().into_any_element()
+            git_line().into_any_element()
         };
         let body = div()
             .id("profile-name")
@@ -1347,6 +1347,7 @@ impl Flow {
                     "Skip for now"
                 },
             )
+            .debug_selector(|| "terminals-only".into())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal)))
         } else {
             ui::text_action("profile-flow-cancel", "Cancel")
@@ -1936,6 +1937,7 @@ fn offers_terminals(first: bool, busy: bool, stalled: Option<&Stalled>) -> bool 
 pub(in crate::desktop) mod tests {
     use super::*;
 
+    mod git_line;
     pub(in crate::desktop) mod plans;
     pub(in crate::desktop) mod title_bar;
     mod workspaces;
