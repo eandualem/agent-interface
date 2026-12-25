@@ -230,7 +230,7 @@ fn bring_forward(host: WindowHandle<Browser>, view: &Entity<SettingsWindow>, cx:
 }
 
 /// Give Settings the focus in its window. A field in it that has the focus keeps
-/// it: the theme text alone hears the chord that saves it.
+/// it, so that typing goes on there.
 fn focus_within(view: &Entity<SettingsWindow>, window: &mut Window, cx: &mut App) {
     let focus = view.read(cx).focus_handle();
     if !focus.contains_focused(window, cx) {
@@ -260,9 +260,6 @@ fn show_page(page: Page, cx: &mut App) {
                     return;
                 }
                 view.select_page(page, cx);
-                // As choosing a page does: a shortcut being recorded stops.
-                view.recording = None;
-                view.refusal = None;
                 cx.notify();
             });
         }
@@ -736,6 +733,9 @@ impl SettingsWindow {
             pro.update(cx, |pro, cx| pro.refresh(cx));
         }
         self.import_open = false;
+        // Recording takes every key, also the one that the page shown names.
+        self.recording = None;
+        self.refusal = None;
         self.page = page;
         LAST_PAGE.store(page as u8, std::sync::atomic::Ordering::Relaxed);
     }
@@ -2092,6 +2092,7 @@ impl Render for SettingsWindow {
             let name = page.name();
             pages = pages.child(
                 ui::nav_row(SharedString::from(name), chosen)
+                    .debug_selector(move || format!("settings-page-{name}"))
                     .text_color(if chosen { c.text } else { c.text_2 })
                     .when(chosen, |el| el.font_weight(t.text.row_selected.weight()))
                     .child(ui::icon(
@@ -2107,8 +2108,6 @@ impl Render for SettingsWindow {
                     .when(!rail, |row| row.child(name))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.select_page(page, cx);
-                        view.recording = None;
-                        view.refusal = None;
                         cx.notify();
                     })),
             );
@@ -2218,6 +2217,16 @@ impl Render for SettingsWindow {
                             cx.emit(Dismiss);
                         }
                         cx.stop_propagation();
+                    } else if event.keystroke.key == "s"
+                        && shortcuts::command_modifier(event.keystroke.modifiers)
+                        && view.page == Page::Appearance
+                        && let Some(editing) = &view.editing
+                        && !editing.editor.read(cx).composing(window)
+                    {
+                        // Named beside the theme text, wherever the focus is. The
+                        // text takes it first, or lets it pass while composing.
+                        view.save_theme(cx);
+                        cx.stop_propagation();
                     }
                 }))
                 .bg(c.surface)
@@ -2266,6 +2275,8 @@ mod tests {
     use super::*;
     use gpui::point;
 
+    #[cfg(debug_assertions)]
+    mod save_chord;
     mod title_bar;
 
     /// Settings as a layer over its main window closes a menu or Jump left
