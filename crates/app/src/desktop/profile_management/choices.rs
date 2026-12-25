@@ -132,6 +132,8 @@ pub(super) struct Form {
     /// Agent tools being installed or updated from their cards: none while it
     /// runs, or why it failed.
     installing: BTreeMap<String, Option<String>>,
+    /// How an installer is run: [`run_installer`], but in a test.
+    installer: fn(&str) -> (install::Outcome, String),
     /// Select this tool once the catalog shows it ready, after an install.
     select: Option<String>,
     /// The profile's verified connection, to read which tools are signed in.
@@ -246,6 +248,7 @@ impl Form {
             guide: false,
             first: false,
             installing: BTreeMap::new(),
+            installer: run_installer,
             select: None,
             connection: None,
             accounts: BTreeMap::new(),
@@ -922,11 +925,10 @@ impl Form {
             return;
         }
         self.installing.insert(runtime.clone(), None);
-        let work = cx.background_executor().spawn(async move {
-            let outcome = install::tool(command, &probe::login_path());
-            // An installer can add a folder to the PATH that wasn't there.
-            (outcome, probe::login_path())
-        });
+        let installer = self.installer;
+        let work = cx
+            .background_executor()
+            .spawn(async move { installer(command) });
         cx.spawn(async move |this, cx| {
             let (outcome, path_env) = work.await;
             let _ = this.update(cx, |form, cx| {
@@ -1587,6 +1589,13 @@ fn first_choice(catalog: &Catalog, setup: bool) -> Option<String> {
         .find(|r| r.authentication == Authentication::Authenticated)
         .or_else(|| ready().next())
         .map(|r| r.id.clone())
+}
+/// Run a tool's official installer with the PATH a terminal would have: what it
+/// came to, and the PATH since.
+fn run_installer(command: &str) -> (install::Outcome, String) {
+    let outcome = install::tool(command, &probe::login_path());
+    // An installer can add a folder to the PATH that wasn't there.
+    (outcome, probe::login_path())
 }
 /// The tools a guide shows a card for: those setup starts a first agent in.
 fn guide_tools(catalog: &Catalog) -> impl Iterator<Item = &Runtime> {

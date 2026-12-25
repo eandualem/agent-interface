@@ -1431,9 +1431,8 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (server, profile, connection, client) =
-        setup_guide_fixture("choices-tool-too-old", &root, None, &[]);
-    let old = json!({"sign_in": false, "managed_modes": [], "reason": "unsupported_version",
-                     "installed_version": "0.1.0", "minimum_version": "0.2.0"});
+        setup_guide_fixture("choices-tool-unusable", &root, None, &[]);
+    let old = json!({"sign_in": false, "managed_modes": [], "reason": "platform_unsupported"});
     let sign_in = json!({"sign_in": true, "managed_modes": ["sandboxed"]});
     server.route(
         "GET",
@@ -1451,10 +1450,7 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
         let Some(Needs::Other(why)) = view.needed() else {
             panic!("{:?}", view.needed());
         };
-        assert!(
-            why.ends_with("is 0.1.0. An agent needs 0.2.0 or later."),
-            "{why}"
-        );
+        assert!(why.starts_with("Codex accounts aren’t supported"), "{why}");
         assert!(!view.can_start(cx));
         assert_eq!(view.sign_in_first(cx), None);
         let ticket = view.ticket.0.clone();
@@ -1477,6 +1473,85 @@ fn a_guide_never_starts_in_a_tool_that_cant_be_used_and_says_why(cx: &mut gpui::
         assert_eq!(view.needed(), None);
         assert!(view.can_start(cx));
     });
+}
+
+#[gpui::test]
+fn a_tool_that_is_too_old_is_updated_and_waited_for_until_core_has_seen_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-tool-too-old", &root, None, &[]);
+    let old = || {
+        let capabilities = json!({"sign_in": false, "managed_modes": [],
+                                  "reason": "unsupported_version",
+                                  "installed_version": "0.1.0", "minimum_version": "0.2.0"});
+        (json!("a"), capabilities)
+    };
+    server.route("GET", ACCOUNTS, pools(old(), old()));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    let why = if cfg!(target_os = "macos") {
+        "Codex on this Mac is 0.1.0. An agent needs 0.2.0 or later."
+    } else {
+        "Codex on this machine is 0.1.0. An agent needs 0.2.0 or later."
+    };
+    // Says at once that it is too old, and nothing is done by itself.
+    let too_old = |cx: &mut gpui::VisualTestContext| {
+        assert!(cx.debug_bounds(why).is_some(), "not said: {why}");
+        form.update_in(cx, |view, _, cx| {
+            assert!(!view.can_start(cx));
+            assert_ne!(view.installing.get("codex"), Some(&None));
+        });
+    };
+    // Enter is the main button. No installer runs for real here.
+    let update = |cx: &mut gpui::VisualTestContext,
+                  installer: fn(&str) -> (install::Outcome, String)| {
+        form.update_in(cx, |view, window, cx| {
+            view.installer = installer;
+            let ticket = view.ticket.0.clone();
+            view.go_on(&ticket, window, cx);
+            assert_eq!(view.installing.get("codex"), Some(&None));
+            assert!(!view.can_start(cx));
+        });
+        settle(cx);
+    };
+    const PATH: &str = "/usr/bin:/bin";
+    let waits = |cx: &mut gpui::VisualTestContext| {
+        form.update_in(cx, |view, _, cx| {
+            assert_eq!(view.needed(), Some(Needs::Look));
+            assert!(!view.can_start(cx));
+        });
+    };
+    too_old(cx);
+
+    // It can fail, and be tried again.
+    update(cx, |command| {
+        (install::Outcome::Failed(command.into()), PATH.into())
+    });
+    let codex = probe::TOOLS.iter().find(|(id, ..)| *id == "codex");
+    form.update_in(cx, |view, _, _| {
+        let failed = Some(codex.unwrap().2.to_owned());
+        assert_eq!(view.installing.get("codex"), Some(&failed));
+    });
+    too_old(cx);
+
+    // Core never sees the new version: after two minutes it is too old again.
+    update(cx, |_| (install::Outcome::Done, PATH.into()));
+    waits(cx);
+    seconds_go_by(110, cx);
+    waits(cx);
+    seconds_go_by(30, cx);
+    too_old(cx);
+
+    // It sees it a while later, and the tools can't be read meanwhile.
+    std::fs::write(root.join("runtimes.json"), "").unwrap();
+    update(cx, |_| (install::Outcome::Done, PATH.into()));
+    seconds_go_by(30, cx);
+    waits(cx);
+    server.route("GET", ACCOUNTS, pools(usable(json!("a")), old()));
+    seconds_go_by(10, cx);
+    form.update_in(cx, |view, _, cx| assert!(view.can_start(cx)));
 }
 
 /// A guide whose tools are all installed, while Core still answers for the
