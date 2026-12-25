@@ -877,6 +877,13 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     else:
                         print("missing", word)
 
+            def go_on():
+                """Press the sign-in's main button, right of Cancel: OCR misses words on a filled button."""
+                cancel = ui.wait("Cancel", last=True, min_x=280, max_y=ui.size[1] - 40)
+                if cancel:
+                    ui.click_at(cancel["left"] + cancel["width"] + 60, ui.middle(cancel)[1])
+                return cancel
+
             def usage(v):
                 at = tabs("Accounts", "Agents")
                 if click("CLI"):
@@ -904,7 +911,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     heading = click("Add", tries=5) and ui.wait("SIGN", last=True, min_x=280)
                     if heading:
                         left, foot = heading["left"], heading["top"] + heading["height"]
-                        if click("Claude", min_x=left - 10, max_x=left + 150, min_y=foot) and click("Continue") and click("Assign"):
+                        if click("Claude", min_x=left - 10, max_x=left + 150, min_y=foot) and go_on() and click("Assign"):
                             if click(SITE, tries=5):
                                 shot(v, "sign-in-users")
                         ui.key("Escape")
@@ -948,7 +955,7 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     if not heading:
                         break
                     left, foot = heading["left"], heading["top"] + heading["height"]
-                    if click(name, min_x=left - 10, max_x=left + 150, min_y=foot) and click("Continue") and ui.wait("opened", min_x=280):
+                    if click(name, min_x=left - 10, max_x=left + 150, min_y=foot) and go_on() and ui.wait("opened", min_x=280):
                         shot(v, f"sign-in-{rt}")
                         if click("address", last=True):
                             shot(v, f"sign-in-{rt}-copied")
