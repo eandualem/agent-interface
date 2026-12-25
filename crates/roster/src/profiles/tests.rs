@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     os::unix::net::UnixListener,
+    sync::Mutex,
     thread,
     time::Instant,
 };
@@ -547,6 +548,73 @@ fn document_streams_capability_is_scoped_to_each_connected_instance() {
             .iter()
             .all(|req| req.starts_with("get /api/profile "))
     );
+}
+
+/// The service is upgraded while a connection to it is held, as under an open
+/// app. Its next word on itself names another run, and what that one lists
+/// counts from then on, for every clone.
+#[test]
+fn a_connection_held_over_an_upgrade_answers_as_the_new_run_does() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, mut old) = profile_at(directory.path(), &socket);
+    old["home"] = json!(false);
+    let mut new = old.clone();
+    new["instance_id"] = json!("0190c3a2c1107a3b8c9d0e1f2a3b4c5e");
+    new["home"] = json!(true);
+    new["capabilities"] = json!(["setup_agent_mode_v1", "swarm_access_v1"]);
+    let run = |started: &str, profile: Value| {
+        let mut health = health(&MINIMUM_CORE.to_string());
+        health["started"] = json!(started);
+        (health, profile)
+    };
+    let served = Arc::new(Mutex::new(run("2026-12-24T23:36:30.917857248Z", old)));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (now, heard) = (Arc::clone(&served), Arc::clone(&asked));
+    // It waits for the next request until the test's process ends.
+    thread::spawn(move || {
+        loop {
+            let (mut stream, request) = next_request(&listener);
+            let path = request.split(' ').nth(1).unwrap().to_owned();
+            let body = {
+                let served = now.lock().unwrap();
+                match path.as_str() {
+                    "/health" => served.0.to_string(),
+                    "/api/profile" => served.1.to_string(),
+                    _ => panic!("{request}"),
+                }
+            };
+            heard.lock().unwrap().push(path);
+            reply(&mut stream, 200, &body).unwrap();
+        }
+    });
+    let handshakes = || {
+        let asked = asked.lock().unwrap();
+        asked.iter().filter(|path| *path == "/api/profile").count()
+    };
+    let answers = |connection: &Connection| {
+        [
+            ("setup_agent_mode_v1", connection.setup_agent_mode_listed()),
+            ("swarm_access_v1", connection.swarm_access_listed()),
+            // Only a home that does not list these conversations says so.
+            ("home", connection.keeps_code_conversations() == Some(false)),
+        ]
+    };
+    let all = |said| ["setup_agent_mode_v1", "swarm_access_v1", "home"].map(|name| (name, said));
+
+    let connection = profile.connect().unwrap();
+    let cloned = connection.clone();
+    connection.health().unwrap();
+    assert_eq!(answers(&connection), all(false), "before the upgrade");
+    assert_eq!(handshakes(), 1, "the same run was asked again");
+
+    *served.lock().unwrap() = run("2026-12-24T23:37:12.743784488Z", new);
+    connection.health().unwrap();
+    assert_eq!(answers(&connection), all(true), "after the upgrade");
+    assert_eq!(answers(&cloned), all(true), "a clone from before it");
+    assert_eq!(handshakes(), 2);
+    connection.health().unwrap();
+    cloned.health().unwrap();
+    assert_eq!(handshakes(), 2, "the same run was asked again");
 }
 
 /// As Agent Interface Core 0.5.5 answered on Ubuntu 24.04, before its sandbox

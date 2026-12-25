@@ -82,7 +82,10 @@ fn choose_the_profile(window: WindowHandle<Browser>, vcx: &mut VisualTestContext
 }
 
 /// The connection the only workspace is bound to.
-fn binding(window: WindowHandle<Browser>, vcx: &VisualTestContext) -> Option<ConnectionKey> {
+pub(super) fn binding(
+    window: WindowHandle<Browser>,
+    vcx: &VisualTestContext,
+) -> Option<ConnectionKey> {
     window
         .read_with(vcx, |browser, _| {
             let space = browser.layout.as_ref().unwrap().model().workspace()?;
