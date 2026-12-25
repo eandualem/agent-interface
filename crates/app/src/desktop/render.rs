@@ -51,6 +51,10 @@ impl Render for Browser {
                             cx.notify();
                         }
                     }
+                    #[cfg(target_os = "linux")]
+                    if window.is_window_active() {
+                        Self::refocus_page(window, cx);
+                    }
                 }));
         }
         if self.window_visibility.is_none() {
@@ -104,6 +108,15 @@ impl Render for Browser {
         self.forget_note_drag(cx);
         let resize_motion = cx.listener(Self::resize_motion);
         let resize_end = cx.listener(Self::finish_resize);
+        // A press in a page goes to the page alone, so one heard here is in the
+        // app's own part: the page pressed before gives the keyboard back. A GPUI
+        // focus handle does not move AppKit's first responder or X's focus.
+        let press_in_app = cx.listener(|browser, _: &gpui::MouseDownEvent, _, cx| {
+            for (view, _) in browser.views.values() {
+                view.read(cx).focus_native();
+            }
+        });
+        let pages = cx.entity().downgrade();
         let pane_drag_end = cx.listener(|browser, event: &gpui::MouseUpEvent, _, cx| {
             if event.button == gpui::MouseButton::Left
                 && browser.pane_drag.as_ref().is_some_and(|drag| drag.dragging)
@@ -1190,6 +1203,15 @@ impl Render for Browser {
                 gpui::canvas(
                     |_, _, _| (),
                     move |_, (), window, _| {
+                        // On the window, not on an element: a layer over the
+                        // panes, such as Settings, keeps presses from those.
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    press_in_app(event, window, cx);
+                                }
+                            },
+                        );
                         window.on_mouse_event(
                             move |event: &gpui::MouseMoveEvent, phase, window, cx| {
                                 if phase == gpui::DispatchPhase::Capture {
@@ -1239,11 +1261,6 @@ impl Render for Browser {
                 browser.dragged_since_press = false;
                 browser.close_peek(cx);
                 browser.peer_click = None;
-                // A GPUI focus handle alone does not change AppKit's first
-                // responder. Native clicks must leave an embedded HTML field.
-                for (view, _) in browser.views.values() {
-                    view.read(cx).focus_native();
-                }
             }))
             .capture_key_down(
                 cx.listener(|browser, event: &gpui::KeyDownEvent, window, cx| {
@@ -1629,10 +1646,18 @@ impl Render for Browser {
             )
             // Last painted means first in the bubble phase. Let every button
             // clear its press in capture before suppressing drag-generated clicks.
+            // The panes' pages are placed by now, above all that GPUI draws:
+            // the tooltip of this frame is cut out of those it lies over.
             .child(
                 gpui::canvas(
                     |_, _, _| (),
-                    move |_, (), window, _| {
+                    move |_, (), window, cx| {
+                        let tip = components::take_tip(window);
+                        if let Some(browser) = pages.upgrade() {
+                            for (view, _) in browser.read(cx).views.values() {
+                                view.read(cx).cut_tip(tip);
+                            }
+                        }
                         window.on_mouse_event(
                             move |event: &gpui::MouseUpEvent, phase, window, cx| {
                                 if phase.bubble() {
@@ -1867,6 +1892,42 @@ impl Browser {
             .is_some_and(|terminal| {
                 terminal.update(cx, |terminal, cx| terminal.focus_terminal(window, cx))
             })
+    }
+
+    /// Its window came back in front, and X gave the focus to the window alone:
+    /// a page pressed before goes on with the keys. Only after a moment: a press
+    /// that brought the window back is heard after the focus is, and where it
+    /// lands decides. A focus given meanwhile would be newer to X than the press,
+    /// which drops the focus that press asks for.
+    #[cfg(target_os = "linux")]
+    fn refocus_page(window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |browser, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+            let _ = browser.update_in(cx, |browser, window, cx| {
+                if let Some(view) = browser.page_to_refocus(window, cx) {
+                    view.read(cx).refocus_native();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The view whose pressed page goes on with the keys in this window. None
+    /// when the app brought the window forward for something else in it: another
+    /// pane, a quick view or a question.
+    #[cfg(target_os = "linux")]
+    pub(super) fn page_to_refocus(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<&gpui::Entity<views::ViewPane>> {
+        if !window.is_window_active() || window.has_active_prompt() || self.quick.keyed() {
+            return None;
+        }
+        let (view, _) = self.views.get(&self.keyboard_pane()?.id)?;
+        view.read(cx).page_pressed().then_some(view)
     }
 
     /// Put the keyboard where it belongs once something moved it: in an

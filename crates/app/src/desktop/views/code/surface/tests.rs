@@ -407,21 +407,68 @@ fn scrolling_sideways_moves_every_piece_by_as_much(cx: &mut TestAppContext) {
     });
 }
 
+/// Every estimate is wrong here as well.
+#[gpui::test]
+fn a_jump_to_the_right_ends_where_scrolling_there_does(cx: &mut TestAppContext) {
+    let line = "漢字，한글 and\tso on。".repeat(500);
+    one_line(&line, cx, |open, lines, window| {
+        let all = whole(open, Side::Current, 0);
+        let line = lines.line(open, all);
+        let (first, x) = lines.first(open, all, &line, 3000.0, window);
+        assert!((2..=lines::NEAR).contains(&first), "{first}");
+        assert_eq!(lines.shapes, 0);
+        let end = (0..first).fold(0.0, |x, piece| {
+            x + lines.piece(open, (all, piece), &line, x, window).width
+        });
+        assert!((x - end).abs() < 1e-3, "{x}, but shaped {end}");
+    });
+}
+
+/// The view goes to the caret by where that is said to stand, before anything on the
+/// left of it is drawn. Every estimate is wrong here as well.
+#[gpui::test]
+fn the_caret_far_to_the_right_stands_where_its_character_is_drawn(cx: &mut TestAppContext) {
+    let unit = "漢字，한글 and\tso on。";
+    let byte = 24 * unit.len() + "漢字，".len();
+    one_line(&unit.repeat(500), cx, |open, lines, window| {
+        let all = whole(open, Side::Current, 0);
+        let caret = lines.x_of(open, all, byte, window);
+        assert_eq!(lines.shapes, 1, "only the piece it stands in");
+        let line = lines.line(open, all);
+        let last = line.columns.at_byte(byte);
+        assert!((2..=lines::NEAR).contains(&last), "{last}");
+        let x = (0..last).fold(0.0, |x, piece| {
+            x + lines.piece(open, (all, piece), &line, x, window).width
+        });
+        let shaped = lines.piece(open, (all, last), &line, x, window);
+        let drawn = x + shaped.x_of(byte - line.columns.bytes(last).start);
+        assert!(
+            (caret - drawn).abs() < 1e-3,
+            "{caret}, but drawn at {drawn}"
+        );
+    });
+}
+
 #[gpui::test]
 fn a_very_long_line_shapes_only_what_is_in_sight(cx: &mut TestAppContext) {
-    for unit in ["let a = 1; ", "漢字"] {
-        one_line(&unit.repeat(20_000), cx, |open, lines, window| {
+    // In no two places the same, or a piece would be shaped already.
+    let accents = (0..20_000).map(|n| format!("e\u{301}{n} ")).collect();
+    let texts = [
+        ("let a = 1; ".repeat(20_000), 1),
+        ("漢字".repeat(20_000), 1),
+        // Only shaping can tell how wide these are, so those near the start
+        // are shaped too.
+        (accents, lines::NEAR + 1),
+    ];
+    for (text, shapes) in texts {
+        one_line(&text, cx, |open, lines, window| {
             let all = whole(open, Side::Current, 0);
             let line = lines.line(open, all);
             let across = 100_000.0;
             let (first, x) = lines.first(open, all, &line, across, window);
             let piece = lines.piece(open, (all, first), &line, x, window);
-            assert!(x <= across && across < x + piece.width, "{unit}");
-            assert!(
-                lines.shapes <= lines::NEAR + 1,
-                "{} for {unit}",
-                lines.shapes
-            );
+            assert!(x <= across && across < x + piece.width, "{shapes}");
+            assert_eq!(lines.shapes, shapes);
         });
     }
 }

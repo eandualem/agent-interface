@@ -126,9 +126,15 @@ pub fn read_body(
 /// Writes an `HTTP/1.1` fixture response with `Content-Length` and
 /// `Connection: close`.
 pub fn write_response(stream: &mut UnixStream, status: u16, body: &str) -> io::Result<()> {
+    write_bytes(stream, status, body.as_bytes())
+}
+
+/// [`write_response`] with a body that is no text, such as a picture.
+pub fn write_bytes(stream: &mut UnixStream, status: u16, body: &[u8]) -> io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
-    )
+    )?;
+    stream.write_all(body)
 }

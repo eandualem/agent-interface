@@ -1888,9 +1888,13 @@ spanning them, which can hide page between them) is cut out of it
 `Surface::apply_hole`, through the patched Wry's `set_hole`: a layer mask and
 a `hitTest:` override on macOS, an X11 bounding and input shape on Linux), so
 the rest of the page stays live and the panel or menu shows and takes the
-pointer where it lies over the page. Opening a bar menu releases the page's
-focus (`Surface::release_focus`) so Escape and reader keys stay with the menu,
-and a press on the visible page (`ViewEvent::Focus`) closes any open bar menu.
+pointer where it lies over the page. A tooltip is cut out of the pages it
+reaches in the frame that draws it: every tooltip's card is made with
+`components::over_pages`, which notes where it lies as GPUI lays it out, and
+the window hands that to its pages (`Surface::cut_tip`) as it paints. Opening
+a bar menu releases the page's focus (`Surface::release_focus`) so Escape and
+reader keys stay with the menu, and a press on the visible page
+(`ViewEvent::Focus`) closes any open bar menu.
 In a document pane narrower than `conversation_width + conversation_page_min`,
 an open conversation covers the pane on `surface` without a resize handle and
 uses the same per-frame cutout (`Room::chat` united with `Room::menu` in
@@ -1916,8 +1920,12 @@ active window, so a report from a page in a window not in use never takes
 another window's keyboard. It closes Settings as a press beside it does, but
 never drops unsaved theme edits (a page's script can send the same report),
 and it takes the keys from a quick view. Settings takes the native keyboard
-back from the page as it opens (`focus_native`), and so does a press
-in the quick view after a press on a page (`release_native`).
+back from the page as it opens (`focus_native`), and as it asks about those edits,
+whatever wanted it closed, and as it is left (`release_native`). The last two
+happen by themselves too, once a setup is done: the window does not come forward
+for them. Every press the window hears takes it back as well, since one in a page
+reaches the page alone; it is heard on the window, as Settings and a quick view
+keep presses from the elements under them.
 The panel is drawn in the lifted colours: a `Lifted` element sets a
 thread-local palette while the view inside it lays out, prepaints and paints,
 so `design::colors()` returns it to every view and component there without
@@ -2069,7 +2077,27 @@ service's opaque `older` cursor. Every set the contract may grow decodes an
 unknown value to its stated reading (an unknown state is closed, an unknown
 block kind is drawn as one this version cannot show, and an unknown link kind
 shows its title and opens nothing), so a newer service never makes the queue
-unreadable. A document link reads only the document's metadata history for
+unreadable. A decision's details and an answer's blocks are read one by one: a
+known kind in a broken form is drawn as one this version cannot show, and costs
+neither the other blocks nor the record. The bytes of a picture in a decision
+(`views/decisions/pictures.rs` in the roster crate) come from the Document's own
+media route at the revision the block names, or from the still of the version of a
+Video it names, with that still's digest as `If-Match`. At most 32 MiB are
+read; a block that says more is refused before anything is sent. A 404, a 412
+and a 409 that says `changed` mean the picture is gone; anything else, as a
+machine that is offline or a refused profile binding, may pass and can be
+tried again. The app reads and decodes the pictures of the decisions that are open
+(`desktop/views/decisions/pictures.rs`), at most two at once and each on a thread
+of its own, before the pane is drawn, for the size its frame has at the window's
+scale; drawing only looks them up. They are held by where they lie, which names bytes
+that never change, so a poll of the queue reads none again. A Video's still goes
+the same way; its room takes the shape the block gives the Video, an image's
+room follows the width of the text, and neither waits for the picture. A card folded, its
+context hidden, another section or the pane leaving the layout stops the reads and
+lets go of the pixels, on the graphics card too. The large view is read anew at
+its own size, is drawn by the conversation's viewer, and closes when the keys go
+elsewhere or its picture is no longer among those open, so native pages, hidden
+while it is open, never stay hidden behind nothing. A document link reads only the document's metadata history for
 its newest revision and leaves the reader to read and check the HTML once; an
 issue or pull request link opens on GitHub only when its repository is a
 plain `owner/name`. Only the last link chosen opens, and only while Waiting
@@ -2437,7 +2465,10 @@ listed twice.
 Pictures (`desktop::views::pictures`) are what a pinned document's card
 shows: one PNG of the top of the page per document, in `pictures/` beside
 `pins.json`, listed in `pictures.json` by profile and `document_id` with the
-`content_sha256` of the revision pictured. The reader's web view reports when
+`content_sha256` of the revision pictured and the page's main colours then
+(`reading::page_colours`). A card shows it only while a page has those colours,
+so none stands in another theme; one listed without colours, as before 0.5.6,
+shows in any. The reader's web view reports when
 its page has loaded (`artifact_web::Notice::Loaded`, from Wry's page-load
 handler); 700 ms later, so the page's own scripts have drawn, the reader asks
 the page how far it is scrolled and, only while it is at its top, the view
@@ -2844,6 +2875,10 @@ panel meets only the card's outer bottom corner and handles that one; only a
 view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
+Under the page lies the theme's page colour, which shows through the track of
+its scroll bar. WebKitGTK lays its own white or near-black there each time a
+page turns light or dark, so `Surface::ground_last` lays the theme's again
+after it: once a page has loaded, and after the script of another theme has run.
 The view is hidden while native overlays or pane dragging need that space. A
 saved view pane lives while its pane is in the layout (quick views live in
 `QuickViews`, and Access is dropped whenever hidden so its browser stream ends):
@@ -3139,6 +3174,10 @@ build-time advisory exception are described below.
 - **`unicode-width` 0.2.2:** MIT OR Apache-2.0, pinned exactly to the version
   GPUI already brings. `code-text` estimates with it where the pieces of a long
   line stand before they are shaped, and breaks lines by it.
+- **`unicode-linebreak` 0.1.5:** Apache-2.0, on Linux only, pinned exactly to the
+  version `cosmic-text` brings. The code view cuts a line into words with it as
+  `cosmic-text` does, to add up their widths. With two versions the cuts could
+  differ, so `cargo deny` allows only one.
 - **`ropey` 1.6.1:** MIT, pinned exactly, without the features that count other
   line ends than a line feed. Holds the text of the file open in `code-text`:
   an edit, a line and a UTF-16 offset are found without walking the file, and
@@ -4013,8 +4052,25 @@ text and colours. So an edit
 has the lines in sight read again but shapes only those that look different, and
 a line with the same text keeps the widths its pieces were found to have.
 Long lines are cut into pieces. In plain ASCII the column says where a piece
-stands, so only those in sight are shaped. In other text the shaped pieces
-before it say so, for the first 8 of a line, and an estimate past those.
+stands, so only those in sight are shaped. In other text the widths of the
+pieces before it say so, for the first 8 of a line, and an estimate past those.
+Those with only Chinese, Japanese, Korean and ASCII characters are not shaped for
+that while they are out of sight. On Linux they are cut into words as
+`cosmic-text` does, which shapes each by itself, so every word is measured once
+(`surface/widths.rs`) and a piece is as wide as its words together. macOS shapes a
+line as a whole, and a character can come from the font of one before it there: a
+sign is narrower behind a Korean syllable than alone. So each character is
+measured instead, and a piece adds up only if all in it but ASCII come from the
+same font alone. If not, it is still shaped, and so is one with Japanese kana
+there. So are all with other characters.
+A jump down far to the right, in lines of 1,500 different Chinese characters and
+with 351 font faces, took 52 ms in the middle, and 112 ms when all those pieces
+were shaped: in one process, on one of GitHub's Linux machines. That is no bound,
+as over four runs there the same jump took 36 to 52 ms in the middle. In two of
+those runs a jump sideways took 5 to 8 percent longer than it did then.
+The font of the code has kerning off, so on Linux each character keeps its full
+width: other fonts may move letters closer together that this one lacks, such as
+Japanese kana. On macOS kana stand closer together all the same.
 The changed words of a change in sight are found once and kept until the file
 changes. Another theme throws all of it away. `surface/bench.rs` measures frames
 with the system's own fonts, and `surface/pictures.rs` draws pictures to look at
@@ -4645,17 +4701,38 @@ a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
-those shortcuts. X gives a key to the window under the pointer, so a page also
-gets an Escape meant for the app, pressed or not. WebKit passes a key its page
-did not use on to the view's parent widget, where `on_unused_escape` hears a
-plain Escape. GPUI then gets it as if the window had, in a turn of its own,
+those shortcuts. Within the window that has the keyboard, X gives a key to the
+innermost window under the pointer that selects keys. A page's windows select
+them only from a press in the page until the app takes the keyboard back or
+another page is pressed (`give_keys`), so a page nobody pressed takes nothing
+typed for the app. On Linux alone the reader scrolls such a page itself, by a script
+of its own (`Surface::scroll`). The
+press is heard in GTK: the page's own notice comes late from a busy page, and
+its scripts can send one without a press. The notice, which chooses the page's
+pane, counts only while the page has the keys by a press. A window that comes
+back in front gets X's focus for itself, so its pressed page is given it again
+(`Browser::refocus_page`), as long as its pane is the chosen one and no question
+is open: the app also brings a window forward to focus something else in it.
+One page in the whole app is the pressed one: whoever presses a page in a second
+window and goes back to the first by the keyboard types for the app there.
+While a page has X's focus GPUI knows no active window: the platform wrapper then
+names the page's (`window_of_focused_page`), so Close pane, Close tab, Detach
+session, Close window and Settings act on it. X itself is asked which has it, as
+it is before the keyboard is taken back from a pressed page (`release_focus`):
+with another program in front, that page is no longer the pressed one and nothing
+else changes. A pressed page has Escape too. WebKit
+passes a key its page did not use on to the view's parent widget, where
+`on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
 since it may close the page. WebKit also calls the Escape unused that closes a
 page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
 keypress after it, which makes it used. A page that closes something of its
-own on Escape without preventing the key also leaves the document at the same
+own on Escape without preventing the key, or a dialog or popover inside a
+shadow root, which the script does not see, also leaves the document at the same
 press. The child follows pane bounds, interface zoom, theme and overlay visibility;
 a pane another tab or workspace hides parks its view, hidden with its scroll,
-until the pane is drawn again, and closing the document destroys it. Child placement uses
+until the pane is drawn again, and closing the document destroys it. A page destroyed
+while it has X's focus, as by Close pane or Detach, gives it to the window first: X
+would leave it with nobody. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
 scale versus GTK's integer scale and for WebKitGTK's own scaling by the screen's text
 resolution over 96 dpi (`Xft.dpi` without `GDK_SCALE`, as on i3). Teardown, queued GTK event dispatch and the

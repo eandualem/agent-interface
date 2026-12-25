@@ -2457,6 +2457,14 @@ pub trait WebViewExtUnix: Sized {
   /// Returns Webkit2gtk Webview handle
   fn webview(&self) -> webkit2gtk::WebView;
 
+  /// Give the X11 keyboard focus to a child view, as a click in it does.
+  /// [`WebView::focus`] moves only GTK's focus, within the view's own window.
+  fn focus_window(&self) -> Result<()>;
+
+  /// Whether a child view's own window has the X11 keyboard focus. X is asked:
+  /// GTK counts the focus as gone while a window manager holds a key grab.
+  fn has_focus(&self) -> bool;
+
   /// Attaches this webview to the given Widget and removes it from the current one.
   fn reparent<W>(&self, widget: &W) -> Result<()>
   where
@@ -2474,6 +2482,14 @@ impl WebViewExtUnix for WebView {
 
   fn webview(&self) -> webkit2gtk::WebView {
     self.webview.webview.clone()
+  }
+
+  fn focus_window(&self) -> Result<()> {
+    self.webview.focus_window()
+  }
+
+  fn has_focus(&self) -> bool {
+    self.webview.has_focus()
   }
 
   fn reparent<W>(&self, widget: &W) -> Result<()>

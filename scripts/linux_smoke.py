@@ -130,6 +130,9 @@ def start_unix_server(socket_path, handler_cls):
     """Bind a `0o600` threaded Unix HTTP server and serve it in a daemon thread."""
     class Server(socketserver.ThreadingUnixStreamServer):
         daemon_threads = True
+        # The app opens about 15 connections at once at its start; the 5 that wait by
+        # default make the others fail.
+        request_queue_size = 128
 
     server = Server(str(socket_path), handler_cls)
     os.chmod(socket_path, 0o600)

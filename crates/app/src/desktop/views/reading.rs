@@ -107,6 +107,21 @@ fn hex(color: Rgba) -> String {
     }
 }
 
+/// The colours a document's page has in the theme in use, written out: light or
+/// dark and the few that make its look. They tell a picture of the page in this
+/// theme from one in another, also in a person's own theme changed under its
+/// name. The same whether a pane or a quick view shows the page.
+pub(super) fn page_colours() -> String {
+    let design = crate::desktop::design::tokens();
+    let c = &design.colors;
+    let mut colours = String::from(if design.light { "light" } else { "dark" });
+    for color in [c.surface, c.text, c.muted, c.accent, c.field, c.line] {
+        colours.push(' ');
+        colours.push_str(&hex(color));
+    }
+    colours
+}
+
 /// The script that draws an HTML document in the theme in use: its colours
 /// mapped onto the theme, then the reading elements styled as above.
 pub(super) fn document_script() -> std::rc::Rc<str> {
