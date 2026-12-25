@@ -264,17 +264,25 @@ fn the_main_button_copies_the_command_before_it_checks_again(cx: &mut gpui::Test
         Some(lacks(json!(command), "nothing")),
         cx,
     );
+    let says = |guide: &mut Guide| {
+        guide
+            .form
+            .read_with(guide.cx, |form, cx| form.sandbox_button(cx))
+    };
     // Still missing after a check, it offers the copy again.
     for _ in 0..2 {
         guide
             .cx
             .write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        assert_eq!(says(&mut guide), Some(("Copy the command", false)));
         assert_eq!(guide.enter(), [""; 0], "it only copies");
         let copied = guide.cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some(command), "whole");
+        assert_eq!(says(&mut guide), Some(("Check again", false)));
         assert_eq!(guide.enter(), ["sandbox check"]);
         assert!(guide.shows("sandbox-missing-0"));
     }
+    assert_eq!(says(&mut guide), Some(("Copy the command", false)));
 }
 
 #[gpui::test]
