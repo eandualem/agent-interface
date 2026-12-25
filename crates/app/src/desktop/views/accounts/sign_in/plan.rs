@@ -182,7 +182,6 @@ impl Dialog {
         let can = !self.busy && self.plan.chosen.is_some();
         let go_on = ui::button_if(can, "sign-in-plan-continue", "Continue", Button::Primary)
             .debug_selector(|| "sign-in-plan-continue".into())
-            .when(!can, |el| el.opacity(c.pane_dim))
             .when(can, |el| {
                 el.on_click(cx.listener(|dialog, _, _, cx| dialog.send_plan(cx)))
             });
