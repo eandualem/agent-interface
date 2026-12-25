@@ -936,7 +936,7 @@ as after any refusal. Where Agent Interface Core isn't running the
 profile, one sentence says that and its reason stands on `field` in its own words,
 in place of all of these, with Check again as the button. Where Agent Interface Core
 takes that choice, the switch Run without a sandbox comes last in all but that
-one, always off at first,
+one, and is not there while Git is among what is missing. It is always off at first,
 with what it allows under it; while it is on, the button says Start NAME without
 a sandbox. It holds for that one start. Changing any choice clears the refusal
 and the switch.

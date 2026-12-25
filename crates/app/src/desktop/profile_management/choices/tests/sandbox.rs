@@ -402,6 +402,42 @@ fn every_missing_thing_is_shown_with_one_command_for_all_or_none(cx: &mut gpui::
     assert!(guide.shows("sandbox-no-command"));
 }
 
+/// Git is a tool to add, no cause to go without a sandbox: on a Mac without it, an
+/// agent outside one would bring up Apple's window.
+#[gpui::test]
+fn a_missing_git_offers_no_start_without_a_sandbox(cx: &mut gpui::TestAppContext) {
+    let other = lacks(json!("one"), "restart_service");
+    let mut git = other.clone();
+    let mut entry = other["missing"][0].clone();
+    entry["what"] = json!("git");
+    git["missing"].as_array_mut().unwrap().push(entry);
+    let mut guide = Guide::behind("sandbox-git", Some(other), cx);
+    assert!(guide.offers());
+    guide
+        .form
+        .update(guide.cx, |form, cx| form.switch_sandbox(cx));
+
+    // Git is found missing after the switch was turned on.
+    guide.answers(git);
+    guide
+        .form
+        .update(guide.cx, |form, cx| form.check_sandbox(cx));
+    settle(guide.cx);
+    assert!(guide.shows("sandbox-missing-1"));
+    assert!(!guide.offers());
+    let mode = |form: &Form, cx: &gpui::App| form.mode(cx);
+    assert_eq!(guide.form.read_with(guide.cx, mode), Mode::Sandboxed);
+    assert_eq!(guide.button(), Some("Copy the command"));
+
+    // It is there, and the service has to look again.
+    guide.answers(ready());
+    guide
+        .form
+        .update(guide.cx, |form, cx| form.check_sandbox(cx));
+    settle(guide.cx);
+    assert!(guide.shows("sandbox-restart") && guide.offers());
+}
+
 #[gpui::test]
 fn a_core_without_the_check_gives_commands_that_run_from_any_terminal(
     cx: &mut gpui::TestAppContext,
