@@ -1,10 +1,12 @@
-//! Authenticated ranged reader for linked Document media objects.
+//! Authenticated ranged reader for linked Document media objects and for the
+//! files of videos.
 //!
 //! Provides a small transport-independent boundary (`Media::open`,
-//! `Media::read`, `StreamCancel`) over the local profile socket with 64-bit
-//! byte ranges, strict `If-Match` / `ETag` / `Content-Range` /
-//! `Content-Length` validation, independent per-read cancellation, and typed
-//! refusal classification.
+//! `Media::open_video`, `Media::read`, `StreamCancel`) over the local profile
+//! socket with 64-bit byte ranges, strict `If-Match` / `ETag` /
+//! `Content-Range` / `Content-Length` validation, independent per-read
+//! cancellation, and typed refusal classification. [`Blocks`] answers a
+//! player's many small ranges out of few such reads.
 
 use std::{ops::Range, time::Duration};
 
@@ -12,7 +14,11 @@ use crate::{
     StreamCancel,
     profiles::Connection,
     transport::local::{self, TransferError, TransferHead, TransferMethod},
+    videos,
 };
+
+mod blocks;
+pub use blocks::Blocks;
 
 /// One linked media or asset entry from a Document revision's manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +37,7 @@ pub struct Descriptor {
     pub availability: String,
 }
 
-/// Failure opening or reading a linked media object.
+/// Failure opening or reading a media object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The media object or revision was not found (HTTP 404).
@@ -62,15 +68,17 @@ pub enum Error {
     Connection(crate::profiles::Error),
 }
 
-/// An opened, version-pinned handle to a Document revision's media object.
+/// An opened, version-pinned handle to a Document revision's media object or
+/// to one version of a video.
 ///
 /// Each [`Self::read`] runs on its own local socket connection so cancelling
 /// one read closes its connection without disturbing any concurrent read.
 #[derive(Clone)]
 pub struct Media {
     connection: Connection,
-    revision_id: u64,
-    descriptor: Descriptor,
+    path: String,
+    size: u64,
+    etag: String,
     stall_timeout: Duration,
 }
 
@@ -233,9 +241,50 @@ impl Media {
         if !valid_descriptor(revision_id, &descriptor) {
             return Err(Error::Invalid);
         }
-        let path = media_path(revision_id, &descriptor.media_id);
-        let etag = strong_etag(&descriptor.version);
-        let expected_size = descriptor.size_bytes;
+        Self::open_at(
+            connection,
+            media_path(revision_id, &descriptor.media_id),
+            descriptor.size_bytes,
+            strong_etag(&descriptor.version),
+            cancel,
+            live,
+            stall_timeout,
+        )
+    }
+
+    /// As [`Self::open`], for the file of the version of a video that
+    /// `record` describes.
+    pub fn open_video(
+        connection: &Connection,
+        record: &videos::Record,
+        cancel: &StreamCancel,
+    ) -> Result<Self, Error> {
+        if !record.valid() || record.bytes == 0 {
+            return Err(Error::Invalid);
+        }
+        Self::open_at(
+            connection,
+            format!(
+                "/api/videos/{}/revisions/{}/file",
+                record.video_id, record.id
+            ),
+            record.bytes,
+            strong_etag(&record.sha256),
+            cancel,
+            &|| true,
+            local::STALL_TIMEOUT,
+        )
+    }
+
+    fn open_at(
+        connection: &Connection,
+        path: String,
+        expected_size: u64,
+        etag: String,
+        cancel: &StreamCancel,
+        live: &dyn Fn() -> bool,
+        stall_timeout: Duration,
+    ) -> Result<Self, Error> {
         let headers = [("If-Match", etag.as_str())];
         let result = connection.transfer(
             TransferMethod::Head,
@@ -265,8 +314,9 @@ impl Media {
         match result {
             Ok(()) => Ok(Self {
                 connection: connection.clone(),
-                revision_id,
-                descriptor,
+                path,
+                size: expected_size,
+                etag,
                 stall_timeout,
             }),
             Err(TransferError::Http { head, .. })
@@ -286,9 +336,9 @@ impl Media {
         }
     }
 
-    /// The verified manifest descriptor for this media object.
-    pub fn descriptor(&self) -> &Descriptor {
-        &self.descriptor
+    /// The object's length in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
     }
 
     /// Read the half-open byte range `range` (`start..end`), passing each
@@ -302,25 +352,23 @@ impl Media {
     ) -> Result<(), Error> {
         let start = range.start;
         let end = range.end;
-        let size = self.descriptor.size_bytes;
+        let size = self.size;
         if start >= end || end > size {
             return Err(Error::Unsatisfiable);
         }
         let inclusive_end = end - 1;
         let expected_len = end - start;
-        let path = media_path(self.revision_id, &self.descriptor.media_id);
-        let etag = strong_etag(&self.descriptor.version);
         let range_header = format!("bytes={start}-{inclusive_end}");
         let expected_content_range = format!("bytes {start}-{inclusive_end}/{size}");
         let headers = [
-            ("If-Match", etag.as_str()),
+            ("If-Match", self.etag.as_str()),
             ("Range", range_header.as_str()),
         ];
 
         let mut received: u64 = 0;
         let result = self.connection.transfer(
             TransferMethod::Get,
-            &path,
+            &self.path,
             &headers,
             self.stall_timeout,
             Some(cancel),
@@ -328,7 +376,7 @@ impl Media {
             &mut |head| {
                 let content_range_ok = head.content_range.as_deref().map(str::trim)
                     == Some(expected_content_range.as_str());
-                let etag_ok = head.etag.as_deref().map(str::trim) == Some(etag.as_str());
+                let etag_ok = head.etag.as_deref().map(str::trim) == Some(self.etag.as_str());
                 let accept_ranges_ok = head
                     .accept_ranges
                     .as_deref()
@@ -439,7 +487,7 @@ mod tests {
 
         let cancel = StreamCancel::new();
         let media = Media::open(&connection, 44, descriptor(TWENTY_GIB), &cancel).unwrap();
-        assert_eq!(media.descriptor().size_bytes, TWENTY_GIB);
+        assert_eq!(media.size(), TWENTY_GIB);
 
         // Straddling the 4 GiB boundary (u32::MAX + 1).
         let mut crossed = Vec::new();
@@ -508,6 +556,69 @@ mod tests {
             TWENTY_GIB - 1,
             TWENTY_GIB - 1
         )));
+    }
+
+    #[test]
+    fn a_videos_file_is_read_at_its_own_version_and_a_bad_record_asks_nothing() {
+        let (_dir, connection, listener) = crate::transport::tests::served_connection();
+        let server = serve_sequence(
+            listener,
+            vec![head_ok_reply(9), partial_ok_reply(4, 6, 9, "abc")],
+        );
+        let record = videos::Record {
+            id: 42,
+            video_id: MEDIA_ID.into(),
+            number: 2,
+            author_id: MEDIA_ID.into(),
+            author_name: "north".into(),
+            agent_name: None,
+            title: "Folding paper boats".into(),
+            created_at: "2026-01-03T08:00:00Z".into(),
+            duration_ms: 94_500,
+            width: 1920,
+            height: 1080,
+            media_type: "video/mp4".into(),
+            bytes: 9,
+            sha256: VERSION.into(),
+            still: None,
+            supersedes_id: None,
+            superseded_by: None,
+        };
+        let cancel = StreamCancel::new();
+        // First, so that a request of theirs would take the replies.
+        let bad: [fn(&mut videos::Record); 4] = [
+            |record| record.id = 0,
+            |record| record.video_id = "../escape".into(),
+            |record| record.sha256 = "ABCDEF".into(),
+            |record| record.bytes = 0,
+        ];
+        for spoil in bad {
+            let mut record = record.clone();
+            spoil(&mut record);
+            assert_eq!(
+                Media::open_video(&connection, &record, &cancel).err(),
+                Some(Error::Invalid),
+                "{record:?}"
+            );
+        }
+        let media = Media::open_video(&connection, &record, &cancel).unwrap();
+        assert_eq!(media.size(), 9);
+        let mut got = Vec::new();
+        media
+            .read(4..7, &cancel, &mut |chunk| {
+                got.extend_from_slice(chunk);
+                true
+            })
+            .unwrap();
+        assert_eq!(got, b"abc");
+        let requests = server.join().unwrap();
+        for (request, method) in requests.iter().zip(["head", "get"]) {
+            assert!(request.starts_with(&format!(
+                "{method} /api/videos/{MEDIA_ID}/revisions/42/file http/1.1\r\n"
+            )));
+            assert!(request.contains(&format!("if-match: \"{VERSION}\"\r\n")));
+        }
+        assert!(requests[1].contains("range: bytes=4-6\r\n"));
     }
 
     #[test]

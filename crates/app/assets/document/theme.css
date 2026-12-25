@@ -98,6 +98,7 @@ hr { border: 0 !important; height: 1px; background-color: var(--ai-line) !import
   color: var(--ai-text) !important;
 }
 .ai-json.ai-json :where(*),
+.ai-video.ai-video :where(*),
 .ai-git.ai-git :where(:not(.ai-git > summary.ai-git-caption *)) {
   all: revert !important;
   direction: ltr !important;
@@ -114,6 +115,10 @@ hr { border: 0 !important; height: 1px; background-color: var(--ai-line) !import
 .ai-json.ai-json::after,
 .ai-json.ai-json :where(*)::before,
 .ai-json.ai-json :where(*)::after,
+.ai-video.ai-video::before,
+.ai-video.ai-video::after,
+.ai-video.ai-video :where(*)::before,
+.ai-video.ai-video :where(*)::after,
 .ai-git.ai-git::before,
 .ai-git.ai-git::after,
 .ai-git.ai-git :where(:not(.ai-git > summary.ai-git-caption *))::before,
@@ -144,6 +149,7 @@ hr { border: 0 !important; height: 1px; background-color: var(--ai-line) !import
 /* The theme's selection, whatever the document's. */
 .ai-json.ai-json::selection,
 .ai-json.ai-json :where(*)::selection,
+.ai-video.ai-video :where(*)::selection,
 .ai-git.ai-git::selection,
 .ai-git.ai-git :where(:not(.ai-git > summary.ai-git-caption *))::selection {
   all: revert !important;
@@ -226,6 +232,49 @@ hr { border: 0 !important; height: 1px; background-color: var(--ai-line) !import
 .ai-json.ai-json .ai-json-number { color: var(--ai-violet) !important; }
 .ai-json.ai-json .ai-json-bool { color: var(--ai-ok) !important; }
 .ai-json.ai-json .ai-json-null { color: var(--ai-attention) !important; }
+/* The card of a published video, the app's own as the views above are: its
+   still over its title, its length and the button that opens it. */
+.ai-video.ai-video {
+  all: initial !important;
+  display: block !important;
+  direction: ltr !important;
+  unicode-bidi: isolate !important;
+  max-width: 640px !important;
+  margin: 12px 0 !important;
+  border: 1px solid var(--ai-line) !important;
+  border-radius: 6px !important;
+  overflow: hidden !important;
+  font: 14px/1.5 system-ui !important;
+  background: var(--ai-background) !important;
+  color: var(--ai-text) !important;
+}
+.ai-video.ai-video img { display: block !important; width: 100% !important; height: auto !important; }
+.ai-video.ai-video div {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  padding: 8px 10px !important;
+  background: var(--ai-table-head) !important;
+  color: var(--ai-text) !important;
+}
+.ai-video.ai-video span { color: var(--ai-muted) !important; }
+.ai-video.ai-video .ai-video-title {
+  flex: 1 !important;
+  min-width: 0 !important;
+  overflow-wrap: anywhere !important;
+  unicode-bidi: isolate !important;
+  font-weight: 600 !important;
+  color: var(--ai-text) !important;
+}
+.ai-video.ai-video button {
+  padding: 4px 12px !important;
+  border: 1px solid var(--ai-line-strong) !important;
+  border-radius: 6px !important;
+  font: inherit !important;
+  background: var(--ai-field) !important;
+  color: var(--ai-text) !important;
+  cursor: pointer !important;
+}
 /* The page says that it scrolls, and where it is: a thin thumb while there
    is more than fits, as the app's own areas have. */
 ::-webkit-scrollbar { width: 12px; height: 12px; }

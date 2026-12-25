@@ -368,13 +368,13 @@ pub(super) fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> Ve
     shown
 }
 
-/// A view a pane opens: documents, sheets or code.
+/// A view a pane opens: documents, sheets, code or videos.
 pub(super) struct SectionChoice {
     pub(super) label: &'static str,
     pub(super) section: Section,
 }
 
-pub(super) const SECTIONS: [SectionChoice; 3] = [
+pub(super) const SECTIONS: [SectionChoice; 4] = [
     SectionChoice {
         label: "Documents",
         section: Section::Documents,
@@ -386,6 +386,10 @@ pub(super) const SECTIONS: [SectionChoice; 3] = [
     SectionChoice {
         label: "Code",
         section: Section::Code,
+    },
+    SectionChoice {
+        label: "Videos",
+        section: Section::Videos,
     },
 ];
 

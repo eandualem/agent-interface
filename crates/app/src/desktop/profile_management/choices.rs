@@ -1223,7 +1223,7 @@ impl Form {
             return Some((project.clone(), false));
         }
         let name = agent_name(self.name.read(cx).value());
-        (self.guide && agent_interface_roster::valid_agent(&name))
+        (self.guide && agent_interface_roster::valid_new_agent(&name))
             .then(|| std::env::var_os("HOME"))
             .flatten()
             .map(|home| (PathBuf::from(home).join("Agents").join(name), true))
@@ -1240,13 +1240,17 @@ impl Form {
         let State::Ready { catalog, .. } = &self.state else {
             return None;
         };
+        let name = agent_name(self.name.read(cx).value());
+        if !agent_interface_roster::valid_new_agent(&name) {
+            return None;
+        }
         let (project, create) = self.folder(cx)?;
         freeze(
             request_id,
             &self.profile,
             catalog,
             Selection {
-                name: &agent_name(self.name.read(cx).value()),
+                name: &name,
                 project: &project,
                 create,
                 runtime: self.runtime.as_deref()?,
@@ -1592,7 +1596,7 @@ fn place_name(typed: &str) -> Option<String> {
     let typed = typed.trim();
     place(typed)?;
     folder_name(std::path::Path::new(typed))
-        .filter(|name| agent_interface_roster::valid_agent(name))
+        .filter(|name| agent_interface_roster::valid_new_agent(name))
 }
 /// The name a machine change puts in the field, when it changes it: an
 /// empty field, or the name the form filled in, `filled`, follows what the
@@ -1601,14 +1605,14 @@ fn place_name(typed: &str) -> Option<String> {
 fn refilled(current: &str, filled: Option<&str>, offers: Option<String>) -> Option<String> {
     (current.is_empty() || filled == Some(current)).then(|| offers.unwrap_or_default())
 }
-/// A folder's name as an agent name: lower case, spaces as hyphens.
+/// A folder's name as an agent name: lower case, spaces and dots as hyphens.
 fn folder_name(path: &std::path::Path) -> Option<String> {
     let name = path
         .file_name()?
         .to_str()?
         .trim()
         .to_lowercase()
-        .replace(' ', "-");
+        .replace([' ', '.'], "-");
     (!name.is_empty()).then_some(name)
 }
 /// A text field of the Add agent form, in Tab order.

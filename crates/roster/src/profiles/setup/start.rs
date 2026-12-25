@@ -54,7 +54,7 @@ impl Start {
             .flatten()
             .filter(|dir| !dir.chars().any(char::is_control))
             .ok_or(Error::Invalid)?;
-        if !crate::valid_agent(name)
+        if !crate::valid_new_agent(name)
             || !valid_id(runtime)
             || runtime == "shell"
             || model.is_some_and(|model| !valid_id(model))
@@ -90,7 +90,7 @@ impl Start {
             Place::Repository(repo) => (None, Some(repo)),
             Place::Folder(dir) => (Some(dir), None),
         };
-        if !crate::valid_agent(name)
+        if !crate::valid_new_agent(name)
             || machine.is_empty()
             || machine.len() > 256
             || !machine.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -383,6 +383,14 @@ mod tests {
         assert_eq!(place("/bad\npath"), None);
 
         // Local Start::new rejects invalid agent name, relative dir, "shell" runtime, and invalid watch repo.
+        assert_eq!(
+            Start::new("next.js", Path::new("/tmp/work"), "codex", None, None),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            Start::on_machine("next.js", "m1", "org/app", None, None, None),
+            Err(Error::Invalid)
+        );
         assert_eq!(
             Start::new("../bad", Path::new("/tmp/work"), "codex", None, None),
             Err(Error::Invalid)

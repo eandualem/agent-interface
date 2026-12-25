@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
 mod keys;
+mod pages;
 mod path;
 mod sandbox;
 mod stopped;
@@ -191,6 +192,8 @@ fn first_run_on(
     let library = tempfile::tempdir().unwrap();
     let source = Err("no standalone tmux source".into());
     let (window, mut vcx) = open_browser(Some(library.path().to_owned()), source, None, cx);
+    // Its end makes the first tab, so the library has to be read by then.
+    wait_until(&mut vcx, window, |browser, _| browser.layout.is_some());
     let probe = machine.probe();
     window
         .update(&mut vcx, |browser, window, cx| {
@@ -303,7 +306,6 @@ fn joined_over_a_library(
 ) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
     machine.joins(true, &[machine.team(Some(false))]);
     let (library, window, mut vcx) = first_run_on(machine, cx);
-    wait_until(&mut vcx, window, |browser, _| browser.layout.is_some());
     click("first-join", &mut vcx);
     fill(&machine.dir.path().join("work"), &mut vcx);
     window
@@ -554,6 +556,19 @@ fn alone<'a>(
     Rc<RefCell<Vec<String>>>,
     &'a mut VisualTestContext,
 ) {
+    finds(machine.probe(), saved, cx)
+}
+
+/// The same, where its first check found `probe`.
+fn finds<'a>(
+    probe: Probe,
+    saved: Option<&str>,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Onboarding>,
+    Rc<RefCell<Vec<String>>>,
+    &'a mut VisualTestContext,
+) {
     allow_external_wakes(cx);
     let preferences = Settings {
         intro_seen: true,
@@ -584,7 +599,6 @@ fn alone<'a>(
         })
         .detach()
     });
-    let probe = machine.probe();
     view.update(cx, |view, cx| view.apply_probe(probe, cx));
     settle(cx);
     (view, bound, cx)

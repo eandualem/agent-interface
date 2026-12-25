@@ -309,6 +309,14 @@ enum NeedsChoice {
     ToggleDetails,
 }
 
+/// What installs Git or tmux. No test runs the computer's own installer: one
+/// that would has to say what stands for it.
+const INSTALLER: fn(&'static str, &str) -> install::Outcome = if cfg!(test) {
+    |name, _| panic!("a test would install {name}")
+} else {
+    install::package
+};
+
 /// The agent service, as first run sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Service {
@@ -338,6 +346,7 @@ pub(in crate::desktop) struct Onboarding {
     recheck: bool,
     service: Service,
     installing: Option<Installing>,
+    installer: fn(&'static str, &str) -> install::Outcome,
     watching: bool,
     /// Brings the system installer that opened to the front; dropping it stops that.
     raising: Option<Task<()>>,
@@ -359,7 +368,7 @@ pub(in crate::desktop) struct Onboarding {
     /// A profile this computer joined, which is opened without a guide.
     joined: Option<Joined>,
     /// What the keyboard reaches on the question, the join's page and the
-    /// screen for a joined profile that can't be opened yet.
+    /// screens that need the person.
     stops: ui::Stops,
     /// The service's technical reason is shown.
     details: bool,
@@ -403,6 +412,7 @@ impl Onboarding {
             recheck: false,
             service: Service::Checking,
             installing: None,
+            installer: INSTALLER,
             watching: false,
             raising: None,
             clock: Default::default(),
@@ -514,8 +524,8 @@ impl Onboarding {
         self.apply_choice(NeedsChoice::ContinueWithTerminals, cx);
     }
 
-    /// What takes the keys once nothing is over it any more; `None` while
-    /// the profile's screen has them.
+    /// What takes the keys as a screen comes, or once nothing is over it any
+    /// more; `None` while the profile's screen or the join's page has them.
     pub(super) fn wants_keys(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
         if let (Stage::Way, Some(Way::Joining((pane, _)))) = (self.stage, &self.way) {
             return pane.read(cx).wants_keys(window, cx);
@@ -714,6 +724,22 @@ impl Onboarding {
         Some(NeedsScreen::ServiceFailed {
             reason: reason.clone(),
             outdated,
+        })
+    }
+
+    /// What the main button of `screen` does, and Enter with it. `None` while the
+    /// button is busy.
+    fn main_choice(&self, screen: &NeedsScreen) -> Option<NeedsChoice> {
+        Some(match screen {
+            NeedsScreen::OpenFailed { open, .. } => NeedsChoice::RetryOpen(open.clone()),
+            NeedsScreen::OwnTmuxFailed { .. } if self.checking => return None,
+            NeedsScreen::OwnTmuxFailed { .. } => NeedsChoice::CheckMissingAgain,
+            NeedsScreen::Missing { .. } if self.installing == Some(Installing::Running) => {
+                return None;
+            }
+            NeedsScreen::Missing { .. } => NeedsChoice::InstallMissing,
+            NeedsScreen::CoreMissing => NeedsChoice::ContinueWithTerminals,
+            NeedsScreen::ServiceFailed { .. } => NeedsChoice::RetryService,
         })
     }
 
@@ -974,13 +1000,13 @@ impl Onboarding {
         if names.is_empty() || self.installing == Some(Installing::Running) {
             return;
         }
-        let path_env = probe.path_env.clone();
+        let (installer, path_env) = (self.installer, probe.path_env.clone());
         self.installing = Some(Installing::Running);
         self.raising = None;
         let work = cx.background_executor().spawn(async move {
             let mut outcome = install::Outcome::Done;
             for name in names {
-                outcome = install::package(name, &path_env);
+                outcome = installer(name, &path_env);
                 if outcome != install::Outcome::Done {
                     break;
                 }
@@ -1107,6 +1133,18 @@ impl Onboarding {
         )
     }
 
+    /// `button` as the screen's main one, which does `choice`.
+    fn main_button(
+        button: gpui::Stateful<gpui::Div>,
+        choice: Option<NeedsChoice>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        button.when_some(choice, |button, choice| {
+            button
+                .on_click(cx.listener(move |view, _, _, cx| view.apply_choice(choice.clone(), cx)))
+        })
+    }
+
     /// A screen that needs the person: an install, or a service that won't
     /// start. One button, and for the service, a way on with terminals.
     fn needs(
@@ -1127,22 +1165,28 @@ impl Onboarding {
                 .child(text),
             )
         };
-        match self.needs_screen()? {
-            NeedsScreen::OpenFailed { open, reason } => {
-                let body = ui::setup_card(div().w_full().flex().flex_col().child(
-                    ui::setup_button("open-again", "Try again", true, false).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.apply_choice(NeedsChoice::RetryOpen(open.clone()), cx)
-                        },
+        let screen = self.needs_screen()?;
+        let main = self.main_choice(&screen);
+        let busy = main.is_none();
+        match screen {
+            NeedsScreen::OpenFailed { reason, .. } => {
+                let body = ui::setup_card(
+                    div().w_full().flex().flex_col().child(Self::main_button(
+                        ui::setup_button("open-again", "Try again", true, false)
+                            .debug_selector(|| "open-again".into()),
+                        main,
+                        cx,
                     )),
-                ))
-                .child(ui::setup_actions().justify_end().child(
-                    ui::text_action("terminals-only", "Use a terminal instead").on_click(
-                        cx.listener(|view, _, _, cx| {
-                            view.apply_choice(NeedsChoice::OpenFailedTerminals, cx)
-                        }),
+                )
+                .child(
+                    ui::setup_actions().justify_end().child(
+                        ui::text_action("terminals-only", "Use a terminal instead")
+                            .debug_selector(|| "terminals-only".into())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.apply_choice(NeedsChoice::OpenFailedTerminals, cx)
+                            })),
                     ),
-                ))
+                )
                 .into_any_element();
                 Some((
                     "Your orchestrator couldn\u{2019}t open".into(),
@@ -1152,19 +1196,14 @@ impl Onboarding {
             }
             NeedsScreen::OwnTmuxFailed { reason, brew } => {
                 // The check itself puts the app's tmux in place.
-                let busy = self.checking;
                 let label = if busy {
                     "Checking\u{2026}"
                 } else {
                     "Try again"
                 };
                 let again = ui::setup_button("own-tmux-again", label, true, busy)
-                    .debug_selector(|| "own-tmux-again".into())
-                    .when(!busy, |button| {
-                        button.on_click(cx.listener(|view, _, _, cx| {
-                            view.apply_choice(NeedsChoice::CheckMissingAgain, cx)
-                        }))
-                    });
+                    .debug_selector(|| "own-tmux-again".into());
+                let again = Self::main_button(again, main, cx);
                 let body = ui::setup_card(
                     div()
                         .w_full()
@@ -1202,7 +1241,6 @@ impl Onboarding {
                     Some(refused) => format!("{line} {refused}"),
                     None => line.to_owned(),
                 };
-                let busy = self.installing == Some(Installing::Running);
                 let label = if busy {
                     format!("Installing {what}\u{2026}")
                 } else if matches!(self.installing, Some(Installing::Failed(_))) {
@@ -1216,11 +1254,12 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("install-missing", label.clone(), true, busy)
-                                .debug_selector(|| "install-missing".into())
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::InstallMissing, cx)
-                                })),
+                            Self::main_button(
+                                ui::setup_button("install-missing", label.clone(), true, busy)
+                                    .debug_selector(|| "install-missing".into()),
+                                main,
+                                cx,
+                            ),
                         )
                         .children(match &self.installing {
                             Some(Installing::Opened) => Some(note(
@@ -1273,18 +1312,22 @@ impl Onboarding {
             }
             NeedsScreen::CoreMissing => {
                 let body = ui::setup_card(
-                    div().w_full().flex().flex_col().child(
+                    div().w_full().flex().flex_col().child(Self::main_button(
                         ui::setup_button("terminals-only", "Continue with terminals", true, false)
+                            .debug_selector(|| "terminals-only".into()),
+                        main,
+                        cx,
+                    )),
+                )
+                .child(
+                    ui::setup_actions().justify_end().child(
+                        ui::text_action("service-again", "Check again")
+                            .debug_selector(|| "service-again".into())
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
+                                view.apply_choice(NeedsChoice::CheckCoreAgain, cx)
                             })),
                     ),
                 )
-                .child(ui::setup_actions().justify_end().child(
-                    ui::text_action("service-again", "Check again").on_click(cx.listener(
-                        |view, _, _, cx| view.apply_choice(NeedsChoice::CheckCoreAgain, cx),
-                    )),
-                ))
                 .into_any_element();
                 Some((
                     "Agent Interface Core isn\u{2019}t installed".into(),
@@ -1293,7 +1336,7 @@ impl Onboarding {
                 ))
             }
             NeedsScreen::ServiceFailed { reason, outdated } => {
-                if let Some(parts) = self.unreached(&reason, cx) {
+                if let Some(parts) = self.unreached(&reason, main.clone(), cx) {
                     return Some(parts);
                 }
                 let body = ui::setup_card(
@@ -1301,13 +1344,12 @@ impl Onboarding {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .child(
-                            ui::setup_button("service-again", "Try again", true, false).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    view.apply_choice(NeedsChoice::RetryService, cx)
-                                }),
-                            ),
-                        )
+                        .child(Self::main_button(
+                            ui::setup_button("service-again", "Try again", true, false)
+                                .debug_selector(|| "service-again".into()),
+                            main,
+                            cx,
+                        ))
                         .when(self.details, |body| {
                             body.child(
                                 div().pt(px(t.space.s10)).child(
@@ -1333,11 +1375,11 @@ impl Onboarding {
                         .justify_between()
                         .gap(px(t.space.s20))
                         .child(
-                            ui::text_action("terminals-only", "Continue with terminals").on_click(
-                                cx.listener(|view, _, _, cx| {
+                            ui::text_action("terminals-only", "Continue with terminals")
+                                .debug_selector(|| "terminals-only".into())
+                                .on_click(cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::ContinueWithTerminals, cx)
-                                }),
-                            ),
+                                })),
                         )
                         .child(
                             ui::text_action(
@@ -1357,6 +1399,7 @@ impl Onboarding {
                                 t.size.icon - t.space.s2,
                                 c.muted,
                             ))
+                            .debug_selector(|| "service-details".into())
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.apply_choice(NeedsChoice::ToggleDetails, cx)
                             })),
@@ -1420,11 +1463,8 @@ impl Onboarding {
             && next != self.stage
         {
             self.stage = next;
-            if let Some((flow, _)) = self.flow.as_ref().filter(|_| next == Stage::Profile) {
-                window.focus(&flow.read(cx).focus_handle(cx), cx);
-            }
-            if next == Stage::Way {
-                window.focus(&self.focus, cx);
+            if let Some(focus) = self.wants_keys(window, cx) {
+                window.focus(&focus, cx);
             }
         }
         let by_keys = self.goes_by_keys(next);

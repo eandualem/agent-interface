@@ -42,6 +42,7 @@ pub(crate) mod stream;
 pub mod swarm_preflight;
 pub mod terminal;
 pub mod unused;
+mod videos;
 pub mod workspace;
 
 pub use stream::Change;

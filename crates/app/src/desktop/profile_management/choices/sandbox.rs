@@ -107,11 +107,13 @@ impl Form {
 
     /// Whether the person may choose a start without a sandbox, where one is
     /// missing: only where Core takes that choice, and where it would help. It
-    /// is no way round a tool in the sandbox's way, until a choice changed.
+    /// is no way round a tool in the sandbox's way, until a choice changed, nor
+    /// round a missing Git, which every agent needs.
     pub(super) fn offers_unsandboxed(&self, cx: &gpui::App) -> bool {
         let sandbox = self.sandbox.as_ref();
         let unusable = sandbox.is_some_and(|(sandbox, _)| sandbox.read(cx).tool_unusable());
-        if unusable && !self.changed {
+        let git = sandbox.is_some_and(|(sandbox, _)| sandbox.read(cx).git_missing());
+        if git || (unusable && !self.changed) {
             return false;
         }
         let missing = match self.sandbox_step(cx) {

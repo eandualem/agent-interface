@@ -45,6 +45,8 @@ from pathlib import Path
 
 # The hash that names a unit's folder, in the path of a file inside it.
 UNIT = re.compile(r"/build/[^/]+/([0-9a-f]{16})(?=/)")
+# The name of a unit's folder.
+HASH = re.compile(r"[0-9a-f]{16}")
 # A name that ends with a hash, as only a Cargo before 1.100 gives it to a
 # folder in build/ or to a file in examples/.
 EARLIER = re.compile(r"-[0-9a-f]{16}(?=\.|$)")
@@ -90,7 +92,9 @@ def unused(debug, hashes):
         if EARLIER.search(package.name):
             yield package
         else:
-            yield from (unit for unit in entries(package) if unit.name not in hashes)
+            for unit in entries(package):
+                if HASH.fullmatch(unit.name) and unit.name not in hashes:
+                    yield unit
     yield from (path for path in entries(debug / "examples") if EARLIER.search(path.name))
     yield from (debug / name for name in ("deps", ".fingerprint") if (debug / name).is_dir())
 

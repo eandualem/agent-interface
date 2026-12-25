@@ -1,0 +1,537 @@
+//! An opened video, in the place of the list or of the Document that names
+//! it: its file is looked for in Agent Interface Core, then a page plays it
+//! ([`page`]).
+//!
+//! At most one plays in the whole app, and it is claimed before anything is
+//! asked for. Each opening has a channel of its own, on which the thread that
+//! reads the file and the page tell what happened. It goes with the player,
+//! so nothing told late reaches the one after it.
+
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+
+use agent_interface_roster::{
+    StreamCancel, media,
+    videos::{Error, Record, Source},
+};
+use futures::{
+    StreamExt as _,
+    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+};
+use gpui::{Context, SharedString, Task, WeakEntity, Window, div, prelude::*};
+
+use super::{Placing, Videos, apart, listing};
+
+mod page;
+pub(super) use page::lacks;
+
+/// Who has the one player of the app.
+#[derive(Default)]
+struct Playing(Option<WeakEntity<Videos>>);
+
+impl gpui::Global for Playing {}
+
+/// The page was pressed, so it has the keyboard and its pane is to be the
+/// selected one.
+pub(in crate::desktop::views) struct Pressed;
+
+impl gpui::EventEmitter<Pressed> for Videos {}
+
+/// The video opened in the list's place.
+pub(super) struct Open {
+    /// None while it is sought, and when it was not found.
+    record: Option<Arc<Record>>,
+    /// Whether the list opened it, not a Document.
+    listed: bool,
+    state: State,
+}
+
+enum State {
+    /// Its record is read, or there and not seen by anybody yet.
+    Sought(Sought),
+    Plays(Player),
+    /// Why it isn't shown.
+    Refused(SharedString),
+}
+
+struct Sought {
+    /// Whether it starts by itself: not when it was put away before.
+    starts: Cell<bool>,
+    _reads: Reads,
+    _hears: Task<()>,
+}
+
+struct Player {
+    page: Rc<page::Page>,
+    /// Whether the file is there, so that its page can be made.
+    found: bool,
+    /// Whether it starts by itself once loaded: not when a Document opened it
+    /// or it was put away before.
+    starts: Cell<bool>,
+    _reads: Reads,
+    /// Hears what is [`Told`].
+    _hears: Task<()>,
+    /// Waits for the page to be back from filling the screen.
+    lands: Task<()>,
+}
+
+/// What a player hears.
+enum Told {
+    /// The file is there.
+    Found,
+    /// The bytes the page asked for under this number, and their range.
+    #[cfg(target_os = "macos")]
+    Bytes(u64, std::ops::Range<u64>, Vec<u8>),
+    /// The file could not be read.
+    Unread(media::Error),
+    /// The page is loaded.
+    Loaded,
+    /// The page said something.
+    Said(page::Word),
+    /// The page could not be made, or its process ended.
+    Gone,
+}
+
+/// The thread that reads the file; it stops when this goes.
+struct Reads(StreamCancel);
+
+impl Reads {
+    fn start(
+        source: Arc<dyn Source>,
+        record: Arc<Record>,
+        asks: mpsc::Receiver<page::Ask>,
+        tell: UnboundedSender<Told>,
+    ) -> Self {
+        let cancel = StreamCancel::new();
+        let (stopped, unstarted) = (cancel.clone(), tell.clone());
+        let started = std::thread::Builder::new()
+            .name("video-read".into())
+            .spawn(move || {
+                if let Err(error) = read(&*source, &record, &asks, &stopped, &tell) {
+                    let _ = tell.unbounded_send(Told::Unread(error));
+                }
+            });
+        if let Err(error) = started {
+            tracing::warn!(%error, "Could not start the reads of a video");
+            let _ = unstarted.unbounded_send(Told::Gone);
+        }
+        Self(cancel)
+    }
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Look for the file of `record`, then read what is asked for until nobody
+/// can ask any more.
+fn read(
+    source: &dyn Source,
+    record: &Record,
+    asks: &mpsc::Receiver<page::Ask>,
+    cancel: &StreamCancel,
+    tell: &UnboundedSender<Told>,
+) -> Result<(), media::Error> {
+    let mut blocks = source.file(record, cancel)?;
+    let _ = tell.unbounded_send(Told::Found);
+    for (asked, answer) in asks {
+        let (given, bytes) = blocks.read(asked, cancel)?;
+        answer(given, bytes);
+    }
+    Ok(())
+}
+
+fn run(placing: &Placing, script: &str) {
+    if let Some(view) = placing.view()
+        && let Err(error) = view.evaluate_script(script)
+    {
+        tracing::warn!(event = "video_script_failed", %error);
+    }
+}
+
+/// Why the file could not be read, for the person who opened it.
+fn unread(error: media::Error) -> &'static str {
+    match error {
+        media::Error::Missing => "This video is no longer there",
+        media::Error::Offline => "The machine that has this video is offline",
+        media::Error::Changed => "This video has changed. Open it again",
+        media::Error::Revoked => "You no longer have access to this video",
+        _ => "The video could not be read",
+    }
+}
+
+impl Videos {
+    /// Open `record` in the list's place. `listed`, it was chosen there: it
+    /// has the keyboard and starts by itself. From a Document it does neither,
+    /// since the page's own code may have asked for it: it stands there
+    /// paused, and the keyboard stays where it is.
+    pub(in crate::desktop::views) fn open(
+        &mut self,
+        record: Arc<Record>,
+        listed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if listed {
+            window.focus(&self.focus, cx);
+        }
+        self.begin(record, listed, listed, window, cx);
+    }
+
+    /// Open the version `revision_id` of `video_id`, or without one its
+    /// latest, as its card in the list does, once its record is read. It has
+    /// the player and the keyboard from now on: by the time of the answer the
+    /// person may type or watch something elsewhere.
+    pub(in crate::desktop::views) fn seek(
+        &mut self,
+        video_id: &str,
+        revision_id: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.end(None, cx);
+        Self::claim(cx);
+        let cancel = StreamCancel::new();
+        let read = apart({
+            let (source, cancel) = (self.source.clone(), cancel.clone());
+            let video_id = video_id.to_owned();
+            move || source.version(&video_id, revision_id, &cancel)
+        });
+        let hears = cx.spawn(async move |videos, cx| {
+            let read = read.await.unwrap_or(Err(Error::Unavailable));
+            let _ = videos.update(cx, |videos, cx| videos.sought(read, cx));
+        });
+        self.open = Some(Open {
+            record: None,
+            listed: true,
+            state: State::Sought(Sought {
+                starts: Cell::new(true),
+                _reads: Reads(cancel),
+                _hears: hears,
+            }),
+        });
+        cx.notify();
+    }
+
+    fn sought(&mut self, read: Result<Record, Error>, cx: &mut Context<Self>) {
+        let why = match read {
+            Ok(record) => {
+                if let Some(open) = &mut self.open {
+                    open.record = Some(Arc::new(record));
+                }
+                return cx.notify();
+            }
+            Err(Error::Missing) => unread(media::Error::Missing),
+            // 503 is a joined machine that can't reach the profile's home.
+            Err(Error::Unavailable | Error::Refused(503)) => {
+                "This video can't be reached right now"
+            }
+            Err(_) => "The video could not be read",
+        };
+        self.end(Some(why), cx);
+    }
+
+    /// Play what was sought and found, now that it is drawn; in a pane that
+    /// is not on screen it waits until that is.
+    pub(super) fn play_sought(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let found = self
+            .open
+            .as_ref()
+            .is_some_and(|open| matches!(open.state, State::Sought(_)) && open.record.is_some());
+        if !found || self.news.get_mut().is_none() {
+            return;
+        }
+        cx.defer_in(window, |videos, window, cx| {
+            if let Some(Open {
+                record: Some(record),
+                state: State::Sought(sought),
+                ..
+            }) = &videos.open
+            {
+                let (record, starts) = (record.clone(), sought.starts.get());
+                videos.begin(record, true, starts, window, cx);
+            }
+        });
+    }
+
+    fn begin(
+        &mut self,
+        record: Arc<Record>,
+        listed: bool,
+        starts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new.remove(&record.video_id);
+        self.end(None, cx);
+        let state = if let Some(lacks) = &self.lacks {
+            State::Refused(lacks.clone())
+        } else if record.media_type != "video/mp4" {
+            State::Refused("Only MP4 videos can be played here".into())
+        } else {
+            State::Plays(self.play(&record, starts, window, cx))
+        };
+        self.open = Some(Open {
+            record: Some(record),
+            listed,
+            state,
+        });
+        cx.notify();
+    }
+
+    /// Take the one player of the app from the pane that has it, whose video
+    /// ends. Why one could not be shown stays there.
+    fn claim(cx: &mut Context<Self>) {
+        let me = cx.entity();
+        let before = cx.default_global::<Playing>().0.replace(me.downgrade());
+        let before = before.and_then(|before| before.upgrade());
+        if let Some(before) = before.filter(|before| *before != me) {
+            before.update(cx, |videos, cx| {
+                let state = videos.open.as_ref().map(|open| &open.state);
+                if !matches!(state, Some(State::Refused(_))) {
+                    videos.end(None, cx);
+                }
+            });
+        }
+    }
+
+    fn play(
+        &mut self,
+        record: &Arc<Record>,
+        starts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Player {
+        Self::claim(cx);
+        let (tell, told) = unbounded();
+        let (ask, asks) = mpsc::channel();
+        Player {
+            page: Rc::new(page::Page::new(record.bytes, ask, tell.clone())),
+            found: false,
+            starts: Cell::new(starts),
+            _reads: Reads::start(self.source.clone(), record.clone(), asks, tell),
+            _hears: Self::hear(told, window, cx),
+            lands: Task::ready(()),
+        }
+    }
+
+    fn hear(
+        mut told: UnboundedReceiver<Told>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |videos, cx| {
+            while let Some(told) = told.next().await {
+                let plays = videos.update_in(cx, |videos, window, cx| {
+                    videos.heard(told, window, cx);
+                    videos.player().is_some()
+                });
+                if !plays.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn heard(&mut self, told: Told, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(player) = self.player_mut() else {
+            return;
+        };
+        match told {
+            Told::Found => {
+                player.found = true;
+                cx.notify();
+            }
+            #[cfg(target_os = "macos")]
+            Told::Bytes(number, range, bytes) => player.page.answer(number, &range, bytes),
+            Told::Unread(error) => self.end(Some(unread(error)), cx),
+            // On Linux it starts once its length is known, below: told to
+            // play before, WebKitGTK keeps the whole file in memory.
+            Told::Loaded => {
+                if cfg!(target_os = "macos") {
+                    self.start();
+                }
+            }
+            Told::Said(page::Word::Length(seconds)) => {
+                if self.fits(seconds) {
+                    self.start();
+                } else {
+                    self.end(Some("This system can't play a video stored this way"), cx);
+                }
+            }
+            Told::Said(page::Word::Undecoded) => {
+                self.end(Some("This system can't decode H.264 video"), cx);
+            }
+            Told::Gone => self.end(Some("The player stopped. Open the video again"), cx),
+            Told::Said(page::Word::Failed) => self.end(Some("This video can't be played"), cx),
+            Told::Said(page::Word::Escape) => self.back(window, cx),
+            Told::Said(page::Word::Pressed) => {
+                // Said late, when something hides it, it must not count. On
+                // Linux the press itself set `focused`, as for a Document.
+                let placing = self.placing.borrow();
+                #[cfg(target_os = "macos")]
+                if placing.shown() {
+                    placing.focused().set(true);
+                }
+                if placing.shown() && placing.focused().get() {
+                    cx.emit(Pressed);
+                }
+            }
+            Told::Said(page::Word::Full) => {
+                player.lands = Task::ready(());
+                self.placing.borrow_mut().lift();
+            }
+            Told::Said(page::Word::Inline) => player.lands = Self::land(cx),
+        }
+    }
+
+    /// Start the video, unless it is to stand there paused.
+    fn start(&self) {
+        if self.player().is_some_and(|player| player.starts.get()) {
+            run(&self.placing.borrow(), page::PLAY);
+        }
+    }
+
+    /// Whether the video open here is `seconds` long, but for a rounding.
+    /// WebKitGTK takes some files to be shorter than they are: these can't be
+    /// moved through, and stop on the way without a word.
+    fn fits(&self, seconds: f64) -> bool {
+        let record = self.open.as_ref().and_then(|open| open.record.as_ref());
+        record.is_some_and(|record| (seconds - record.duration_ms as f64 / 1_000.).abs() <= 1.)
+    }
+
+    /// Once the page is back in its place, draw all that stands around it.
+    fn land(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |videos, cx| {
+            loop {
+                let landed = videos.update(cx, |videos, cx| {
+                    let landed = videos.placing.borrow_mut().land();
+                    if landed {
+                        cx.refresh_windows();
+                    }
+                    landed
+                });
+                if landed.unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            }
+        })
+    }
+
+    fn player(&self) -> Option<&Player> {
+        match &self.open.as_ref()?.state {
+            State::Plays(player) => Some(player),
+            State::Sought(_) | State::Refused(_) => None,
+        }
+    }
+
+    fn player_mut(&mut self) -> Option<&mut Player> {
+        match &mut self.open.as_mut()?.state {
+            State::Plays(player) => Some(player),
+            State::Sought(_) | State::Refused(_) => None,
+        }
+    }
+
+    /// The title and the author of the video open here, for the pane's bar;
+    /// both empty while they are not known.
+    pub(in crate::desktop::views) fn opened(&self) -> Option<(String, String)> {
+        let record = self.open.as_ref()?.record.as_ref();
+        Some(
+            record
+                .map(|record| (record.title.clone(), record.author().to_owned()))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The pane cannot be seen any more: it is `gone` from the layout, as in
+    /// another tab, or its window cannot. What the person put away pauses,
+    /// and does not start by itself: a pane that is gone, or one in a
+    /// minimised window. One in a window that another covers plays on, to be
+    /// listened to, and so does one that fills the screen. Before a video has a
+    /// page there is no window to ask, so a covered one does not start either.
+    /// The list hears of no change until it is on screen again.
+    pub(in crate::desktop::views) fn hidden(&self, gone: bool) {
+        self.news.take();
+        if let Some(State::Sought(sought)) = self.open.as_ref().map(|open| &open.state) {
+            sought.starts.set(false);
+        }
+        let Some(player) = self.player() else {
+            return;
+        };
+        let mut placing = self.placing.borrow_mut();
+        if placing.view().is_none() {
+            player.starts.set(false);
+        }
+        if placing.away() || !(gone || placing.minimised()) {
+            return;
+        }
+        player.starts.set(false);
+        // Told at every draw while it is gone, it is parked at the first.
+        if !placing.parked().get() {
+            run(&placing, page::PAUSE);
+        }
+        if gone {
+            placing.park();
+        }
+    }
+
+    /// The one way out of an opened video: its page goes, and with the player
+    /// its reads and all that is still told. In its place stands `why`, or
+    /// the list again.
+    pub(super) fn end(&mut self, why: Option<&'static str>, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        self.placing.borrow_mut().clear();
+        match why {
+            Some(why) => open.state = State::Refused(why.into()),
+            None => self.open = None,
+        }
+        cx.notify();
+    }
+
+    /// Back to the list, which has the keyboard again, or to the Document,
+    /// whose video never took it: the list isn't drawn there to have it.
+    pub(in crate::desktop::views) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.open.as_ref().is_some_and(|open| open.listed);
+        self.end(None, cx);
+        if listed {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// What stands in the list's place while a video is open.
+    pub(super) fn draw_open(&self) -> Option<gpui::Div> {
+        let inside = match &self.open.as_ref()?.state {
+            State::Refused(why) => listing::nothing(why.clone()).into_any_element(),
+            State::Plays(player) if player.found => {
+                let (page, placing) = (player.page.clone(), self.placing.clone());
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        page.paint(&mut placing.borrow_mut(), bounds, window, cx)
+                    },
+                )
+                .size_full()
+                .into_any_element()
+            }
+            State::Sought(_) | State::Plays(_) => {
+                listing::nothing("Opening video…").into_any_element()
+            }
+        };
+        Some(div().size_full().bg(listing::page_ground()).child(inside))
+    }
+}
+
+#[cfg(test)]
+mod tests;

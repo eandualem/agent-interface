@@ -13,7 +13,7 @@ pub(super) fn press(key: &str, cx: &mut VisualTestContext) {
 }
 
 /// `key`, still held from an earlier press, then let go.
-fn held(key: &str, cx: &mut VisualTestContext) {
+pub(super) fn held(key: &str, cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse(key).unwrap();
     for _ in 0..3 {
         cx.simulate_event(KeyDownEvent {
@@ -168,21 +168,27 @@ fn a_joined_profile_is_tried_again_with_enter(cx: &mut TestAppContext) {
     press("escape", cx);
     held("enter", cx);
     assert_not_reached(&view, cx);
-    let asked = |view: &Entity<Onboarding>, cx: &mut VisualTestContext| {
-        view.update(cx, |view, _| std::mem::take(&mut view.recheck))
-    };
-    // A check under way is only asked for again: none of this computer runs.
+    // While a check runs, Enter asks for no second one.
     view.update(cx, |view, _| view.checking = true);
     press("enter", cx);
-    assert!(asked(&view, cx), "Enter is Try again");
-    view.update(cx, |view, cx| {
-        view.service = Service::Failed("It doesn't answer.".into());
-        cx.notify();
+    assert_not_reached(&view, cx);
+    view.update(cx, |view, _| {
+        assert!(!view.recheck);
+        view.checking = false;
     });
-    settle(cx);
+    // Its home is back, and Enter is Try again.
+    let agents = FakeReply::ok(json!({ "items": [], "total": 0 }));
+    machine.team.route("GET", "/api/agents", agents);
+    *probe::FOUND.lock().unwrap() = Some(machine.probe());
+    press("enter", cx);
+    assert_eq!(*bound.borrow(), ["profile-team"]);
+
+    machine.team.unroute("GET", "/api/agents");
+    let (view, bound, cx) = alone(&machine, None, cx);
+    assert_not_reached(&view, cx);
     tabs(2, cx);
     press("enter", cx);
-    assert!(!asked(&view, cx) && bound.borrow().is_empty());
+    assert!(bound.borrow().is_empty());
     assert!(Settings::current().setup_done, "Continue with terminals");
 }
 
@@ -329,9 +335,11 @@ fn the_keys_come_through_while_a_joined_profile_is_opened(cx: &mut TestAppContex
     });
     settle(cx);
     assert_not_reached(&view, cx);
-    view.update(cx, |view, _| view.checking = true);
+    // Enter is Try again, which finds the profile's home back.
+    let agents = FakeReply::ok(json!({ "items": [], "total": 0 }));
+    machine.team.route("GET", "/api/agents", agents);
+    *probe::FOUND.lock().unwrap() = Some(machine.probe());
     press("enter", cx);
-    let again = view.read_with(cx, |view, _| view.recheck);
-    assert!(again, "Enter is Try again");
+    first_run_ends(window, cx);
     close_browser(window, cx);
 }
