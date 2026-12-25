@@ -259,8 +259,8 @@ LAST = "orchestrator"
 class Walk:
     screen = None
 
-    def __init__(self, out, pair):
-        self.out, self.count = out, 0
+    def __init__(self, out, scratch, pair):
+        self.out, self.scratch, self.count = out, scratch, 0
         self.table = out / "steps.md"
         self.core = False
         self.table.write_text(f"{pair}\n\n| Step | Time (UTC) | Screen | What was done |\n|---|---|---|---|\n")
@@ -270,12 +270,15 @@ class Walk:
         self.count += 1
         file = self.out / f"{self.count:02}-{name}"
         taken = now()
-        lines = self.screen.look(file.with_suffix(".png"))
+        picture = self.scratch / "kept.png"
+        lines = self.screen.look(picture)
         words = [line["text"] for line in lines]
         if self.private(lines):
             # Its page shows an address and maybe a code. Neither is kept.
-            file.with_suffix(".png").unlink()
+            picture.unlink()
             words = ["(a sign-in is under way: neither its picture nor its words are kept)"]
+        else:
+            picture.replace(file.with_suffix(".png"))
         file.with_suffix(".txt").write_text("".join(f"{line}\n" for line in words))
         if self.core:
             file.with_suffix(".core.txt").write_text(f"picture taken at {taken} UTC\n{core_says()}")
@@ -308,7 +311,7 @@ class Walk:
         begun = changed = time.monotonic()
         before, lines = None, []
         while time.monotonic() < min(changed + quiet, begun + seconds):
-            lines = self.screen.look(self.out / "current.png")
+            lines = self.screen.look(self.scratch / "current.png")
             said = [line["text"] for line in lines if re.search(pattern, line["text"])]
             if said != before:
                 before, changed = said, time.monotonic()
@@ -406,7 +409,9 @@ class Walk:
         return lines, f"no end of it after twelve presses: {self.under(lines)}"
 
     def under(self, lines):
-        """What the page says from its main button on."""
+        """What the page says from its main button on, but nothing of one that may be a sign-in's."""
+        if self.private(lines):
+            return "(a page with an address, which is not kept)"
         button = self.line(lines, rf"{MEND}|{MAIN}|^(Start a new request|Try again)$")
         return " / ".join(line["text"] for line in lines if not button or line["y"] >= button["y"])
 
@@ -418,7 +423,7 @@ class Walk:
 
     def now(self):
         """The screen that shows, of those the walk knows, and its words."""
-        lines = self.screen.look(self.out / "current.png")
+        lines = self.screen.look(self.scratch / "current.png")
         return next((known for known in SCREENS if self.line(lines, known[1])), None), lines
 
     def wait(self, seconds, left=None):
@@ -460,13 +465,17 @@ def start(out):
     from linux import opened
     pair, wrong = versions()
     print(pair, flush=True)
-    walk = Walk(out, pair)
+    # Beside OUT, not in it: OUT is uploaded also when the job is ended from outside, and what
+    # is on the screen or in the app's log at that moment may be a sign-in's address.
+    scratch = out.with_name(f"{out.name}-scratch")
+    scratch.mkdir(exist_ok=True)
+    walk = Walk(out, scratch, pair)
     if wrong:
         where, why = "the installed pair", wrong
     else:
         no_browser(out)
         try:
-            with opened(environment(), out) as walk.screen:
+            with opened(environment(), scratch) as walk.screen:
                 where, why = walk.go()
                 if where == LAST and not why:
                     why = walk.first_agent()
@@ -474,9 +483,8 @@ def start(out):
         except Exception as error:
             traceback.print_exc()
             where, why = "the walk itself", f"{type(error).__name__}: {error}"
-    (out / "current.png").unlink(missing_ok=True)
-    if (log := out / "app.txt").exists():
-        log.write_text(re.sub(r"(https?://[^/\s?#]+)\S*", r"\1/...", log.read_text(errors="replace")))
+    if (log := scratch / "app.txt").exists():
+        (out / "app.txt").write_text(re.sub(r"(https?://[^/\s?#]+)\S*", r"\1/...", log.read_text(errors="replace")))
     said = f"Not finished, after {walk.count} steps, at {where}: {why}" if why else "Reached: the agent's own terminal, or a sign-in under way."
     with walk.table.open("a") as table:
         table.write(f"\n{said}\n")
