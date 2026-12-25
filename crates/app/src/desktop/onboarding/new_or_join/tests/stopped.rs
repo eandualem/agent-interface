@@ -8,14 +8,6 @@ fn past_first_run(
     machine: &Machine,
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, WindowHandle<Browser>, VisualTestContext) {
-    // Else the opening scene plays over setup and takes the first click.
-    let done = Settings {
-        intro_seen: true,
-        setup_done: true,
-        setup_core: true,
-        ..Settings::default()
-    };
-    done.apply();
     let probe = machine.probe();
     let client = probe.client();
     *probe::FOUND.lock().unwrap() = Some(probe);
@@ -23,6 +15,15 @@ fn past_first_run(
     let source = Ok(library.path().join("tmux"));
     let directory = Some(library.path().to_owned());
     let (window, mut vcx) = open_browser(directory, source, client, cx);
+    // Else the opening scene plays over setup and takes the first click.
+    // Opening the window has put the defaults back.
+    let done = Settings {
+        intro_seen: true,
+        setup_done: true,
+        setup_core: true,
+        ..Settings::default()
+    };
+    done.apply();
     wait_until(&mut vcx, window, |browser, _| {
         !browser.loading && browser.layout.is_some()
     });
@@ -191,7 +192,12 @@ fn setup_of_a_core_without_a_profile_starts_it_and_then_asks(cx: &mut TestAppCon
     assert_eq!(machine.actions(), ["start_service"]);
     // It runs now, so the answer starts nothing again.
     click("first-new", cx);
-    assert!(shows("profile-flow-continue", cx) && shows("first-back", cx));
+    let state = setup(window, cx).read_with(cx, |view, _| {
+        let (way, flow) = (view.way.is_some(), view.flow.is_some());
+        format!("{:?}, way: {way}, flow: {flow}", view.stage)
+    });
+    assert!(shows("profile-flow-continue", cx), "{state}");
+    assert!(shows("first-back", cx), "{state}");
     assert_eq!(machine.actions(), ["start_service"]);
     close_browser(window, cx);
 }
