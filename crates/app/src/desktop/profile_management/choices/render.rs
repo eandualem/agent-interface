@@ -627,6 +627,11 @@ impl Form {
         let name = agent_name(&typed);
         let valid = agent_interface_roster::valid_agent(&name);
         let mut body = div().w_full().flex().flex_col().gap(px(t.space.s16));
+        let hint = if name.is_empty() {
+            (!busy).then_some(("Give your orchestrator a name.", false))
+        } else {
+            (!valid).then_some(("Use letters, numbers, - _ or .", true))
+        };
         // Its name, with the agent's mark.
         body = body.child(
             div()
@@ -638,13 +643,11 @@ impl Form {
                         .child(ui::icon("bot", t.size.icon_large, c.muted))
                         .child(div().flex_1().min_w_0().child(self.name.clone())),
                 )
-                .when(!name.is_empty() && !valid, |el| {
-                    el.child(
-                        div()
-                            .pt(px(t.space.s6))
-                            .child(note("Use letters, numbers, - _ or .".into(), true)),
-                    )
-                }),
+                .children(hint.map(|(words, attention)| {
+                    div()
+                        .pt(px(t.space.s6))
+                        .child(note(words.into(), attention).debug_selector(|| words.into()))
+                })),
         );
         // The tool it runs in.
         let ticket = self.ticket.0.clone();
