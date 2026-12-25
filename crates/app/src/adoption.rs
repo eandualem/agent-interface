@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 
 use agent_interface_model::{Leaf, Node, Workspace};
-use agent_interface_roster::profiles::Connection;
 
 use crate::library::{self, location::resolve_path};
 
@@ -19,17 +18,18 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// Bind to the profile `connection` reaches. `source` is the tmux server
-    /// the workspace used unbound. This reads the file system.
-    pub fn new(connection: &Connection, source: &Path) -> Result<Self, String> {
+    /// Bind to the profile `profile_id`, whose tmux server is at `server`: none
+    /// where the profile wasn't reached. `source` is the tmux server the
+    /// workspace used unbound. This reads the file system.
+    pub fn new(profile_id: &str, server: Option<&Path>, source: &Path) -> Result<Self, String> {
         let resolved_source = resolve_path(source).ok();
         let source = source
             .to_str()
             .ok_or("The tmux socket path is not UTF-8.")?
             .to_owned();
         Ok(Self {
-            profile_id: connection.identity().profile_id.clone(),
-            profile_server: resolve_path(connection.tmux_socket()).ok(),
+            profile_id: profile_id.to_owned(),
+            profile_server: server.and_then(|server| resolve_path(server).ok()),
             source,
             resolved_source,
         })

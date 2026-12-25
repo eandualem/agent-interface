@@ -6043,7 +6043,9 @@ closing Settings, or the next start, asks a computer that joined nothing, in
 the window Settings was over last and in no other. A 409, or a join on that page, sets
 it again. The
 joined profile opens in the workspace the removed one left, bound as Choose
-profile binds one. Every open window of the library remembers which that was, for
+profile binds one. Where it can't be reached at that moment, the workspace gets it
+by its ID alone and says why, with Retry connection, as any saved one; no other is
+made beside it. Every open window of the library remembers which that was, for
 Open and for a join from first run's question alike, but nothing is saved of it:
 a join after a restart makes a workspace beside it. Where the app ends before the
 workspace has lost the profile, it stays on one that is gone and offers **Change
