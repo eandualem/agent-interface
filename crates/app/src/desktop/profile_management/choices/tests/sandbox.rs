@@ -516,6 +516,66 @@ fn a_refused_start_says_why_in_the_open(cx: &mut gpui::TestAppContext) {
     assert!(!guide.shows("sandbox-refusal"), "an empty box");
 }
 
+/// While the service can't sandbox an agent it says that no account can be
+/// signed in to either.
+#[gpui::test]
+fn a_service_that_can_sandbox_since_has_the_step_ask_for_the_sign_in(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut guide = Guide::behind("sandbox-then-sign-in", Some(ready()), cx);
+    let without = || {
+        let capabilities = json!({"sign_in": false, "managed_modes": ["unsandboxed"],
+                                  "reason": "confinement_unavailable"});
+        (json!(null), capabilities)
+    };
+    let asks = |guide: &mut Guide| {
+        let first = |form: &Form, cx: &gpui::App| form.sign_in_first(cx).is_some();
+        guide.form.read_with(guide.cx, first)
+    };
+    // Restarted by the button here, then in a terminal.
+    for by_hand in [false, true] {
+        std::fs::write(guide.root.join("cannot_confine"), BEHIND).unwrap();
+        guide
+            .server
+            .route("GET", ACCOUNTS, pools(without(), without()));
+        guide.form.update(guide.cx, |form, cx| {
+            form.load(true, cx);
+            form.check_sandbox(cx);
+        });
+        settle(guide.cx);
+        assert_eq!(guide.button(), Some("Restart the service"));
+        assert!(!asks(&mut guide));
+
+        let accounts = pools(usable(json!(null)), usable(json!(null)));
+        guide.server.route("GET", ACCOUNTS, accounts);
+        if by_hand {
+            guide.service_mended();
+            guide
+                .form
+                .update(guide.cx, |form, cx| form.check_sandbox(cx));
+            settle(guide.cx);
+        } else {
+            assert_eq!(guide.enter(), RESTART);
+        }
+        assert_eq!(guide.button(), None);
+        assert!(asks(&mut guide), "Start is offered, by hand: {by_hand}");
+        assert!(!guide.ran().iter().any(|ran| ran == START[0]));
+    }
+}
+
+/// Whoever is signed in must not be held where nothing can tell.
+#[gpui::test]
+fn accounts_that_cannot_be_read_after_a_restart_hold_no_start(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::behind("sandbox-then-unread", Some(ready()), cx);
+    let failed = crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    guide.server.route("GET", ACCOUNTS, failed);
+    assert_eq!(guide.enter(), RESTART);
+    guide.form.read_with(guide.cx, |form, cx| {
+        assert!(form.sign_in_first(cx).is_none());
+    });
+    assert_eq!(guide.enter()[0], START[0]);
+}
+
 #[gpui::test]
 fn a_ready_computer_restarts_a_service_that_is_behind_before_any_start(
     cx: &mut gpui::TestAppContext,
