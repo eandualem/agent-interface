@@ -50,8 +50,9 @@ flowchart LR
 
 ## Install
 
-You need macOS or Linux and tmux 3.4 or newer (`brew install tmux` on macOS).
-On Linux, install the [runtime libraries](docs/INSTALL.md#runtime-prerequisites) first.
+You need macOS or Linux. On macOS the app brings its own tmux, and uses yours instead
+if it is 3.4 or newer. On Linux, install tmux 3.4 or newer and the
+[runtime libraries](docs/INSTALL.md#runtime-prerequisites) first.
 
 **1. Install Agent Interface.** The installer downloads the compiled app from the
 [latest release](https://github.com/eandualem/agent-interface/releases) and checks

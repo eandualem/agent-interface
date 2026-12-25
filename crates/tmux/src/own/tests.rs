@@ -103,6 +103,38 @@ fn a_computer_without_tmux_gets_the_apps() {
     assert_eq!(identity(&computer.own().metadata().unwrap()), before);
 }
 
+/// First run's check may come while the app's start is still at it.
+#[test]
+fn a_second_bring_waits_for_the_first_and_finds_its_file() {
+    let computer = Computer::new();
+    let (began, go) = (computer.at("began"), computer.at("go"));
+    let carried = computer.at("package/tmux");
+    script(
+        &carried,
+        &format!(
+            ": >'{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\necho 'tmux 3.8a'",
+            began.display(),
+            go.display()
+        ),
+    );
+    std::thread::scope(|scope| {
+        let bring = || computer.places(|places| places.bring(&carried)).unwrap();
+        let first = scope.spawn(bring);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !began.exists() {
+            assert!(Instant::now() < deadline, "the first did not begin");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let second = scope.spawn(bring);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!second.is_finished(), "it goes on without the file");
+        fs::write(&go, "").unwrap();
+        assert_eq!(first.join().unwrap().as_deref(), Some("3.8a"));
+        assert_eq!(second.join().unwrap(), None);
+    });
+    assert_eq!(computer.there(), ["tmux"]);
+}
+
 #[test]
 fn a_usable_tmux_of_the_persons_own_stays_the_only_one() {
     for theirs in ["path/tmux", "fixed/tmux"] {

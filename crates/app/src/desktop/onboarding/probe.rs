@@ -1,6 +1,8 @@
 //! What first-run setup checks on this computer: the tools a terminal finds
-//! and whether Agent Interface Core answers. Read-only; `install` holds the fixes.
+//! and whether Agent Interface Core answers. It only looks, but for the app's own
+//! tmux, which it puts in place where there is none; `install` holds the fixes.
 
+use super::super::own_tmux::{self, Placed};
 use std::{
     os::unix::{fs::FileExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -65,11 +67,15 @@ pub struct Probe {
     pub tmux: Option<PathBuf>,
     /// Why the tmux that terminals find can't be used.
     pub tmux_refused: Option<String>,
+    /// Why the app's own tmux can't be used either, in sentences.
+    pub tmux_failed: Option<String>,
     pub core: Core,
 }
 
 impl Probe {
-    /// Look everything up. Blocks for up to a few seconds; call off the UI thread.
+    /// Look everything up, and put the app's tmux in place where there is none.
+    /// Blocks for a few seconds, or about a minute where a tmux hangs; call off
+    /// the UI thread.
     pub fn run() -> Self {
         let (mut found, path_env) = shell_lookup()
             .unwrap_or_else(|| (Vec::new(), std::env::var("PATH").unwrap_or_default()));
@@ -92,15 +98,22 @@ impl Probe {
         if let Some(cli) = cli {
             found.push(("agent-interface", cli));
         }
-        let (tmux, tmux_refused) = match agent_interface_tmux::connection::tmux_binary() {
-            Ok(path) => usable_tmux(path),
-            Err(_) => (None, None),
-        };
+        let (mut tmux, mut tmux_refused, mut tmux_failed) = (None, None, None);
+        match own_tmux::place() {
+            Placed::Usable(path) => tmux = Some(path),
+            Placed::Failed(reason) => tmux_failed = Some(reason),
+            Placed::Nothing => {
+                if let Ok(path) = agent_interface_tmux::connection::tmux_binary() {
+                    (tmux, tmux_refused) = usable_tmux(path);
+                }
+            }
+        }
         let mut probe = Self {
             found,
             path_env,
             tmux,
             tmux_refused,
+            tmux_failed,
             core: Core::NotSetUp,
         };
         // The same executable and PATH a second login shell would find.
@@ -134,6 +147,7 @@ impl Probe {
             found,
             tmux,
             tmux_refused: None,
+            tmux_failed: None,
             core,
         }
     }

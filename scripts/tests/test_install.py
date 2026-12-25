@@ -104,7 +104,7 @@ class InstallTests(unittest.TestCase):
                 info = tarfile.TarInfo(name)
                 data = text.encode()
                 info.size = len(data)
-                info.mode = 0o755 if name == executable else 0o644
+                info.mode = 0o755 if name == executable or name.endswith("/Helpers/tmux") else 0o644
                 tar.addfile(info, io.BytesIO(data))
         archive.with_suffix(".gz.sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  app.tar.gz\n")
         return archive
@@ -752,6 +752,20 @@ esac''')
         self.assertEqual((self.root / "downloads").read_text().splitlines(), [
             "agent-interface-aarch64-apple-darwin.tar.gz.sha256",
             "agent-interface-aarch64-apple-darwin.tar.gz"])
+
+    @unittest.skipIf(any(os.path.exists(place + "/bin/tmux") for place in ("/opt/homebrew", "/usr/local")),
+                     "a tmux where the installer looks too")
+    def test_mac_app_with_its_own_tmux_needs_no_other(self):
+        self.without("tmux")
+        self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
+        self.command("codesign", "exit 0")
+        asks = "Install tmux 3.4 or newer"
+        # A release from before the app brought one still needs the person's.
+        older = self.install(self.package(target="aarch64-apple-darwin"))
+        self.assertIn(asks, older.stdout)
+        own = {"Agent Interface.app/Contents/Helpers/tmux": "#!/bin/sh\necho 'tmux 3.8a'\n"}
+        newer = self.install(self.package("0.0.1", target="aarch64-apple-darwin", extra=own))
+        self.assertNotIn(asks, newer.stdout)
 
     def test_rollback_after_launcher_failure(self):
         self.install(self.package())
