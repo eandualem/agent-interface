@@ -126,6 +126,31 @@ fn an_older_tmux_that_the_server_drops_costs_one_question() {
     );
 }
 
+/// Only a server that drops it unheard says something of the versions.
+#[test]
+fn an_older_tmux_that_fails_once_for_another_reason_is_asked_again() {
+    let computer = Computer::new();
+    let failed = computer.at("failed");
+    script(
+        &computer.at("path/tmux"),
+        &format!(
+            "[ \"$1\" != -V ] || {{ echo 'tmux 3.4'; exit; }}\n\
+             [ ! -e '{failed}' ] || exec cat '{}'\n\
+             : >'{failed}'\necho 'no space left on device' >&2\nexit 1",
+            computer.at("server").display(),
+            failed = failed.display(),
+        ),
+    );
+    speaks(&computer, &computer.own(), "3.8a");
+    computer.server_says("3.5a");
+    let socket = computer.at("socket");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let to_attach = || computer.places(|places| places.for_server(&socket, true));
+    to_attach().unwrap();
+    assert!(failed.exists());
+    assert_eq!(to_attach().unwrap(), computer.at("path/tmux"));
+}
+
 #[test]
 fn who_has_only_a_tmux_of_their_own_pays_for_no_question() {
     let computer = Computer::new();

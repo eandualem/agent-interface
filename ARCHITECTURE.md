@@ -337,7 +337,8 @@ server's version on the same side. Once none is left, that is an error of its ow
 (`server::mismatched`). The next opening says it at once, and only a new or
 changed file is tried. A client that ended by itself, or a server too busy to
 answer, is not remembered. The error passes unchanged through session discovery and the start of
-a shell, and no shell is started on such a server. A local agent's pane shows
+a shell. Once it is known, no shell is started on such a server; the first pane
+after the app's start can still start one. A local agent's pane shows
 Core's sentence on its tmux (`tmux_mismatch`) instead, while there is one.
 
 ## Crate boundaries

@@ -251,21 +251,29 @@ impl Places<'_> {
             .rev()
             .filter(older)
             .max_by_key(|tmux| newness(&tmux.version));
+        let above = here
+            .iter()
+            .filter(|tmux| !older(tmux))
+            .min_by_key(|tmux| newness(&tmux.version));
         let mut dropped = Vec::new();
         // Not the newest, and the older one first: the server drops that one
         // unheard, or it fits, which shows at once. A newer one is answered in
         // any case, and only an attach of three seconds shows whether it fits.
-        let tmux = if exact.is_some() {
-            exact
-        } else if let Some(below) = below
-            && said(&ask(&below.path, socket)?).is_some()
-        {
-            Some(below)
-        } else {
-            dropped.extend(here.iter().filter(older).cloned());
-            here.iter()
-                .filter(|tmux| !older(tmux))
-                .min_by_key(|tmux| newness(&tmux.version))
+        let tmux = match (exact, below) {
+            (Some(exact), _) => Some(exact),
+            (None, None) => above,
+            (None, Some(below)) => {
+                let output = ask(&below.path, socket)?;
+                if said(&output).is_some() {
+                    Some(below)
+                } else if refuses(socket, &output) {
+                    dropped.extend(here.iter().filter(older).cloned());
+                    above
+                } else {
+                    // It says nothing of the versions: as with the newest above.
+                    return Ok(below.path.clone());
+                }
+            }
         };
         let tmux = tmux.cloned();
         learn(socket, server, |known| {
