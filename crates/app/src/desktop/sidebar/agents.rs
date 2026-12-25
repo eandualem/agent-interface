@@ -4,7 +4,8 @@ use crate::desktop::components::Scrolling as _;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, ListAlignment, ListState, SharedString, Window, div, prelude::*, px,
+    AnyElement, Context, Div, ListAlignment, ListState, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 
 use super::super::{
@@ -13,6 +14,7 @@ use super::super::{
     design::{colors, tokens},
     notes::NoteDrag,
     own_browsers::{BrowserRoute, OwnKind},
+    quick::Quick,
 };
 use super::section_toggle;
 use agent_interface_roster::swarm_integration::Stage;
@@ -28,6 +30,25 @@ fn row_agent_name(row: &agent_groups::Row) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// What the list says while nobody is active and `count` agents are offline. In a
+/// narrow panel the words give way to the number.
+fn offline_line(count: usize) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let words = div()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .child("No active agents");
+    let number = div()
+        .debug_selector(|| format!("agents-offline-{count}"))
+        .flex_shrink_0()
+        .child(format!(", {count} offline"));
+    ui::text(ui::nav_row("agents-offline", false), &t.text.body)
+        .debug_selector(|| "agents-offline".into())
+        .text_color(c.muted)
+        .child(div().flex().min_w_0().child(words).child(number))
 }
 
 impl Browser {
@@ -200,7 +221,15 @@ impl Browser {
                 self.listed_browsers(&tree, &records, cx);
                 count = tree.len().max(1);
                 if tree.is_empty() {
-                    rows = rows.child(quiet("No active agents".into(), None));
+                    let line = match self.offline_count() {
+                        0 => quiet("No active agents".into(), None).into_any_element(),
+                        offline => offline_line(offline)
+                            .on_click(cx.listener(|browser, _, window, cx| {
+                                browser.open_quick(Quick::Team, window, cx);
+                            }))
+                            .into_any_element(),
+                    };
+                    rows = rows.child(line);
                 } else {
                     if tree.len() > TEAM_MOST {
                         let list_state = match self.agents_list.as_ref() {

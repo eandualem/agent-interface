@@ -220,7 +220,9 @@ in this workspace or another one of the same profile;
 an agent no pane shows opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
 The section lists an offline agent only while its reviews or swarms go on, or
-while its browser asks for you. Jump finds the others by name.
+while its browser asks for you. Jump finds the others by name. With nobody
+active, the section also says how many agents are offline, as in **No active
+agents, 1 offline**; click that to see them in Team.
 
 If a session ends before you choose **Stop agent**, the notice says no
 session was running. If Core confirms it cleared a previous session record,
