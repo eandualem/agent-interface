@@ -40,7 +40,8 @@ profile is made then; the joined one opens by itself, with the agents it has.
 If this computer lacks something to start agents in a sandbox, and that is known
 by then, the screen says what first, and **Open** goes on.
 If it can't be opened yet, for example because its home is off, the screen says
-why and offers **Try again** and **Continue with terminals**. Until you choose
+why and offers **Try again** and **Continue with terminals**, which on a
+first run opens a terminal at once. Until you choose
 **Continue** on a new profile's name, **Back** or Esc returns to the question.
 These screens work without a mouse: Tab and Shift+Tab move through the buttons
 and fields, Enter presses the one marked, or the main button, and Esc goes back.
@@ -103,7 +104,8 @@ The first profile uses this computer’s Git name and email. Choose **Add** to
 fill in missing values. Existing values stay unchanged. When creating a
 separate profile, choose **Change** to use another identity.
 You can choose **Skip for now** on the question, the Profile or the
-Orchestrator step to open the workspace without starting an agent. Once the
+Orchestrator step to open the workspace without starting an agent, where a new
+pane asks what to open. Once the
 workspace has a profile, you can start one later: close its tabs and choose
 **Start your orchestrator**. An empty workspace offers it while its profile has no
 agent, on the computer that is the profile’s Home. So does the profile's page in
@@ -893,6 +895,10 @@ the block, or by right-clicking it, which opens it where you clicked. Opening
 Settings closes any menu, Jump or New workspace popover that is open.
 Choose **New workspace**, or press Command-Shift-N, and enter a name. Enter
 saves it; Escape cancels. New workspaces have no tabs or shells.
+If Agent Interface Core isn't running on this computer, as after **Continue with
+terminals**, a new workspace still runs terminals, and **Set up Agent Interface
+Core** there starts it. If this computer has a profile, you are back in **New
+workspace** with the name you typed; if it has none, setup asks for one.
 Choose **Delete** to remove an empty workspace; the last workspace and
 workspaces with tabs cannot be deleted. Deleting selects the first remaining
 workspace and leaves its tabs and sessions intact.

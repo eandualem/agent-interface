@@ -750,11 +750,15 @@ Which of the two it is, is asked once nothing is missing
 (`desktop/onboarding/new_or_join.rs`), and nothing is sent while it is asked. The
 question shows where Core lists no profile at all, or no list can be read: on a
 fresh computer Core's service doesn't run, and a stopped one with a profile
-looks the same. A new profile then keeps the one there is, and a join is
-answered by Core. A list with a profile in it, also a failed or locked one, asks
-nothing. Once the question shows, no later check changes the way; only the
-person does. Back from the name screen drops the flow, while nothing was sent
-(`Flow::unsent`).
+looks the same. So where the list can't be read, Set up a new profile first has
+Core start its service, with the `start_service` below (`Onboarding::start_stopped`):
+if Core then lists a profile, first run goes on with that one as if it had been
+listed at once, and else with the name. A join is answered by Core. A list with a
+profile in it, also a failed or locked one, asks nothing. Once the question
+shows, no later check changes the way; only the person does. Back from the name
+screen drops the flow, while nothing was sent (`Flow::unsent`). Where Settings
+removes the profile setup goes on with, the question is asked anew, as on a
+computer without one.
 
 These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
@@ -847,8 +851,11 @@ Interface Core isn't installed" offers Continue with terminals and Check again. 
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
 graphical password prompt; without a package manager or that prompt, the
-screen says so. For tmux on macOS the button first tries the app's own again, and
-turns to Homebrew only if there is still none to use. Installs run off the UI thread with a fifteen-minute deadline,
+screen says so. Where the app has its own tmux and that can't be used, a screen before
+this one says why, whether Git is missing or not. Its Try again is the check itself,
+which puts the app's tmux in place and takes any other that works; it installs
+nothing. The check also looks for Homebrew then, whose command the screen only
+offers to copy. Installs run off the UI thread with a fifteen-minute deadline,
 write their output to a temporary file, and explain a failure with its last
 line. Apple's installer opens behind the app, so first run brings it forward:
 it looks for that program every 200 ms for five seconds, asks macOS to activate
@@ -948,7 +955,11 @@ status line under the button, and as soon as setup says its CLI runs
 (`agent_ready`), its pane opens: a sign-in, trust or terms screen may still
 wait in that terminal. The layer fades over `reveal_ms` while the panel
 eases in. The transition uses the last measured card bounds and the focused
-pane's bounds. Skip for now on either step continues to the workspace without starting an agent. A start
+pane's bounds. Skip for now on either step continues to the workspace without starting an agent:
+an empty one gets a tab with the New pane page. Continue with terminals, and Use a terminal
+instead where the orchestrator couldn't open, give it a tab with a running terminal and the keys:
+tab and terminal are one save (`Browser::open_first_terminal`), and first run fades meanwhile.
+Neither touches a workspace that has tabs, or one of an upgrade. A start
 that fails keeps the choices. While its saved request is open, Try again sends
 that request again when setup allows it, whatever was changed since; a new one
 follows only once it is closed, cancelled or forgotten under Earlier setups.
@@ -7005,9 +7016,20 @@ Native recovery controls retain the original record key and revision while invok
 this controller off the UI thread.
 
 New workspace is one popover: a name, the profiles to bind it to, and New
-profile. Without Agent Interface Core the name is typed in place. Choosing a profile runs
-the authenticated selection before the workspace is saved; the workspace takes the
-typed name, or the profile's when none was typed.
+profile. Without Agent Interface Core the name is typed in place. Where Core is
+installed but its service can't be reached (`Error::NotRunning`, exit code 3 of its
+command), the popover says so and leads to Core's setup, as Settings › Profiles
+does; Core answers the same whether it was never set up or is stopped. That click
+starts the service before anything is asked (`onboarding::SetUpFrom`,
+`Clicked::SetUp`), once tmux and Git are there. If Core then lists a profile, served
+yet or not, setup closes and what was clicked in is there again: New workspace with
+the name typed, the popover for a workspace's profile, or Settings › Profiles; no
+workspace is made. An empty list asks for a new profile or one to join, and a service
+that doesn't start, or whose list still can't be read, is "Agents can't start yet",
+whose Try again starts it again. The app never starts it without such a click, but
+for a saved profile that first run carries on with. Choosing a
+profile runs the authenticated selection before the workspace is saved; the
+workspace takes the typed name, or the profile's when none was typed.
 
 Settings › Profiles opens one profile at a time. Opening it captures the
 selected library location once and opens a private lifecycle journal; it runs

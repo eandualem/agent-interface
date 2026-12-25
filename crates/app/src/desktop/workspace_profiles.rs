@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use agent_interface_model::{Layout, Workspace};
 use agent_interface_roster::profiles::Connection;
 
-use super::{Browser, agent_status, profile_picker};
+use super::{Browser, agent_status, onboarding::SetUpFrom, profile_picker};
 use crate::profiles::{
     Client, Error,
     selection::{Attempt, Completion, Selection},
@@ -977,6 +977,13 @@ impl Browser {
                 }
                 match choice {
                     profile_picker::Choice::Cancel => {}
+                    profile_picker::Choice::SetUpCore { name } => {
+                        let from = match &change {
+                            Some((id, _, _)) => SetUpFrom::ProfileFor { id: id.clone() },
+                            None => SetUpFrom::NewWorkspace { name: name.clone() },
+                        };
+                        browser.set_up_core(from, window, cx);
+                    }
                     profile_picker::Choice::Selected { selected, name } => match &change {
                         Some((id, profile, _)) => browser.change_profile(
                             id,
@@ -1359,16 +1366,50 @@ impl Browser {
     /// setup progress.
     pub(super) fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let genuine_first_run = !super::settings::Settings::current().setup_done;
-        self.open_onboarding(genuine_first_run, window, cx);
+        self.open_onboarding(genuine_first_run, None, window, cx);
     }
 
-    /// Show Core initialization recovery from Settings -> Profiles without
-    /// treating the window as a fresh first run (preserving existing workspaces).
+    /// Set up Agent Interface Core, in Settings, Profiles.
     pub(super) fn start_core_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_onboarding(false, window, cx);
+        self.set_up_core(SetUpFrom::Settings, window, cx);
     }
 
-    fn open_onboarding(&mut self, first_run: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show Core's setup without treating the window as a fresh first run
+    /// (preserving existing workspaces). Where Core has a profile after all, it
+    /// goes back to where it was asked `from`.
+    fn set_up_core(&mut self, from: SetUpFrom, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_onboarding(false, Some(from), window, cx);
+    }
+
+    /// Setup found a profile there is: show what it was asked from again, which
+    /// reads the profiles anew.
+    fn back_from_setup(&mut self, from: SetUpFrom, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match from {
+            SetUpFrom::Settings => return super::settings_window::show_profiles(cx),
+            SetUpFrom::ProfileFor { id } => {
+                self.request_profile_workspace(cx);
+                if self.profile_picker_requested {
+                    self.profile_change = Some(id);
+                }
+                return;
+            }
+            SetUpFrom::NewWorkspace { name } => name,
+        };
+        self.request_profile_workspace(cx);
+        // The popover that led here had a client, so it shows at once.
+        self.show_requested_profile_picker(window, cx);
+        if let Some((picker, _)) = &self.profile_picker {
+            picker.update(cx, |picker, cx| picker.type_name(&name, cx));
+        }
+    }
+
+    fn open_onboarding(
+        &mut self,
+        first_run: bool,
+        from: Option<SetUpFrom>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.onboarding.is_some() {
             return;
         }
@@ -1376,7 +1417,13 @@ impl Browser {
             return;
         }
         let directory = self.directory.clone();
-        let onboarding = cx.new(|cx| super::onboarding::Onboarding::new(directory, window, cx));
+        let onboarding = cx.new(|cx| {
+            let mut setup = super::onboarding::Onboarding::new(directory, window, cx);
+            if let Some(from) = from {
+                setup.asked_from(from);
+            }
+            setup
+        });
         self.attach_onboarding(onboarding, first_run, window, cx);
     }
 
@@ -1519,7 +1566,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.onboarding_first_run = first_run;
-        let events = cx.subscribe_in(&onboarding, window, |browser, _, event, window, cx| {
+        let events = cx.subscribe_in(&onboarding, window, |browser, setup, event, window, cx| {
             use super::onboarding::Event;
             match event {
                 Event::Bind(bind) => {
@@ -1531,7 +1578,7 @@ impl Browser {
                     browser.first_open = true;
                     browser.open_from_setup(open.clone(), None, Some(String::new()), window, cx);
                 }
-                Event::Terminal => {
+                Event::Skip | Event::Terminal => {
                     // Only genuine first run seeds a starting tab; skipping
                     // upgrade or Settings recovery preserves any existing empty
                     // workspace unchanged.
@@ -1540,22 +1587,34 @@ impl Browser {
                         .as_ref()
                         .is_some_and(|layout| layout.model().tab().is_none());
                     if browser.onboarding_first_run && empty {
-                        let creation = browser.creation_target();
-                        browser.create_from(
-                            super::layout_edit::Create::Tab,
-                            creation.as_ref(),
-                            window,
-                            cx,
-                        );
+                        if matches!(event, Event::Terminal) {
+                            browser.open_first_terminal(window, cx);
+                        } else {
+                            let creation = browser.creation_target();
+                            browser.create_from(
+                                super::layout_edit::Create::Tab,
+                                creation.as_ref(),
+                                window,
+                                cx,
+                            );
+                        }
                     }
                 }
                 Event::Done => {
                     browser.onboarding = None;
                     browser.onboarding_first_run = false;
+                    if let Some(from) = setup.update(cx, |setup, _| setup.take_back()) {
+                        browser.back_from_setup(from, window, cx);
+                    }
                     let selected_id = browser.keyboard_pane().map(|leaf| leaf.id.clone());
                     // Drop stale terminal focus requests for panes no longer selected.
+                    // The first terminal's pane is selected once its save lands.
                     if let Some(id) = browser.terminal_to_focus.as_deref()
                         && selected_id.as_deref() != Some(id)
+                        && browser
+                            .shell_after_save
+                            .as_ref()
+                            .is_none_or(|leaf| leaf.id != id)
                     {
                         browser.terminal_to_focus = None;
                     }
@@ -1740,7 +1799,7 @@ impl Browser {
                     let (own, label) = (flow.own.clone(), flow.workspace.clone());
                     browser.open_from_setup(open.clone(), own, Some(label), window, cx);
                 }
-                Event::Terminal => {
+                Event::Skip => {
                     let empty = browser
                         .layout
                         .as_ref()
@@ -1755,7 +1814,8 @@ impl Browser {
                         );
                     }
                 }
-                Event::Adopted(..) | Event::Gone(_) => {}
+                // First run's alone.
+                Event::Adopted(..) | Event::Gone(_) | Event::Terminal => {}
                 Event::Close => {
                     browser.profile_flow = None;
                     // It also closes by itself, once its agent is up: a code
