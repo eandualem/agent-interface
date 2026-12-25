@@ -22,16 +22,19 @@ pub fn view_header(name: &str, title: impl Into<SharedString>) -> Div {
 
 /// A quick view's header: its title alone, then the subtitle and controls
 /// callers add, leaving room at the end for the buttons the quick view lays
-/// over it.
+/// over it. In a narrow view what does not fit beside the title goes on a line
+/// of its own under it.
 pub fn quick_header(title: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
             .flex()
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
             .gap(px(t.space.s12))
-            .h(px(t.size.quick_header))
+            .min_h(px(t.size.quick_header))
+            .py(px(t.space.s4))
             .pl(px(t.space.s20))
             .pr(px(t.size.quick_actions))
             .border_b(px(t.size.hairline))
