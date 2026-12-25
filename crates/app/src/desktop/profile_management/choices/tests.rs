@@ -210,6 +210,27 @@ fn machine_choices_switching_and_remote_tool_read_guards_enforce_reachability() 
 }
 
 #[test]
+fn a_machine_that_is_chosen_is_never_said_not_to_be_choosable() {
+    let said = |chosen, state| unavailable("build-box", chosen, state, None, 0.);
+    assert_eq!(
+        said(false, MachineState::Offline),
+        "build-box is offline (not heard from yet), so it can't be chosen."
+    );
+    assert_eq!(
+        said(true, MachineState::Offline),
+        "build-box is offline (not heard from yet)."
+    );
+    assert_eq!(
+        said(false, MachineState::Unknown),
+        "build-box's state isn't known, so it can't be chosen."
+    );
+    assert_eq!(
+        said(true, MachineState::Unknown),
+        "build-box's state isn't known."
+    );
+}
+
+#[test]
 fn add_agent_only_infers_launch_support_for_known_tools_with_no_flag() {
     let mut wire = runtimes();
     let mut row = wire["items"][0].clone();

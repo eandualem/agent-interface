@@ -1575,10 +1575,22 @@ fn older_note(why: &str) -> String {
     let why = why.trim_end().trim_end_matches('.');
     format!("{why}. It starts in the profile's default tool.")
 }
-/// Why another machine can't be chosen, under the Machine row.
-fn unavailable(name: &str, state: MachineState, last_seen: Option<&str>, now: f64) -> String {
+/// Why another machine can't be chosen, under the Machine row: of the one that is
+/// `chosen` already, only how it is.
+fn unavailable(
+    name: &str,
+    chosen: bool,
+    state: MachineState,
+    last_seen: Option<&str>,
+    now: f64,
+) -> String {
+    let so = if chosen {
+        ""
+    } else {
+        ", so it can't be chosen"
+    };
     if state != MachineState::Offline {
-        return format!("{name}'s state isn't known, so it can't be chosen.");
+        return format!("{name}'s state isn't known{so}.");
     }
     let seen = last_seen
         .and_then(agent_interface_roster::views::epoch_seconds)
@@ -1591,7 +1603,7 @@ fn unavailable(name: &str, state: MachineState, last_seen: Option<&str>, now: f6
                 )
             },
         );
-    format!("{name} is offline ({seen}), so it can't be chosen.")
+    format!("{name} is offline ({seen}){so}.")
 }
 /// Choose the tool `clicked`. The one already chosen changes nothing; another
 /// starts on its default model. Returns whether the choice changed.

@@ -346,6 +346,7 @@ impl Form {
                 if !open {
                     offline.push(unavailable(
                         &label,
+                        chosen,
                         machine.state,
                         machine.last_seen.as_deref(),
                         now,
