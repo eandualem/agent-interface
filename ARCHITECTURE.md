@@ -1628,13 +1628,31 @@ Markdown nesting beyond 32 containers falls back to the complete source text,
 bounding parsing, element-tree rendering and destruction. URL recognition scans
 forward and closes each link by replacing only entries within its own label.
 Parsed blocks are kept by source text in a per-thread cache bounded at 8 MiB of
-source, dropping the entries used longest ago when full, so a frame that draws
-unchanged text parses nothing: a 40 KB document costs about 18 µs to look up
-against 555 µs to parse (release build, measured 13 Nov 2026 with a
-since-removed test). Table columns share the width by their longest cell.
+source, dropping the entries used longest ago when full. The cache skips a text
+over 2 MB, so most readers parse it for every frame. A hit in the cache skips
+parsing: a 40 KB document costs about 18 µs to look up against 555 µs to parse
+(release build, measured 13 Nov 2026 with a since-removed test). Table columns
+share the width by their longest cell.
+The colours of code are made with the blocks and kept with them
+(`views/markdown/code.rs`), so blocks used again bring their colours along.
+`code-text`'s `Language::named` takes the language from the words after the
+fence. This runs on the interface thread before a text is first drawn, so at
+most 16 KB of the code in one text is coloured (`COLOURED`), a block whole or
+not at all. Code without a known language stays plain, and so do indented code,
+HTML shown as its source and a source nested too deeply to draw. The code of a
+text over 2 MB stays plain because it would be coloured for every frame, and it
+does so in a conversation too, which keeps the blocks of a message of any size
+itself. An answer that Core sends as blocks has plain code as well, since those
+are made again for every frame. The cache counts only the source; each coloured
+piece takes 24 bytes more. GPUI lays out every change of colour as a run of its
+own, and on a Mac that made the first frame of a block of 16 KB some 20 ms
+longer. So code is laid out without its colours, as plain code is, and
+`views/markdown/painted.rs` gives them to the letters in sight when it paints.
 `views/reading.rs` names the colours of tables, code, quotes, rules, links and
 selection once; native Markdown draws from it and the stylesheet for HTML
 documents is generated from it, so both surfaces show the same element alike.
+Its `colour` says what colour a word of code has, for Markdown and for the code
+view; an HTML document's code is not coloured by it.
 WebKit handles those selectors through the macOS responder chain, without a
 clipboard JavaScript bridge.
 

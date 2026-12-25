@@ -435,7 +435,7 @@ fn fence(text: &[u8]) -> Option<(u8, usize)> {
 
 /// The word after a fence that names its language, as in `js title=a`,
 /// `rust,ignore` or `{.python}`.
-fn language_word(info: &[u8]) -> Range<usize> {
+pub(super) fn language_word(info: &[u8]) -> Range<usize> {
     let before = |byte: &u8| blank(*byte) || matches!(byte, b'{' | b'.');
     let after = |byte: &u8| blank(*byte) || matches!(byte, b',' | b':' | b'{' | b'}');
     let start = info.iter().take_while(|b| before(b)).count();

@@ -42,7 +42,7 @@ use super::{
 use crate::{
     desktop::{
         design::{Colors, Design, TextStyle, colors, tokens},
-        views::code::list::format_count,
+        views::{code::list::format_count, reading::colour},
     },
     view::terminal_font,
 };
@@ -757,19 +757,6 @@ pub(super) fn text(open: &Open, side: Side) -> &Text {
     match side {
         Side::Base => open.base(),
         Side::Current => open.text(),
-    }
-}
-
-fn colour(class: Option<Class>) -> Rgba {
-    let c = colors();
-    match class {
-        None | Some(Class::Strong | Class::Emphasis | Class::StrongEmphasis) => c.text_2,
-        Some(Class::Keyword | Class::Heading) => c.violet,
-        Some(Class::Type | Class::Link) => c.info,
-        Some(Class::Function | Class::Literal) => c.code,
-        Some(Class::Comment | Class::Punctuation) => c.muted,
-        Some(Class::String) => c.code_string,
-        Some(Class::Number) => c.code_number,
     }
 }
 
