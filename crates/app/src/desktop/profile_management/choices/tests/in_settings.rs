@@ -162,6 +162,9 @@ fn the_page_keeps_its_place_behind_a_start_in_a_low_window(cx: &mut TestAppConte
     the_page_keeps_its_place(LOW, cx);
 }
 
+/// A guard for what holds by itself: a refusal changes the page of the start alone,
+/// which stays until the person leaves it by Try again or Back, and only that scrolls
+/// Settings.
 #[gpui::test]
 fn a_start_refused_behind_another_page_of_settings_doesnt_move_that(cx: &mut TestAppContext) {
     let mut settings = InSettings::open(ready(), LOW, cx);
