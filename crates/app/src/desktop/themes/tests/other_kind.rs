@@ -25,8 +25,15 @@ fn over_parent(parent: &str, [surface, text]: [&str; 2]) -> String {
 
 /// Everything `wrong` finds in the themes of the other kind over each bundled one.
 fn none_over_the_bundled(wrong: impl Fn(&str, &Design) -> Vec<String>) {
+    none_over(BUNDLED.iter().map(|(id, _)| *id), wrong);
+}
+
+fn none_over<'a>(
+    parents: impl Iterator<Item = &'a str>,
+    wrong: impl Fn(&str, &Design) -> Vec<String>,
+) {
     let mut all = Vec::new();
-    for (parent, _) in BUNDLED {
+    for parent in parents {
         let theme = resolve_text("mine", &over_parent(parent, panes(parent)[0])).unwrap();
         let found = wrong(parent, &theme);
         all.extend(found.into_iter().map(|what| format!("{parent}: {what}")));
@@ -130,6 +137,45 @@ fn a_theme_of_the_first_kind_gets_its_block_and_terminal_colours_back() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn states_and_code_show_on_the_pane() {
+    // Over Dark and Light too, whose own nobody's file chose.
+    let parents = ["dark", "light"].into_iter();
+    none_over(
+        parents.chain(BUNDLED.iter().map(|(id, _)| *id)),
+        |_, theme| {
+            let c = &theme.colors;
+            [
+                ("accent", c.accent, 3.0),
+                ("attention", c.attention, 3.0),
+                ("green", c.green, 3.0),
+                ("ok", c.ok, 4.5),
+                ("info", c.info, 4.5),
+                ("violet", c.violet, 4.5),
+                ("code", c.code, 4.5),
+            ]
+            .into_iter()
+            .map(|(name, colour, least)| (name, contrast(colour, c.surface), least))
+            .filter(|(_, ratio, least)| ratio < least)
+            .map(|(name, ratio, _)| format!("{name} has {ratio:.2}"))
+            .collect()
+        },
+    );
+}
+
+#[test]
+fn an_accent_somebody_chose_keeps_its_hue() {
+    // Made only darker or lighter, its red, green and blue stay in their order.
+    let order = |c: gpui::Rgba| [c.r > c.g, c.g > c.b, c.b > c.r];
+    none_over_the_bundled(|parent, theme| {
+        let (now, chosen) = (theme.colors.accent, resolve(parent).unwrap().colors.accent);
+        let wrong = order(now) != order(chosen);
+        let hex = design::to_hex;
+        let what = || format!("{} is now {}", hex(chosen), hex(now));
+        wrong.then(what).into_iter().collect()
+    });
 }
 
 #[test]
