@@ -955,6 +955,12 @@ wouldn't name it. The main button waits for these answers, 15 seconds at most
 and 8 more for that reason, because a start can fail for want of a sandbox
 without saying so. What can't be read claims nothing: without any answer the
 start goes ahead.
+The same answer of the service carries `tools_missing`, the tools a sandboxed agent
+wouldn't find. It holds no start. Only once one was refused for want of a sandbox,
+and nothing above is found, the step shows the `message` of each entry without a
+`found` version, which may be the cause and needn't. The main button then restarts
+the service if every one has `restart`, else asks again once, and after that starts.
+A new start forgets the refusal, and a changed choice hides what it brought up.
 Add agent's form asks the same as it opens and shows the help under Start
 (`Form::sandbox_place`) while this computer is chosen. There nothing missing holds
 Start: whether an agent starts is Core's to say, which can let OpenCode run

@@ -896,7 +896,13 @@ One of them opens at a time, as `meta` on `field`: the commands to run, each wit
 or the reason in the mono font. After a refused start the button is Try again, and
 Agent Interface Core's reason stands on `field` right under the sentence, in its own
 words, as they say what to do; only How to fix it opens under it. Without a reason
-there is no `field`. Where Agent Interface Core isn't running the
+there is no `field`. Where nothing else is found, but the service names a tool it
+finds no version of, that tool may be why, or not. So what Agent Interface Core says
+to do about each such tool stands on a `field` below the reason, in place of How to
+fix it, and no word of ours names a cause. The button is Restart the service where
+that is all that each of them asks for, with the question first as above. Otherwise
+it is Check again once, then Try again, so that a start is never out of reach. After
+a restart the button starts the agent, whatever is still named. Where Agent Interface Core isn't running the
 profile, one sentence says that and its reason stands on `field` in its own words,
 in place of all of these, with Check again as the button. Where Agent Interface Core
 takes that choice, the switch Run without a sandbox comes last in all but that

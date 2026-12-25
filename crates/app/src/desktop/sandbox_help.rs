@@ -13,7 +13,7 @@ use super::{
 };
 use crate::profiles::Client;
 use agent_interface_roster::profiles::{
-    Connection,
+    Connection, ToolMissing,
     sandbox::{Check, Then},
 };
 use gpui::{Context, EventEmitter, SharedString, div, prelude::*, px};
@@ -47,6 +47,24 @@ pub(super) enum Step {
     /// The service can't sandbox an agent, and Core doesn't say what to do
     /// about it: an older one, or after a restart that didn't help.
     Unexplained,
+    /// None of these, but a start was refused, and the service names tools
+    /// that may be why: Core says what to do about each.
+    Tools,
+}
+
+/// What the person did last about a start that was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Since {
+    Refused,
+    CheckedAgain,
+    Restarted,
+}
+
+/// What the button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Check,
+    Restart,
 }
 
 /// What a command is for. Both can show at once, so each keeps its own Copied.
@@ -80,6 +98,10 @@ pub(super) struct SandboxHelp {
     pub(super) cannot_confine: Option<String>,
     /// Why the running service doesn't serve this profile, in its words.
     unserved: Option<String>,
+    /// The tools the service named last that [`may_be_why`] a start is refused.
+    tools: Vec<ToolMissing>,
+    /// The last start was refused for want of a sandbox. Only a new one ends it.
+    refused: Option<Since>,
     /// The service was restarted since something was last missing, so another
     /// restart would change nothing.
     restarted: bool,
@@ -110,6 +132,8 @@ impl SandboxHelp {
             asked: 0,
             cannot_confine: None,
             unserved: None,
+            tools: Vec::new(),
+            refused: None,
             restarted: false,
             working: None,
             ask: None,
@@ -131,9 +155,27 @@ impl SandboxHelp {
         match &self.check {
             _ if self.unserved.is_some() => Some(Step::Unserved),
             Some(check) if !check.ready => Some(Step::Missing),
-            _ if self.cannot_confine.is_none() => None,
+            _ if self.cannot_confine.is_none() => {
+                (self.refused.is_some() && !self.tools.is_empty()).then_some(Step::Tools)
+            }
             Some(_) if !self.restarted => Some(Step::Restart),
             _ => Some(Step::Unexplained),
+        }
+    }
+
+    /// What its button does; none where the page's own goes on.
+    fn next(&self) -> Option<Next> {
+        match self.step()? {
+            Step::Unserved | Step::Missing | Step::Unexplained => Some(Next::Check),
+            Step::Restart => Some(Next::Restart),
+            // Once, as they needn't be why the start was refused. A restart only
+            // where each of them asks for no more, as it could do harm.
+            Step::Tools => match self.refused? {
+                Since::Restarted => None,
+                _ if self.tools.iter().all(|tool| tool.restart) => Some(Next::Restart),
+                Since::Refused => Some(Next::Check),
+                Since::CheckedAgain => None,
+            },
         }
     }
 
@@ -144,10 +186,10 @@ impl SandboxHelp {
             Some(Working::Restarting) => return Some(("Restarting the service…", true)),
             None => {}
         }
-        Some(match self.step()? {
-            Step::Unserved | Step::Missing | Step::Unexplained => ("Check again", false),
-            Step::Restart if self.ask.is_some() => ("Restart now", false),
-            Step::Restart => ("Restart the service", false),
+        Some(match self.next()? {
+            Next::Check => ("Check again", false),
+            Next::Restart if self.ask.is_some() => ("Restart now", false),
+            Next::Restart => ("Restart the service", false),
         })
     }
 
@@ -161,11 +203,26 @@ impl SandboxHelp {
         if self.working.is_some() {
             return;
         }
-        match self.step() {
-            Some(Step::Unserved | Step::Missing | Step::Unexplained) => self.check(cx),
-            Some(Step::Restart) => self.restart_service(cx),
+        match self.next() {
+            Some(Next::Check) => {
+                self.refused = self.refused.map(|_| Since::CheckedAgain);
+                self.check(cx);
+            }
+            Some(Next::Restart) => self.restart_service(cx),
             None => {}
         }
+    }
+
+    /// The start under way was refused for want of a sandbox: look anew.
+    pub fn start_refused(&mut self, cx: &mut Context<Self>) {
+        self.refused = Some(Since::Refused);
+        self.check(cx);
+    }
+
+    /// A new start begins, and nothing is known of it yet.
+    pub fn start_begins(&mut self) {
+        self.forget_help();
+        self.refused = None;
     }
 
     /// The command that adds what is missing, until it was copied.
@@ -266,6 +323,7 @@ impl SandboxHelp {
 
     fn heard(&mut self, service: Service, cx: &mut Context<Self>) {
         self.cannot_confine = service.cannot_confine;
+        self.tools = service.tools;
         let served = service.unserved.is_none();
         if std::mem::replace(&mut self.unserved, service.unserved).is_some() && served {
             cx.emit(Event::Served);
@@ -306,6 +364,7 @@ impl SandboxHelp {
     fn service_restarted(&mut self, cx: &mut Context<Self>) {
         self.failed = false;
         self.restarted = true;
+        self.refused = self.refused.map(|_| Since::Restarted);
         cx.emit(Event::Restarted);
         self.check(cx);
     }
@@ -323,6 +382,7 @@ impl SandboxHelp {
                 let reason = self.cannot_confine.clone().unwrap_or_default();
                 self.unexplained(CANNOT.into(), reason, cx)
             }
+            Step::Tools => self.steps(),
         }))
     }
 
@@ -350,7 +410,8 @@ impl SandboxHelp {
     }
 
     /// The same for a start that was refused with `reason`, as `said`. The
-    /// reason stands in the open, as Core says in it what to do.
+    /// reason stands in the open, as Core says in it what to do. The steps for
+    /// tools that may be why stand below it, in place of How to fix it.
     pub fn refused(&self, said: SharedString, reason: String, cx: &mut Context<Self>) -> gpui::Div {
         let words = reason.clone();
         let why = (!reason.trim().is_empty()).then(|| {
@@ -358,10 +419,16 @@ impl SandboxHelp {
                 .debug_selector(|| "sandbox-refusal".into())
                 .child(div().debug_selector(move || words).child(reason))
         });
-        shown(
-            div()
-                .flex()
-                .flex_col()
+        let column = div().flex().flex_col();
+        shown(if self.step() == Some(Step::Tools) {
+            // What the button asks stands right under it.
+            column
+                .child(self.restart_asks(cx))
+                .child(sentence(said, self.left))
+                .children(why)
+                .child(self.steps())
+        } else {
+            column
                 .child(sentence(said, self.left))
                 .children(why)
                 .child(self.actions().child(self.toggle(
@@ -370,8 +437,8 @@ impl SandboxHelp {
                     Help::Fix,
                     cx,
                 )))
-                .children((self.help == Some(Help::Fix)).then(|| self.fix(cx))),
-        )
+                .children((self.help == Some(Help::Fix)).then(|| self.fix(cx)))
+        })
     }
 
     /// That the service runs without this profile, and its reason, which Core
@@ -429,25 +496,41 @@ impl SandboxHelp {
 
     /// The service has to restart, and what that takes.
     fn restart_due(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = tokens();
-        let said = match self.ask {
-            None => "The sandbox works once Agent Interface Core's service restarts.".to_owned(),
-            Some(running) => asks(running),
-        };
-        let actions = || {
-            div()
-                .pt(px(t.space.s6))
-                .flex()
-                .when(!self.left, |row| row.justify_center())
-        };
+        let due = "The sandbox works once Agent Interface Core's service restarts.";
         div()
             .flex()
             .flex_col()
             .debug_selector(|| "sandbox-restart".into())
-            .child(sentence(said.into(), self.left))
-            .when(self.ask.is_some(), |el| {
-                el.child(
-                    actions()
+            .when(self.ask.is_none(), |el| {
+                el.child(sentence(due.into(), self.left))
+            })
+            .child(self.restart_asks(cx))
+    }
+
+    /// What Core says to do about each tool, whole.
+    fn steps(&self) -> gpui::Div {
+        let steps = self.tools.iter().map(|tool| {
+            let words = tool.message.clone();
+            div()
+                .debug_selector(move || words)
+                .child(tool.message.clone())
+        });
+        panel()
+            .flex()
+            .flex_col()
+            .gap(px(tokens().space.s10))
+            .children(steps)
+    }
+
+    /// What a restart asks first, and how the person does it where it failed.
+    fn restart_asks(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = tokens();
+        div()
+            .flex()
+            .flex_col()
+            .when_some(self.ask, |el, running| {
+                el.child(sentence(asks(running).into(), self.left)).child(
+                    self.actions()
                         .debug_selector(|| "sandbox-restart-ask".into())
                         .child(
                             ui::text_action("sandbox-restart-not-now", "Not now")
@@ -477,7 +560,7 @@ impl SandboxHelp {
                         )),
                 )
                 .child(
-                    actions().child(
+                    self.actions().child(
                         ui::text_action("sandbox-restarted", "I restarted it")
                             .debug_selector(|| "sandbox-restarted".into())
                             .on_click(cx.listener(|sandbox, _, _, cx| {
@@ -752,6 +835,7 @@ fn panel() -> gpui::Div {
 struct Service {
     cannot_confine: Option<String>,
     unserved: Option<String>,
+    tools: Vec<ToolMissing>,
 }
 
 impl Service {
@@ -762,13 +846,26 @@ impl Service {
             Some(health) => Self {
                 cannot_confine: health.cannot_confine,
                 unserved: None,
+                tools: health
+                    .tools_missing
+                    .into_iter()
+                    .filter(may_be_why)
+                    .collect(),
             },
             None => Self {
                 cannot_confine: None,
                 unserved: unserved(client, profile),
+                tools: Vec::new(),
             },
         }
     }
+}
+
+/// Whether `tool` may be why a start is refused for want of a sandbox: a version
+/// that was found is only too old for GitHub, which stops no start. One without
+/// may be, and needn't.
+fn may_be_why(tool: &ToolMissing) -> bool {
+    tool.found.is_none()
 }
 
 /// Why the service on this computer doesn't serve `profile`, where it lists it

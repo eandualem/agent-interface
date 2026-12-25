@@ -86,7 +86,10 @@ restarting the service didn't help. Fix it, then choose **Check again**.
 
 If a start was refused because the agent can't be sandboxed, no agent was added,
 and Agent Interface Core's reason stands on the step. Do what it says, then
-choose **Try again**.
+choose **Try again**. If Agent Interface Core also finds no Git or GitHub CLI that
+agents can use, what to do about it stands below the reason. Do that first, then
+choose **Check again**, or **Restart the service** where only a restart is needed;
+after that you can start the agent again.
 
 With an Agent Interface Core that supports it, the step then also offers
 **Run without a sandbox**. Such an agent runs as you: it can reach every file
