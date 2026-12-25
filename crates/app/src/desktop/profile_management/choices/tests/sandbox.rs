@@ -448,6 +448,33 @@ fn an_older_core_whose_service_cannot_sandbox_starts_nothing(cx: &mut gpui::Test
     assert_eq!(guide.enter()[0], "setup --file");
 }
 
+/// Only its words say what to do, and the page doesn't know the cause.
+#[gpui::test]
+fn a_refused_start_says_why_in_the_open(cx: &mut gpui::TestAppContext) {
+    const WHY: &str = "The sandbox can't use \
+                       /opt/example/a-tool-manager/versions-side-by-side/current/shims/bin/tool. \
+                       Put the tool itself on the service's PATH.";
+    let mut guide = Guide::open("sandbox-refused-why", Some(ready()), cx);
+    let mut refused = sandbox_refused();
+    refused["message"] = json!(WHY);
+    let reply = guide.root.join("setup_reply.json");
+    std::fs::write(&reply, refused.to_string()).unwrap();
+    assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
+    assert!(guide.shows(WHY));
+    let mut bounds = |selector| guide.cx.debug_bounds(selector).unwrap();
+    assert!(bounds(WHY).right() < bounds("sandbox-help").right());
+    assert!(!guide.shows("sandbox-details"));
+    // The commands open beside it, not in its place.
+    guide.click("sandbox-fix");
+    assert!(guide.shows("sandbox-copy-0") && guide.shows(WHY));
+
+    refused["message"] = json!(null);
+    std::fs::write(&reply, refused.to_string()).unwrap();
+    assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
+    assert!(guide.shows("sandbox-fix"));
+    assert!(!guide.shows("sandbox-refusal"), "an empty box");
+}
+
 #[gpui::test]
 fn a_ready_computer_restarts_a_service_that_is_behind_before_any_start(
     cx: &mut gpui::TestAppContext,

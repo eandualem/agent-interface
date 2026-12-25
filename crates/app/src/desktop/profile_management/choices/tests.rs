@@ -2610,12 +2610,11 @@ mod pictures {
 
     #[test]
     #[ignore = "draws a picture to look at; checks nothing"]
-    fn guide_refused_details_narrow() {
-        guide("guide-refused-details", (420., 900.), |form, frame, cx| {
+    fn guide_refused_narrow() {
+        guide("guide-refused-narrow", (420., 900.), |form, frame, cx| {
             if frame == 0 {
                 start(form, cx);
             }
-            open_help(form, Help::Details, cx);
         });
     }
 }
