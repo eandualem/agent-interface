@@ -741,44 +741,97 @@ fn an_update_restarts_only_a_running_service() {
     );
 }
 
-/// A service started by hand, with `up --detach`, runs the program it was
-/// started with until something starts it again: an update has to, or the app
-/// goes on finding the old version.
+/// Why Core doesn't restart a service that runs in a terminal.
+const IN_A_TERMINAL: &str = "the service runs in a terminal (process 4321): stop it there first";
+
+/// Updates 0.2.0 to 0.2.1 in the layout of `target`, where Core says that the
+/// login service is `login_service` while a service is `started` in another way,
+/// or none is. Gives what the installer says and the version that serves then.
 ///
-/// Of Core this takes from its own pages that `service install` is refused
-/// while such a service runs, and that `down` ends it. That `service status`
-/// says nothing of it, only how the login service stands, is assumed.
+/// The program stands for a Core that restarts by what runs. Its `service
+/// status` speaks of the login service alone. Its `service restart` starts one
+/// that runs detached again with the new program, and refuses, changing nothing,
+/// one that runs in a terminal and where none runs. Its `service install` is
+/// refused while one started by hand runs. Not settled, and only assumed here:
+/// the exit status where none runs, that nothing else is asked to learn whether
+/// a service answers, and what a login service on macOS still needs.
+fn update_beside(target: &str, login_service: &str, started: Option<&str>) -> (String, String) {
+    let fixture = Fixture::new();
+    // The version that serves, while one does.
+    let serves = fixture.places.home.join("serves");
+    let program = |version: &str| {
+        let serves = serves.display();
+        let restart = match started {
+            Some("detached") => format!("echo {version} > '{serves}'; exit 0"),
+            _ => format!("echo '{IN_A_TERMINAL}' >&2; exit 1"),
+        };
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n'service status') echo 'service: {login_service}'; exit 0;;\n'service restart') [ -s '{serves}' ] || {{ echo 'no service runs' >&2; exit 1; }}\n  {restart};;\n'service install') [ ! -s '{serves}' ] || exit 1\n  echo {version} > '{serves}'; exit 0;;\ndown) : > '{serves}'; exit 0;;\n'up --detach') [ -s '{serves}' ] || echo {version} > '{serves}'; exit 0;;\nesac\necho 'agent-interface {version}'\n"
+        )
+        .into_bytes()
+    };
+    let release = |version: &str| match target {
+        TARGET => fixture.release(version, &good(&program(version))),
+        _ => fixture.launcher_release(version, &program(version)),
+    };
+    assert_eq!(fixture.run(&release("0.2.0")), Ok("0.2.0\n".into()));
+    if started.is_some() {
+        fs::write(&serves, "0.2.0\n").unwrap();
+    }
+    if target == APPLE && login_service == "installed" {
+        let service = &fixture.places.service;
+        make_dir(service.parent().unwrap()).unwrap();
+        fs::write(service, b"<plist/>").unwrap();
+    }
+    let said = fixture
+        .run(&release("0.2.1"))
+        .unwrap_or_else(|failure| format!("failed: {failure}"));
+    (said, fs::read_to_string(&serves).unwrap_or_default())
+}
+
+/// How the login service stands, beside one started by hand.
+const BY_HAND: [(&str, &str); 3] = [
+    (TARGET, "not installed"),
+    (APPLE, "not installed"),
+    (APPLE, "installed"),
+];
+
+/// A service started with `up --detach` runs the program it was started with
+/// until something starts it again: an update has to, or the app goes on
+/// finding the old version.
 #[test]
 fn an_update_reaches_a_service_started_by_hand() {
-    let mut served = Vec::new();
-    for (target, login_service) in [(TARGET, "not installed"), (APPLE, "installed")] {
-        let fixture = Fixture::new();
-        // The version that serves, while one does.
-        let serves = fixture.places.home.join("serves");
-        let program = |version: &str| {
-            let serves = serves.display();
-            format!(
-                "#!/bin/sh\ncase \"$*\" in\n'service status') echo 'service: {login_service}'; exit 0;;\n'service install') [ ! -s '{serves}' ]; exit;;\n'service '*) exit 1;;\ndown) : > '{serves}'; exit 0;;\n'up --detach') [ -s '{serves}' ] || echo {version} > '{serves}'; exit 0;;\nesac\necho 'agent-interface {version}'\n"
-            )
-            .into_bytes()
-        };
-        let release = |version: &str| match target {
-            TARGET => fixture.release(version, &good(&program(version))),
-            _ => fixture.launcher_release(version, &program(version)),
-        };
-        assert_eq!(fixture.run(&release("0.2.0")), Ok("0.2.0\n".into()));
-        fs::write(&serves, "0.2.0\n").unwrap();
-        if target == APPLE {
-            let service = &fixture.places.service;
-            make_dir(service.parent().unwrap()).unwrap();
-            fs::write(service, b"<plist/>").unwrap();
-        }
-        let said = fixture.run(&release("0.2.1"));
-        served.push((target, said, fs::read_to_string(&serves).unwrap()));
-    }
     let new = || "0.2.1\n".to_owned();
-    let updated = |target| (target, Ok::<_, Failure>(new()), new());
-    assert_eq!(served, [updated(TARGET), updated(APPLE)]);
+    assert_eq!(
+        BY_HAND.map(|(target, login)| update_beside(target, login, Some("detached"))),
+        [(); 3].map(|()| (new(), new()))
+    );
+}
+
+/// One in a terminal is the person's to stop: the installer says so in Core's
+/// words, and names no command that Core has just refused.
+#[test]
+fn an_update_leaves_a_service_in_a_terminal_and_says_where_to_stop_it() {
+    let mut wrong = Vec::new();
+    for (target, login) in BY_HAND {
+        let (said, serves) = update_beside(target, login, Some("in a terminal"));
+        let circles = ["service restart", "service install"].map(|command| said.contains(command));
+        if serves != "0.2.0\n" || !said.contains(IN_A_TERMINAL) || circles != [false; 2] {
+            wrong.push((target, login, said, serves));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_update_starts_nothing_where_no_service_runs() {
+    for target in [TARGET, APPLE] {
+        assert_eq!(
+            update_beside(target, "not installed", None),
+            ("0.2.1\n".to_owned(), String::new()),
+            "{target}"
+        );
+    }
 }
 
 #[test]
