@@ -803,6 +803,16 @@ fn a_restart_for_a_tool_asks_first_and_says_when_it_failed(cx: &mut gpui::TestAp
     assert_eq!(guide.enter(), ["service restart"]);
     assert!(guide.shows("sandbox-restart-failed") && guide.shows(NO_GIT));
     assert_eq!(guide.button(), Some("Restart the service"));
+
+    // Back from Earlier setups the refusal's own words are gone, its step isn't.
+    guide.form.update(guide.cx, |form, cx| form.returned(cx));
+    settle(guide.cx);
+    assert!(!guide.shows(NO_GIT) && guide.shows(FIRST));
+    assert_eq!(guide.enter(), [""; 0]);
+    assert_eq!(guide.button(), Some("Restart now"));
+    assert!(guide.shows("sandbox-restart-ask"));
+    assert_eq!(guide.enter(), ["service restart"]);
+    assert!(guide.shows("sandbox-restart-failed"));
 }
 
 /// A version is only too old for GitHub, which stops no start.
