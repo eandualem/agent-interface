@@ -329,6 +329,11 @@ fn guide_card_and_form_helpers_reflect_install_sign_in_and_start_gates() {
         guide_card(by_id("codex"), false, Some(&Needs::SignIn), None),
         ("Not signed in", false, false, None)
     );
+    // A tool Core hasn't seen yet isn't called unusable, nor to be installed.
+    assert_eq!(
+        guide_card(by_id("codex"), false, Some(&Needs::Look), None),
+        ("Checking…", false, true, None)
+    );
     // An account doesn't make up for a tool that can't be used.
     assert_eq!(
         guide_card(
