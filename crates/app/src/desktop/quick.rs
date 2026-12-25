@@ -1554,6 +1554,8 @@ impl Browser {
                 let _ = pane.update(cx, |pane, cx| pane.wake(cx));
             });
         }
+        // A button takes its colours when it is made, so it is made in the view's.
+        let close = design::with_quick(|| ui::icon_button("quick-close", "chevron-down"));
         let actions = div()
             .absolute()
             .top_0()
@@ -1563,7 +1565,7 @@ impl Browser {
             .items_center()
             .gap(px(t.space.s4))
             .child(
-                ui::icon_button("quick-close", "chevron-down")
+                close
                     .tooltip(|_, cx| cx.new(|_| ui::Tip::new("Close")).into())
                     .on_click(cx.listener(|browser, _, _, cx| browser.close_quick(cx))),
             );
