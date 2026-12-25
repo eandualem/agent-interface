@@ -141,14 +141,16 @@ impl Profiles {
         self.join(window, cx);
     }
 
-    /// Open Saved requests, as its button does.
+    /// Open the page of a profile as its row does, or Saved requests as its
+    /// button does.
     #[cfg(test)]
     pub(super) fn open_for_test(
         &mut self,
+        profile: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Management> {
-        self.open(None, window, cx);
+        self.open(profile, window, cx);
         self.detail.as_ref().unwrap().0.clone()
     }
 
