@@ -20,7 +20,7 @@ use std::{
 use agent_interface_roster::profiles::{Connection, Item as Listed};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use self::{
@@ -46,6 +46,10 @@ const TAGLINE: &str = "Your agents. Working together. On your machine.";
 const CORNER: f32 = 216.;
 /// How often first run checks again while a system installer it opened runs.
 const WATCH: Duration = Duration::from_secs(4);
+/// How often, and how many times, a system installer that opened is looked for
+/// to bring it forward: its window comes a moment after its opener has ended.
+const RAISE_POLL: Duration = Duration::from_millis(200);
+const RAISE_LOOKS: usize = 25;
 /// How long the agent service gets to answer after the app starts it.
 const SERVICE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 const SERVICE_POLL: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
@@ -322,6 +326,8 @@ pub(in crate::desktop) struct Onboarding {
     service: Service,
     installing: Option<Installing>,
     watching: bool,
+    /// Brings the system installer that opened to the front; dropping it stops that.
+    raising: Option<Task<()>>,
     /// The opening scene's clock; Skip moves it to the handoff.
     clock: scene::Clock,
     focus: FocusHandle,
@@ -376,6 +382,7 @@ impl Onboarding {
             service: Service::Checking,
             installing: None,
             watching: false,
+            raising: None,
             clock: Default::default(),
             focus,
             pending_flow: None,
@@ -554,6 +561,7 @@ impl Onboarding {
         if self.leaving.is_some() {
             return;
         }
+        self.raising = None;
         // Global first-run setup progress belongs only to the default library;
         // recovery started inside an explicit `--data-dir` library must not
         // overwrite default-library resumption state.
@@ -623,6 +631,7 @@ impl Onboarding {
         }
         if self.installing != Some(Installing::Running) && missing(&probe).is_empty() {
             self.installing = None;
+            self.raising = None;
         }
         let start = matches!(self.service, Service::Checking | Service::Ready);
         self.probe = Some(probe);
@@ -686,6 +695,7 @@ impl Onboarding {
             }
             NeedsChoice::InstallMissing => self.install(cx),
             NeedsChoice::CheckMissingAgain => {
+                self.raising = None;
                 // What the last click came to may be cured, or of something else.
                 if matches!(self.installing, Some(Installing::Failed(_))) {
                     self.installing = None;
@@ -919,6 +929,7 @@ impl Onboarding {
         }
         let path_env = probe.path_env.clone();
         self.installing = Some(Installing::Running);
+        self.raising = None;
         let work = cx.background_executor().spawn(async move {
             let mut outcome = install::Outcome::Done;
             for name in names {
@@ -948,11 +959,26 @@ impl Onboarding {
             }
             install::Outcome::Opened => {
                 self.watch(cx);
+                self.raise(install::in_front, cx);
                 Some(Installing::Opened)
             }
             install::Outcome::Failed(reason) => Some(Installing::Failed(reason)),
         };
         self.check(cx);
+    }
+
+    /// Bring the system installer that opened to the front. `in_front` asks for
+    /// that and says whether it is there. The first time it is ends this for
+    /// good, so a person who then returns to the app stays in it.
+    fn raise(&mut self, mut in_front: impl FnMut() -> bool + 'static, cx: &mut Context<Self>) {
+        self.raising = Some(cx.spawn(async move |_, cx| {
+            for _ in 0..RAISE_LOOKS {
+                if in_front() {
+                    break;
+                }
+                cx.background_executor().timer(RAISE_POLL).await;
+            }
+        }));
     }
 
     /// While a system installer first run opened is running, check now and
@@ -1081,7 +1107,7 @@ impl Onboarding {
                         .flex()
                         .flex_col()
                         .child(
-                            ui::setup_button("install-missing", label, true, busy).on_click(
+                            ui::setup_button("install-missing", label.clone(), true, busy).on_click(
                                 cx.listener(|view, _, _, cx| {
                                     view.apply_choice(NeedsChoice::InstallMissing, cx)
                                 }),
@@ -1089,7 +1115,7 @@ impl Onboarding {
                         )
                         .children(match &self.installing {
                             Some(Installing::Opened) => Some(note(
-                                "Finish the installer that opened. This screen moves on by itself."
+                                format!("Finish Apple’s installer. If you don’t see it, choose {label} again. This screen moves on by itself.")
                                     .into(),
                                 false,
                             )),
@@ -1710,7 +1736,10 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     #[test]
     fn only_completed_setup_skips_onboarding() {
@@ -1904,6 +1933,48 @@ mod tests {
             }
             assert!(view.recheck);
         });
+    }
+
+    #[gpui::test]
+    fn an_opened_installer_is_brought_forward_only_until_it_is_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
+        // How often it was asked, when it comes at `there` and `then` is done
+        // after the second time.
+        let mut asked = |there: usize, then: Option<NeedsChoice>| {
+            let looks = Rc::new(Cell::new(0));
+            let count = looks.clone();
+            onboarding.update(cx, |view, cx| {
+                // One check is under way, so that none is started here.
+                view.checking = true;
+                view.raise(
+                    move || {
+                        count.set(count.get() + 1);
+                        count.get() == there
+                    },
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            for look in 2..RAISE_LOOKS + 5 {
+                cx.executor().advance_clock(RAISE_POLL);
+                cx.run_until_parked();
+                if look == 2
+                    && let Some(choice) = then.clone()
+                {
+                    onboarding.update(cx, |view, cx| view.apply_choice(choice, cx));
+                }
+            }
+            looks.get()
+        };
+        assert_eq!(asked(3, None), 3);
+        assert_eq!(asked(usize::MAX, None), RAISE_LOOKS);
+        assert_eq!(asked(usize::MAX, Some(NeedsChoice::CheckMissingAgain)), 2);
+        assert_eq!(
+            asked(usize::MAX, Some(NeedsChoice::ContinueWithTerminals)),
+            2
+        );
     }
 
     #[gpui::test]
