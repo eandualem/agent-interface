@@ -364,7 +364,7 @@ Every shipped theme is held to these contrasts by one test
 | --- | --- | --- |
 | Words and names (`text`, `text_2`) | Everything they stand on, a row under the pointer or chosen too | 4.5:1 |
 | Labels (`muted`) and coloured words | A page and a menu; coloured words also on a card and on their own tint, errors and `ok` in a page's wells too, `info` on its panel | 4.5:1 |
-| The same | The window and its wells; the accent's tint on the window (the workspace's tile) and on a menu, where it holds the chosen icon and no word; a card or a list's row under the pointer, for `ok` and `info` a chosen row too; labels also in a page's wells and on cards and rows | 3.5:1 |
+| The same | The window and its wells; the accent's tint on the window (the workspace's tile, and its slot at the foot) and on a menu, where it holds the chosen icon and no word; a card or a list's row under the pointer, for `accent_text`, `ok` and `info` a chosen row too; labels also in a page's wells, on cards and rows and on a quiet button | 3.5:1 |
 | The same | A menu's row while it is washed; a count in the status row while its word is under the pointer; a `Danger` button under the pointer in Settings | 3:1 |
 | Code, every colour of it | The pane and both washes of changed lines | 4.5:1 |
 | Words put in or taken out | `added_strong`, `removed_strong` over their line's wash | 4.5:1 for plain text, 3:1 for the other colours |
@@ -383,11 +383,13 @@ is made weaker where code would not read on it, but never so weak that it no
 longer stands out from the line. The sign beside a line needs less because the
 line's ground says the same; where `ok` and `attention_text` are words they keep
 4.5:1. In the pane with the focus the terminal's text has 4.5:1 on its ground,
-and selected text on the selection; the other panes and a stopped agent's last
-output are dimmed on purpose and have no floor. The test also tells the states
-of a row from each other, the pinned tabs' block and the status row from the
-window, changed words from their line, and the colours of the code and of an
-agent's state.
+and selected text on the selection; the other panes' terminals and a stopped
+agent's last output are dimmed on purpose and have no floor. A view's words in a
+pane without the focus are dimmed to `pane_dim` too. What the weakest theme has
+there today is their floor (`DIMMED` in the test), so that none gets worse; it
+is not a goal. The test also tells the states of a row from each other, the
+pinned tabs' block and the status row from the window, changed words from their
+line, and the colours of the code and of an agent's state.
 
 A program picks its text's colours itself, so the grid holds them to 4.5:1 as
 it draws (`view/readable.rs`): one that reads less on its own cell's ground

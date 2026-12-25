@@ -27,11 +27,12 @@ const WORDS: &str = "
     text, text_2 | chrome, foot, raised, raised_hover, menu, menu row | 4.5 | pane
     text, text_2 | tab well, status row | 4.5 | pane
     text, text_2 | window hover, tab well hover | 4.5 | pane
-    text | window chosen, tab well chosen, segment chosen, status row hover | 4.5 | pane
+    text | window chosen, tab well chosen, status row hover | 4.5 | pane
+    text | row chosen, segment chosen, quiet button | 4.5 | pane, quick
     text | button hover | 4.5 | pane, lifted, quick
     muted | surface | 4.5 | pane, lifted, quick
     muted | hover, selected, panel, field | 3.5 | pane, lifted, quick
-    muted | chrome, foot, raised, raised_hover | 3.5 | pane
+    muted | chrome, foot, raised, raised_hover, quiet button | 3.5 | pane
     accent_text, attention_text, ok, info | surface | 4.5 | pane, lifted, quick
     accent_text, attention_text, ok | raised | 4.5 | pane
     text, text_2, attention_text | outgoing_surface | 4.5 | pane
@@ -52,7 +53,8 @@ const WORDS: &str = "
     accent_text | tint on raised, tint on outgoing_surface | 4.5 | pane
     accent_text | tint on raised_hover, tint in status row | 3.5 | pane
     accent_text | tint on hover | 3.5 | pane, quick
-    accent_text | tint on chrome, tint on menu | 3.5 | pane
+    accent_text | selected | 3.5 | pane
+    accent_text | tint on chrome, tint on foot, tint on menu | 3.5 | pane
     ok pill words | ok pill | 4.5 | lifted
     attention_text | attention tint, attention tint on panel | 4.5 | pane, quick
     attention_text | attention tint | 3.0 | lifted
@@ -88,6 +90,21 @@ const SHAPES: &str = "
     faint | panel | 2.4 | pane, lifted, quick
     faint | menu | 2.4 | pane
     cursor | terminal ground | 3.0 | pane
+";
+
+/// A pane without the focus: its words and what they lie on are painted at
+/// `pane_dim`, each over the other. These floors are what the weakest theme has
+/// today, so that none gets worse. They are not a goal.
+const DIMMED: &str = "
+    dim text_2 | surface | 3.97 | pane
+    dim text | dim selected | 3.63 | pane
+    dim accent_text | surface | 3.56 | pane
+    dim accent_text | dim selected | 3.03 | pane
+    dim attention_text | surface | 3.24 | pane
+    dim muted | surface | 3.20 | pane
+    dim muted | dim field | 2.98 | pane
+    dim muted | dim selected | 2.79 | pane
+    dim on_attention | dim attention | 2.28 | pane
 ";
 
 /// A thing under the pointer against the same at rest, a chosen one against
@@ -148,6 +165,13 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
     // The pinned tabs' block at the window's top, the status row at its foot.
     let (tabs, status) = (over(c.well, c.chrome), over(c.well, foot));
     let wash = |a: f32, under: Rgba| over(Rgba { a, ..c.text }, under);
+    if let Some(name) = name.strip_prefix("dim ") {
+        let whole = seen(c, terminal, name);
+        return Rgba {
+            a: whole.a * c.pane_dim,
+            ..whole
+        };
+    }
     match name {
         "surface" => c.surface,
         "hover" => c.hover,
@@ -191,6 +215,9 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "tab well chosen" => wash(c.wash_strong, tabs),
         "status row" => status,
         "status row hover" => wash(c.wash_strong, status),
+        "row chosen" => wash(c.wash_strong, c.surface),
+        // As `components::button` fills a quiet one.
+        "quiet button" => wash(0.08, c.surface),
         "segment hover" => wash(c.wash, c.panel),
         "segment chosen" => wash(c.wash_strong, c.panel),
         "menu row" => wash(c.wash_strong, c.menu),
@@ -202,6 +229,7 @@ fn seen(c: &Colors, terminal: &Terminal, name: &str) -> Rgba {
         "tint on outgoing_surface" => over(c.accent_soft, c.outgoing_surface),
         "tint on hover" => over(c.accent_soft, c.hover),
         "tint on chrome" => over(c.accent_soft, c.chrome),
+        "tint on foot" => over(c.accent_soft, foot),
         "tint on menu" => over(c.accent_soft, c.menu),
         "tint in status row" => over(c.accent_soft, status),
         "attention tint" => over(c.attention_soft, c.surface),
@@ -228,7 +256,7 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
     ];
     let terminal = &design.terminal;
     let mut misses = Vec::new();
-    let tables = [WORDS, SHAPES, STATES, EDGES];
+    let tables = [WORDS, SHAPES, DIMMED, STATES, EDGES];
     for row in tables.iter().flat_map(|table| table.trim().lines()) {
         let mut cells = row.split('|').map(str::trim);
         let mut cell = || cells.next().expect(row);
@@ -238,7 +266,9 @@ fn misses(theme: &str) -> Vec<(String, f32)> {
             for ground in grounds.split(", ") {
                 let mut drawn = Vec::new();
                 for (page, c) in pages.iter().filter(|(page, _)| on.contains(page)) {
-                    let pair = (seen(c, terminal, colour), seen(c, terminal, ground));
+                    // The dimmed ones are see-through, all others are not.
+                    let under = over(seen(c, terminal, ground), c.surface);
+                    let pair = (over(seen(c, terminal, colour), under), under);
                     // A light theme's views keep most of the pane's colours.
                     if drawn.contains(&pair) {
                         continue;
