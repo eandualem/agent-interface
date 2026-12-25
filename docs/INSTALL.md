@@ -342,7 +342,9 @@ computer can't sandbox it, the Orchestrator step says what is missing and gives
 one command that adds it, for you to run in a terminal. An older Agent
 Interface Core can't say what is missing: **How to fix it** lists the commands
 to run, and **Details** has Agent Interface Core's reason. Fix it, then choose
-**Check again**, or **Try again** after a refused start. On Linux, see
+**Check again**. If a start was refused, the reason stands on the step: do what it
+says, then choose **Try again**. A Git or GitHub CLI that agents can't use is named
+there too, with what to do about it. On Linux, see
 [Linux agent sandbox](#linux-agent-sandbox). When Agent Interface Core isn't running
 the profile, the step shows its reason instead, and **Check again** goes on once
 the profile runs.

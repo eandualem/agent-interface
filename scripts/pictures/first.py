@@ -7,7 +7,8 @@ reason. Then a profile the service doesn't serve, and on a computer that can, a
 tool that Core hasn't seen yet, the same once its service is known to miss it, a
 start refused for want of an account, a tool that is too old, an earlier start left
 open, a name and instructions left empty, a tool to sign in to, and one signed in
-to with an address. Last the workspace that a skipped first run
+to with an address. Then a start refused for want of a sandbox, with Core's reason,
+the same with a tool that may be why, and with a restart as its step. Last the workspace that a skipped first run
 leaves, once its tab is closed, and its profile's page in Settings.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
@@ -183,6 +184,26 @@ def signed_in_as(ui, _):
     step(ui, "17-signed-in-as", "Start")
 
 
+def why_refused(ui, core):
+    # Example words, as long as real ones, with a path that no line holds in a low window.
+    core.refusal.write_text(json.dumps(dict(REFUSED, code="sandbox_unavailable", message=(
+        "the sandbox can't use the git at /opt/example/version-manager/installed-programs/versions-kept-side-by-side/current/"
+        "shims/bin/git, as it starts another program: put that program itself on the service's PATH"))) + "\n")
+    health = core.replies["/health"]
+    git = dict(name="git", needed="2.0", found=None)
+    ui.key("Return")
+    step(ui, "18-refused-why", "another")
+    # Refused again, now with a tool that needs more than a restart.
+    health["tools_missing"] = [dict(git, restart=False, message="Install Git on this computer. Then run `agent-interface service "
+                                    "install` in a new terminal, so that the service finds it.")]
+    ui.key("Return")
+    step(ui, "19-refused-tool", "Install")
+    health["tools_missing"] = [dict(git, restart=True, message="Git came after the service had started. The service finds it once it "
+                                    "restarts.")]
+    ui.key("Return")
+    step(ui, "20-refused-tool-restart", "came")
+
+
 def without_tabs(ui, _):
     # A first run that is skipped leaves one tab. Without it, and with no agent in
     # the profile, its workspace offers the orchestrator.
@@ -282,5 +303,6 @@ if __name__ == "__main__":
             first_run(left_empty, READY, [], cannot=None, word="Start")
             first_run(not_signed_in, READY, [], cannot=None, held=accounts(False), word="Sign")
             first_run(signed_in_as, READY, [], cannot=None, held=accounts(hint="name@example.com"), word="Start")
+            first_run(why_refused, READY, ["setup_agent_mode_v1"], cannot=None, word="Start")
             first_run(without_tabs, READY, [])
             print("done")

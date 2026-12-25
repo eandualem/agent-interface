@@ -770,7 +770,17 @@ too long for its card breaks: its buttons go below, whole. The GitHub
 tab is two such cards, **ON GITHUB** and **GIT AUTHOR**, of rows drawn as the
 agent's: a label in the `access_label` column, what it holds and a muted note,
 opening in place one at a time. A step under way, a form, or a problem holds its
-row open.
+row open. A third card, **TOOLS ON THIS COMPUTER**, stands above them only while
+Core names a tool that sandboxed agents here can't use for GitHub yet, on every
+machine of the profile. Its heading says where and no more: each line is Core's
+sentence as it is, whole, wrapped and selectable, with the page's warning mark,
+and no word of ours says what is wrong. Where Core says that a restart is all
+that is next, the line has **Restart the service** beside it, below it in a
+narrow pane. While agents run here, or may, a question under the lines takes the
+buttons' place: **Restart now** or **Not now**. The button says Restarting the
+service…, then Checking this computer… until Core was asked again. A restart that
+failed gives the command for a terminal, with Copy, also where no line is left
+because the service is down.
 
 ## Independent reviews
 
@@ -890,10 +900,19 @@ Until the answer is there it is Checking this computer…. When only the service
 has to restart, the button is Restart the service; where agents run, the sentence says so first and
 the button is Restart now, with Not now as a text action. Where Agent Interface
 Core can't sandbox an agent and doesn't say what is missing, or a restart didn't
-help, it is one sentence with Check again as the button, or Try again after a
-refused start, and How to fix it and Details as text actions under the sentence.
+help, it is one sentence with Check again as the button, and How to fix it and
+Details as text actions under the sentence.
 One of them opens at a time, as `meta` on `field`: the commands to run, each with Copy,
-or the reason in the mono font. Where Agent Interface Core isn't running the
+or the reason in the mono font. After a refused start the button is Try again, and
+Agent Interface Core's reason stands on `field` right under the sentence, in its own
+words, as they say what to do; only How to fix it opens under it. Without a reason
+there is no `field`. Where nothing else is found, but the service names a tool it
+finds no version of, that tool may be why, or not. So what Agent Interface Core says
+to do about each such tool stands on a `field` below the reason, in place of How to
+fix it, and no word of ours names a cause. The button is Restart the service where
+that is all that each of them asks for, with the question first as above. Otherwise
+it is Check again once, then Try again, so that a start is never out of reach. After
+a restart the button starts the agent, whatever is still named. Where Agent Interface Core isn't running the
 profile, one sentence says that and its reason stands on `field` in its own words,
 in place of all of these, with Check again as the button. Where Agent Interface Core
 takes that choice, the switch Run without a sandbox comes last in all but that
