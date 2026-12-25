@@ -807,7 +807,7 @@ does not look where the app puts its tmux, so its setup stops with
 run asks that Core for its `--version`, and says that it is too old instead of
 repeating that there is no tmux. This holds for `initialize` and for the
 `start_service` below, where the sentence stands in the screen's line, not under
-Details. Terminals go on in both cases.
+Details, and for a join (`desktop/profile_join.rs`, below). Terminals go on in both cases.
 
 An interrupted first run resumes the saved profile by ID, with any Git name and
 email typed for it (`desktop/onboarding/resume.rs`). If the local profile list
@@ -6181,8 +6181,8 @@ note, as setup cuts the space around a root off. Core makes that folder before
 it asks the profile's home. One from before 0.5.6 joins without it, so after
 `joined`, never after `already_joined`, the app makes it where nothing is there,
 with what is missing above it and for this user alone (0700,
-`profile_join/joined.rs`). The app asks for no version, as nothing answers for
-one on a fresh computer. If it can't be made, the page says that the join went
+`profile_join/joined.rs`). For that the app asks for no version: only where Core
+stops for want of a tmux does the page run `agent-interface --version` (below). If it can't be made, the page says that the join went
 through and which folder is missing, and first run waits there for the person to
 go on. Beside each join it sends, the page asks `sandbox check --json`
 (`Client::sandbox_check`), which can take 15 seconds the first time, and the join
@@ -6264,6 +6264,11 @@ with `service_unavailable` and `new_request`: nothing began, so the join ends
 with Core's own sentence, which says how to start its service, and **Start
 again** sends a new request. That holds also where Cancel or Back was pressed
 before the answer came: there is nothing to cancel.
+A Core too old for the app's tmux (`own_tmux::core_misses_ours`, above) stops
+before it begins a join too. The page then says that it is too old and neither
+follows the join nor asks again by itself: Try again sends the same request, and
+Cancel, Back or closing the page sends nothing. A join that came to wait for
+approval was begun, so there the answer is one that is asked again.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 

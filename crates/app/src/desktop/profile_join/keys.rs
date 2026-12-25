@@ -32,7 +32,8 @@ impl Pane {
         }
         match &self.stage {
             Stage::Asking => self.start_code(cx),
-            Stage::Joining { .. } if !self.busy && !self.cancelling => self.ask(cx),
+            Stage::Joining { .. } if !self.busy && !self.cancelling => self.try_again(cx),
+            Stage::TooOld { .. } => self.try_again(cx),
             Stage::Joined { .. } if self.waits => self.go_on(cx),
             // The card has several, which Tab reaches.
             Stage::Ended {
