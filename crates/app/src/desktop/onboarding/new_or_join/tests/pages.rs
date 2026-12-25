@@ -209,6 +209,33 @@ fn enter_answers_the_page_that_shows_and_not_the_question_before_it(cx: &mut Tes
     assert!(machine.sent().is_empty());
 }
 
+/// A check still on its way as Join was opened finds Git gone, and the next one
+/// finds it again: the join is as it was, and typing goes on in it.
+#[gpui::test]
+fn the_join_has_the_keys_again_once_what_was_missing_is_there(cx: &mut TestAppContext) {
+    let machine = Machine::fresh();
+    let (view, _bound, cx) = alone(&machine, None, cx);
+    tabs(2, cx);
+    press("enter", cx);
+    assert!(shows("join-folder", cx));
+    for (probe, page) in [
+        (machine.no_git(), "install-missing"),
+        (machine.probe(), "join-folder"),
+    ] {
+        view.update(cx, |view, cx| view.apply_probe(probe, cx));
+        settle(cx);
+        assert!(shows(page, cx), "{page}");
+    }
+    cx.simulate_input("code");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    cx.dispatch_action(crate::desktop::SelectAll);
+    cx.dispatch_action(crate::desktop::Copy);
+    let typed = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(typed.as_deref(), Some("code"));
+    press("escape", cx);
+    assert_asked(cx);
+}
+
 #[gpui::test]
 fn without_core_enter_goes_on_with_terminals_and_tab_checks_again(cx: &mut TestAppContext) {
     let machine = Machine::fresh();
