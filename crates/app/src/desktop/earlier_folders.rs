@@ -145,7 +145,7 @@ impl Offer {
         )
     }
 
-    fn launch_from(
+    pub(super) fn launch_from(
         explicit: Option<&Path>,
         selected: Option<OsString>,
         settings: Option<PathBuf>,

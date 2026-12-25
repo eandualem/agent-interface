@@ -564,12 +564,190 @@ pub(super) fn exercise_skip(handle: gpui::AnyWindowHandle, cx: &mut gpui::Visual
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::VisualTestContext;
+    use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, VisualTestContext, WindowHandle};
     use std::{
         cell::Cell,
         rc::Rc,
         time::{Duration, Instant},
     };
+
+    fn save_ends(terms: WindowHandle<Terms>, cx: &mut VisualTestContext) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while terms.read_with(cx, |view, _| view.saving).unwrap_or(false) {
+            assert!(Instant::now() < deadline, "the save did not end");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        cx.run_until_parked();
+    }
+
+    /// The screen, by keys alone.
+    struct Keys {
+        terms: WindowHandle<Terms>,
+        opened: Rc<Cell<bool>>,
+        cx: VisualTestContext,
+    }
+
+    impl Keys {
+        fn open(earlier: Option<Offer>, first: bool, cx: &mut gpui::TestAppContext) -> Self {
+            cx.executor().allow_parking();
+            Settings::default().apply();
+            let opened = Rc::new(Cell::new(false));
+            let opens = opened.clone();
+            cx.update(|cx| show(Ok(earlier), first, move |_| opens.set(true), cx))
+                .unwrap();
+            let window = cx.update(|cx| cx.windows()[0]);
+            let mut keys = Self {
+                terms: window.downcast().unwrap(),
+                opened,
+                cx: VisualTestContext::from_window(window, cx),
+            };
+            keys.settle();
+            keys
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.cx.run_until_parked();
+                // Gone once the app opened.
+                let _ = self
+                    .terms
+                    .update(&mut self.cx, |_, window, _| window.refresh());
+            }
+            self.cx.run_until_parked();
+        }
+
+        /// Press `key` `times` and let it go each time, which presses a button.
+        fn press(&mut self, key: &str, times: usize) {
+            for _ in 0..times {
+                self.key(key, false);
+            }
+        }
+
+        /// `key`, still held from an earlier press, then let go.
+        fn held(&mut self, key: &str) {
+            self.key(key, true);
+        }
+
+        fn key(&mut self, key: &str, is_held: bool) {
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            self.settle();
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+            self.settle();
+        }
+
+        /// What was chosen, while nothing was accepted.
+        fn choice(&self) -> Option<Choice> {
+            assert!(!self.opened.get(), "opened without an acceptance");
+            self.terms
+                .read_with(&self.cx, |view, _| {
+                    assert!(!view.saving && view.problem.is_none(), "accepted");
+                    view.choice
+                })
+                .unwrap()
+        }
+    }
+
+    /// An earlier library under `root`, where the app has no folder yet.
+    fn earlier(root: &std::path::Path) -> Offer {
+        let library = root.join("tmux-workspaces");
+        std::fs::create_dir(&library).unwrap();
+        std::fs::write(library.join("layouts.db"), "").unwrap();
+        Offer::launch_from(None, None, settings::path(), Some(root.into()), None)
+            .unwrap()
+            .expect("an offer")
+    }
+
+    #[gpui::test]
+    fn a_folder_choice_is_made_and_changed_with_keys_alone(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let mut keys = Keys::open(Some(earlier(root.path())), false, cx);
+        // No button has the keys yet, and none is the answer.
+        keys.press("enter", 1);
+        assert!(keys.choice().is_none());
+
+        // Move folders, then Open library in place.
+        keys.press("tab", 2);
+        keys.held("enter");
+        assert!(keys.choice().is_none());
+        keys.press("enter", 1);
+        assert!(keys.choice() == Some(Choice::InPlace));
+        keys.held("enter");
+        keys.held("escape");
+        assert!(keys.choice() == Some(Choice::InPlace));
+        keys.press("escape", 1);
+        assert!(keys.choice().is_none());
+        keys.press("escape", 1);
+        keys.press("enter", 1);
+        assert!(keys.choice().is_none());
+
+        // Not now goes with its screen, and Enter is Accept again.
+        keys.press("tab", 3);
+        keys.press("enter", 1);
+        assert!(keys.choice() == Some(Choice::NotNow));
+        keys.press("enter", 1);
+        save_ends(keys.terms, &mut keys.cx);
+        assert!(keys.opened.get() && !pending());
+    }
+
+    #[gpui::test]
+    fn a_move_that_is_not_possible_is_passed_over(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let offer = earlier(root.path());
+        std::fs::rename(&offer.earlier, root.path().join("elsewhere")).unwrap();
+        let mut keys = Keys::open(Some(offer), false, cx);
+        keys.press("tab", 1);
+        keys.press("enter", 1);
+        assert!(keys.choice() == Some(Choice::InPlace));
+    }
+
+    #[gpui::test]
+    fn enter_on_another_button_does_not_accept(cx: &mut gpui::TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let mut keys = Keys::open(Some(earlier(root.path())), false, cx);
+        let choose = |view: &mut Terms, _: &mut Window, cx: &mut Context<Terms>| {
+            view.choice = Some(Choice::NotNow);
+            cx.notify();
+        };
+        keys.terms.update(&mut keys.cx, choose).unwrap();
+        // Accept, then Change folder choice.
+        keys.press("tab", 2);
+        keys.press("enter", 1);
+        assert!(keys.choice().is_none());
+        // Accept, Change folder choice, then Quit, which ends no test.
+        keys.terms.update(&mut keys.cx, choose).unwrap();
+        keys.press("tab", 3);
+        keys.press("enter", 1);
+        assert!(keys.choice() == Some(Choice::NotNow));
+    }
+
+    #[gpui::test]
+    fn replaying_the_opening_is_reached_before_interface_size(cx: &mut gpui::TestAppContext) {
+        let mut keys = Keys::open(None, true, cx);
+        // Interface size beside the column, and at its end.
+        for (width, height) in [(1200., 800.), (640., 420.)] {
+            keys.cx.simulate_resize(size(px(width), px(height)));
+            let over = |view: &mut Terms, _: &mut Window, cx: &mut Context<Terms>| {
+                let clock = scene::Clock::default();
+                clock.set(tokens().motion.scene_ms);
+                view.clock = Some(clock);
+                cx.notify();
+            };
+            keys.terms.update(&mut keys.cx, over).unwrap();
+            keys.settle();
+            // Accept, Quit, Replay the opening.
+            keys.press("tab", 3);
+            assert!(keys.choice().is_none());
+            keys.press("enter", 1);
+            let playing = keys.terms.read_with(&keys.cx, |view, _| view.playing());
+            assert!(playing.unwrap_or(false), "{width}");
+        }
+    }
 
     #[gpui::test]
     fn an_acceptance_that_cannot_be_saved_says_where_and_what_to_do(cx: &mut gpui::TestAppContext) {
@@ -591,13 +769,7 @@ mod tests {
         let accept = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             cx.simulate_keystrokes("enter");
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while terms.read_with(cx, |view, _| view.saving).unwrap_or(false) {
-                assert!(Instant::now() < deadline, "the save did not end");
-                std::thread::sleep(Duration::from_millis(5));
-                cx.run_until_parked();
-            }
-            cx.run_until_parked();
+            save_ends(terms, cx);
         };
 
         let refused = |folder: &std::path::Path,
