@@ -1,7 +1,15 @@
-//! Settings › Profiles › Join a profile: this machine joins a profile another
-//! machine is home to, with a join code from one of the profile's machines.
+//! Settings › Profiles › Join a profile, which first run shows too: this
+//! machine joins a profile another machine is home to, with a join code from
+//! one of the profile's machines.
 //! The code approves the join. Where setup asks for approval all the same,
 //! this machine shows its fingerprint for an approver to check.
+mod joined;
+mod keys;
+mod unused;
+mod words;
+
+pub(super) use joined::Joined;
+
 use super::{
     components as ui,
     design::{colors, tokens},
@@ -96,11 +104,18 @@ pub(super) struct Pane {
     /// Counts the joins this page started or left; a worker's update
     /// for an earlier one changes nothing.
     generation: u64,
+    /// The last request came back without saying where the join stands: it is
+    /// sent again by itself.
+    unanswered: bool,
+    /// It came back with Core's word that it can't take the join on yet.
+    not_yet: bool,
     /// The join changed while a request ran: ask again once it ends.
     changed: bool,
     /// The person gave the join up: every ask is the cancellation until it
     /// is answered.
     cancelling: bool,
+    /// A cancellation came back without an answer: Back leaves at once.
+    cancel_unanswered: bool,
     /// Leave once the cancellation is answered, as Back asked.
     leaving: bool,
     /// False once the join being followed ends or is left.
@@ -127,6 +142,21 @@ pub(super) struct Pane {
     suggested: Option<String>,
     /// Whether that field took the keys since Core asked for a folder.
     root_focused: bool,
+    /// The folder the join under way sends.
+    folder: String,
+    /// First run shows it: that draws the title and line, and goes on by
+    /// itself once this machine has joined.
+    first_run: bool,
+    /// First run waits for the person to go on, as the page has something to
+    /// say about the join that went through.
+    waits: bool,
+    /// What the keyboard reaches in first run, which owns them.
+    stops: Option<ui::Stops>,
+    /// This machine's only profile, where nobody used it.
+    unused: unused::Unused,
+    /// The library of the window Settings is over; none is the default one,
+    /// which decides how the app starts.
+    pub library: Option<std::path::PathBuf>,
     pub focus: FocusHandle,
 }
 
@@ -169,8 +199,11 @@ impl Pane {
             note: None,
             busy: false,
             generation: 0,
+            unanswered: false,
+            not_yet: false,
             changed: false,
             cancelling: false,
+            cancel_unanswered: false,
             leaving: false,
             following: Arc::new(AtomicBool::new(false)),
             retry: None,
@@ -182,6 +215,12 @@ impl Pane {
             root: None,
             suggested: Some(String::new()),
             root_focused: false,
+            folder: String::new(),
+            first_run: false,
+            waits: false,
+            stops: None,
+            unused: Default::default(),
+            library: None,
             focus: cx.focus_handle(),
             // Dropped by another Settings tab or the window closing, the held
             // sign-in goes too.
@@ -190,6 +229,23 @@ impl Pane {
                 move |_, cx| pro::let_go(&key, cx)
             }),
         }
+    }
+
+    /// The same page, as a screen of first run, whose `stops` it adds to.
+    pub fn for_first_run(client: Client, stops: ui::Stops, cx: &mut Context<Self>) -> Self {
+        let mut page = Self::new(client, cx);
+        page.first_run = true;
+        page.stops = Some(stops);
+        page
+    }
+
+    /// What takes the keys once nothing is over the page any more; `None`
+    /// while they are on it.
+    pub fn wants_keys(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        (!self.focus.contains_focused(window, cx)).then(|| match &self.code {
+            Some((field, _)) => field.read(cx).focus.clone(),
+            None => self.focus.clone(),
+        })
     }
 
     /// Stop this page's workers and give a join in progress up from a
@@ -254,6 +310,7 @@ impl Pane {
         } else {
             Request::join_in(&id, code, Some(&root)).map_err(|_| root_error(&root))
         };
+        self.folder = root;
         made.inspect_err(|note: &SharedString| self.note = Some(note.clone()))
             .inspect_err(|_| cx.notify())
             .ok()
@@ -327,9 +384,12 @@ impl Pane {
                     .gap(px(t.space.s8))
                     .child(
                         div().flex_1().min_w_0().child(
-                            ui::setup_field(field.read(cx).focus.is_focused(window))
-                                .debug_selector(|| "join-folder".into())
-                                .child(field.clone()),
+                            ui::stop_field(
+                                ui::setup_field(field.read(cx).focus.is_focused(window)),
+                                &field.read(cx).focus,
+                            )
+                            .debug_selector(|| "join-folder".into())
+                            .child(field.clone()),
                         ),
                     )
                     .child(
@@ -378,7 +438,9 @@ impl Pane {
                     pane.resume_held(cx);
                 }
             });
-            self.pro = Some((pro::code_field(window, cx), resume));
+            let field = pro::code_field(window, cx);
+            self.field_stop(&field, cx);
+            self.pro = Some((field, resume));
         }
         let mut gate = pro::Gate::new(self.key(cx), Feature::SecondProfile).holding(
             format!("This machine joins {name} as soon as you are signed in."),
@@ -407,6 +469,7 @@ impl Pane {
         // must not turn this one's first request into a cancel.
         self.retry = None;
         (self.busy, self.changed, self.cancelling, self.leaving) = (false, false, false, false);
+        (self.unanswered, self.not_yet, self.cancel_unanswered) = (false, false, false);
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining { name };
         self.note = None;
@@ -430,7 +493,7 @@ impl Pane {
     /// Join with the code typed: the code approves the join, so there is no
     /// fingerprint to check.
     fn start_code(&mut self, cx: &mut Context<Self>) {
-        if !code_allowed(&self.stage) || self.join_live() || self.busy {
+        if !code_allowed(&self.stage) || self.join_live() || self.busy || self.removing() {
             return;
         }
         let Some((field, _)) = &self.code else {
@@ -547,15 +610,20 @@ impl Pane {
             return;
         }
         self.cancelling = true;
-        self.note = Some("Cancelling…".into());
+        // The page's line says so. Why the join isn't through is no matter now;
+        // the way out after a cancellation without an answer is.
+        if !self.cancel_unanswered {
+            self.note = None;
+        }
         self.ask(cx);
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
         // A join in progress is given up first; the page leaves once
-        // Agent Interface Core answers. Back again after a cancellation that got no
-        // answer leaves anyway, and closing keeps trying in the background.
-        if self.join_live() && !self.leaving {
+        // Agent Interface Core answers. After a cancellation that got no answer,
+        // and pressed again, it leaves anyway, and closing keeps trying in the
+        // background.
+        if self.join_live() && !self.leaving && !self.cancel_unanswered {
             self.leaving = true;
             self.cancel(cx);
         } else {
@@ -575,6 +643,7 @@ impl Pane {
         match update {
             Update::Ran(ran) => {
                 self.busy = false;
+                let not_yet = matches!(&ran, Ok(event) if event.code.as_deref() == Some("service_unavailable"));
                 let answered = match ran {
                     Ok(event) => self.settle(*event),
                     Err(message) => {
@@ -582,6 +651,17 @@ impl Pane {
                         false
                     }
                 };
+                (self.unanswered, self.not_yet) = (!answered, !answered && not_yet);
+                if self.cancelling && !answered {
+                    if !self.changed {
+                        self.cancel_unanswered = true;
+                        self.note = self.note.take().map(|note| still_given_up(&note));
+                    } else if !self.cancel_unanswered {
+                        // With a change to ask about, this was still the join's
+                        // answer: no reason for one that is being given up.
+                        self.note = None;
+                    }
+                }
                 // A join still in progress that got no answer is asked
                 // again shortly, as a step the stream already showed won't
                 // show again.
@@ -599,6 +679,9 @@ impl Pane {
                         return;
                     }
                     self.leaving = false;
+                    if matches!(self.stage, Stage::Joined { .. }) {
+                        self.landed(cx);
+                    }
                 } else if self.changed {
                     self.ask(cx);
                 }
@@ -662,6 +745,16 @@ impl Pane {
     }
 }
 
+/// `note` on a cancellation that got no answer, with the way out of the page.
+fn still_given_up(note: &str) -> SharedString {
+    let end = if note.ends_with(['.', '!', '?', '\u{2026}']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{note}{end} Back leaves this page; the join is given up in the background.").into()
+}
+
 /// Give `join` up for a page that closed: send the cancellation until it is
 /// answered, a few times at most. Quitting waits for the first attempt, which
 /// is what `held` is for.
@@ -695,6 +788,16 @@ fn wait(period: Duration, going: &dyn Fn() -> bool) -> bool {
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.stops.clone() {
+            Some(stops) => stops.draw(cx, |cx| self.page(window, cx)),
+            None => self.page(window, cx),
+        }
+    }
+}
+
+impl Pane {
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.look_for_unused(cx);
         let (t, c) = (tokens(), colors());
         let name = match &self.started {
             Some((_, name)) => name.clone(),
@@ -712,7 +815,7 @@ impl Render for Pane {
             let events = cx.subscribe(&field, |pane, _, event, cx| match event {
                 NameEvent::Save if code_allowed(&pane.stage) => pane.start_code(cx),
                 NameEvent::Save => pane.again(cx),
-                NameEvent::Cancel if !pane.join_live() => pane.back(cx),
+                NameEvent::Cancel if !pane.under_way() => pane.back(cx),
                 NameEvent::Cancel => {}
                 NameEvent::Changed(folder) => {
                     if pane.suggested.as_ref() != Some(folder) {
@@ -723,6 +826,7 @@ impl Render for Pane {
                     }
                 }
             });
+            self.field_stop(&field, cx);
             self.root = Some((field, events));
             self.suggest_folder(None, cx);
         }
@@ -730,13 +834,15 @@ impl Render for Pane {
             let field = cx.new(|cx| NameField::bare("", window, cx));
             let events = cx.subscribe(&field, |pane, _, event, cx| match event {
                 NameEvent::Save => pane.start_code(cx),
-                NameEvent::Cancel => pane.back(cx),
+                NameEvent::Cancel if !pane.removing() => pane.back(cx),
+                NameEvent::Cancel => {}
                 NameEvent::Changed(code) => {
                     pane.suggest_folder(named_in(code).as_deref(), cx);
                     pane.note = None;
                     cx.notify();
                 }
             });
+            self.field_stop(&field, cx);
             window.focus(&field.read(cx).focus.clone(), cx);
             self.code = Some((field, events));
         }
@@ -757,31 +863,43 @@ impl Render for Pane {
             .track_focus(&self.focus)
             // Esc goes back, but never gives a join in progress up: Back
             // and Cancel do that.
-            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                    if !pane.join_live() {
+                    if !pane.under_way() && !pane.stays_joined() {
                         pane.back(cx);
                     }
                     cx.stop_propagation();
                 }
+                pane.main_key(event, window, cx);
             }))
             .flex()
             .flex_col()
             .gap(px(t.space.s8))
-            .child(
-                div().flex().child(
-                    ui::button("join-back", "Back", ui::Button::Secondary)
-                        .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
-                ),
-            );
+            .when(!self.first_run, |page| {
+                let ready = !self.removing();
+                page.child(
+                    div().flex().child(
+                        ui::button_if(ready, "join-back", "Back", ui::Button::Secondary)
+                            .when(ready, |button| {
+                                button.on_click(cx.listener(|pane, _, _, cx| pane.back(cx)))
+                            }),
+                    ),
+                )
+                .children(
+                    self.words()
+                        .map(|(title, line)| ui::group_title(title, line)),
+                )
+            });
         match &self.stage {
             Stage::Asking => {
-                page = page.child(ui::group_title(
-                    "Join a profile",
-                    "Paste a join code. On a machine of the profile, open Settings › Profiles, the profile, and choose Get a join code.",
-                ));
+                page = page.children(self.unused_part(cx));
                 if let Some((field, _)) = &self.code {
-                    let ready = !field.read(cx).value().trim().is_empty();
+                    let ready = !field.read(cx).value().trim().is_empty() && !self.removing();
+                    // Settings has the page's title right over the field.
+                    page = page.when(self.first_run, |page| {
+                        let label = ui::text(div().text_color(c.muted), &t.text.meta);
+                        page.child(label.child("Join code"))
+                    });
                     page = page.child(
                         div()
                             .flex()
@@ -789,18 +907,30 @@ impl Render for Pane {
                             .gap(px(t.space.s8))
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    ui::setup_field(field.read(cx).focus.is_focused(window))
-                                        .child(field.clone()),
+                                    ui::stop_field(
+                                        ui::setup_field(field.read(cx).focus.is_focused(window)),
+                                        &field.read(cx).focus,
+                                    )
+                                    .debug_selector(|| "join-code".into())
+                                    .child(field.clone()),
                                 ),
                             )
-                            .child(
-                                ui::button_if(ready, "join-code-start", "Join", ui::Button::Primary)
+                            // First run has its button under the folder.
+                            .when(!self.first_run, |row| {
+                                row.child(
+                                    ui::button_if(
+                                        ready,
+                                        "join-code-start",
+                                        "Join",
+                                        ui::Button::Primary,
+                                    )
                                     .when(ready, |button| {
                                         button.on_click(
                                             cx.listener(|pane, _, _, cx| pane.start_code(cx)),
                                         )
                                     }),
-                            ),
+                                )
+                            }),
                     );
                 }
                 if let Some(name) = self
@@ -811,12 +941,21 @@ impl Render for Pane {
                     page = page.child(ui::group_note(format!("This code joins {name}.")));
                 }
                 page = page.child(self.folder_field(window, cx));
+                if self.first_run {
+                    let typed = self.code.as_ref();
+                    let ready =
+                        typed.is_some_and(|(field, _)| !field.read(cx).value().trim().is_empty());
+                    page = page.child(div().pt(px(t.space.s8)).child(
+                        ui::setup_button("join-code-start", "Join", ready, false).when(
+                            ready,
+                            |button| {
+                                button.on_click(cx.listener(|pane, _, _, cx| pane.start_code(cx)))
+                            },
+                        ),
+                    ));
+                }
             }
-            Stage::Joining { name } => {
-                page = page.child(ui::group_title(
-                    format!("Joining {name}"),
-                    "Asking its home.",
-                ));
+            Stage::Joining { .. } => {
                 if self.busy {
                     page = page.child(ui::group_note("Working…"));
                 }
@@ -837,21 +976,12 @@ impl Render for Pane {
                 );
             }
             Stage::Waiting(pending) => {
-                page = page
-                    .child(ui::group_title(
-                        format!("Joining {}", pending.profile_name),
-                        format!(
-                            "Waiting for approval on a machine of {}. Before approving, check that it shows this fingerprint for this machine.",
-                            pending.profile_name
-                        ),
-                    ))
-                    .child(fingerprint(&pending.fingerprint))
-                    .child(
-                        div().flex().child(
-                            ui::button("join-cancel", "Cancel", ui::Button::Secondary)
-                                .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
-                        ),
-                    )
+                page = page.child(fingerprint(&pending.fingerprint)).child(
+                    div().flex().child(
+                        ui::button("join-cancel", "Cancel", ui::Button::Secondary)
+                            .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
+                    ),
+                )
             }
             // This machine's own plan: the card signs in, then joins.
             Stage::Ended {
@@ -874,12 +1004,8 @@ impl Render for Pane {
             // The plan lives on the profile's home: this machine says where
             // to start Pro, and asks again when told.
             Stage::Ended { pro: Some(_), .. } => {
-                let home = "the profile\u{2019}s home";
+                let home = words::HOME;
                 page = page
-                    .child(ui::group_title(
-                        format!("One step on {home}"),
-                        "Adding a machine to a profile is part of Pro, and the plan lives on its home.",
-                    ))
                     .child(steps([
                         format!(
                             "On {home}, open Settings \u{203a} Profiles, choose {name}, then Get a join code."
@@ -893,12 +1019,8 @@ impl Render for Pane {
                     ));
             }
             Stage::Ended {
-                title,
-                note,
-                root: Some(ask),
-                ..
+                root: Some(ask), ..
             } => {
-                page = page.child(ui::group_title(title.clone(), note.clone()));
                 if *ask == RootAsk::Here {
                     page = page.child(self.folder_field(window, cx));
                 }
@@ -928,26 +1050,17 @@ impl Render for Pane {
                         "Your join code is kept, so there is nothing to start over.",
                     ));
             }
-            Stage::Joined {
-                name,
-                profile,
-                already,
-            } => {
-                let (title, mut note) = if *already {
-                    (
-                        format!("Already joined {name}"),
-                        format!("This machine was a machine of {name} before. Nothing changed."),
-                    )
-                } else {
-                    (
-                        format!("Joined {name}"),
-                        format!("This machine is now a machine of {name}."),
-                    )
-                };
-                if profile.is_some() {
-                    note.push_str(" A workspace shows its agents.");
+            Stage::Joined { name, .. } if self.first_run => {
+                // It goes on by itself, unless there is something to read.
+                if self.waits {
+                    page = page.child(
+                        ui::setup_button("join-go-on", format!("Open {name}"), true, false)
+                            .debug_selector(|| "join-go-on".into())
+                            .on_click(cx.listener(|pane, _, _, cx| pane.go_on(cx))),
+                    );
                 }
-                page = page.child(ui::group_title(title, note));
+            }
+            Stage::Joined { name, profile, .. } => {
                 if let Some(profile) = profile {
                     let open = OpenWorkspace(profile.clone(), name.to_string());
                     page = page.child(
@@ -960,28 +1073,40 @@ impl Render for Pane {
                 }
             }
             Stage::Ended {
-                title,
-                note,
                 pro: None,
                 root: None,
+                ..
             } => {
-                page = page
-                    .child(ui::group_title(title.clone(), note.clone()))
-                    .child(
-                        div().flex().child(
-                            ui::button("join-again", "Start again", ui::Button::Secondary)
-                                .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
-                        ),
-                    );
+                page = page.child(
+                    div().flex().child(
+                        ui::button("join-again", "Start again", ui::Button::Secondary)
+                            .on_click(cx.listener(|pane, _, _, cx| pane.start_over(cx))),
+                    ),
+                );
             }
         }
         if self.busy && matches!(self.stage, Stage::Waiting(_)) {
             page = page.child(ui::group_note("Working…"));
         }
         if let Some(note) = &self.note {
-            page = page.child(div().text_color(c.attention_text).child(note.clone()));
+            let colour = if self.note_is_quiet() {
+                c.muted
+            } else {
+                c.attention_text
+            };
+            page = page.child(div().text_color(colour).child(note.clone()));
         }
-        page
+        if !self.first_run {
+            return page.into_any_element();
+        }
+        // A machine that has joined has nothing to go back to.
+        let back = (!matches!(self.stage, Stage::Joined { .. })).then(|| {
+            ui::text_action("join-back", "Back")
+                .on_click(cx.listener(|pane, _, _, cx| pane.back(cx)))
+        });
+        ui::setup_card(page)
+            .child(ui::setup_join_footer(div().children(back)))
+            .into_any_element()
     }
 }
 
@@ -1023,7 +1148,16 @@ fn picked<E: std::fmt::Display, C>(
     }
 }
 
+/// Tests never make a folder in the home of whoever runs them.
+#[cfg(test)]
+fn home() -> Option<std::path::PathBuf> {
+    static HOME: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    Some(HOME.path().to_owned())
+}
+
 /// The person's home folder, where a profile's folder is suggested.
+#[cfg(not(test))]
 fn home() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
@@ -1102,7 +1236,10 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             RootAsk::Elsewhere,
         ),
         Some(Outcome::Root(RootRefusal::Invalid)) => rooting(
-            "That folder can\u{2019}t be the workspace root: it may overlap another profile\u{2019}s folder. Type another.".into(),
+            // Core says which folder is in the way, and why.
+            event.message.unwrap_or_else(|| {
+                "That folder can\u{2019}t be the workspace root: it may overlap another profile\u{2019}s folder. Type another.".into()
+            }),
             RootAsk::Here,
         ),
         Some(Outcome::Root(RootRefusal::Internal)) => rooting(
@@ -1172,11 +1309,10 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             let final_failure = event.status == "failed"
                 && matches!(retry, Some("none" | "new_request"))
                 && !matches!(code, Some("service_unavailable" | "outcome_unknown"));
-            if cancelling && !not_begun {
-                Err(format!("Not cancelled yet: {message}").into())
-            } else if not_begun || final_failure {
+            if not_begun || (final_failure && !cancelling) {
                 ended("Couldn't join", message)
             } else {
+                // A cancellation is asked again; the page's line says so.
                 Err(message.into())
             }
         }
@@ -1225,7 +1361,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    mod folder;
     mod no_login_service;
+    mod unanswered;
+    mod unused;
 
     const FINGERPRINT: &str = "SHA256:4A7F:9C12:B8E3:05D1:6F2A:C914:8E0B:3D57";
 

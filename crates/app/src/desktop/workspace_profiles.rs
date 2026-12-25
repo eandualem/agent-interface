@@ -3,6 +3,10 @@
 #[cfg(test)]
 mod restoration_tests;
 
+mod removed;
+
+pub(super) use removed::{being_removed, profile_removed, removal_began, removal_ended};
+
 use std::collections::{HashMap, HashSet};
 
 use agent_interface_model::{Layout, Workspace};
@@ -972,9 +976,13 @@ impl Browser {
                 match choice {
                     profile_picker::Choice::Cancel => {}
                     profile_picker::Choice::Selected { selected, name } => match &change {
-                        Some((id, profile, _)) => {
-                            browser.change_profile(id, profile.as_deref(), selected, cx)
-                        }
+                        Some((id, profile, _)) => browser.change_profile(
+                            id,
+                            profile.as_deref(),
+                            selected.item(),
+                            selected.connection(),
+                            cx,
+                        ),
                         None => browser.bind_new_workspace(selected, name, cx),
                     },
                     profile_picker::Choice::NewProfile { name } => {
@@ -1031,7 +1039,8 @@ impl Browser {
         &mut self,
         id: &str,
         previous: Option<&str>,
-        selected: &crate::profiles::selection::Selected,
+        item: &agent_interface_roster::profiles::Item,
+        connection: &Connection,
         cx: &mut Context<Self>,
     ) {
         const CHANGED: &str = "The workspace changed. Choose its profile again.";
@@ -1044,7 +1053,7 @@ impl Browser {
         };
         // Its own profile answers again: it goes on with the connection just
         // verified, or with the one it has if that is no other.
-        let chosen = &selected.item().profile_id;
+        let chosen = &item.profile_id;
         if previous == Some(chosen.as_str()) {
             match layout
                 .model()
@@ -1053,8 +1062,8 @@ impl Browser {
                 .find(|space| space.id == id && space.profile_id.as_deref() == previous)
             {
                 Some(space) => {
-                    self.workspace_profiles.remember_name(selected.item());
-                    let connection = selected.connection().clone();
+                    self.workspace_profiles.remember_name(item);
+                    let connection = connection.clone();
                     self.workspace_profiles.bind(space, connection);
                 }
                 None => self.save_notice = Some(CHANGED.into()),
@@ -1064,12 +1073,12 @@ impl Browser {
         let (base, mut proposed) = layout.save_snapshot();
         let (id, previous) = (id.to_owned(), previous.map(str::to_owned));
         let workspace = id.clone();
-        let connection = selected.connection().clone();
+        let connection = connection.clone();
         let directory = self.directory.clone();
         // Its sessions without a server are on this window's.
         let source = self.source.clone().and_then(Result::ok);
         let generation = self.library_generation;
-        self.workspace_profiles.remember_name(selected.item());
+        self.workspace_profiles.remember_name(item);
         // Reading the library's shells is I/O.
         let work = cx.background_executor().spawn(async move {
             let profile_id = &connection.identity().profile_id;
@@ -1540,6 +1549,11 @@ impl Browser {
             self.workspace_profiles
                 .bind(&space, bind.connection.clone());
             cx.notify();
+            return true;
+        }
+        // One a removed profile left here keeps its tabs for this one.
+        if let Some(id) = self.take_unbound_workspace(&bind.item.profile_id) {
+            self.open_in_unbound(&id, &bind.item, &bind.connection, cx);
             return true;
         }
         // Upgrade, explicit `--data-dir`, and Settings recovery setup must never

@@ -262,7 +262,12 @@ impl Profiles {
             return;
         };
         let joining = client.clone();
-        let pane = cx.new(|cx| super::profile_join::Pane::new(joining, cx));
+        let library = self.origin.directory.clone();
+        let pane = cx.new(|cx| {
+            let mut pane = super::profile_join::Pane::new(joining, cx);
+            pane.library = library;
+            pane
+        });
         window.focus(&pane.read(cx).focus.clone(), cx);
         let back = cx.subscribe_in(&pane, window, |page, _, _: &Back, window, cx| {
             page.join = None;
@@ -277,7 +282,7 @@ impl Profiles {
                 let client = client.clone();
                 in_browser(directory.clone(), cx, move |b, window, cx| {
                     b.use_profile_client(client);
-                    b.open_profile_workspace(&profile, &name, window, cx)
+                    b.open_joined_workspace(&profile, &name, window, cx)
                 });
             },
         );
@@ -332,12 +337,12 @@ impl Profiles {
             .is_some_and(|(pane, _)| pane.read(cx).saving(cx))
     }
 
-    /// Whether closing the page would give up a join or drop a form or
-    /// setup under way.
+    /// Whether closing the page would give up a join, miss how a removal ends,
+    /// or drop a form or setup under way.
     pub fn under_way(&self, cx: &App) -> bool {
         self.join
             .as_ref()
-            .is_some_and(|(pane, _)| pane.read(cx).join_live())
+            .is_some_and(|(pane, _)| pane.read(cx).under_way())
             || self
                 .detail
                 .as_ref()
