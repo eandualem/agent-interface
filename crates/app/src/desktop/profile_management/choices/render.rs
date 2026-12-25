@@ -762,6 +762,7 @@ impl Form {
         let install_failed = self.installing.values().find_map(|failed| failed.clone());
         if let State::Ready { pending, .. } = &self.state
             && *pending > 0
+            && !busy
         {
             // This step's own start, stopped and still open, holds nothing.
             let own = self
