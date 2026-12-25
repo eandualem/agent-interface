@@ -712,25 +712,31 @@ fn a_guide_whose_profile_was_removed_gives_way_to_the_question(cx: &mut TestAppC
 /// Nothing still under way for a profile covers the question once it was removed.
 #[gpui::test]
 fn what_is_late_about_a_removed_profile_changes_nothing(cx: &mut TestAppContext) {
-    // Its workspace was still to be saved, or its guide's pane didn't open.
+    // Its workspace was still to be saved, or its guide's pane didn't open, or
+    // opens only now.
     let mut covered = Vec::new();
-    for under_way in ["the workspace", "the pane"] {
+    for under_way in ["the workspace", "the pane", "the late pane"] {
         let machine = Machine::fresh();
-        machine.lists(&[machine.team(Some(under_way == "the pane"))]);
+        machine.lists(&[machine.team(Some(under_way != "the workspace"))]);
         let (view, _bound, cx) = alone(&machine, Some("profile-team"), cx);
         view.update(cx, |view, cx| {
-            if under_way == "the pane" {
+            if under_way != "the workspace" {
                 let open = Open::Agent {
                     profile_id: "profile-team".into(),
                     name: "orchestrator".into(),
                 };
-                view.opening = Some((open, Some("The profile could not be reached.")));
+                let failed = (under_way == "the pane").then_some("It could not be reached.");
+                view.opening = Some((open, failed));
             }
             view.profile_removed("profile-team", cx);
+            if under_way == "the late pane" {
+                view.opened(Ok(()), cx);
+            }
         });
         cx.executor().advance_clock(SERVICE_WAIT * 2);
         settle(cx);
-        if !shows("first-new", cx) {
+        let left = view.read_with(cx, |view, _| view.reveal().is_some());
+        if left || !shows("first-new", cx) {
             covered.push(under_way);
         }
     }
@@ -776,7 +782,10 @@ fn a_joined_profile_removed_before_the_library_is_read_gets_no_workspace(cx: &mu
     let cx = &mut vcx;
     wait_until(cx, window, |browser, _| browser.first_bind.is_some());
     let before = reload_layout(library.path());
-    cx.update(|_, cx| crate::desktop::workspace_profiles::profile_removed("profile-team", cx));
+    // Not from within the window, which it has to reach.
+    TestAppContext::update(cx, |cx| {
+        crate::desktop::workspace_profiles::profile_removed("profile-team", cx)
+    });
     window
         .update(cx, |browser, _, cx| {
             browser.layout = layout;

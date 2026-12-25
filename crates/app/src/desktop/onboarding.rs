@@ -588,6 +588,10 @@ impl Onboarding {
     /// The workspace says whether the guide's pane opened: first run ends
     /// only once it has.
     pub fn opened(&mut self, result: Result<(), &'static str>, cx: &mut Context<Self>) {
+        // Its profile was removed meanwhile, and the question is back.
+        if self.opening.is_none() {
+            return;
+        }
         match result {
             Ok(()) => {
                 self.opening = None;
