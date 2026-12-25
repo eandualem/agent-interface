@@ -4356,7 +4356,7 @@ fn the_first_step_stays_done_while_a_code_is_sent_to_another_machine(
     assert!(harness.visual.debug_bounds("sign-in-at-0").is_some());
 
     action["state"] = "code_received".into();
-    let held = harness.core.enqueue_held(
+    harness.core.route(
         "POST",
         &remote_path("/sign-ins/sent/code"),
         FakeReply::json(202, &action),
@@ -4370,13 +4370,15 @@ fn the_first_step_stays_done_while_a_code_is_sent_to_another_machine(
             });
         })
     });
-    held.wait_arrived();
-    harness.draw();
+    // Drawn without running what the update left behind, the send among it.
+    harness.visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
     assert!(harness.read(|_, cx| dialog.read(cx).busy));
     assert!(harness.visual.debug_bounds("sign-in-at-0").is_none());
     assert!(harness.visual.debug_bounds("sign-in-at-1").is_some());
 
-    held.release();
     harness.wait_until(|_, cx| {
         let action = dialog.read(cx).action();
         action.is_some_and(|a| a.state == SignInState::CodeReceived)
