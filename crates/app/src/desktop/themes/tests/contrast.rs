@@ -158,21 +158,11 @@ const APART: [&str; 4] = [
 /// As `distance` counts. The nearest two in Dark and in Light have 7.
 const APART_LEAST: f32 = 5.0;
 
-/// Under their floor on purpose: Dark and Light are the measure for the other
-/// themes and do not move. Dark's dangerous menu items and its comments put in;
-/// both themes' errors on their tint in a quick view, and Light's `ok` on a card
-/// there; in Light's status row, the word whose view is open and Decisions'
-/// count while its word is lit. Nord's red stays the one of its palette: a disc,
+/// Under their floor on purpose. Nord's red stays the one of its palette: a disc,
 /// a bar or a dot in it shows by its hue, and words stand beside it. One Light's
 /// message over the terminal is white on its red: dark words would have more
 /// contrast there and read worse.
 const KEPT: &str = "
-    dark attention_text: menu 4.39, quick attention tint 4.22
-    dark muted: added word 2.97
-    light accent_text: tint in status row 3.37
-    light attention_text: tint in status row 3.11, status row hover 2.99
-    light attention_text: quick attention tint on panel 4.37
-    light ok: quick panel 4.34
     nord attention: lifted surface 2.15, quick surface 2.26, chrome 2.31, foot 2.04, menu 2.47
     one-light alert words: alert 3.67
 ";
