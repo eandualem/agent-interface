@@ -1,4 +1,182 @@
-//! What Team and Plans say of the agents started, stopped and restarted there.
+//! What Team and Plans say of the agents started, stopped and restarted there:
+//! a line for each agent, with its own x. A line that a start left also goes once
+//! the roster says that the agent runs, however it was started, and any line goes
+//! with an agent that the roster no longer lists.
+
+use std::time::Instant;
+
+use agent_interface_roster::lifecycle;
+
+use super::TeamAgentAction;
+use crate::desktop::agent_status::LiveAgents;
+
+/// How a [`TeamAgentAction`] went.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Went {
+    Worked,
+    AlreadyRunning,
+    Refused,
+    /// Core's answer does not say whether it took effect, or none came.
+    Unconfirmed,
+}
+
+/// How a [`TeamAgentAction`] went, with the words for a place that shows one
+/// agent alone.
+pub(super) struct Outcome {
+    pub went: Went,
+    pub text: String,
+}
+
+impl From<lifecycle::Outcome> for Outcome {
+    fn from(outcome: lifecycle::Outcome) -> Self {
+        let went = match &outcome {
+            lifecycle::Outcome::Accepted(_) => Went::Worked,
+            lifecycle::Outcome::AlreadyRunning => Went::AlreadyRunning,
+            lifecycle::Outcome::Refused(_) => Went::Refused,
+            lifecycle::Outcome::Unknown => Went::Unconfirmed,
+        };
+        let text = outcome.roster_message();
+        Self { went, text }
+    }
+}
+
+impl From<lifecycle::ActionOutcome> for Outcome {
+    fn from(outcome: lifecycle::ActionOutcome) -> Self {
+        let went = match &outcome {
+            lifecycle::ActionOutcome::Done(_) => Went::Worked,
+            lifecycle::ActionOutcome::Refused(_) => Went::Refused,
+            lifecycle::ActionOutcome::Unknown => Went::Unconfirmed,
+        };
+        let text = outcome.message();
+        Self { went, text }
+    }
+}
+
+/// How `action` went for `name`, among the lines of other agents.
+fn words(action: TeamAgentAction, name: &str, outcome: Outcome) -> String {
+    let Outcome { went, text } = outcome;
+    match went {
+        Went::Worked if matches!(action, TeamAgentAction::Start { .. }) => action.pending(name),
+        Went::Worked => text,
+        Went::AlreadyRunning => format!("{name} is already running."),
+        Went::Refused | Went::Unconfirmed => {
+            let rest = text.strip_prefix(name);
+            if rest.is_some_and(|rest| rest.starts_with([' ', ':', '\'', '’'])) {
+                text
+            } else {
+                format!("{name}: {text}")
+            }
+        }
+    }
+}
+
+/// The line of one agent.
+pub(super) struct Notice {
+    pub name: String,
+    registration: Option<String>,
+    pub text: String,
+    /// Whether a start or a resume left it.
+    start: bool,
+    /// When the answer came; none while the request is out.
+    answered: Option<Instant>,
+}
+
+impl Notice {
+    /// Whether it is about the agent `name`, registered as `registration`. Only
+    /// where one of the two registrations is not known does the name say so.
+    fn is_of(&self, name: &str, registration: Option<&str>) -> bool {
+        match (self.registration.as_deref(), registration) {
+            (Some(own), Some(other)) => own == other,
+            _ => self.name == name,
+        }
+    }
+
+    /// What tells it from the other lines.
+    pub fn key(&self) -> &str {
+        self.registration.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Whether a read of the roster that began after the answer leaves it.
+    fn stands(&self, agents: &LiveAgents) -> bool {
+        match agents.registered(&self.name) {
+            // The roster cannot be read.
+            None => true,
+            Some(false) => false,
+            Some(true) => {
+                let registration = agents.registration_id(&self.name);
+                let status = agents.known(&self.name);
+                let runs = status.online && !status.stale && status.silence.is_none();
+                self.is_of(&self.name, registration.as_deref()) && !(self.start && runs)
+            }
+        }
+    }
+}
+
+/// The lines of one pane, in the order in which their agents were first acted on.
+#[derive(Default)]
+pub(super) struct Notices(Vec<Notice>);
+
+impl Notices {
+    pub fn iter(&self) -> impl Iterator<Item = &Notice> {
+        self.0.iter()
+    }
+
+    /// `action` was asked for.
+    pub fn ask(&mut self, name: &str, registration: Option<String>, action: TeamAgentAction) {
+        self.put(Notice {
+            name: name.to_owned(),
+            registration,
+            text: action.pending(name),
+            start: matches!(action, TeamAgentAction::Start { .. }),
+            answered: None,
+        });
+    }
+
+    /// `action` had its answer, `at` this time.
+    pub fn answer(
+        &mut self,
+        name: &str,
+        registration: Option<String>,
+        action: TeamAgentAction,
+        outcome: Outcome,
+        at: Instant,
+    ) {
+        self.put(Notice {
+            name: name.to_owned(),
+            registration,
+            text: words(action, name, outcome),
+            start: matches!(action, TeamAgentAction::Start { .. }),
+            answered: Some(at),
+        });
+    }
+
+    /// In the place of the agent's line, or last.
+    fn put(&mut self, notice: Notice) {
+        let registration = notice.registration.as_deref();
+        let mut lines = self.0.iter();
+        match lines.position(|line| line.is_of(&notice.name, registration)) {
+            Some(at) => self.0[at] = notice,
+            None => self.0.push(notice),
+        }
+    }
+
+    pub fn dismiss(&mut self, key: &str) {
+        self.0.retain(|notice| notice.key() != key);
+    }
+
+    /// Take away the lines that the roster has gone past, and say whether any
+    /// went. Only a read that began after a line's answer says anything of it.
+    pub fn read(&mut self, agents: &LiveAgents) -> bool {
+        let before = self.0.len();
+        let asked = agents.asked_at();
+        self.0.retain(|notice| {
+            let since = notice.answered.zip(asked);
+            let since = since.is_some_and(|(answered, asked)| asked > answered);
+            !since || notice.stands(agents)
+        });
+        self.0.len() != before
+    }
+}
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -33,7 +211,8 @@ pub(super) mod tests {
 
     /// The lines the pane shows.
     pub(in crate::desktop::views) fn lines(pane: &ViewPane) -> Vec<String> {
-        pane.team_notice.iter().cloned().collect()
+        let texts = pane.team_notices.iter().map(|notice| notice.text.clone());
+        texts.collect()
     }
 
     /// An agent as the roster lists it.
@@ -48,8 +227,7 @@ pub(super) mod tests {
     pub(in crate::desktop::views) fn roster(asked: Instant, agents: &[Value]) -> Snapshot {
         let mut snapshot = Snapshot::default();
         snapshot.update(json!({ "items": agents }).to_string().as_bytes());
-        // A roster does not say yet when it was asked for.
-        let _ = asked;
+        snapshot.asked_at = Some(asked);
         snapshot
     }
 

@@ -966,6 +966,18 @@ impl LiveAgents {
             .and_then(|snapshot| snapshot.observed_at)
     }
 
+    /// When the roster shown was asked for, if it has been read.
+    pub fn asked_at(&self) -> Option<std::time::Instant> {
+        self.0.current.borrow().snapshot.as_ref()?.asked_at
+    }
+
+    /// Ask for one read of the roster now, not only when the next is due.
+    pub fn read_now(&self) {
+        if let Some(roster) = &self.0.roster.0 {
+            roster.read_now();
+        }
+    }
+
     /// The background runs of the agent with this registration. While the
     /// roster is reported unavailable, its active runs are not shown as
     /// current; those that ended stay.

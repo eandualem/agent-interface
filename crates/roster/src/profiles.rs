@@ -518,9 +518,13 @@ impl Connection {
     /// Runs on an I/O worker. Refusals retain their typed category; malformed
     /// roster data returns `Invalid` without exposing the response body.
     pub fn roster(&self) -> Result<Snapshot, Error> {
+        let asked_at = Some(Instant::now());
         let response = self.response("/api/agents", None, RESPONSE_LIMIT)?;
         successful(&response)?;
-        let mut snapshot = Snapshot::default();
+        let mut snapshot = Snapshot {
+            asked_at,
+            ..Snapshot::default()
+        };
         snapshot.update(&response.body);
         if snapshot.error.is_some() {
             return Err(Error::Invalid);

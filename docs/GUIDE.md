@@ -619,6 +619,11 @@ can be resumed, and **Stop** for a running one. After **Stop**, there and on an 
 choose **Stop agent** to confirm, or **Keep** to leave it running. While an agent's
 machine is out of reach, or has not reported it yet, neither calls it stopped or offers
 to start it, and both say why.
+Above the rows, one line for each agent you started, stopped or restarted there
+says how that went, until you close it with its **x** or do something else with
+that agent. What a start or **Resume** left also goes by itself once the agent
+runs, however it was started; what **Stop** or a restart left stays. Any line
+goes when its agent is no longer registered.
 Option-click (Alt-click on Linux) also opens a registered agent's card in a
 pane, with its status, background runs, connections, skills, next-start
 policies and usage;
@@ -2962,7 +2967,8 @@ Agents are grouped by how they are, each group on its own card:
 - **Idle**: it is running and not working.
 - **Stopped**: it is not running, or is no longer registered. The row says
   for how long, and **Resume** starts an offline agent again in its last
-  session.
+  session. How that went stands above the plans, one line for each agent, as in
+  **Team**.
 - **State not known**: the app cannot say how it is. When that is because of the
   agent's machine, the row says why: the machine is out of reach, or has not
   reported the agent yet.

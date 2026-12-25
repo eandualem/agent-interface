@@ -1818,7 +1818,8 @@ answers (`BoundRosterUpdate::core_run`): what it can do may differ, so
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its
 verified identity and typed failure; a failed read retains only that worker's
-previous metadata and observation time, marked stale. A running worker cannot
+previous metadata and its times, marked stale: when the last good read was asked
+for (`Snapshot::asked_at`) and when it was through (`observed_at`). A running worker cannot
 be rebound. Dropping it interrupts the polling wait, stops the stream worker
 and joins its bounded in-flight request, so UI owners must dispose of it off the UI thread.
 Desktop status observations are owned by explicit `LiveAgents` handles passed
@@ -5850,6 +5851,14 @@ Bound native Policies list the provider's catalog and retain each policy's catal
 ### Bound native Team
 
 `roster::views::content` owns Team reads, and `desktop::views` owns its native view, a quick view of the status row. Bound Team uses the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Bound Team rows can open registration-pinned Agent cards in a pane; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
+
+`views::team_notices` holds what Team and Plans say of a start, stop or restart: a line for
+each agent, by its registration, or by its name where none is known. A read of the roster
+takes away the line that a start left once the agent runs (`LiveAgents::known`: online, not
+stale, no silence), and any line whose agent it no longer lists. Only a read that was asked
+for after the action's answer counts, since an earlier one can show how the agent was
+before. Every read is looked at, also one that changes nothing, and a start that has its
+answer asks for one at once (`LiveAgents::read_now`).
 
 ### Runtime accounts
 

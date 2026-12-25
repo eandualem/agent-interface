@@ -1255,19 +1255,22 @@ pub(super) fn body(
             None,
         ))
     });
-    // How resuming an agent went.
-    let action = pane.team_notice.as_ref().map(|message| {
-        let dismiss =
-            ui::icon_button("plans-notice-dismiss", "x").on_click(cx.listener(|pane, _, _, cx| {
-                pane.team_notice = None;
+    // How resuming each agent went.
+    let actions = pane.team_notices.iter().map(|notice| {
+        let key = notice.key().to_owned();
+        let dismiss = ui::icon_button(format!("plans-notice-dismiss-{key}"), "x").on_click(
+            cx.listener(move |pane, _, _, cx| {
+                pane.team_notices.dismiss(&key);
                 cx.notify();
-            }));
+            }),
+        );
         above(ui::notice_with(
             "activity",
-            super::selection::text(pane, message, cx),
+            super::selection::text(pane, &notice.text, cx),
             Some(dismiss),
         ))
     });
+    let actions: Vec<_> = actions.collect();
     let content = div()
         .relative()
         .flex()
@@ -1276,7 +1279,7 @@ pub(super) fn body(
         .child(listing::measure(&pane.split, &cx.entity()))
         .children(stale)
         .children(lost)
-        .children(action)
+        .children(actions)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::quick_frame(
         pane,

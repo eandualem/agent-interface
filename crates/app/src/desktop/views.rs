@@ -44,6 +44,7 @@ use agent_interface_roster::profiles::Connection;
 use clock::{Clock, rolls_in, settle, settle_agent, since};
 pub(super) use clock::{ago, ago_now};
 use source::Source;
+use team_notices::{Notices, Outcome};
 
 mod access;
 mod accounts;
@@ -235,11 +236,11 @@ impl TeamAgentAction {
 
     /// Run this action for `name`, stopping only `registration` when it is
     /// given, and say how it went. Runs on an I/O worker.
-    fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> String {
+    fn run(self, connection: &Connection, name: &str, registration: Option<&str>) -> Outcome {
         match self {
-            Self::Start { resume } => connection.start_agent(name, resume).roster_message(),
-            Self::Stop => connection.stop_agent(name, registration).message(),
-            Self::Restart { resume } => connection.restart_agent(name, resume).message(),
+            Self::Start { resume } => connection.start_agent(name, resume).into(),
+            Self::Stop => connection.stop_agent(name, registration).into(),
+            Self::Restart { resume } => connection.restart_agent(name, resume).into(),
         }
     }
 }
@@ -363,7 +364,8 @@ pub(super) struct ViewPane {
     clock: Clock,
     error: Option<&'static str>,
     grouping: Grouping,
-    team_notice: Option<String>,
+    /// What Team and Plans say of the starts, stops and restarts asked for here.
+    team_notices: Notices,
     /// The Team row whose menu is open, and the one a press outside just
     /// closed.
     team_menu: Option<TeamMenu>,
@@ -1318,7 +1320,7 @@ impl ViewPane {
             grouping: Grouping::Lead,
             team_menu: None,
             team_menu_dismissed: None,
-            team_notice: None,
+            team_notices: Notices::default(),
             team_actions_in_flight: HashSet::new(),
             activity: activity::State::default(),
             axis: listing::Width::default(),
@@ -1446,6 +1448,10 @@ impl ViewPane {
                     && !stop_stands(&pane.agents, name, registration.as_deref())
                 {
                     menu.stopping = None;
+                }
+                // Also a read that changes nothing says how an agent is now.
+                if pane.team_notices.read(&pane.agents) && pane.visible.get() {
+                    cx.notify();
                 }
                 let now = pane.agents.revision();
                 if std::mem::replace(&mut drawn, now) != now {
@@ -3243,16 +3249,25 @@ impl ViewPane {
         if !self.team_actions_in_flight.insert(name.clone()) {
             return;
         }
-        self.team_notice = Some(action.pending(&name));
+        // Plans knows the agent's name alone.
+        let known = registration.clone();
+        let known = known.or_else(|| self.agents.registration_id(&name));
+        self.team_notices.ask(&name, known.clone(), action);
         let agent = name.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { action.run(&connection, &agent, registration.as_deref()) });
+        let work = cx.background_executor().spawn(async move {
+            let outcome = action.run(&connection, &agent, registration.as_deref());
+            (outcome, std::time::Instant::now())
+        });
         cx.spawn(async move |this, cx| {
-            let message = work.await;
+            let (outcome, at) = work.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.team_actions_in_flight.remove(&name);
-                pane.team_notice = Some(message);
+                pane.team_notices.answer(&name, known, action, outcome, at);
+                // Its line goes with a read that begins now, and the next one
+                // can be 15 seconds away.
+                if matches!(action, TeamAgentAction::Start { .. }) {
+                    pane.agents.read_now();
+                }
                 if pane.visible.get() {
                     cx.notify();
                 }

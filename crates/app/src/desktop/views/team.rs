@@ -65,8 +65,9 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         Grouping::Tag => by_tag(pane, team, cx),
         Grouping::Machine => by_machine(pane, team, cx),
     };
-    let notice = pane.team_notice.as_ref().map(|message| {
-        ui::text(
+    let notices = pane.team_notices.iter().map(|notice| {
+        let (key, name) = (notice.key().to_owned(), notice.name.clone());
+        let strip = ui::text(
             div()
                 .flex()
                 .flex_shrink_0()
@@ -79,21 +80,25 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
                 .text_color(c.text_2),
             &t.text.status,
         )
-        .child(div().flex_1().min_w_0().child(line(message)))
+        .child(div().flex_1().min_w_0().child(line(&notice.text)))
         .child(
-            ui::icon_button("team-notice-dismiss", "x").on_click(cx.listener(|pane, _, _, cx| {
-                pane.team_notice = None;
-                cx.notify();
-            })),
-        )
+            ui::icon_button(format!("team-notice-dismiss-{key}"), "x")
+                .debug_selector(move || format!("team-notice-dismiss-{name}"))
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    pane.team_notices.dismiss(&key);
+                    cx.notify();
+                })),
+        );
+        ui::grouped_strip(strip)
     });
+    let notices: Vec<_> = notices.collect();
     div()
         .size_full()
         .flex()
         .flex_col()
         // The header spans the panel, clear of its buttons.
         .child(header)
-        .children(notice.map(ui::grouped_strip))
+        .children(notices)
         .child(ui::grouped_page("team-rows", column))
         .into_any_element()
 }

@@ -532,10 +532,10 @@ impl Card {
             .background_executor()
             .spawn(async move { action.run(&connection, &name, Some(&registration)) });
         cx.spawn(async move |this, cx| {
-            let message = work.await;
+            let outcome = work.await;
             let _ = this.update(cx, |card, cx| {
                 card.action_in_flight = false;
-                card.action_notice = Some(message);
+                card.action_notice = Some(outcome.text);
                 card.refresh(cx);
                 if card.visible.get() {
                     cx.notify();
