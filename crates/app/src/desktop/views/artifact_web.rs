@@ -1714,23 +1714,49 @@ const DIALOG_KEEPS_ESCAPE: &str = "{
 
 /// Call `on_escape` for each plain Escape the page in `view` leaves unused: a
 /// pressed page has the keyboard, and with it the key that leads back out of
-/// it. WebKit passes one its page did not use to the view's parent, inside a
-/// call of its own: `on_escape` must not drop the view.
+/// it. An Escape that ended a word of an input method is not one of them. WebKit
+/// passes one its page did not use to the view's parent, inside a call of its
+/// own: `on_escape` must not drop the view.
 #[cfg(target_os = "linux")]
 fn on_unused_escape(view: &wry::WebView, on_escape: impl Fn() + 'static) {
     use gtk::gdk::{ModifierType as M, keys::constants::Escape};
     use gtk::prelude::WidgetExt;
+    use webkit2gtk::{InputMethodContextExt, WebViewExt};
     use wry::WebViewExtUnix;
-    let Some(parent) = view.webview().parent() else {
+    let view = view.webview();
+    let Some(parent) = view.parent() else {
         return;
     };
+    // An input method writes the word and then hands on the Escape that ended it, so text
+    // no older than an Escape means that this one ended a word. At worst one Escape too
+    // many stays with the page, as each text keeps only one. Noted is text outside of any
+    // event, as over D-Bus, and an Escape's own. A letter's belongs to its own key: noted,
+    // it would keep an ordinary Escape typed before it into a page that is slow to answer.
+    let written = std::rc::Rc::new(std::cell::Cell::new(None::<u32>));
+    if let Some(input) = view.input_method_context() {
+        let written = written.clone();
+        input.connect_committed(move |_, _| {
+            let at = match gtk::current_event_time() {
+                // The clock of X's own times: milliseconds, and wrapping as they do.
+                0 => (gtk::glib::monotonic_time() / 1000) as u32,
+                at if gtk::current_event().and_then(|event| event.keyval()) == Some(*Escape) => at,
+                _ => return,
+            };
+            written.set(Some(at));
+        });
+    }
     parent.connect_key_press_event(move |_, event| {
         let modifiers =
             M::SHIFT_MASK | M::CONTROL_MASK | M::MOD1_MASK | M::SUPER_MASK | M::META_MASK;
         if event.keyval() != Escape || event.state().intersects(modifiers) {
             return gtk::glib::Propagation::Proceed;
         }
-        on_escape();
+        let ended_a_word = written
+            .take()
+            .is_some_and(|at| at.wrapping_sub(event.time()) as i32 >= 0);
+        if !ended_a_word {
+            on_escape();
+        }
         gtk::glib::Propagation::Stop
     });
 }

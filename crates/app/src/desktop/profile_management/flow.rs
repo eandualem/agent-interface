@@ -139,8 +139,12 @@ pub(in crate::desktop) struct Flow {
     /// The workspace it was opened from, where it shows until its profile has
     /// one.
     pub home: Option<String>,
-    /// The workspace made for its profile, where it shows from then on.
-    own: Option<String>,
+    /// The workspace made for its profile, or the one that had it already,
+    /// where it shows from then on.
+    pub own: Option<String>,
+    /// Its profile was there before: only the guide is shown, and leaving it
+    /// changes nothing in the workspace.
+    pub existing: bool,
     name: Entity<NameField>,
     /// The folder the profile's work lives in on this computer, which every
     /// profile after the first needs; empty to send none.
@@ -276,6 +280,7 @@ impl Flow {
             workspace,
             home,
             own: None,
+            existing: false,
             name,
             root,
             _fields: fields,
@@ -328,6 +333,23 @@ impl Flow {
             field.set_value(FIRST_NAME, cx);
             field.select_all(cx);
         });
+    }
+
+    /// Show only the guide, for `profile`, which was there before and is
+    /// connected to.
+    pub fn guide_for(
+        &mut self,
+        profile: Profile,
+        connection: Connection,
+        library: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.existing = true;
+        self.library = Some(library);
+        self.profile = Some(profile);
+        self.connection = Some(connection);
+        self.screen = Screen::Guide;
+        self.guide(cx);
     }
 
     /// Carry on with the first profile made before, once it is read. Only a
@@ -994,12 +1016,7 @@ impl Flow {
             },
             Screen::Guide => Parts {
                 key: "guide",
-                title: if self.first {
-                    "Start your orchestrator"
-                } else {
-                    "Start its orchestrator"
-                }
-                .into(),
+                title: "Start your orchestrator".into(),
                 line: "Your orchestrator learns what you\u{2019}re working on and proposes the agents for it. You approve each one.".into(),
                 body: match (&self.setup, &self.form) {
                     (Some((setup, _)), _) => div()
@@ -2700,7 +2717,9 @@ exit 2
     }
 
     fn settle(cx: &mut gpui::VisualTestContext) {
-        cx.refresh().unwrap();
+        // The context's own refresh waits for the next update. Where nothing else
+        // is to be done that is a look at the window, which finds the old frame.
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
 

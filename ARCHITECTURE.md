@@ -805,7 +805,12 @@ just installed is reported late. After an install that ended well the form asks
 Core once to look now (`Form::ask_core_to_look`) and waits for no answer. The
 guide reads the accounts again every 5 seconds (`Form::look_again`), and the card
 and the main button say that it is being checked. After two minutes Core's
-reason stands there like any other. A tool just installed is `Needs::Look` too
+reason stands there like any other. Where that is `not_installed`, though the app
+finds the tool, it is `Needs::Missed`: Core looks only in the PATH its service was
+started with. `SandboxHelp::missed` then shows the two commands that give the
+service a terminal's PATH, for one that starts at login and one that doesn't, and
+the app runs neither. What was copied there is kept apart from the sandbox's
+command, which the main button follows. A tool just installed is `Needs::Look` too
 while the accounts can't be read (`Form::unread`), for the same two minutes.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
@@ -897,8 +902,18 @@ once and are saved with acceptance. Progress is saved as `[setup]` in
 profile made before the app closed (`profile`) goes straight to its orchestrator,
 a joined one to its workspace.
 **New Profile…** in the application menu shows the same two screens in the
-content area, titled "New profile" and "Start its orchestrator", with Cancel and Skip
+content area, titled "New profile" and "Start your orchestrator", with Cancel and Skip
 for now. An explicit library directory skips first run.
+
+A workspace without tabs offers the guide alone, by a button in its finder
+(`NewPaneEvent::StartOrchestrator`), while `LiveAgents::none_registered` holds:
+the newest roster read succeeded, is still fresh and lists nobody, and this
+computer is the profile's Home. `Browser::open_orchestrator` reads the profile
+again and opens `Flow::guide_for` over that workspace, for as long as it is on
+the profile; Skip for now then makes no tab. The agent's tab opens in that
+workspace too (`Flow::own`), while it is there and on the profile, else in the
+profile's first. New profile or a guide that shows in any workspace of the window
+is gone to instead, never replaced.
 
 Before any of this, and before the workspace window exists, `desktop::terms`
 asks for acceptance of the Terms of Service and Privacy Policy in a window of
@@ -3444,8 +3459,9 @@ the real window with a terminal fixture on a private X11 desktop
 while retaining a screenshot, and runs `scripts/test-linux-documents.py` across
 four zoom and DPI pairs (`100/96`, `150/96`, `100/144`, `100/192`) to verify
 Document rendering, WebRTC and network isolation, WebKit process sandboxing,
-and (at `100/96`) file-chooser, navigation and popup denial and fail-closed
-sandbox-override refusal; this does not establish WSLg hardware compatibility.
+and (at `100/96`) file-chooser, navigation and popup denial, fail-closed
+sandbox-override refusal, and that an Escape that ends a word of ibus leaves the
+Document open; this does not establish WSLg hardware compatibility.
 
 Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
 notices. Packaging checks downloaded notices for uucode, Unicode, Hoehrmann,
@@ -4800,7 +4816,14 @@ with another program in front, that page is no longer the pressed one and nothin
 else changes. A pressed page has Escape too. WebKit
 passes a key its page did not use on to the view's parent widget, where
 `on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
-since it may close the page. WebKit also calls the Escape unused that closes a
+since it may close the page. An Escape that ends a word of an input method stays with
+the page, and the next one leaves it. Wry has WebKit show no word under way, so nothing
+tells of one, but ibus and fcitx5 write it before they hand the Escape on: text that
+came no earlier than the key was pressed keeps that key from the app. X's time for the
+key is compared with this computer's clock, so with an X server elsewhere one Escape too
+many can stay, or one that ends a word can leave. An input method that drops the word
+and still hands the Escape on writes nothing, so that one leaves too.
+WebKit also calls the Escape unused that closes a
 page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
 keypress after it, which makes it used. A page that closes something of its
 own on Escape without preventing the key, or a dialog or popover inside a

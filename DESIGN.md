@@ -869,6 +869,11 @@ ring and dot for the current step and empty rings for later steps. The
 opposite end holds Quit or Skip for now. New profile tracks just Profile
 and Orchestrator with Cancel or Skip for now.
 
+Where Agent Interface Core's service doesn't find a tool that is installed, one
+sentence under the tool cards says so, then on `field` where to run the command
+and two of them, each with when it is the right one and Copy. Check tools again
+stands below.
+
 Errors are `meta` in `attention_text` under the button. On the Join page the
 reason Core gives for not taking a join on yet is no error: it is `muted` until
 the person cancels. What this computer lacks for the sandbox shows under the

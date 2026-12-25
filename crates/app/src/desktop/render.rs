@@ -1820,6 +1820,8 @@ impl Browser {
             new_pane::NewPaneEvent::OpenLink(link) => {
                 browser.open_workspace_on(&pane, views::Opening::Link(link.clone()), window, cx)
             }
+            // Offered only by the draft of a workspace without tabs.
+            new_pane::NewPaneEvent::StartOrchestrator => {}
             // A saved empty pane is closed as any pane is.
             new_pane::NewPaneEvent::Dismiss => {}
         }

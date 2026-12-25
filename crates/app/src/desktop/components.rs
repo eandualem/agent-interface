@@ -212,6 +212,12 @@ pub fn button(
     button_if(true, id, label, kind)
 }
 
+/// The button to the guide that starts a profile's first agent.
+pub fn start_orchestrator(kind: Button) -> Stateful<Div> {
+    button("start-orchestrator", "Start your orchestrator", kind)
+        .debug_selector(|| "start-orchestrator".into())
+}
+
 /// A [`button`] that can be pressed only while it is `ready`. While it is
 /// not, it looks off ([`button_off`]) and does not answer the pointer; the
 /// caller leaves out what a press does. One whose words say that work goes

@@ -725,7 +725,11 @@ impl Form {
             {
                 return Some(Needs::Look);
             }
-            return Some(Needs::Other(start_blocked(pool)));
+            let why = start_blocked(pool);
+            return Some(match reason {
+                Some("not_installed") => Needs::Missed(why),
+                _ => Needs::Other(why),
+            });
         }
         // Without an account the app can add, the agent starts all the same
         // and is signed in in its terminal. So it does with accounts of which
@@ -1608,6 +1612,8 @@ enum Needs {
     SignIn,
     /// Core to see it, as after an install: the form looks again by itself.
     Look,
+    /// Core's service to find it, which the app does: that, for people.
+    Missed(String),
     /// Something the app can't do: why it can't be used, for people.
     Other(String),
 }
@@ -1629,7 +1635,9 @@ fn guide_card(
             installable.then_some("Install"),
         ),
         None if needs == Some(&Needs::Look) => ("Checking…", false, true, None),
-        None if matches!(needs, Some(Needs::Other(_))) => ("Can't be used yet", true, false, None),
+        None if matches!(needs, Some(Needs::Missed(_) | Needs::Other(_))) => {
+            ("Can't be used yet", true, false, None)
+        }
         None if signed_in => ("Signed in", false, false, None),
         None if needs.is_some() => ("Not signed in", false, false, None),
         None => ("Installed", false, false, None),

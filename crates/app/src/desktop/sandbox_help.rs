@@ -4,6 +4,8 @@
 //! since it looks at the machine only as it starts. Where the service doesn't
 //! serve the profile at all, its reason comes before all of that. What the page
 //! was about to do, such as starting an agent, stays the page's.
+//!
+//! It also holds the commands that make the service find a tool it misses.
 
 use super::{
     components as ui,
@@ -47,6 +49,15 @@ pub(super) enum Step {
     Unexplained,
 }
 
+/// What a command is for. Both can show at once, so each keeps its own Copied.
+#[derive(Clone, Copy)]
+enum For {
+    /// What this computer lacks, or its service, for the sandbox.
+    Sandbox,
+    /// A tool the service doesn't find.
+    Tool,
+}
+
 /// What the page that shows the help hears from it.
 pub(super) enum Event {
     /// The service was restarted: what it said before holds no more.
@@ -79,8 +90,10 @@ pub(super) struct SandboxHelp {
     /// The last restart failed.
     failed: bool,
     pub(super) help: Option<Help>,
-    /// The command copied last.
+    /// The command [`For::Sandbox`] copied last, which the main button follows.
     copied: Option<SharedString>,
+    /// The one [`For::Tool`].
+    tool_copied: Option<SharedString>,
     /// The page stands left, so its sentence and buttons do too, not centred.
     pub(super) left: bool,
 }
@@ -103,6 +116,7 @@ impl SandboxHelp {
             failed: false,
             help: None,
             copied: None,
+            tool_copied: None,
             left: false,
         }
     }
@@ -383,7 +397,8 @@ impl SandboxHelp {
                             .child(missing.why.clone())
                     }))
                     .children(check.command.clone().map(|command| {
-                        self.command("sandbox-copy".into(), None, command.into(), cx)
+                        let id = "sandbox-copy".into();
+                        self.command(For::Sandbox, id, None, command.into(), cx)
                     }))
                     .child(div().debug_selector(move || selector.into()).child(after)),
             )
@@ -430,6 +445,7 @@ impl SandboxHelp {
                         .gap(px(t.space.s10))
                         .child("It didn't restart. Restart it in a terminal:")
                         .children(self.rows(
+                            For::Sandbox,
                             [
                                 ("If it starts when you log in", "{} service restart"),
                                 ("If you started it yourself", "{} down && {} up --detach"),
@@ -493,6 +509,7 @@ impl SandboxHelp {
                 .flex_col()
                 .gap(px(t.space.s10))
                 .children(self.rows(
+                    For::Sandbox,
                     [
                         ("See what blocks it", "{} doctor"),
                         ("Once it is fixed", "{} service restart"),
@@ -508,10 +525,38 @@ impl SandboxHelp {
             .children(opened)
     }
 
+    /// How the service comes to find `tool`, which works in a terminal: it looks
+    /// only in the PATH it was started with, and each command gives it that
+    /// terminal's. Nothing tells how it was started, so both stand there.
+    pub fn missed(&self, tool: &str, cx: &mut Context<Self>) -> gpui::Div {
+        panel()
+            .flex()
+            .flex_col()
+            .gap(px(tokens().space.s10))
+            .child(format!(
+                "Run this in a terminal where {tool} works, then choose Check tools again."
+            ))
+            .children(self.rows(
+                For::Tool,
+                [
+                    (
+                        "If the service starts when you log in",
+                        "{} service install",
+                    ),
+                    (
+                        "If you started the service yourself",
+                        "{} down && {} up --detach",
+                    ),
+                ],
+                cx,
+            ))
+    }
+
     /// Commands for the person to run, `{}` standing for Core's program, each
     /// with when to run it.
     fn rows(
         &self,
+        what: For,
         commands: [(&'static str, &'static str); 2],
         cx: &mut Context<Self>,
     ) -> Vec<gpui::Div> {
@@ -522,12 +567,16 @@ impl SandboxHelp {
             .and_then(super::profile_management::quote);
         // By its whole path: a new terminal may not find it by name.
         let program = program.unwrap_or_else(|| "agent-interface".into());
+        let ids = match what {
+            For::Sandbox => "sandbox-copy",
+            For::Tool => "service-copy",
+        };
         commands
             .into_iter()
             .enumerate()
             .map(|(at, (when, command))| {
                 let command = command.replace("{}", &program);
-                self.command(format!("sandbox-copy-{at}"), Some(when), command.into(), cx)
+                self.command(what, format!("{ids}-{at}"), Some(when), command.into(), cx)
             })
             .collect()
     }
@@ -537,13 +586,18 @@ impl SandboxHelp {
     /// `&`, so also between the two.
     fn command(
         &self,
+        what: For,
         id: String,
         when: Option<&'static str>,
         command: SharedString,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let copied = self.copied.as_ref() == Some(&command);
+        let copied = match what {
+            For::Sandbox => &self.copied,
+            For::Tool => &self.tool_copied,
+        };
+        let copied = copied.as_ref() == Some(&command);
         div()
             .flex()
             .items_center()
@@ -559,15 +613,23 @@ impl SandboxHelp {
             .child(
                 ui::text_action(id.clone(), if copied { "Copied" } else { "Copy" })
                     .debug_selector(move || id)
-                    .on_click(
-                        cx.listener(move |sandbox, _, _, cx| sandbox.copy(command.clone(), cx)),
-                    ),
+                    .on_click(cx.listener(move |sandbox, _, _, cx| {
+                        sandbox.copy_for(what, command.clone(), cx)
+                    })),
             )
     }
 
+    /// Copy the command that adds what is missing.
     pub fn copy(&mut self, command: SharedString, cx: &mut Context<Self>) {
+        self.copy_for(For::Sandbox, command, cx);
+    }
+
+    fn copy_for(&mut self, what: For, command: SharedString, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()));
-        self.copied = Some(command);
+        match what {
+            For::Sandbox => self.copied = Some(command),
+            For::Tool => self.tool_copied = Some(command),
+        }
         cx.notify();
     }
 }
