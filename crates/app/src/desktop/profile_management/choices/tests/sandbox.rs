@@ -269,8 +269,10 @@ fn the_main_button_copies_the_command_before_it_checks_again(cx: &mut gpui::Test
             .form
             .read_with(guide.cx, |form, cx| form.sandbox_button(cx))
     };
+    let cannot = "This computer can't sandbox agents yet.";
     // Still missing after a check, it offers the copy again.
     for _ in 0..2 {
+        assert!(guide.shows(cannot));
         guide
             .cx
             .write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
@@ -279,10 +281,16 @@ fn the_main_button_copies_the_command_before_it_checks_again(cx: &mut gpui::Test
         let copied = guide.cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some(command), "whole");
         assert_eq!(says(&mut guide), Some(("Check again", false)));
+        assert!(
+            guide.shows("Copied. Run it in a terminal, then choose Check again."),
+            "what to do with it, under the button"
+        );
+        assert!(!guide.shows(cannot));
         assert_eq!(guide.enter(), ["sandbox check"]);
         assert!(guide.shows("sandbox-missing-0"));
     }
     assert_eq!(says(&mut guide), Some(("Copy the command", false)));
+    assert!(guide.shows(cannot));
 }
 
 #[gpui::test]

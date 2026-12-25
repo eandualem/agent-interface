@@ -584,12 +584,15 @@ fn asks(running: Option<usize>) -> String {
     format!("{agents} on this computer. They keep running while the service restarts.")
 }
 
+/// The sentence under the button. A test finds it by its words.
 fn sentence(text: SharedString) -> gpui::Div {
     let (t, c) = (tokens(), colors());
+    let words = text.clone();
     ui::text(
         div().w_full().text_center().text_color(c.attention_text),
         &t.text.meta,
     )
+    .debug_selector(move || words.to_string())
     .child(text)
 }
 
