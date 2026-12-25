@@ -82,3 +82,37 @@ fn a_drag_over_the_head_takes_the_name_and_then_the_subject(cx: &mut gpui::TestA
     }
     h.finish();
 }
+
+/// What listens for the end of a drag has no size of its own, and hears it
+/// wherever it is. A press on the same words still folds the card.
+#[gpui::test]
+fn a_drag_that_ends_outside_the_view_is_a_selection_and_a_press_still_folds(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut h = open("dec-head-outside", cx);
+    shown(&mut h, 1200., true);
+    let folded = |h: &mut BoundViewHarness| {
+        h.draw();
+        h.read(|pane, _| pane.reports.waiting.open.get(DECISION) == Some(&false))
+    };
+    let who = h.visual.debug_bounds(WHO).unwrap();
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    let from = point(who.left() + px(1.), who.center().y);
+    let outside = point(px(1260.), px(960.));
+    h.visual.simulate_mouse_down(from, left, none);
+    h.visual.simulate_mouse_move(outside, left, none);
+    h.visual.simulate_mouse_up(outside, left, none);
+    let taken = h.read(|pane, _| pane.selection.borrow().selected());
+    assert!(
+        taken.starts_with("orchestrator\n\nthe app's release"),
+        "{taken}"
+    );
+    // The button is up: what the pointer does now changes nothing.
+    h.visual.simulate_mouse_move(who.center(), None, none);
+    assert_eq!(h.read(|pane, _| pane.selection.borrow().selected()), taken);
+    assert!(!folded(&mut h), "the drag was taken for a press");
+
+    h.visual.simulate_click(who.center(), none);
+    assert!(folded(&mut h));
+    h.finish();
+}

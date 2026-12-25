@@ -3248,6 +3248,32 @@ fn github_keeps_settings_at_the_right_edge_when_repositories_wrap(cx: &mut gpui:
     h.finish();
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_github_tab_has_nothing_to_scroll_where_all_of_it_fits(cx: &mut gpui::TestAppContext) {
+    let setup = FakeReply::raw(200, github_fixture!("github-bot-setup-connected.json"));
+    let mut h = AccessHarness::open_github(cx, "github-fits", setup);
+    h.visual.simulate_resize(gpui::size(px(1000.0), px(2000.0)));
+    draw_window(&mut h.visual);
+    let tab = h.visual.debug_bounds("access-github").unwrap();
+    let row = h.visual.debug_bounds("access-github-row-app").unwrap();
+    assert!(row.bottom() < tab.center().y, "it doesn't fit by far");
+    // Its padding is measured with it.
+    assert_eq!(
+        h.github(|github, _| github.drawn_width()),
+        f32::from(tab.size.width)
+    );
+    h.visual.simulate_event(gpui::ScrollWheelEvent {
+        position: tab.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(-200.0), px(-200.0))),
+        ..Default::default()
+    });
+    draw_window(&mut h.visual);
+    let now = h.visual.debug_bounds("access-github-row-app").unwrap();
+    assert_eq!(now.origin, row.origin);
+    h.finish();
+}
+
 /// Its press does nothing with an empty field, nor with blanks alone.
 #[gpui::test]
 fn add_is_off_until_something_is_typed(cx: &mut gpui::TestAppContext) {
