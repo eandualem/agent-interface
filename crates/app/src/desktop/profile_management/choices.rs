@@ -169,7 +169,7 @@ pub(super) struct Form {
     /// new choices rather than the same request.
     changed: bool,
     /// What this computer lacks for the sandbox, and what was done about it.
-    /// Only a guide has it.
+    /// Whoever shows the form begins it.
     sandbox: Option<(Entity<SandboxHelp>, [Subscription; 2])>,
     /// The person switched on Run without a sandbox. It holds for one
     /// request, and only as [`Self::mode`] reads it.
@@ -1200,11 +1200,14 @@ impl Form {
             .start
             .as_ref()
             .and_then(|(pane, _)| pane.read(cx).saved_open());
-        let held = self.guide
-            && (self.sandbox_button(cx).is_some()
+        let held = if self.guide {
+            self.sandbox_button(cx).is_some()
                 || matches!(self.state, State::Ready { pending, .. } if pending > 0)
                 || self.accounts_due
-                || self.needed().is_some());
+                || self.needed().is_some()
+        } else {
+            self.restarting(cx)
+        };
         may_start(saved_open, held, || {
             if !self.guide {
                 self.served_start(cx).is_some()
@@ -1652,7 +1655,8 @@ fn card_state(value: Authentication) -> &'static str {
 /// Whether Start may run, for its button and for Enter alike: a start's
 /// open request is sent again, or nothing is; another open request of the
 /// profile, `held`, holds a guide back until it is finished, cancelled or
-/// forgotten under Earlier setups, as admission would refuse it anyway;
+/// forgotten under Earlier setups, as admission would refuse it anyway, and
+/// a restart of the service holds Add agent;
 /// else the choices must make a request, which only then is tried.
 fn may_start(saved_open: Option<bool>, held: bool, preparable: impl FnOnce() -> bool) -> bool {
     match saved_open {

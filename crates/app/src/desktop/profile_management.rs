@@ -556,6 +556,7 @@ impl Management {
         self.ticket.begin();
         let form =
             cx.new(|cx| choices::Form::new(client, directory, profile, "Cancel", window, cx));
+        form.update(cx, |form, cx| form.begin_sandbox(cx));
         window.focus(&form.read(cx).focus.clone(), cx);
         let subscription = cx.subscribe_in(
             &form,

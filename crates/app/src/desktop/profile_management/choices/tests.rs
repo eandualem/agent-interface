@@ -4,6 +4,7 @@ use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
 
+mod add_agent;
 mod sandbox;
 
 /// A profile the Rust service serves: the only kind setup schema 4 takes.

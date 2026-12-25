@@ -905,6 +905,12 @@ beside the command. In Settings its sentence and buttons stand left, as Open
 does; in first run they are centred. There is no Run without a sandbox, as
 nothing starts there. Where nothing is known to be missing, the page says nothing of it.
 
+Add agent's form shows that help too, under Start NAME and Cancel, standing left,
+with its own Secondary button and no Run without a sandbox. As with Open, only a
+restart of the service from there holds Start. The help is about this computer:
+with another machine chosen it is gone, but for a restart under way, which holds a
+start there as well.
+
 When
 something needs the person, the same shape holds the screen for it: under
 "Install tmux to continue" (or Git, or both) one button, Install tmux (Try

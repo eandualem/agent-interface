@@ -243,6 +243,7 @@ impl Render for Form {
                         .on_click(cx.listener(|form, _, _, cx| form.finish(Event::Back, cx))),
                     ),
             )
+            .children(self.sandbox_place(cx))
             .into_any_element()
     }
 }

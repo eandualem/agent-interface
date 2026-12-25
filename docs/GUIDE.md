@@ -393,6 +393,14 @@ for local and online remote machines. **Add agent** lists installed tools that
 Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**
 menu opens **Earlier agent setups** to inspect or clear unfinished starts.
+
+If this computer lacks something to start agents in a sandbox, **Add agent** says
+so under **Start**, with one command that adds it. Choose **Copy**, run it in a
+terminal, then choose **Check again**, and **Restart the service** if it offers
+that. You can choose **Start** before that is done, but Agent Interface Core may
+refuse it; only while the service restarts does it wait. Of another machine you
+choose, the form can't tell.
+
 Open **Settings → Profiles → Saved requests** to check a profile creation after
 closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the

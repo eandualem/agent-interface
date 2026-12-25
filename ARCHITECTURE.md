@@ -865,6 +865,12 @@ wouldn't name it. The main button waits for these answers, 15 seconds at most
 and 8 more for that reason, because a start can fail for want of a sandbox
 without saying so. What can't be read claims nothing: without any answer the
 start goes ahead.
+Add agent's form asks the same as it opens and shows the help under Start
+(`Form::sandbox_place`) while this computer is chosen. There nothing missing holds
+Start: whether an agent starts is Core's to say, which can let OpenCode run
+without a sandbox. Only a restart of the service begun in the form does
+(`Form::restarting`), also for another machine, as that start goes through this
+service.
 Add agent starts the agent with `POST /api/agents/start` on the profile
 socket, carrying `x-agent-interface-request-id` (a UUIDv7) so a repeat after a lost
 reply gets the first result, and the tool list comes from
