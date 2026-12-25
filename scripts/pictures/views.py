@@ -32,7 +32,7 @@ from window import open_window, window_manager
 
 NOW = datetime.now(timezone.utc)
 LOCAL, FAR, MNAME = DEFAULT_MACHINE, "e" * 64, "linux-build-1"
-MODE = dict(view=None, fail=False, empty=False, fresh=False)  # what the provider answers; toggled between shots
+MODE = dict(view=None, fail=False, empty=False, fresh=False, waiting=False)  # what the provider answers; toggled between shots
 BROKEN = []  # fixture errors outside a failure mode asked for; any fails the run
 
 
@@ -573,6 +573,8 @@ def answer(path, q, served):
         return 200, dict(items=machines, machines=machines)
     if path == "/api/runtime-accounts":
         return 200, accounts(q.get("machine") or LOCAL, empty("usage"))
+    if path.startswith("/api/runtime-accounts/sign-ins/"):
+        return next(((200, one) for one in WAITING.values() if one["id"] == p[-1]), (404, {}))
     if path == "/api/runtime-accounts/strategies":
         return 200, strategies()
     if path in ("/api/runtime-accounts/alerts", "/api/runtime-accounts/attention"):
@@ -587,17 +589,25 @@ def answer(path, q, served):
     return 200, dict(items=[], has_more=False, next_cursor=None, next_before=None, requests=[], runs=[], browsers=[], sign_ins=[], total=0)
 
 
-# The two requests that are answered, since forms only go on after them: what a server is, and a
-# sign-in that is done at once, to an account that is there already.
+# The requests that are answered, since forms only go on after them: what a server is, and a
+# sign-in that is done at once, to an account that is there already, or one that waits.
 SERVER = "me@linux-build-3"
 POSTED = {"/api/ssh-destinations/check": dict(machine=LOCAL, machine_name=MNAME, requested=SERVER, host="linux-build-3", port=22, user="me", known_host="new",
                                               host_keys=[dict(type="ssh-ed25519", fingerprint="SHA256:EXAMPLEHOSTKEY3")], profile_machine=None),
           "/api/runtime-accounts/sign-ins": dict(machine=LOCAL, id="sign-in-1", runtime="claude", account_id="cc3", state="signed_in", next_action="none", outcome="added")}
+# An example page whose address is longer than its line, as a real one is.
+PAGE = "https://example.org/login?state=" + "0123456789abcdef" * 16
+WAITING = {rt: dict(machine=LOCAL, id=f"waiting-{rt}", runtime=rt, account_id=None, state="waiting", url=PAGE, expires_at=at(1), error=None, **asks) for rt, asks in (
+    ("claude", dict(next_action="paste_into_app", user_code=None, code_format="code_with_state")), ("codex", dict(next_action="enter_on_site", user_code="EXAMPLE-ONLY")))}
 
 
 with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
     root = Path(d)
     env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n[status_row]\noff = []\n')
+    # A sign-in's page opens nowhere: a browser would take the keys.
+    opener = root / ".local/bin/xdg-open"
+    opener.write_text("#!/bin/sh\n")
+    opener.chmod(0o755)
     requests = []
 
     class Provider(http.server.BaseHTTPRequestHandler):
@@ -620,7 +630,9 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
             requests.append(f"{self.command} {self.path}")
             known = POSTED.get(self.path.partition("?")[0])
             if known:
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if MODE["waiting"] and known.get("id") == "sign-in-1":
+                    known = WAITING[json.loads(sent)["runtime"]]
                 return send_json(self, 200, known)
             if self.path.endswith("/swarm-access"):  # for the folder just typed, else for a saved one
                 sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -628,7 +640,14 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                 return send_json(self, 403, dict(detail=dict(code="outside_workspace_root", message=OUTSIDE % folder)))
             send_json(self, 404, {})
 
-        do_PUT = do_DELETE = do_PATCH = do_POST
+        do_PUT = do_PATCH = do_POST
+
+        def do_DELETE(self):
+            if "/sign-ins/waiting-" not in self.path:
+                return self.do_POST()
+            requests.append(f"{self.command} {self.path}")
+            self.send_response(204)  # a sign-in that waited is cancelled
+            self.end_headers()
 
         def log_message(self, *_):
             pass
@@ -922,8 +941,27 @@ with tempfile.TemporaryDirectory(prefix="ai-views-") as d:
                     ui.wait("Waiting", tries=5, min_x=280)
                     shot(v, "waiting")
 
+            def signing_in(v):  # waits for the person, with the page's address: a code to bring back, and one to enter there
+                MODE["waiting"] = True
+                for name, rt in (("Claude", "claude"), ("Codex", "codex")):
+                    heading = click("Add", tries=5) and ui.wait("SIGN", last=True, min_x=280)
+                    if not heading:
+                        break
+                    left, foot = heading["left"], heading["top"] + heading["height"]
+                    if click(name, min_x=left - 10, max_x=left + 150, min_y=foot) and click("Continue") and ui.wait("opened", min_x=280):
+                        shot(v, f"sign-in-{rt}")
+                        if click("address", last=True):
+                            shot(v, f"sign-in-{rt}-copied")
+                        ui.resize(640, 420)
+                        shot(v, f"sign-in-{rt}-small")
+                        ui.scroll(ui.size[0] // 2, ui.size[1] // 2, times=40)
+                        shot(v, f"sign-in-{rt}-small-end")
+                        ui.resize(W, H)
+                    ui.key("Escape")
+                MODE["waiting"] = False
+
             # After the narrow shot, so that the ones before keep their numbers.
-            LAST = dict(connections=waiting)
+            LAST = dict(connections=waiting, usage=signing_in)
 
             ui.shot("00-main")
             for v in CHOSEN:
