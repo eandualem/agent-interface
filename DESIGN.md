@@ -303,7 +303,9 @@ extending an existing component to drawing a similar one in a view.
   (struck when hidden), the panel's Agents and Connections switches and Done.
   A mode (rename, attach) says what it is on the left and takes the centre
   with its keys, which give way whole, the last first. A failed save shows its
-  error on the left with Retry saving and Discard on the right.
+  error on the left with Retry saving and Discard on the right. That error, and a
+  message in the middle, is one line; where the row cuts it, its tip has it whole,
+  `list_tip` wide at most.
 - **Quick views** (`quick.rs`): a view opened from the row lifts over the
   panes in one frame (`pane` corners, its foot `s12` above the status row; a
   `quick_header` high header with the title in `view_title`, its controls,

@@ -986,6 +986,7 @@ impl Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         // As wide as its words, not as a menu is at least.
         over_pages(menu().min_w_0())
+            .debug_selector(|| self.text.to_string())
             .when_some(self.max_width, |el, width| el.max_w(px(width)))
             .child(self.text.clone())
     }

@@ -671,6 +671,9 @@ struct Browser {
     squeezed: Vec<quick::Group>,
     /// How wide the status row was last drawn.
     row_width: Rc<std::cell::Cell<Option<gpui::Pixels>>>,
+    /// Whether the status row cut its words as last drawn: those of a failed save,
+    /// then the message in the middle.
+    row_cut: [Rc<std::cell::Cell<bool>>; 2],
     /// Where the navigation panel's workspace block was last drawn: its
     /// menu drops below it rather than over it.
     workspace_block_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
