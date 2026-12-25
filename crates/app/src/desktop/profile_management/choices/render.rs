@@ -998,7 +998,7 @@ impl Form {
                     .debug_selector(|| "setup-choice-submit".into())
                     .on_click(ui::fresh_click(cx.listener(move |form, _, window, cx| {
                         if ready {
-                            form.go_on(&expected, window, cx)
+                            form.press(&expected, window, cx)
                         }
                     })))
             }))
@@ -1014,10 +1014,11 @@ impl Form {
                     .pt(px(t.space.s10))
                     .child(note(problem.into(), true).w_full().text_center())
             }))
-            .child(
-                self.answer
-                    .answer(working || self.accounts_due, &self.scroll),
-            );
+            .child({
+                // What was read again can add a line above the button, too.
+                let more = working || self.loading || self.accounts_due;
+                self.answer.answer(more, &self.scroll)
+            });
         let back = self.first || !busy;
         let skip = ui::text_action_if(back, "setup-choice-back", self.skip)
             .when(!back, |el| el.opacity(colors().off_dim))
@@ -1048,13 +1049,7 @@ impl Form {
                     let repository = form.repository.read(cx).focus.is_focused(window);
                     match event.keystroke.key.as_str() {
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
-                        "enter" if !brief => {
-                            form.go_on(&expected, window, cx);
-                            // The button may lie below the edge, also one that
-                            // isn't ready.
-                            form.answer.answered();
-                            cx.notify();
-                        }
+                        "enter" if !brief => form.press(&expected, window, cx),
                         // Up and down move between the tools that can run.
                         key @ ("up" | "down") if !brief && !repository && !form.busy(cx) => {
                             form.step_tool(if key == "up" { -1 } else { 1 }, cx)
