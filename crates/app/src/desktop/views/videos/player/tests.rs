@@ -231,6 +231,28 @@ fn only_a_video_of_the_list_starts_and_takes_the_keyboard(cx: &mut TestAppContex
     }
 }
 
+/// Before it has a page nobody can tell whether its window is minimised.
+#[gpui::test]
+fn a_video_put_away_while_it_opens_stands_there_paused(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let files = Arc::new(Files::default());
+    let videos = window(cx, &files, true);
+    for put_away in [false, true] {
+        videos
+            .update(cx, |videos, window, cx| {
+                videos.open(record("boats", "video/mp4"), true, window, cx);
+                if put_away {
+                    videos.hidden(false);
+                }
+                videos.heard(Told::Found, window, cx);
+                let starts = videos.player().unwrap().starts.get();
+                assert_eq!(starts, !put_away);
+                videos.back(window, cx);
+            })
+            .unwrap();
+    }
+}
+
 /// A second more or less may be a rounding.
 #[gpui::test]
 fn a_video_the_system_takes_to_be_of_another_length_is_not_played(cx: &mut TestAppContext) {
