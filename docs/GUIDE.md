@@ -895,6 +895,9 @@ the block, or by right-clicking it, which opens it where you clicked. Opening
 Settings closes any menu, Jump or New workspace popover that is open.
 Choose **New workspace**, or press Command-Shift-N, and enter a name. Enter
 saves it; Escape cancels. New workspaces have no tabs or shells.
+If Agent Interface Core isn't running on this computer, as after **Continue with
+terminals**, a new workspace still runs terminals, and **Set up Agent Interface
+Core** there opens its setup.
 Choose **Delete** to remove an empty workspace; the last workspace and
 workspaces with tabs cannot be deleted. Deleting selects the first remaining
 workspace and leaves its tabs and sessions intact.

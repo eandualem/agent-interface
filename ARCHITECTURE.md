@@ -7009,9 +7009,12 @@ Native recovery controls retain the original record key and revision while invok
 this controller off the UI thread.
 
 New workspace is one popover: a name, the profiles to bind it to, and New
-profile. Without Agent Interface Core the name is typed in place. Choosing a profile runs
-the authenticated selection before the workspace is saved; the workspace takes the
-typed name, or the profile's when none was typed.
+profile. Without Agent Interface Core the name is typed in place. Where Core is
+installed but its service can't be reached (`Error::NotRunning`, exit code 3 of its
+command), the popover says so and leads to Core's setup, as Settings › Profiles
+does; Core answers the same whether it was never set up or is stopped. Choosing a
+profile runs the authenticated selection before the workspace is saved; the
+workspace takes the typed name, or the profile's when none was typed.
 
 Settings › Profiles opens one profile at a time. Opening it captures the
 selected library location once and opens a private lifecycle journal; it runs

@@ -977,6 +977,7 @@ impl Browser {
                 }
                 match choice {
                     profile_picker::Choice::Cancel => {}
+                    profile_picker::Choice::SetUpCore => browser.start_core_recovery(window, cx),
                     profile_picker::Choice::Selected { selected, name } => match &change {
                         Some((id, profile, _)) => browser.change_profile(
                             id,
@@ -1362,7 +1363,7 @@ impl Browser {
         self.open_onboarding(genuine_first_run, window, cx);
     }
 
-    /// Show Core initialization recovery from Settings -> Profiles without
+    /// Show Core initialization recovery from Settings -> Profiles or New workspace without
     /// treating the window as a fresh first run (preserving existing workspaces).
     pub(super) fn start_core_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_onboarding(false, window, cx);

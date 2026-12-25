@@ -41,6 +41,8 @@ pub(super) enum Choice {
     Plain {
         name: String,
     },
+    /// Agent Interface Core doesn't run here: open its setup.
+    SetUpCore,
     Cancel,
 }
 
@@ -527,6 +529,7 @@ pub(super) fn message(error: &Error) -> SharedString {
              read. Run `agent-interface upgrade`, then try again."
         }
         Error::CommandFailed => "Profile discovery was refused or failed.",
+        Error::NotRunning => "Agent Interface Core isn\u{2019}t running on this computer.",
         Error::TimedOut => "Profile discovery timed out. Try again.",
         Error::Cancelled => "Profile selection was cancelled.",
         Error::Profile(ProfileError::NotReady) => "This profile is not ready to connect.",
@@ -673,8 +676,28 @@ impl Render for ProfilePicker {
                     )
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(message(&error)))
                     .child(
-                        ui::button("profiles-refresh", "Check again", ui::Button::Secondary)
-                            .on_click(cx.listener(|picker, _, _, cx| picker.refresh(cx))),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(t.space.s8))
+                            .when(error == Error::NotRunning, |row| {
+                                row.child(
+                                    ui::button(
+                                        "profiles-set-up-core",
+                                        "Set up Agent Interface Core",
+                                        ui::Button::Secondary,
+                                    )
+                                    .debug_selector(|| "profiles-set-up-core".into())
+                                    .on_click(cx.listener(
+                                        |picker, _, _, cx| picker.finish(Choice::SetUpCore, cx),
+                                    )),
+                                )
+                            })
+                            .child(
+                                ui::button("profiles-refresh", "Check again", ui::Button::Secondary)
+                                    .debug_selector(|| "profiles-refresh".into())
+                                    .on_click(cx.listener(|picker, _, _, cx| picker.refresh(cx))),
+                            ),
                     ),
             );
         }
@@ -947,6 +970,7 @@ exit 2
                     Choice::NewProfile { name } => format!("new:{name}"),
                     Choice::Selected { name, .. } => format!("selected:{name}"),
                     Choice::Plain { name } => format!("plain:{name}"),
+                    Choice::SetUpCore => "set up core".into(),
                     Choice::Cancel => "cancel".into(),
                 };
                 recorded.borrow_mut().push(label);
@@ -1239,6 +1263,9 @@ exit 2
         picker.read_with(cx, |view, _| {
             assert_eq!(view.catalog.error, Some(Error::CommandFailed));
         });
+        // Core answered and refused: its setup is no cure.
+        assert!(cx.debug_bounds("profiles-refresh").is_some());
+        assert!(cx.debug_bounds("profiles-set-up-core").is_none());
 
         // Empty name refuses Enter so no nameless plain workspace is created.
         cx.simulate_keystrokes("enter");
