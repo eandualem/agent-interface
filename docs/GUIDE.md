@@ -2241,10 +2241,22 @@ account, and where you set the Git author of agents' commits. All of it is
 changed only on the profile's home machine; on another machine the tab shows
 the same state without its buttons and names the machine to open instead.
 
-The tab has two cards. **ON GITHUB** holds **Agents act as**, **GitHub
+The tab always has two cards. **ON GITHUB** holds **Agents act as**, **GitHub
 App** and **Your account**; **GIT AUTHOR** holds **Name** and **Email**.
 Each row says what it holds; choose it to open it in place. While a step is
 under way, a form is open or the App has a problem, its row stays open.
+
+**TOOLS ON THIS COMPUTER** stands above them while Agent Interface Core names a
+tool that agents in a sandbox need for GitHub and can't use here yet: Git or the
+GitHub CLI. Each line is what Core says to do. Do it, and the line goes by
+itself, or says what is next. Where only Core's service has to start again, the
+line has a button, **Restart the service**. If agents run on this computer, it
+asks first; they keep running while the service restarts. If the restart fails,
+the card gives the command to run in a terminal. The card speaks only of the
+computer you sit at, also where GitHub is changed on another machine: open Agent
+Interface on the profile's other computers to see theirs. It stops nothing else
+on the tab, and an Agent Interface Core that doesn't report these tools shows no
+card.
 
 **Agents act as**, shown to the profile's owner, sets the profile's default:
 **Automatic**, **Bot** or **You**. The row says who agents act as now,

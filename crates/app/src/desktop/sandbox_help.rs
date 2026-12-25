@@ -795,7 +795,7 @@ fn after(check: &Check) -> (&'static str, &'static str) {
 }
 
 /// What is asked before the service restarts under `running` agents.
-fn asks(running: Option<usize>) -> String {
+pub(super) fn asks(running: Option<usize>) -> String {
     let agents = match running {
         Some(1) => "1 agent is running".to_owned(),
         Some(count) => format!("{count} agents are running"),
