@@ -4338,6 +4338,7 @@ fn the_first_step_stays_done_while_a_code_is_sent_to_another_machine(
         "paste_into_app",
         Some("https://example.org/login"),
     );
+    action["runtime"] = "claude".into();
     action["machine"] = PEER.into();
     harness.core.route(
         "POST",
