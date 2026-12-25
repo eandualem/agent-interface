@@ -640,8 +640,8 @@ impl Pane {
     }
 
     /// Send the same request again. Where Core was too old, the person may have
-    /// installed Homebrew's tmux since, in a folder the PATH lacked: read that
-    /// first. Cancel, Back and closing drop the wait for it.
+    /// installed a tmux since, in a folder that only the shell's startup files
+    /// name: read the PATH first. Cancel, Back and closing drop the wait for it.
     fn try_again(&mut self, cx: &mut Context<Self>) {
         let Stage::TooOld { name } = &self.stage else {
             self.ask(cx);

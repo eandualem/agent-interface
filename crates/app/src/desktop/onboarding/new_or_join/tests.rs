@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
 mod keys;
+mod path;
 mod sandbox;
 
 /// This computer: its Core, and the profile Core serves here once joined.
@@ -49,6 +50,14 @@ case "$1 $2" in
     cat "$3" >> sent; echo >> sent
     id=$(sed 's/.*"request_id":"\([0-9a-f]*\)".*/\1/' "$3")
     action=$(sed 's/.*"action":"\([a-z_]*\)".*/\1/' "$3")
+    case "$action" in
+      initialize|join_profile|start_service)
+        if [ -e needs ] && ! command -v "$(cat needs)" > /dev/null; then
+          sed "s/__ID__/$id/; s/__ACTION__/$action/" refusal | tee -a refused
+          exit 3
+        fi
+        ;;
+    esac
     [ -e "$action.answer" ] || exit 1
     [ -e "$action.list" ] && cp "$action.list" list
     sed "s/__ID__/$id/g" "$action.answer"; echo
@@ -121,12 +130,17 @@ esac
             "profile": if served { profile } else { Value::Null },
         });
         self.answers("join_profile", 0, ("completed", "joined", "none"), &data);
-        for entry in after {
+        self.lists_after("join_profile", after);
+    }
+
+    /// Once `action` was answered, the service runs and lists `profiles`.
+    fn lists_after(&self, action: &str, profiles: &[Value]) {
+        for entry in profiles {
             let id = entry["profile_id"].as_str().unwrap();
             self.write(&format!("show-{id}"), &entry.to_string());
         }
-        let list = json!({ "profiles": after }).to_string();
-        self.write("join_profile.list", &list);
+        let list = json!({ "profiles": profiles }).to_string();
+        self.write(&format!("{action}.list"), &list);
     }
 
     /// What first run finds here now.
@@ -136,7 +150,9 @@ esac
             ("agent-interface", self.core.clone()),
         ];
         let tmux = Some(PathBuf::from("/usr/bin/tmux"));
-        let mut probe = Probe::for_test("/usr/bin:/bin", found, tmux, Core::NotSetUp);
+        let home = self.dir.path().join("home");
+        let (_, path_env) = probe::path_lookup("/usr/bin:/bin", Some(&home), None);
+        let mut probe = Probe::for_test(path_env, found, tmux, Core::NotSetUp);
         probe.core_dir = Some(self.dir.path().join("service"));
         probe.ask();
         probe
