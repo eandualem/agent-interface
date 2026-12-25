@@ -421,7 +421,8 @@ Agent Interface Core can launch on the selected machine, including **OpenCode**
 even though it isn't a choice for the first orchestrator. The profile's **⋯**
 menu opens **Earlier agent setups** to inspect or clear unfinished starts.
 
-An agent's name is used once in a profile. If an agent on another machine has the
+An agent's name has letters, numbers, **-** and **_**; a dot in the folder's name becomes
+**-**. It is used once in a profile. If an agent on another machine has the
 name you give one on this computer, the form says so, and the new agent may get a
 number, such as **worker-2**. While that machine is offline, choose another name.
 On another machine you can't use the name of an agent that is somewhere else.
