@@ -23,6 +23,8 @@ mod setup_in_front;
 mod silent_machine;
 mod standalone;
 mod taken_name;
+#[cfg(debug_assertions)]
+mod upgraded_core;
 mod waiting_and_profiles;
 mod workspace_views;
 

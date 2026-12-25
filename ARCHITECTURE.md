@@ -829,7 +829,12 @@ just installed is reported late. After an install that ended well the form asks
 Core once to look now (`Form::ask_core_to_look`) and waits for no answer. The
 guide reads the accounts again every 5 seconds (`Form::look_again`), and the card
 and the main button say that it is being checked. After two minutes Core's
-reason stands there like any other. A tool just installed is `Needs::Look` too
+reason stands there like any other. Where that is `not_installed`, though the app
+finds the tool, it is `Needs::Missed`: Core looks only in the PATH its service was
+started with. `SandboxHelp::missed` then shows the two commands that give the
+service a terminal's PATH, for one that starts at login and one that doesn't, and
+the app runs neither. What was copied there is kept apart from the sandbox's
+command, which the main button follows. A tool just installed is `Needs::Look` too
 while the accounts can't be read (`Form::unread`), for the same two minutes.
 When the tool has no account and `capabilities.sign_in` says the app can add
 one, the main button and Enter sign in first. `views/accounts/first.rs` puts Usage's own
@@ -910,8 +915,23 @@ once and are saved with acceptance. Progress is saved as `[setup]` in
 `settings.toml`: an interrupted first run resumes without the scene, and a
 profile made before the app closed (`profile`) goes straight to its orchestrator.
 **New Profile…** in the application menu shows the same two screens in the
-content area, titled "New profile" and "Start its orchestrator", with Cancel and Skip
+content area, titled "New profile" and "Start your orchestrator", with Cancel and Skip
 for now. An explicit library directory skips first run.
+
+A workspace without tabs offers the guide alone, by a button in its finder
+(`NewPaneEvent::StartOrchestrator`), while `LiveAgents::none_registered` holds:
+the newest roster read succeeded, is still fresh and lists nobody, and this
+computer is the profile's Home. The profile's page in Settings offers it too, by
+the roster that page reads while it is open, and leaves Settings for it
+(`StartOrchestrator`). `Browser::open_orchestrator` goes to the profile's
+workspace, the one shown before any other, connects it again if that failed,
+reads the profile and opens
+`Flow::guide_for` over that workspace, for as long as it is on the profile. A
+profile without a workspace has the guide over the one shown, and gets its own
+with its agent. Skip for now then makes no tab. The agent's tab opens in that
+workspace too (`Flow::own`), while it is there and on the profile, else in the
+profile's first. New profile or a guide that shows in any workspace of the window
+is gone to instead, never replaced.
 
 Before any of this, and before the workspace window exists, `desktop::terms`
 asks for acceptance of the Terms of Service and Privacy Policy in a window of
@@ -1149,8 +1169,9 @@ Interface Core of its own release or newer.
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
 every service start, so later checks on the same connection compare only the
-profile and the machine; the machine ID fills the identity's installation and
-lifecycle fields used in profile-scoped view keys. A saved workspace binds by
+profile and the machine, and tell by it that another run answers; the machine
+ID fills the identity's installation and lifecycle fields used in
+profile-scoped view keys. A saved workspace binds by
 profile ID. A create checkpoint records the profile and machine IDs. The shell reply names
 the profile and the service's run, so the profile alone is compared there.
 `Connection::roster` reads the agents endpoint on that same binding. A failed
@@ -1158,8 +1179,18 @@ refresh must not present an old agent state as current. The core does not
 depend on Agent Interface Core. The `roster::views` adapter reads and decodes view data;
 `app::desktop::views` renders it in native panes and quick views.
 
-The verified connection keeps the capabilities from that handshake until
-reconnect. A missing or malformed list enables none. Core 0.5.2 advertises
+The verified connection keeps the capabilities and `home` from that handshake for
+as long as that run of Core serves it (`roster::profiles::answers`). All its clones
+share them, so an app left open while Core is upgraded goes by the new one's answers
+in every window, on the same connection: no pane closes. `Connection::health_within`
+notices the new run by `started` in `GET /health`, new at each start, and asks
+`GET /api/profile` once, within the same wait. The roster's passes and setup's Check
+again call it. `started` is always read before the answers it stands for and noted only
+once they came, so a restart between the two, or a failed read, has them asked for
+again. Any verified reply of another run, a terminal's check too, replaces them as a
+whole, so a capability that is gone goes; a reply to an earlier question than the last
+one answered is left out. The machine's name stays as first read. A missing or malformed
+list enables none. Core 0.5.2 advertises
 `review_runs_v1`, `runtime_skills_v1`, `runtime_extras_v1` and
 `development_access_v1` on the profile's home machine. A joined machine
 advertises none because it forwards requests to a potentially older home.
@@ -1639,7 +1670,9 @@ runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar
 and the agent card read. Between the roster and the runs, a good pass asks
 `GET /health` anew for `tmux_mismatch`, for at most two seconds: a slow answer
 never holds back the roster, one that fails leaves what was said before, and
-the windows are woken only when that changes.
+the windows are woken only when that changes, or when another run of Core
+answers (`BoundRosterUpdate::core_run`): what it can do may differ, so
+`LiveAgents` raises its revision and each view is drawn anew.
 
 The explicit `app::roster::BoundRosterSource` owns one connection for its entire
 worker lifetime, with a private coalescing cache. Every update carries its
@@ -1664,10 +1697,10 @@ status to readers. Authored records and historical events never update this mode
 `roster::views::content` reads report pages, individual responses, Document
 revisions and Decisions through a captured connection. It delegates member,
 Team, Policies, Skills and Activity reads to `roster::views::bound`.
-`connect()` records whether the connected Core lists `document_streams_v1` in
-`/api/profile` and keeps that answer until reconnect. Without it, and for any
-peer-shared revision (`origin` present), Document reads use the single-JSON
-route with its wire limit and digest validation; with it, non-share Documents
+The connection knows whether the Core that runs now lists `document_streams_v1`
+in `/api/profile`. Without it, and for any peer-shared revision (`origin`
+present), Document reads use the single-JSON route with its wire limit and
+digest validation; with it, non-share Documents
 stream over `transport::local` with a 95-second no-byte stall guard (no total
 deadline). `roster::media` provides a transport-independent 64-bit ranged
 media reader (`Media::open`, `Media::read`, `StreamCancel`) over the same
@@ -1854,8 +1887,8 @@ remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh. File-based skills merge by path. Skill paths and tag
-membership use indexed lookup. The connection captures `runtime_skills_v1`
-from `GET /api/profile` at the same handshake as `document_streams_v1`.
+membership use indexed lookup. The connection keeps `runtime_skills_v1`
+from `GET /api/profile` as it does `document_streams_v1`.
 Only then does `Loadout` read `runtime_skills` from those same previews.
 An omitted `runtime_skills` field decodes as an empty list; an explicit null or
 non-array value leaves runtime skills unknown. Preview notices stay separate from
@@ -3486,8 +3519,9 @@ the real window with a terminal fixture on a private X11 desktop
 while retaining a screenshot, and runs `scripts/test-linux-documents.py` across
 four zoom and DPI pairs (`100/96`, `150/96`, `100/144`, `100/192`) to verify
 Document rendering, WebRTC and network isolation, WebKit process sandboxing,
-and (at `100/96`) file-chooser, navigation and popup denial and fail-closed
-sandbox-override refusal; this does not establish WSLg hardware compatibility.
+and (at `100/96`) file-chooser, navigation and popup denial, fail-closed
+sandbox-override refusal, and that an Escape that ends a word of ibus leaves the
+Document open; this does not establish WSLg hardware compatibility.
 
 Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
 notices. Packaging checks downloaded notices for uucode, Unicode, Hoehrmann,
@@ -4843,7 +4877,14 @@ with another program in front, that page is no longer the pressed one and nothin
 else changes. A pressed page has Escape too. WebKit
 passes a key its page did not use on to the view's parent widget, where
 `on_unused_escape` hears a plain Escape. GPUI then gets it as if the window had, in a turn of its own,
-since it may close the page. WebKit also calls the Escape unused that closes a
+since it may close the page. An Escape that ends a word of an input method stays with
+the page, and the next one leaves it. Wry has WebKit show no word under way, so nothing
+tells of one, but ibus and fcitx5 write it before they hand the Escape on: text that
+came no earlier than the key was pressed keeps that key from the app. X's time for the
+key is compared with this computer's clock, so with an X server elsewhere one Escape too
+many can stay, or one that ends a word can leave. An input method that drops the word
+and still hands the Escape on writes nothing, so that one leaves too.
+WebKit also calls the Escape unused that closes a
 page's dialog or popover; a start script (`DIALOG_KEEPS_ESCAPE`) prevents the
 keypress after it, which makes it used. A page that closes something of its
 own on Escape without preventing the key, or a dialog or popover inside a

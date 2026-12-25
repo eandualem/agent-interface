@@ -439,11 +439,12 @@ impl Browser {
         self.workspace_profiles.reason(space).map(str::to_owned)
     }
 
-    /// Show a session setup left waiting, in that profile's workspace, or open
-    /// Usage › Accounts when setup asks to sign in.
+    /// Show a session setup left waiting, in that profile's workspace, `own`
+    /// before any other, or open Usage › Accounts when setup asks to sign in.
     pub(super) fn open_from_setup(
         &mut self,
         open: super::profile_management::Open,
+        own: Option<String>,
         label: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -501,6 +502,7 @@ impl Browser {
                         if browser.open_setup_agent(
                             &session,
                             &profile_id,
+                            own.as_deref(),
                             &label,
                             first_run,
                             window,
@@ -1210,6 +1212,129 @@ impl Browser {
         self.attach_profile_flow(flow, window, cx);
     }
 
+    /// Show the guide that starts the first agent of `profile`: over the
+    /// workspace shown when it is that profile's, else its first one, else over
+    /// the one shown, whatever that is on.
+    pub(super) fn open_orchestrator(
+        &mut self,
+        profile: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.onboarding.is_some() || self.go_to_profile_flow(cx) {
+            return;
+        }
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        let of = |space: &&Workspace| space.profile_id.as_deref() == Some(profile);
+        let model = layout.model();
+        let own = model
+            .workspace()
+            .filter(of)
+            .or_else(|| model.workspaces.iter().find(of))
+            .cloned();
+        if let Some(space) = &own {
+            layout.navigate_mut(|model| model.choose_workspace(&space.id));
+            // The agent opens there: one that failed to connect tries again.
+            if self.workspace_profiles.failure(space).is_some() {
+                self.workspace_profiles.retry(space);
+            }
+            cx.notify();
+        }
+        let Some(Ok(client)) = &self.profile_client else {
+            return;
+        };
+        let connection =
+            own.as_ref()
+                .and_then(|space| match self.workspace_profiles.route(space) {
+                    Route::Bound(connection) => Some(connection.clone()),
+                    _ => None,
+                });
+        let (client, shown_by) = (client.clone(), client.clone());
+        let (directory, profile_id) = (self.directory.clone(), profile.to_owned());
+        let place = self.orchestrator_place();
+        let work = cx.background_executor().spawn(async move {
+            let profile = client.show(&profile_id, &|| true).ok()?;
+            let connection = match connection {
+                Some(connection) => connection,
+                None => profile.connect().ok()?,
+            };
+            let library =
+                crate::library::location::create_library_directory(directory.as_deref()).ok()?;
+            Some((profile, connection, library))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = work.await;
+            let _ = this.update_in(cx, |browser, window, cx| {
+                // The person went on meanwhile, or pressed twice.
+                if browser.onboarding.is_some()
+                    || browser.orchestrator_place() != place
+                    || browser.go_to_profile_flow(cx)
+                {
+                    return;
+                }
+                let Some((profile, connection, library)) = read else {
+                    browser.save_notice =
+                        Some("The profile could not be reached. Try again.".into());
+                    cx.notify();
+                    return;
+                };
+                let Some(layout) = &browser.layout else {
+                    return;
+                };
+                let home = layout.model().selected.clone();
+                let flow = cx.new(|cx| {
+                    let (directory, name) = (browser.directory.clone(), String::new());
+                    let mut flow = super::profile_management::flow::Flow::new(
+                        shown_by,
+                        directory,
+                        name,
+                        Some(home.clone()),
+                        window,
+                        cx,
+                    );
+                    let profile_id = profile.item().profile_id.clone();
+                    flow.guide_for(profile, connection, library, cx);
+                    // The profile's own workspace: it goes once that is on another.
+                    if own.is_some() {
+                        flow.workspace_proposed(&profile_id, &home, layout.model());
+                    }
+                    flow
+                });
+                browser.attach_profile_flow(flow, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The library and the workspace shown, by ID and profile, but not whether
+    /// that is connected: one just chosen may connect at any moment.
+    fn orchestrator_place(&self) -> Option<(u64, String, Option<String>)> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        let (id, profile) = (space.id.clone(), space.profile_id.clone());
+        Some((self.library_generation, id, profile))
+    }
+
+    /// Go to New profile or a guide open in this window, to go on with it as it
+    /// was left. False while none shows in any workspace.
+    fn go_to_profile_flow(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some((flow, _)), Some(layout)) = (&self.profile_flow, &self.layout) else {
+            return false;
+        };
+        let flow = flow.read(cx);
+        let mut spaces = layout.model().workspaces.iter();
+        let Some(origin) = spaces
+            .find(|space| flow.shows_in(space))
+            .map(|space| self.origin_of(space))
+        else {
+            return false;
+        };
+        self.select_workspace_origin(&origin);
+        cx.notify();
+        true
+    }
+
     /// Show first run over this window: the scene, what this computer needs,
     /// then the first profile and its guide. Only one default-library window
     /// may run onboarding at a time so concurrent flows cannot clobber global
@@ -1386,7 +1511,7 @@ impl Browser {
                 }
                 Event::Open(open) => {
                     browser.first_open = true;
-                    browser.open_from_setup(open.clone(), Some(String::new()), window, cx);
+                    browser.open_from_setup(open.clone(), None, Some(String::new()), window, cx);
                 }
                 Event::Terminal => {
                     // Only genuine first run seeds a starting tab; skipping
@@ -1586,15 +1711,16 @@ impl Browser {
                     browser.bind_new_workspace(selected, &name, cx);
                 }
                 Event::Open(open) => {
-                    let label = flow.read(cx).workspace.clone();
-                    browser.open_from_setup(open.clone(), Some(label), window, cx);
+                    let flow = flow.read(cx);
+                    let (own, label) = (flow.own.clone(), flow.workspace.clone());
+                    browser.open_from_setup(open.clone(), own, Some(label), window, cx);
                 }
                 Event::Terminal => {
                     let empty = browser
                         .layout
                         .as_ref()
                         .is_some_and(|layout| layout.model().tab().is_none());
-                    if empty {
+                    if empty && !flow.read(cx).existing {
                         let creation = browser.creation_target();
                         browser.create_from(
                             super::layout_edit::Create::Tab,

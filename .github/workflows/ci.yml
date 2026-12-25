@@ -160,6 +160,7 @@ jobs:
             libx11-xcb1 libwebkit2gtk-4.1-0 fonts-dejavu-core xvfb xauth xfwm4 xdotool x11-utils
             x11-xserver-utils imagemagick dbus-x11 tesseract-ocr tesseract-ocr-eng
             libegl1 libgl1-mesa-dri mesa-vulkan-drivers apparmor-profiles
+            ibus ibus-gtk3 ibus-hangul
 
       - name: Prepare distribution sandbox support (Ubuntu)
         run: |

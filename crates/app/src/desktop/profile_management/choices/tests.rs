@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 mod sandbox;
+mod upgraded;
 
 /// A profile the Rust service serves: the only kind setup schema 4 takes.
 fn profile() -> Profile {
@@ -1630,10 +1631,14 @@ fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (server, form, cx) = guide_not_seen_yet("choices-never-seen", &root, cx);
+    // Codex wasn't looked for yet, which is no word about where it is.
+    let mut unchecked = not_seen();
+    unchecked.1["reason"] = json!("runtime_unsupported");
+    server.route("GET", ACCOUNTS, pools(unchecked, not_seen()));
+    form.update_in(cx, |view, _, cx| view.step_tool(1, cx));
     for _ in 0..2 {
         form.update_in(cx, |view, _, cx| {
-            let needed = view.needed();
-            assert!(!matches!(needed, Some(Needs::Other(_))), "{needed:?}");
+            assert_eq!(view.needed(), Some(Needs::Look));
             assert!(!view.can_start(cx));
         });
         assert!(cx.debug_bounds("recheck-tools").is_none());
@@ -1641,18 +1646,44 @@ fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui
     }
 
     seconds_go_by(60, cx);
-    form.update_in(cx, |view, _, cx| {
-        let Some(Needs::Other(why)) = view.needed() else {
-            panic!("{:?}", view.needed());
-        };
-        // A Mac is called "this Mac" here.
-        assert!(why.contains("isn’t installed on this "), "{why}");
-        assert!(!view.can_start(cx));
-    });
+    form.update_in(cx, |view, _, cx| assert!(!view.can_start(cx)));
     assert!(cx.debug_bounds("recheck-tools").is_some());
     let since = server.request_cursor();
     seconds_go_by(60, cx);
     assert_eq!(server.request_cursor(), since, "it asks no more");
+
+    // It is on this machine, so what is said is that the service misses it.
+    let missed = if cfg!(target_os = "macos") {
+        "Claude Code is installed on this Mac, but Agent Interface Core’s service doesn’t find it."
+    } else {
+        "Claude Code is installed on this machine, but Agent Interface Core’s service doesn’t find it."
+    };
+    assert!(cx.debug_bounds(missed).is_some(), "not said: {missed}");
+    let core = root.join("agent-interface");
+    let core = core.to_str().unwrap();
+    for (selector, command) in [
+        ("service-copy-0", format!("{core} service install")),
+        (
+            "service-copy-1",
+            format!("{core} down && {core} up --detach"),
+        ),
+    ] {
+        let copy = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(copy.center(), gpui::Modifiers::none());
+        settle(cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(command), "whole");
+    }
+
+    form.update_in(cx, |view, _, cx| {
+        view.step_tool(1, cx);
+        let Some(Needs::Other(why)) = view.needed() else {
+            panic!("{:?}", view.needed());
+        };
+        assert!(why.contains("hasn’t been checked on this "), "{why}");
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("service-copy-0").is_none());
 }
 
 #[gpui::test]
@@ -1669,7 +1700,10 @@ fn checking_again_is_still_there_after_a_check_that_failed(cx: &mut gpui::TestAp
     form.update_in(cx, |view, _, _| {
         assert!(view.error.is_some(), "the tools were read");
         let needed = view.needed();
-        assert!(matches!(needed, Some(Needs::Other(_))), "{needed:?}");
+        assert!(
+            !matches!(needed, None | Some(Needs::Look | Needs::SignIn)),
+            "{needed:?}"
+        );
     });
     assert!(cx.debug_bounds("recheck-tools").is_some());
 }

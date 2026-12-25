@@ -82,7 +82,10 @@ fn choose_the_profile(window: WindowHandle<Browser>, vcx: &mut VisualTestContext
 }
 
 /// The connection the only workspace is bound to.
-fn binding(window: WindowHandle<Browser>, vcx: &VisualTestContext) -> Option<ConnectionKey> {
+pub(super) fn binding(
+    window: WindowHandle<Browser>,
+    vcx: &VisualTestContext,
+) -> Option<ConnectionKey> {
     window
         .read_with(vcx, |browser, _| {
             let space = browser.layout.as_ref().unwrap().model().workspace()?;
@@ -397,7 +400,7 @@ fn a_pane_whose_opens_fail_says_why_and_comes_back_by_itself(cx: &mut TestAppCon
     };
     // Its reason and the way in, in place of the last screen that only waits.
     let says_why = |vcx: &mut VisualTestContext| {
-        vcx.refresh().unwrap();
+        vcx.update(|window, _| window.refresh());
         vcx.debug_bounds("reopen-remote").is_some()
     };
 
@@ -566,7 +569,7 @@ pub(super) fn drawn(
     vcx: &mut VisualTestContext,
     pane: &str,
 ) -> (bool, Option<String>) {
-    vcx.refresh().unwrap();
+    vcx.update(|window, _| window.refresh());
     let painted = window
         .read_with(vcx, |browser, cx| {
             let view = browser.terminals[pane].read(cx).terminal_view();
