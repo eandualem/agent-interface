@@ -457,8 +457,9 @@ impl Videos {
     /// another tab, or its window cannot. What the person put away pauses,
     /// and does not start by itself: a pane that is gone, or one in a
     /// minimised window. One in a window that another covers plays on, to be
-    /// listened to, and so does one that fills the screen. The list hears of
-    /// no change until it is on screen again.
+    /// listened to, and so does one that fills the screen. Before a video has a
+    /// page there is no window to ask, so a covered one does not start either.
+    /// The list hears of no change until it is on screen again.
     pub(in crate::desktop::views) fn hidden(&self, gone: bool) {
         self.news.take();
         if let Some(State::Sought(sought)) = self.open.as_ref().map(|open| &open.state) {
@@ -468,6 +469,9 @@ impl Videos {
             return;
         };
         let mut placing = self.placing.borrow_mut();
+        if placing.view().is_none() {
+            player.starts.set(false);
+        }
         if placing.away() || !(gone || placing.minimised()) {
             return;
         }

@@ -4032,7 +4032,8 @@ player and the keyboard from the press on, while its record is read
   off the view before.
 - What the person puts away pauses: a pane that leaves the layout, whose page is
   parked too, and a minimised window. GPUI tells one `Hidden` for a minimised
-  window and a covered one, so the player asks the window itself. A video in a
+  window and a covered one, so the player asks the window itself. Before the video
+  has a page it can't, and either way it won't start by itself. A video in a
   covered window plays on, to be listened to. Another section ends it, and so
   does closing its pane, also in another window of the library while its own is
   covered: a hidden window lets go of closed panes only at its next draw, so
