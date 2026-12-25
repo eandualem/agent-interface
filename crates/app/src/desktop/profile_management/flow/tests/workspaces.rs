@@ -5,6 +5,7 @@ use super::*;
 use crate::desktop::{
     settings_profiles::Origin,
     tests::{BrowserHarness, FakeCore, FakeReply},
+    workspace_profiles::Route,
 };
 
 /// New profile once it made its profile: the guide, in the second workspace.
@@ -718,5 +719,46 @@ fn settings_starts_the_orchestrator_of_a_profile_without_a_workspace(
     });
     let model = harness.reload_model();
     assert!(model.workspaces.len() == 1 && model.workspaces[0].profile_id.is_none());
+    harness.close(&mut vcx);
+}
+
+/// A workspace that could not reach its profile waits to be asked again. The
+/// started agent opens there, so the button asks.
+#[gpui::test]
+fn settings_connects_the_workspace_it_starts_the_orchestrator_in(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (harness, mut vcx) = without_tabs("flow-settings-failed", &root, cx);
+    let cx = &mut vcx;
+    let space = harness.reload_model().workspaces[0].clone();
+    let shown = root.join("show.json");
+    let served = std::fs::read(&shown).unwrap();
+    std::fs::write(&shown, "").unwrap();
+    harness
+        .window
+        .update(cx, |browser, _, cx| {
+            browser.workspace_profiles.retry(&space);
+            cx.notify();
+        })
+        .unwrap();
+    harness.wait_until(cx, |browser| {
+        browser.workspace_profiles.failure(&space).is_some()
+    });
+    // The service is up again.
+    std::fs::write(&shown, served).unwrap();
+
+    let button = start_button_in_settings(&harness, cx);
+    let flow = press_at(button, &harness, None, cx);
+    assert!(flow.read_with(cx, |flow, _| flow.shown.get()));
+    harness
+        .window
+        .read_with(cx, |browser, _| {
+            let route = browser.workspace_profiles.route(&space);
+            assert!(
+                matches!(route, Route::Bound(_)),
+                "the workspace is still unavailable"
+            );
+        })
+        .unwrap();
     harness.close(&mut vcx);
 }
