@@ -5,8 +5,9 @@ Accept that can't be saved, in a folder with a long name that nobody may write i
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 terms.py ROOT OUT - [THEME] [WIDTH HEIGHT]
 HOME, XDG and tmux are private to this run. In a low window each picture has a
-second one, NAME-end, of the same screen scrolled to its end. Not for root, who
-can write in any folder.
+second one, NAME-end, of the same screen scrolled to its end, and the refused
+Accept a third, NAME-as-it-comes, where Return left the screen. Not for root, who can
+write in any folder.
 """
 import sys, tempfile
 from pathlib import Path
@@ -51,7 +52,12 @@ with tempfile.TemporaryDirectory(prefix="ai-terms-") as d:
         step(ui, "1-terms", "agree")
         settings.chmod(0o500)
         try:
+            if H < 800:
+                ui.scroll(W // 2, H // 2, up=True, times=40)
             ui.key("Return")
+            if H < 800:
+                ui.still()
+                ui.shot("2-not-saved-as-it-comes")
             step(ui, "2-not-saved", "denied")
         finally:
             settings.chmod(0o700)
