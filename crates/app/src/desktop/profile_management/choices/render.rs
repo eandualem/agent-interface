@@ -928,7 +928,7 @@ impl Form {
             }));
         let back = self.first || !busy;
         let skip = ui::text_action_if(back, "setup-choice-back", self.skip)
-            .when(!back, |el| el.opacity(colors().pane_dim))
+            .when(!back, |el| el.opacity(colors().off_dim))
             .debug_selector(|| "setup-choice-back".into())
             .on_click(cx.listener(|form, _, _, cx| {
                 if form.first || !form.busy(cx) {

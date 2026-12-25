@@ -359,7 +359,7 @@ impl Pane {
                     .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(tip.clone())).into()),
             )
         })
-        .when(unchoosable, |row| row.opacity(c.pane_dim))
+        .when(unchoosable, |row| row.opacity(c.off_dim))
         .on_click(cx.listener(move |pane, _, window, cx| {
             pane.select_agent(name.clone(), window, cx);
         }))
@@ -793,7 +793,7 @@ impl Pane {
                 pane.send(key.clone(), change.clone(), cx);
             })))
         } else {
-            switch.opacity(colors().pane_dim).cursor_default()
+            switch.opacity(colors().off_dim).cursor_default()
         }
     }
 
@@ -813,7 +813,7 @@ impl Pane {
             return div()
                 .relative()
                 .flex_shrink_0()
-                .child(button.opacity(colors().pane_dim).cursor_default());
+                .child(button.opacity(colors().off_dim).cursor_default());
         }
         let open = self.menu == Some(menu);
         let items = if open {
@@ -822,7 +822,7 @@ impl Pane {
                 return div()
                     .relative()
                     .flex_shrink_0()
-                    .child(button.opacity(colors().pane_dim).cursor_default());
+                    .child(button.opacity(colors().off_dim).cursor_default());
             }
             Some(built)
         } else {
@@ -1939,7 +1939,7 @@ impl Pane {
                                         pane.send(switch_key.clone(), change.clone(), cx);
                                     }))
                                 }
-                                None => switch.opacity(c.pane_dim).cursor_default(),
+                                None => switch.opacity(c.off_dim).cursor_default(),
                             }
                         }))
                     }),
@@ -2100,7 +2100,7 @@ impl Pane {
                     .child(self.busy({
                         let switch = ui::switch(SharedString::from(key), on);
                         if !changeable {
-                            switch.opacity(c.pane_dim).cursor_default()
+                            switch.opacity(c.off_dim).cursor_default()
                         } else {
                             switch.on_click(cx.listener(move |pane, _, _, cx| {
                                 let (key, agent) = (switch_key.clone(), agent_name.clone());
@@ -2373,7 +2373,7 @@ pub(super) fn resting_unless<E: Styled>(ready: bool, element: E) -> E {
     if ready {
         element
     } else {
-        element.opacity(colors().pane_dim).cursor_default()
+        element.opacity(colors().off_dim).cursor_default()
     }
 }
 

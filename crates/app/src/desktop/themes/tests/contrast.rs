@@ -102,19 +102,19 @@ const SHAPES: &str = "
 ";
 
 /// A pane without the focus: its words and what they lie on are painted at
-/// `pane_dim`, each over the other. These floors are what the weakest theme has
-/// today, so that none gets worse. They are not a goal.
+/// `pane_dim`, each over the other. These floors are what its 0.85 gives in the
+/// weakest theme.
 const DIMMED: &str = "
-    dim text_2 | surface | 3.97 | pane
-    dim text | dim selected | 3.63 | pane
-    dim accent_text | surface | 3.56 | pane
-    dim accent_text | dim selected | 3.03 | pane
-    dim attention_text | surface | 3.24 | pane
-    dim attention_text | dim field | 3.00 | pane
-    dim muted | surface | 3.20 | pane
-    dim muted | dim field | 2.98 | pane
-    dim muted | dim selected | 2.79 | pane
-    dim on_attention | dim attention | 2.28 | pane
+    dim text_2 | surface | 4.53 | pane
+    dim text | dim selected | 3.97 | pane
+    dim accent_text | surface | 4.25 | pane
+    dim accent_text | dim selected | 3.49 | pane
+    dim attention_text | surface | 4.06 | pane
+    dim attention_text | dim field | 3.65 | pane
+    dim muted | surface | 3.75 | pane
+    dim muted | dim field | 3.53 | pane
+    dim muted | dim selected | 3.12 | pane
+    dim on_attention | dim attention | 3.07 | pane
 ";
 
 /// A thing under the pointer against the same at rest, a chosen one against

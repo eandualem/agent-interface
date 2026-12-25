@@ -795,7 +795,7 @@ impl Pane {
             // While it only reads, a press still asks the providers.
             let button = ui::icon_button_if(!asking, "account-refresh", "refresh-cw")
                 .debug_selector(|| "account-refresh".into())
-                .when(refreshing, |el| el.opacity(c.pane_dim))
+                .when(refreshing, |el| el.opacity(c.off_dim))
                 .on_click(cx.listener(|pane, _, _, cx| pane.refresh(cx)));
             actions.push(
                 tipped(
@@ -1398,7 +1398,7 @@ impl Pane {
         let item = |id: &'static str, label: &'static str| {
             ui::menu_item_if(writable, id, None, label, None)
                 .debug_selector(move || id.into())
-                .when(!writable, |el| el.opacity(c.pane_dim))
+                .when(!writable, |el| el.opacity(c.off_dim))
         };
         let mut menu = self.popup_menu(Popup::Account(account.id.clone()), cx);
         if pool.default_account_id.as_deref() != Some(account.id.as_str()) && !signed_out {
@@ -2152,7 +2152,7 @@ impl Pane {
             words,
             false,
         )
-        .when(!can, |el| el.opacity(c.pane_dim))
+        .when(!can, |el| el.opacity(c.off_dim))
         .when(can, |el| {
             let popup = popup.clone();
             el.cursor_pointer()
@@ -2292,7 +2292,7 @@ impl Pane {
                     cx.notify();
                 }))
         } else {
-            button.opacity(c.pane_dim)
+            button.opacity(c.off_dim)
         };
         let account = div()
             .flex()
@@ -2653,7 +2653,7 @@ impl Pane {
         let trigger = select(selector, text, true)
             .when(attention, |el| el.text_color(c.attention_text))
             .when(open, |el| el.bg(c.selected))
-            .when(!plannable, |el| el.opacity(c.pane_dim))
+            .when(!plannable, |el| el.opacity(c.off_dim))
             .when(plannable, |el| {
                 let key = key.clone();
                 el.cursor_pointer()

@@ -169,7 +169,7 @@ group!(
         shadow: Rgba = color,
         mark_from: Rgba = color, mark_to: Rgba = color, mark_edge: Rgba = color,
         mark_glyph: Rgba = color, mark_eye: Rgba = color, mark_glow: Rgba = color,
-        pane_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number, thumb: f32 = number,
+        pane_dim: f32 = number, off_dim: f32 = number, chrome_fade: f32 = number, wash: f32 = number, wash_strong: f32 = number, thumb: f32 = number,
         well: Rgba = color, layout_agent: f32 = number, layout_pane: f32 = number,
         menu: Rgba = color, menu_line: Rgba = color,
     }

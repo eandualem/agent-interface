@@ -14,6 +14,15 @@ fn a_theme_setting_retired_tokens_still_loads_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_theme_that_sets_only_pane_dim_has_what_is_off_as_its_base_has_it() {
+    for (base, off) in [("light", 0.8), ("dark", 0.72)] {
+        let theme = format!(r##"{{ "extends": "{base}", "color": {{ "pane_dim": 0.5 }} }}"##);
+        let c = resolve_text("mine", &theme).expect(base).colors;
+        assert_eq!((c.pane_dim, c.off_dim), (0.5, off), "{base}");
+    }
+}
+
+#[test]
 fn a_theme_without_chrome_takes_its_window_from_its_own_colours() {
     let dark = resolve_text(
         "mine",

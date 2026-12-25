@@ -445,7 +445,7 @@ impl Pane {
                 .flex()
                 .flex_shrink_0()
                 .flex_col()
-                .when(outdated, |el| el.opacity(c.pane_dim))
+                .when(outdated, |el| el.opacity(c.off_dim))
                 .children(rows.map(|(at, row)| self.checked_row(at, row, &answer.preflight, cx)))
         });
         Some(
