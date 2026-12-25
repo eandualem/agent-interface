@@ -104,6 +104,7 @@ impl Browser {
             return;
         };
         let status = agents.known(name);
+        let unheard = agents.unheard(name);
         let machine = agents
             .machine(name)
             .filter(|machine| machine.is_remote(connection.identity()))
@@ -126,6 +127,7 @@ impl Browser {
             stale: status.stale,
             stale_reason: status.stale_reason.clone(),
             silence: status.silence.clone(),
+            unheard,
             machine,
             in_flight,
             confirming_stop: false,
