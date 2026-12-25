@@ -2,6 +2,8 @@
 
 mod calm;
 mod moved;
+#[cfg(all(test, target_os = "linux"))]
+mod old_server_tests;
 #[cfg(test)]
 mod profile_isolation_tests;
 mod retry;
@@ -217,6 +219,18 @@ struct AttachError {
     message: String,
     /// Whether tmux said that the session is gone. Any other failure may pass.
     gone: bool,
+    /// Whether no tmux here can open the server that the session runs on.
+    mismatched: bool,
+}
+
+impl From<std::io::Error> for AttachError {
+    fn from(error: std::io::Error) -> Self {
+        Self {
+            gone: agent_interface_tmux::discovery::session_gone(&error),
+            mismatched: agent_interface_tmux::server::mismatched(&error),
+            message: error.to_string(),
+        }
+    }
 }
 
 impl From<String> for AttachError {
@@ -224,6 +238,7 @@ impl From<String> for AttachError {
         Self {
             message,
             gone: false,
+            mismatched: false,
         }
     }
 }
@@ -285,7 +300,7 @@ fn connect_selected(
         let socket = library::existing_shell_socket(&directory, &target.leaf.id)
             .map_err(|e| {
                 tracing::debug!(event = "shell_socket_lookup_failed", error_kind = ?e.kind(), os_error = e.raw_os_error(), "Ordinary shell socket lookup failed");
-                e.to_string()
+                AttachError::from(e)
             })?
             .ok_or_else(|| {
                 tracing::debug!(event = "shell_socket_absent", "Ordinary shell socket is absent");
@@ -303,11 +318,7 @@ fn connect_selected(
             agent_interface_tmux::connection::connect_window(&socket, &session, &window)
         }
         None => agent_interface_tmux::connection::connect(&socket, &session),
-    }
-    .map_err(|error| AttachError {
-        gone: agent_interface_tmux::discovery::session_gone(&error),
-        message: error.to_string(),
-    })?;
+    }?;
     let (wake, updates) = mpsc::unbounded();
     let panes = Panes::start_in_session(
         connection.client,
@@ -400,6 +411,11 @@ pub(super) struct LiveTerminal {
     error: Option<String>,
     /// Whether tmux said at its last open that there is no such session.
     missing: bool,
+    /// Whether no tmux here can open the server its session runs on.
+    mismatched: bool,
+    /// What Core says of the tmux on this computer, where it lists the pane's
+    /// agent: then the pane says that, and gives no second reason.
+    tmux_said: Option<gpui::SharedString>,
     connecting: bool,
     windows: Vec<SessionWindow>,
     selected_window: Option<SessionWindow>,
@@ -642,6 +658,11 @@ impl LiveTerminal {
         let status = agents.get(&name);
         self.set_stopped_detail(status.since, status.runtime.clone(), cx);
         self.roster = Some(agents.clone());
+        let said = agents.tmux_mismatch();
+        if self.tmux_said != said {
+            self.tmux_said = said;
+            self.redraw(cx);
+        }
         self.follow_machine(&name, cx);
         // One that failed or is old says nothing new.
         let unlisted =
@@ -932,6 +953,12 @@ impl LiveTerminal {
         self.connecting
     }
 
+    /// Its error, in Core's words where Core says of the same tmux why.
+    fn says(&self) -> Option<&str> {
+        let core = self.tmux_said.as_deref().filter(|_| self.mismatched);
+        self.error.as_deref().map(|error| core.unwrap_or(error))
+    }
+
     /// Why its session is not shown, if it says so.
     #[cfg(test)]
     pub(super) fn error(&self) -> Option<&str> {
@@ -977,6 +1004,8 @@ impl LiveTerminal {
             access: None,
             error: None,
             missing: false,
+            mismatched: false,
+            tmux_said: None,
             connecting: false,
             windows: Vec::new(),
             selected_window: selected.clone(),
@@ -1585,8 +1614,7 @@ impl LiveTerminal {
                     }
                     let directory = library::library_directory(target.directory.as_deref())
                         .map_err(|error| error.to_string())?;
-                    let socket = library::prepare_shell(&directory, &target.leaf.id, automatic)
-                        .map_err(|error| error.to_string())?;
+                    let socket = library::prepare_shell(&directory, &target.leaf.id, automatic)?;
                     agent_interface_tmux::shells::ensure(
                         &socket,
                         &[agent_interface_tmux::shells::Request {
@@ -1594,8 +1622,7 @@ impl LiveTerminal {
                             cwd: target.leaf.cwd.as_ref().map(PathBuf::from),
                         }],
                         &environment,
-                    )
-                    .map_err(|error| error.to_string())?;
+                    )?;
                 }
                 match selected {
                     Some(window) => connect_selected(target, Some(window), reopened),
@@ -1622,6 +1649,7 @@ impl LiveTerminal {
                         terminal.failures = Failures::default();
                         terminal.error = None;
                         terminal.missing = false;
+                        terminal.mismatched = false;
                         terminal.error_is_end = false;
                         terminal.restarts.connected(switching);
                         terminal.restoring = false;
@@ -1716,6 +1744,7 @@ impl LiveTerminal {
                             terminal.restoring = false;
                             terminal.error = Some(error.message);
                             terminal.missing = error.gone;
+                            terminal.mismatched = error.mismatched;
                             terminal.error_is_end = false;
                             terminal.restarts.attach_failed();
                             if error.gone {
@@ -1784,6 +1813,8 @@ impl LiveTerminal {
             view: Some(view),
             error: None,
             missing: false,
+            mismatched: false,
+            tmux_said: None,
             connecting: false,
             windows: Vec::new(),
             selected_window: None,
@@ -1873,7 +1904,7 @@ impl Render for LiveTerminal {
         let agent = agent.as_deref();
         let mut drawn = drawn(
             restarts,
-            self.error.as_deref(),
+            self.says(),
             self.error_is_end,
             attached,
             agent,
@@ -2039,19 +2070,24 @@ impl Render for LiveTerminal {
                                 line(error, if quiet { c.muted } else { c.attention_text })
                             }),
                         )
-                        .when(!remote || quiet || view_ended || adds || tries, |el| {
-                            let message = line(ended.message, c.muted);
-                            el.child(
-                                message
-                                    .when(self.another_is_listed(), |el| {
-                                        el.debug_selector(|| "name-is-anothers".into())
-                                    })
-                                    .when_some(starts, |el, starts| {
-                                        let which = ["unheard-agent-waits", "unheard-agent"];
-                                        el.debug_selector(|| which[usize::from(starts)].into())
-                                    }),
-                            )
-                        })
+                        // A shell that no tmux here can open runs all the same.
+                        .when(
+                            (!remote || quiet || view_ended || adds || tries)
+                                && (attached || !self.mismatched),
+                            |el| {
+                                let message = line(ended.message, c.muted);
+                                el.child(
+                                    message
+                                        .when(self.another_is_listed(), |el| {
+                                            el.debug_selector(|| "name-is-anothers".into())
+                                        })
+                                        .when_some(starts, |el, starts| {
+                                            let which = ["unheard-agent-waits", "unheard-agent"];
+                                            el.debug_selector(|| which[usize::from(starts)].into())
+                                        }),
+                                )
+                            },
+                        )
                         // Shown whole, wrapping, as the service wrote it.
                         .children(ended.reason.map(|reason| line(reason, c.muted))),
                 )

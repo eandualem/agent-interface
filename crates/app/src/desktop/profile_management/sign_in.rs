@@ -212,7 +212,7 @@ fn variable(socket: &Path, session: &str, name: &str) -> io::Result<Option<Strin
 /// One `show-environment` entry: `None` when it isn't there, `Some(None)`
 /// when it removes `name`.
 fn setting(socket: &Path, scope: &[&str], name: &str) -> io::Result<Option<Option<String>>> {
-    let output = Command::new(agent_interface_tmux::connection::tmux_binary()?)
+    let output = Command::new(agent_interface_tmux::server::tmux_for(socket)?)
         .arg("-S")
         .arg(socket)
         .arg("show-environment")

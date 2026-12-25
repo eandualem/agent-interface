@@ -1634,8 +1634,8 @@ fn typed_identity(connection: &Connection, name: &str, email: &str) -> Result<()
         })
         .ok_or("the temporary folder's path needs quoting")?;
     let command = format!("exec /bin/sh {path}");
-    let tmux =
-        agent_interface_tmux::connection::tmux_binary().map_err(|error| error.to_string())?;
+    let tmux = agent_interface_tmux::server::tmux_for(connection.tmux_socket())
+        .map_err(|error| error.to_string())?;
     let target = format!("={session}:");
     for keys in [["-l", command.as_str()], ["Enter", ""]] {
         let mut command = std::process::Command::new(&tmux);

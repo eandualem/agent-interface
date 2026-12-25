@@ -1,0 +1,34 @@
+[
+  {
+    "name": "jemalloc",
+    "version": "5.4.0",
+    "url": "https://github.com/jemalloc/jemalloc/releases/download/5.4.0/jemalloc-5.4.0.tar.bz2",
+    "sha256": "200776fac271093e7c2f21edd6d62657ecd2be578d9328633f2a86bfa6ef4f1d",
+    "license": "BSD-2-Clause",
+    "text": "COPYING"
+  },
+  {
+    "name": "libevent",
+    "version": "2.1.13-stable",
+    "url": "https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz",
+    "sha256": "f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c",
+    "license": "BSD-3-Clause",
+    "text": "LICENSE"
+  },
+  {
+    "name": "utf8proc",
+    "version": "2.12.0",
+    "url": "https://github.com/JuliaStrings/utf8proc/releases/download/v2.12.0/utf8proc-2.12.0.tar.gz",
+    "sha256": "a393fbef160835fb315bc3e91ba8d86f7a73a7cec9e6198b6c60b848b498bfeb",
+    "license": "MIT and Unicode data files",
+    "text": "LICENSE.md"
+  },
+  {
+    "name": "tmux",
+    "version": "3.8a",
+    "url": "https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz",
+    "sha256": "fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9",
+    "license": "ISC, with BSD parts",
+    "text": "COPYING"
+  }
+]

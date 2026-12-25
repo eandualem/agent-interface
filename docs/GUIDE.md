@@ -2,7 +2,8 @@
 
 Start with the [installation guide](INSTALL.md), which covers native packages
 and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
-source). Terminal sessions require tmux 3.4 or newer. Agents and
+source). Terminal sessions require tmux 3.4 or newer. On a Mac without one, the
+app puts its own in place, at `~/.local/lib/agent-interface-tools/tmux`. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Interface Core; a workspace without a profile holds terminals.
 
@@ -834,8 +835,13 @@ data, rather than treating the last successful state as current. When Agent
 Interface Core does not answer in time, the sidebar says "not answering" and how long
 ago it last read the agents. When the tmux server that runs on this machine and
 the installed tmux do not fit together, Agent Interface Core says so in a line over
-the agents, until they do. These are
-polled observations, so changes appear after the next successful response.
+the agents, until they do, and an agent's pane that cannot be opened says the same.
+These are polled observations, so changes appear after the next successful response.
+
+Another terminal says so itself when it runs on a tmux that no tmux on this computer
+can open, as after an update of tmux. It goes on running. If it says which tmux to
+install, that one opens it. Or restart the computer: the pane then opens with a new
+shell in its saved folder, and what ran in it has ended.
 
 ## Organize workspaces and tabs
 
