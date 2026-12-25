@@ -525,12 +525,12 @@ fn assert_held(guide: &mut Guide) {
 fn a_profile_the_service_could_not_open_starts_nothing_until_it_is_served(
     cx: &mut gpui::TestAppContext,
 ) {
-    let mut guide = Guide::unserved(
-        "sandbox-profile-failed",
-        lacks(json!("one"), "restart_service"),
-        not_served("failed", "database_unreachable", json!("Example reason.")),
-        cx,
-    );
+    let mut entry = not_served("failed", "database_unreachable", json!("Example reason."));
+    // As Core sends one it could not open.
+    entry["display_name"] = json!(null);
+    entry["accounts"] = json!(null);
+    let check = lacks(json!("one"), "restart_service");
+    let mut guide = Guide::unserved("sandbox-profile-failed", check, entry, cx);
     assert_held(&mut guide);
     guide.answers(ready());
     guide.served_again();
