@@ -871,6 +871,11 @@ pointer. Return is Accept only where Accept shows: at the choice about an earlie
 library it presses nothing until Tab has reached a button, so no folder is ever
 moved by Return alone. Esc goes back to that choice, but not while saving.
 
+Return presses the main button also where a low window has it below the edge.
+What comes of it, on Terms and on the orchestrator's screen, then scrolls into view
+with the button, by the least distance, and stays there while the button works. A
+person who scrolls away is left where they are until the next press or result.
+
 In Settings, a machine whose one profile nobody used has an offer over the
 Join page's fields: a sentence and a secondary button ending in "…". It turns
 into a title, what goes with the sign-ins it takes along, a Danger button and

@@ -153,6 +153,10 @@ pub(super) struct Form {
     held: Option<Snapshot>,
     /// A read of a guide's accounts is under way: Start waits for it.
     accounts_due: bool,
+    /// Brings what came of the guide's main button into sight, on the stage
+    /// that `scroll` moves.
+    answer: ui::Reveal,
+    pub scroll: gpui::ScrollHandle,
     /// How often they were read again by themselves, for a tool that is
     /// [`Needs::Look`], since the tools were last read.
     looks: u8,
@@ -263,6 +267,8 @@ impl Form {
             accounts_read: 0,
             held: None,
             accounts_due: false,
+            answer: ui::Reveal::default(),
+            scroll: gpui::ScrollHandle::new(),
             looks: 0,
             unread: None,
             updated: None,
@@ -1139,6 +1145,7 @@ impl Form {
                 let settled = pane.read(cx).settled();
                 if read_again(form.refreshed, settled) {
                     form.refreshed = settled;
+                    form.answer.answered();
                     form.load(true, cx);
                     if form.sandbox_refused(cx).is_some() {
                         form.start_refused(cx);

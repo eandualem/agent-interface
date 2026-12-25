@@ -765,7 +765,12 @@ run drops a held Enter or Esc for the rest. When a focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
 (`Browser::keep_lost_focus`): the Join page, or first run itself, which
 therefore holds its focus also while it gets things ready. The Terms window is
-built inside `Stops` too, and takes lost keys back itself.
+built inside `Stops` too, and takes lost keys back itself. What a press brings
+comes into view by `components::Reveal`, as a stop does: a layer over the button and
+all under it scrolls the stage when it is drawn next. While the button works, the
+layer follows what is added, as the reason for a refusal comes with a second look at
+the computer. It stops once the stage isn't where it put it; where the content got
+shorter and GPUI scrolled back for that, the stage still is.
 
 Join shows the Join page's own component (`profile_join::Pane`, below) and never
 sends `initialize`. Once Core has joined, first run saves the profile's ID as

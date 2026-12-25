@@ -988,6 +988,7 @@ impl Form {
         let working = busy || sandbox.map_or(waiting, |(_, working)| working);
         let expected = ticket.clone();
         let tail = div()
+            .relative()
             .w_full()
             .flex()
             .flex_col()
@@ -1011,7 +1012,11 @@ impl Form {
                 div()
                     .pt(px(t.space.s10))
                     .child(note(problem.into(), true).w_full().text_center())
-            }));
+            }))
+            .child(
+                self.answer
+                    .answer(working || self.accounts_due, &self.scroll),
+            );
         let back = self.first || !busy;
         let skip = ui::text_action_if(back, "setup-choice-back", self.skip)
             .when(!back, |el| el.opacity(colors().off_dim))
@@ -1042,7 +1047,13 @@ impl Form {
                     let repository = form.repository.read(cx).focus.is_focused(window);
                     match event.keystroke.key.as_str() {
                         "escape" if !form.first && !form.busy(cx) => form.finish(Event::Back, cx),
-                        "enter" if !brief => form.go_on(&expected, window, cx),
+                        "enter" if !brief => {
+                            form.go_on(&expected, window, cx);
+                            // The button may lie below the edge, also one that
+                            // isn't ready.
+                            form.answer.answered();
+                            cx.notify();
+                        }
                         // Up and down move between the tools that can run.
                         key @ ("up" | "down") if !brief && !repository && !form.busy(cx) => {
                             form.step_tool(if key == "up" { -1 } else { 1 }, cx)

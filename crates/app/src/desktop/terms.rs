@@ -104,6 +104,7 @@ pub fn show(
                 then: Some(Box::new(then)),
                 focus,
                 stops: ui::Stops::default(),
+                answer: ui::Reveal::default(),
                 saving: false,
                 problem: None,
             }
@@ -168,6 +169,8 @@ struct Terms {
     /// The screen's own: Enter accepts while no button has the keys.
     focus: gpui::FocusHandle,
     stops: ui::Stops,
+    /// Brings why an answer couldn't be carried out into sight.
+    answer: ui::Reveal,
     /// The acceptance is being saved.
     saving: bool,
     /// Why the last answer couldn't be carried out, for people.
@@ -194,6 +197,7 @@ impl Terms {
                 Err(error) => {
                     view.saving = false;
                     view.problem = Some(unfinished(&error));
+                    view.answer.answered();
                     cx.notify();
                 }
             });
@@ -267,6 +271,7 @@ impl Terms {
                         } else {
                             unsaved(&error)
                         });
+                        view.answer.answered();
                     }
                 }
                 cx.notify();
@@ -373,7 +378,6 @@ impl Terms {
             .flex()
             .flex_col()
             .gap(px(t.space.s16))
-            .child(points)
             .child(
                 ui::setup_button("accept-terms", "Accept", true, self.saving)
                     .on_click(cx.listener(|view, _, window, cx| view.accept(window, cx))),
@@ -393,11 +397,12 @@ impl Terms {
             );
         let mut title = "Before you start";
         let mut line = "Agent Interface is a free preview.";
-        let mut body = body;
+        let (mut points, mut body) = (Some(points), body);
         if let Some(offer) = &self.earlier {
             if self.choice.is_none() {
                 title = "Your earlier library";
                 line = "Choose a folder before accepting the terms.";
+                points = None;
                 body = div().w_full().flex().flex_col().gap(px(t.space.s10));
                 if let Some(status) = &self.recovery_status {
                     body = body.child(status.clone()).child("Continue the move, or cancel the remaining steps and quit. Any folders already moved stay where they are.");
@@ -471,12 +476,26 @@ impl Terms {
         if let Some(problem) = &self.recovery_problem {
             title = "An earlier folder move needs attention";
             line = "Your folders are still on disk.";
+            points = None;
             body = div().child(problem.clone());
         }
+        // What failed stands under Accept, which goes with it, or far from the
+        // button under the choices.
+        let answer = self.answer.answer(false, &self.stops.scroll);
+        let (all, alone) = if points.is_some() {
+            (Some(answer), None)
+        } else {
+            (None, Some(answer))
+        };
+        body = body.relative().children(all);
         body = body.when_some(self.problem.clone(), |body, words| {
             body.child(
                 ui::text(
-                    div().pt(px(t.space.s10)).text_color(c.attention_text),
+                    div()
+                        .relative()
+                        .pt(px(t.space.s10))
+                        .text_color(c.attention_text)
+                        .children(alone),
                     &t.text.meta,
                 )
                 .child(words.clone())
@@ -487,7 +506,15 @@ impl Terms {
             })
         });
         let quit = ui::text_action("quit-terms", "Quit").on_click(|_, _, cx| cx.quit());
-        let card = ui::setup_card(body);
+        let card = ui::setup_card(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s16))
+                .children(points)
+                .child(body),
+        );
         let card = if self.first {
             card.child(ui::setup_footer(true, ui::SetupStep::Terms, quit))
         } else {
