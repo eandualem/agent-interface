@@ -828,6 +828,7 @@ mod tests {
             accounts: Default::default(),
             home: None,
             unused: false,
+            in_the_way: Vec::new(),
             signed_in: Vec::new(),
         }
     }

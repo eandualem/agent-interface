@@ -311,7 +311,8 @@ extending an existing component to drawing a similar one in a view.
 - **Quick views** (`quick.rs`): a view opened from the row lifts over the
   panes in one frame (`pane` corners, its foot `s12` above the status row; a
   `quick_header` high header with the title in `view_title`, its controls,
-  and close at the end) and lays its content out for that frame. A choice
+  and close at the end; controls that don't fit beside the title go on a line of
+  their own under it) and lays its content out for that frame. A choice
   among a few is `segments`: a well with its ring, the chosen one washed.
   Access, Skills and Policies put their list (`reader::list_column`,
   `quick_list` wide: a search well, plain capital headings and `row` high
@@ -352,12 +353,14 @@ A colour that belongs to another (a menu's ground to the surface, a wash to
 its state colour) has a rule in `themes/made.rs`, so a theme that leaves it
 out never shows the built-in theme's. A new colour token gets a rule there
 unless every theme must choose it; a test holds each rule close to what Dark
-and Light themselves use. Settings and quick views have a page of their own in
-a dark theme (`design/pages.rs`), and a theme's words are made to read there in
-the same way; Dark's own stay as they are. A dark theme's menu lies 14 % from
-its pane toward its text, and nearer, down to 5 %, where its words would not
-read on it. With soft words it is then darker than the window and Settings'
-page, and its edge and shadow set it off.
+and Light themselves use. A colour a parent theme chose is kept, but for those
+of a theme of the other kind, light or dark, that do not do in this one
+(`themes/made/other_kind.rs`). Settings and quick views have a page of their
+own in a dark theme (`design/pages.rs`), and a theme's words are made to read
+there in the same way; Dark's own stay as they are. A dark theme's menu lies
+14 % from its pane toward its text, and nearer, down to 5 %, where its words
+would not read on it. With soft words it is then darker than the window and
+Settings' page, and its edge and shadow set it off.
 
 Code is coloured by what a word is, with these tokens and no others, in the
 code view and in a fenced block of Markdown that names its language. Changed
@@ -864,7 +867,17 @@ the screen; what they land on scrolls into view and has a `focus_ring` border in
 `focus`, on an accent button in `on_accent`, as `focus` is the accent too.
 Return presses what has the keys, else the main button. Esc is Back where there
 is one, and never gives a running join up. A key still held from the screen
-before does nothing.
+before does nothing, a held Space included where a button has the keys.
+
+Terms works the same way, but for the links in its sentence, which need the
+pointer. Return is Accept only where Accept shows: at the choice about an earlier
+library it presses nothing until Tab has reached a button, so no folder is ever
+moved by Return alone. Esc goes back to that choice, but not while saving.
+
+Return presses the main button also where a low window has it below the edge.
+What comes of it, on Terms and on the orchestrator's screen, then scrolls into view
+with the button, by the least distance, and stays there while the button works. A
+person who scrolls away is left where they are until the next press or result.
 
 In Settings, a machine whose one profile nobody used has an offer over the
 Join page's fields: a sentence and a secondary button ending in "…". It turns
@@ -872,7 +885,9 @@ into a title, what goes with the sign-ins it takes along, a Danger button and
 Keep it. While the removal runs one
 line says so and nothing leaves the page, and Join and Back are drawn as not ready;
 then one line says where the folder lies. Why a removal didn't go through stands right under
-its buttons, in the attention colour.
+its buttons, in the attention colour. Where an open terminal, or Core being busy
+with the profile, is all that stands in the way, the offer's place has one sentence
+that says so and a secondary Look again, not ready while it looks.
 
 A divider separates the footer from the form. The first-run footer tracks
 Terms, Profile and Orchestrator with checks for completed steps, an accent

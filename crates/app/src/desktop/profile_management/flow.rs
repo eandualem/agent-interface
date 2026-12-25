@@ -1393,10 +1393,10 @@ impl Flow {
             return false;
         }
         match event.keystroke.key.as_str() {
-            "escape" if !self.first => self.close(cx),
             // The press that led here may still be held: only a new one is
-            // Continue.
-            "enter" if event.is_held => {}
+            // Cancel or Continue.
+            "enter" | "escape" if crate::desktop::held::is_held(event) => {}
+            "escape" if !self.first => self.close(cx),
             "enter" => self.create(cx),
             _ => return false,
         }
@@ -1502,6 +1502,8 @@ impl Flow {
             window.request_animation_frame();
         }
         let fade = |element: AnyElement| div().w_full().opacity(shown).child(element);
+        let form = self.form.as_ref();
+        let scroll = form.map(|(form, _)| form.read(cx).scroll.clone());
         ui::setup_stage(
             id,
             top,
@@ -1521,6 +1523,7 @@ impl Flow {
                 }))
                 .children(foot),
         )
+        .when_some(scroll, |stage, scroll| stage.track_scroll(&scroll))
         .capture_key_down(cx.listener(|flow, event: &gpui::KeyDownEvent, window, cx| {
             let tab = event.keystroke.key == "tab"
                 && flow.tab(event.keystroke.modifiers.shift, window, cx);

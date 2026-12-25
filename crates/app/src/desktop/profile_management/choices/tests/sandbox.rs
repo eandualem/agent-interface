@@ -4,12 +4,12 @@
 use super::*;
 
 /// Core's answer once nothing is missing.
-fn ready() -> Value {
+pub(super) fn ready() -> Value {
     json!({"ready": true, "missing": [], "command": null, "then": "nothing"})
 }
 
 /// One thing missing, `command` for all of it, and `then` after it.
-fn lacks(command: Value, then: &str) -> Value {
+pub(super) fn lacks(command: Value, then: &str) -> Value {
     json!({
         "ready": false,
         "missing": [{"what": "user_namespaces", "title": "Example title", "why": "Example reason.",
@@ -550,6 +550,91 @@ fn a_refused_start_says_why_in_the_open(cx: &mut gpui::TestAppContext) {
     assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
     assert!(guide.shows("sandbox-fix"));
     assert!(!guide.shows("sandbox-refusal"), "an empty box");
+}
+
+/// Whether the main button is a tool's sign-in, and no start.
+fn asks_for_the_sign_in(guide: &mut Guide) -> bool {
+    let first = |form: &Form, cx: &gpui::App| form.sign_in_first(cx).is_some();
+    guide.button().is_none() && guide.form.read_with(guide.cx, first)
+}
+
+/// A guide as [`Guide::behind`], where nobody is signed in. While the service
+/// can't sandbox an agent it says that no account can be signed in to either.
+fn behind_and_signed_out<'a>(
+    label: &str,
+    check: Value,
+    cx: &'a mut gpui::TestAppContext,
+) -> Guide<'a> {
+    let guide = Guide::behind(label, Some(check), cx);
+    let without = || {
+        let capabilities = json!({"sign_in": false, "managed_modes": ["unsandboxed"],
+                                  "reason": "confinement_unavailable"});
+        (json!(null), capabilities)
+    };
+    let accounts = pools(without(), without());
+    guide.server.route("GET", ACCOUNTS, accounts);
+    guide.form.update(guide.cx, |form, cx| form.load(true, cx));
+    settle(guide.cx);
+    // What it says once it can.
+    let accounts = pools(usable(json!(null)), usable(json!(null)));
+    guide.server.route("GET", ACCOUNTS, accounts);
+    guide
+}
+
+#[gpui::test]
+fn the_sign_in_is_asked_for_once_the_service_restarted_from_here(cx: &mut gpui::TestAppContext) {
+    let mut guide = behind_and_signed_out("sandbox-then-sign-in", ready(), cx);
+    assert_eq!(guide.button(), Some("Restart the service"));
+    assert_eq!(guide.enter(), RESTART);
+    assert!(asks_for_the_sign_in(&mut guide), "Start is offered");
+    assert!(!guide.ran().iter().any(|ran| ran == START[0]));
+}
+
+/// Who runs the command in a terminal may restart the service there as well.
+#[gpui::test]
+fn the_sign_in_is_asked_for_once_the_service_restarted_by_hand(cx: &mut gpui::TestAppContext) {
+    let check = lacks(json!("one"), "restart_service");
+    let mut guide = behind_and_signed_out("sandbox-by-hand", check, cx);
+    assert_eq!(guide.button(), Some("Copy the command"));
+    assert_eq!(guide.enter(), [""; 0]);
+    guide.answers(ready());
+    guide.service_mended();
+    assert_eq!(guide.button(), Some("Check again"));
+    assert_eq!(guide.enter(), ["sandbox check"]);
+    assert!(asks_for_the_sign_in(&mut guide), "Start is offered");
+    assert!(!guide.ran().iter().any(|ran| ran == START[0]));
+}
+
+/// Each press asks for the next step, so a key held on must not go through them.
+#[gpui::test]
+fn a_held_enter_copies_the_command_and_does_no_more(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::open("sandbox-held", Some(lacks(json!("one"), "nothing")), cx);
+    assert_eq!(guide.enter(), [""; 0]);
+    assert_eq!(guide.button(), Some("Check again"));
+    let before = guide.ran().len();
+    for key in ["enter", "enter", "escape"] {
+        guide.cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        settle(guide.cx);
+    }
+    assert_eq!(guide.ran().len(), before);
+    assert!(guide.form.read_with(guide.cx, |form, _| !form.finished));
+}
+
+/// Whoever is signed in must not be held where nothing can tell.
+#[gpui::test]
+fn accounts_that_cannot_be_read_after_a_restart_hold_no_start(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::behind("sandbox-then-unread", Some(ready()), cx);
+    let failed = crate::desktop::tests::FakeReply::json(503, json!({"detail": "unavailable"}));
+    guide.server.route("GET", ACCOUNTS, failed);
+    assert_eq!(guide.enter(), RESTART);
+    guide.form.read_with(guide.cx, |form, cx| {
+        assert!(form.sign_in_first(cx).is_none());
+    });
+    assert_eq!(guide.enter()[0], START[0]);
 }
 
 #[gpui::test]

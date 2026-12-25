@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from sweep_target import LOCKS, SWEPT, remove, size, unit_hashes, unused
+from sweep_target import LOCKS, remove, size, sweep, unit_hashes
 
 
 def main():
@@ -42,10 +42,7 @@ def main():
             kept |= unit_hashes(message)
     debug = Path("target/debug")
     before = size(debug)
-    for folder in SWEPT:
-        if (debug / folder).is_dir():
-            for entry in unused(sorted(p.name for p in (debug / folder).iterdir()), kept):
-                remove(debug / folder / entry)
+    sweep(debug, kept)
     # Only the workspace's own crates are copied out under plain names.
     for path in debug.iterdir():
         if path.is_file() and path.name not in LOCKS:

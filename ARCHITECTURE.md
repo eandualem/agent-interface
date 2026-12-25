@@ -764,11 +764,22 @@ These screens are built inside `components::Stops`, which makes every ready
 button of the shared makers a tab stop of GPUI's, also those of the Pro card.
 GPUI walks the stops of the whole window, so Tab passes over what lies under
 first run, and it scrolls nothing, so the stop reached scrolls itself into view.
-It presses a focused button as the key is let go, if it went down there; first
-run drops a held Enter or Esc for the rest. When a focused button or field goes,
+It presses a focused button as the key is let go, if it went down there, and a
+repeat counts for that too. So a screen drops a held Enter or Esc, and a held Space
+where a button has the keys (`Stops::drops`). On X11 GPUI tells each repeat as a
+press of its own, so `desktop::held` says which press is none: it notes the three
+keys for the whole app, by the releases GPUI tells and by asking the X server
+whether the key is down, at a release and as a window of ours gets the keys. The
+guards of first run, the Terms and the profile's screens ask it. When a focused button or field goes,
 the window gives the keys to the closest element around it that is still drawn
 (`Browser::keep_lost_focus`): the Join page, or first run itself, which
-therefore holds its focus also while it gets things ready.
+therefore holds its focus also while it gets things ready. The Terms window is
+built inside `Stops` too, and takes lost keys back itself. What a press brings
+comes into view by `components::Reveal`, as a stop does: a layer over the button and
+all under it scrolls the stage when it is drawn next. While the button works, the
+layer follows what is added, as the reason for a refusal comes with a second look at
+the computer. It stops once the stage isn't where it put it; where the content got
+shorter and GPUI scrolled back for that, the stage still is.
 
 Join shows the Join page's own component (`profile_join::Pane`, below) and never
 sends `initialize`. Once Core has joined, first run saves the profile's ID as
@@ -964,7 +975,9 @@ command and never runs it: the main button copies it, and only then asks again.
 The answer looks at the machine, while the running
 service looked only as it started, so the service is asked at the same time:
 `cannot_confine` in `GET /health` on the profile's socket is its own reason
-(`Connection::health`), left out where it can sandbox an agent. While it
+(`Connection::health`), left out where it can sandbox an agent. Until then it says
+that no account can be signed in to, so the accounts are read again as soon as the
+reason is gone (`Event::Served`), whoever restarted it. While it
 gives one on a computer that is ready, the main button runs `agent-interface
 service restart` instead of a start, after asking where `Client::agents_running`
 finds agents on this computer in any profile, or can't tell. Where Core has no
@@ -1063,7 +1076,8 @@ service is not started, and New Window, New Profile, Open Library and Settings
 only bring that window forward. Accept saves `[terms]` (`version`,
 `accepted_at` in RFC 3339) in `settings.toml` and, only once that save has
 succeeded, opens the app as a launch normally would; a failed save is shown on
-the screen and Accept tries again. Enter accepts too. Because the check compares the saved version with
+the screen and Accept tries again. Enter accepts too, while no other button has
+the keys. Because the check compares the saved version with
 `core::TERMS_VERSION` (re-exported as `terms::VERSION` and shared with `bench`), an install that predates the screen and a changed version
 both ask once, explicit library directories included. The documents are hosted
 on the website; the app only links to them, from Settings and, on macOS, the
@@ -6247,8 +6261,12 @@ folder, in Core's own words where the root is invalid, or says where a root is m
 ID with what was typed. In Settings the page also reads this machine's own `GET /api/profiles`
 (`Machine::profiles`) and, where the one profile is `unused` and on the machine
 user's accounts, offers to remove it (`profile_join/unused.rs`,
-`DELETE /api/profiles/{id}`, up to two minutes). A missing or odd `unused` reads
-as used, after one more look, and a list that can't be read offers nothing, so an
+`DELETE /api/profiles/{id}`, up to two minutes). Where only something
+that passes by itself stands in the way, the entry has `unused_but_for` instead, a
+list of `terminal` and `busy`: the page says which, a terminal before busy, and
+reads the list again only when asked (Look again). An entry with
+neither reads as used, after one more look, and so does one where they are odd or a
+code is unknown; a list that can't be read offers nothing, so an
 older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
 gone, and any other answer is settled by the list, in a read that may take as long
 as the removal: a profile being removed is listed as failed until its folder is set

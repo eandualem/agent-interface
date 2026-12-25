@@ -11,7 +11,7 @@ mod made;
 pub mod vscode;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
@@ -227,15 +227,17 @@ struct Read {
     table: Table,
     light: bool,
     name: String,
-    /// The colours its files set, such as `color.menu`.
-    set: HashSet<String>,
+    /// Whether a file set any of its colours.
+    own_colors: bool,
+    /// What its files set, such as `color.menu`, and what Dark or Light did.
+    set: HashMap<String, made::Chosen>,
 }
 
 impl Read {
     fn design(&self) -> Result<Design, design::TokenError> {
         let design = Design::from_table(&self.table, &self.name, self.light)?;
         Ok(Design {
-            own_colors: self.set.iter().any(|name| name.starts_with("color.")),
+            own_colors: self.own_colors,
             ..design
         })
     }
@@ -277,7 +279,8 @@ fn table(id: &str, chain: &mut Vec<String>) -> Result<Read, Error> {
             table: design::base(light).clone(),
             light,
             name: name.into(),
-            set: HashSet::new(),
+            own_colors: false,
+            set: made::built_in(light),
         });
     }
     if chain.iter().any(|seen| seen == id) {
@@ -325,6 +328,7 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<Read, Error>
         mut table,
         mut light,
         name: base_name,
+        own_colors,
         mut set,
     } = table(extends, chain).map_err(|error| {
         if error.line.is_some() {
@@ -377,11 +381,7 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<Read, Error>
             }
         }
     }
-    made::fill(&mut table, &open, &own);
-    set.extend(own);
-    if !set.contains("terminal.palette") {
-        made::palette(&mut table);
-    }
+    made::fill(&mut table, &open, &mut set, &own);
     let name = name.unwrap_or_else(|| {
         if id.is_empty() {
             base_name
@@ -393,6 +393,7 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<Read, Error>
         table,
         light,
         name,
+        own_colors: own_colors || own.iter().any(|name| name.starts_with("color.")),
         set,
     })
 }

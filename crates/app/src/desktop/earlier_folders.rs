@@ -145,7 +145,7 @@ impl Offer {
         )
     }
 
-    fn launch_from(
+    pub(super) fn launch_from(
         explicit: Option<&Path>,
         selected: Option<OsString>,
         settings: Option<PathBuf>,
@@ -356,6 +356,15 @@ impl Offer {
                 .flatten()
                 .is_some_and(|m| m.is_file())
             && matches!(entry(&self.config), Ok(None))
+    }
+
+    /// The record of this move, as an app that stopped in the middle left it.
+    #[cfg(test)]
+    pub fn leave_unfinished(&self) -> PathBuf {
+        let pending = self.config.with_file_name(PENDING);
+        fs::create_dir_all(pending.parent().unwrap()).unwrap();
+        publish(&pending, &self.folders).unwrap();
+        pending
     }
 
     /// Stop only this unfinished move. Neither source nor destination changes.

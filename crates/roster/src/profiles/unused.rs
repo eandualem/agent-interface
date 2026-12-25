@@ -16,6 +16,16 @@ const READ_WAIT: Duration = Duration::from_secs(15);
 /// A removal stops the profile and moves its folder, which can take a minute.
 const REMOVE_WAIT: Duration = Duration::from_secs(120);
 
+/// What can stand in the way of removing a profile nobody used, and passes by
+/// itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InTheWay {
+    /// A terminal is open in it.
+    Terminal,
+    /// The service is busy with it.
+    Busy,
+}
+
 /// What came of a removal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removal {

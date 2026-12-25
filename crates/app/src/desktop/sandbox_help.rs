@@ -80,7 +80,8 @@ enum For {
 pub(super) enum Event {
     /// The service was restarted: what it said before holds no more.
     Restarted,
-    /// The service serves the profile again.
+    /// The service can do what it couldn't: serve the profile, or sandbox an
+    /// agent. What it said of the accounts until then holds no more.
     Served,
 }
 
@@ -341,10 +342,12 @@ impl SandboxHelp {
     }
 
     fn heard(&mut self, service: Service, cx: &mut Context<Self>) {
+        let confines = self.cannot_confine.is_some() && service.cannot_confine.is_none();
         self.cannot_confine = service.cannot_confine;
         self.tools = service.tools;
         let served = service.unserved.is_none();
-        if std::mem::replace(&mut self.unserved, service.unserved).is_some() && served {
+        let serves = std::mem::replace(&mut self.unserved, service.unserved).is_some();
+        if served && (serves || confines) {
             cx.emit(Event::Served);
         }
     }

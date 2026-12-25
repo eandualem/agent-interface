@@ -16,7 +16,8 @@ Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
 HOME, XDG and tmux are private to this run; Core is a stand-in, and nothing it
 names is ever run. In a low window each picture has a second one, NAME-end, of
-the same step scrolled to its end.
+the same step scrolled to its end, and a refused start a third, NAME-as-it-comes,
+where Return left the step.
 """
 import http.server, json, sys, tempfile, time
 from pathlib import Path
@@ -83,14 +84,17 @@ UNKNOWN = dict(ready=False, command=None, then="nothing", missing=[
 READY = dict(ready=True, missing=[], command=None, then="nothing")
 
 
-def step(ui, name, word, *, moving=False):
+def step(ui, name, word, *, moving=False, answer=False):
     """Save the step as `name`, and its end apart where the window is too low for all
-    of it. `word` is of what the picture is for. A `moving` step is never still."""
+    of it. `word` is of what the picture is for. A `moving` step is never still. An
+    `answer` is drawn there as it came, too, before anything scrolls."""
     if moving:
         time.sleep(5)
     else:
         ui.still()
     if H < 800:
+        if answer:
+            ui.shot(f"{name}-as-it-comes")
         ui.scroll(W // 2, H // 2, up=True, times=40)
         ui.shot(name)
         ui.scroll(W // 2, H // 2, times=40)
@@ -119,6 +123,8 @@ def older(ui, _):
 
 
 def not_served(ui, core):
+    # Return does nothing while the check that comes first is under way.
+    ui.still()
     core.replies["/health"] = None
     core.unserved.write_text(json.dumps(NOT_SERVED))
     ui.key("Return")
@@ -196,7 +202,7 @@ def why_refused(ui, core):
         "restart the service"))) + "\n")
     health["tools_missing"] = [install]
     ui.key("Return")
-    step(ui, "21-refused-tool-in-the-way", "Install")
+    step(ui, "21-refused-tool-in-the-way", "Install", answer=True)
     # Check again finds none, so the next press starts anew, now refused without that word.
     del health["tools_missing"]
     ui.key("Return")
@@ -241,10 +247,10 @@ def without_tabs(ui, _):
     ui.shot("12-profile-in-settings")
 
 
-def first_run(draw, check, capabilities, *, cannot=CANNOT, held=accounts(), word="sandbox"):
+def first_run(draw, check, capabilities, *, cannot=CANNOT, held=accounts()):
     """`draw` over a first run that made its profile and carries on at the orchestrator,
     with a Core that answers `check`, or doesn't know the question, whose service says it
-    `cannot` make a sandbox and has the accounts `held`. `word` shows once the step is there."""
+    `cannot` make a sandbox and has the accounts `held`."""
     with tempfile.TemporaryDirectory(prefix="ai-first-") as d:
         root = Path(d)
         env, served, socket_path = prepare_profile_env(root, settings_prefix=f'theme = "{THEME}"\n')
@@ -295,7 +301,8 @@ exit 2
         try:
             # First run opens over the person's own library only, here this run's.
             with open_window(ROOT, env, None, OUT, (W, H), log=f"app-{draw.__name__}.txt") as ui:
-                ui.wait(word, tries=90)
+                # The step's title: in sight in a window of any height, and read in every theme.
+                ui.wait("Start", tries=90)
                 draw(ui, SimpleNamespace(answers=answers, replies=replies, unserved=unserved, refusal=refusal))
         finally:
             server.shutdown()
@@ -309,13 +316,13 @@ if __name__ == "__main__":
             first_run(newer, THREE, ["setup_agent_mode_v1"])
             first_run(older, None, [])
             first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
-            first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
-            first_run(refused, READY, [], cannot=None, word="Start")
-            first_run(too_old, READY, [], cannot=None, held=TOO_OLD, word="Runs")
-            first_run(left_open, READY, [], cannot=None, word="Start")
-            first_run(left_empty, READY, [], cannot=None, word="Start")
-            first_run(not_signed_in, READY, [], cannot=None, held=accounts(False), word="Sign")
-            first_run(signed_in_as, READY, [], cannot=None, held=accounts(hint="name@example.com"), word="Start")
-            first_run(why_refused, READY, ["setup_agent_mode_v1"], cannot=None, word="Start")
+            first_run(unseen, READY, [], cannot=None, held=UNSEEN)
+            first_run(refused, READY, [], cannot=None)
+            first_run(too_old, READY, [], cannot=None, held=TOO_OLD)
+            first_run(left_open, READY, [], cannot=None)
+            first_run(left_empty, READY, [], cannot=None)
+            first_run(not_signed_in, READY, [], cannot=None, held=accounts(False))
+            first_run(signed_in_as, READY, [], cannot=None, held=accounts(hint="name@example.com"))
+            first_run(why_refused, READY, ["setup_agent_mode_v1"], cannot=None)
             first_run(without_tabs, READY, [])
             print("done")

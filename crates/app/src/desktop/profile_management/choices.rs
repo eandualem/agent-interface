@@ -153,6 +153,12 @@ pub(super) struct Form {
     held: Option<Snapshot>,
     /// A read of a guide's accounts is under way: Start waits for it.
     accounts_due: bool,
+    /// The tools and the open setups are being read.
+    loading: bool,
+    /// Brings what came of the guide's main button into sight, on the stage
+    /// that `scroll` moves.
+    answer: ui::Reveal,
+    pub scroll: gpui::ScrollHandle,
     /// How often they were read again by themselves, for a tool that is
     /// [`Needs::Look`], since the tools were last read.
     looks: u8,
@@ -263,6 +269,9 @@ impl Form {
             accounts_read: 0,
             held: None,
             accounts_due: false,
+            loading: false,
+            answer: ui::Reveal::default(),
+            scroll: gpui::ScrollHandle::new(),
             looks: 0,
             unread: None,
             updated: None,
@@ -461,6 +470,7 @@ impl Form {
             self.model = None;
         }
         self.error = None;
+        self.loading = true;
         let ticket = self.ticket.begin();
         let worker = ticket.clone();
         let client = self.client.clone();
@@ -479,6 +489,7 @@ impl Form {
                 if form.finished || !form.ticket.accepts(&ticket) {
                     return;
                 }
+                form.loading = false;
                 match result {
                     Ok(state) => {
                         // Start on a tool that's ready to work: one just
@@ -853,7 +864,23 @@ impl Form {
             .map(|r| (r.id.clone(), r.display_name.clone()))
     }
 
-    /// The guide's main button, and Enter: see to a sandbox this computer
+    /// The guide's main button was pressed, by a click or by Enter, which finds
+    /// it also below the edge or not ready. What comes of it scrolls into sight,
+    /// unless a sign-in took the step's place.
+    fn press(
+        &mut self,
+        expected: &Arc<std::sync::atomic::AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_on(expected, window, cx);
+        if self.signing_in.is_none() {
+            self.answer.answered();
+            cx.notify();
+        }
+    }
+
+    /// What [`Self::press`] does: see to a sandbox this computer
     /// lacks, update the tool chosen or sign in to it where it needs that
     /// first, else start.
     fn go_on(
@@ -1139,6 +1166,7 @@ impl Form {
                 let settled = pane.read(cx).settled();
                 if read_again(form.refreshed, settled) {
                     form.refreshed = settled;
+                    form.answer.answered();
                     form.load(true, cx);
                     if form.sandbox_refused(cx).is_some() {
                         form.start_refused(cx);

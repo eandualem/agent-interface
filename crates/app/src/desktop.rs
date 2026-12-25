@@ -33,6 +33,7 @@ pub(crate) use earlier_folders::in_place_library;
 mod frame;
 mod giving_up;
 mod handover_requests;
+mod held;
 mod held_browsers;
 mod icons;
 mod join_requests;

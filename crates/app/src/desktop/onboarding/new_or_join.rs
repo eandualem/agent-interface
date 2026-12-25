@@ -6,6 +6,7 @@ use super::{Core, NeedsChoice, Onboarding, Probe, Service, Stage, corner, resume
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
+    held,
     profile_join::{Joined, Pane},
     profile_management::Back,
 };
@@ -283,8 +284,7 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "escape");
-        if held || self.stops.key(event, &self.focus, window, cx) {
+        if self.stops.drops(event, window) || self.stops.key(event, &self.focus, window, cx) {
             cx.stop_propagation();
         }
     }
@@ -330,7 +330,7 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.key == "escape"
-            && !event.is_held
+            && !held::is_held(event)
             && !event.keystroke.modifiers.modified()
             && self.can_ask_again(cx)
         {
