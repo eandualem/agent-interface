@@ -555,6 +555,11 @@ struct Browser {
     first_open_saving: bool,
     /// First run's profile, waiting for the library to load to be bound.
     first_bind: Option<onboarding::FirstBind>,
+    /// A profile removed from this computer, until it is off its workspaces.
+    removed_profile: Option<String>,
+    /// The workspace it left, which the profile joined next opens in. Kept by
+    /// this window only.
+    unbound_workspace: Option<String>,
     /// Counts the libraries this window has opened: work started under an
     /// earlier one is dropped when it ends.
     library_generation: u64,

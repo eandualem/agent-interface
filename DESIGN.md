@@ -813,7 +813,8 @@ canvas as rows of round dots; the open eye is a quad with a glow.
 
 Any key, a click or Skip (bottom left, with its `esc` keycap) jumps to the
 handoff. Replay the opening appears at the bottom left of the first Terms
-screen after the scene finishes. Interface size stays at the bottom right.
+screen after the scene finishes. Interface size stays at the bottom right;
+where the window has no room for it beside the column, it ends the column.
 
 ## First-run screens
 
@@ -832,14 +833,46 @@ Change opens the Git name and email fields. Runs in shows two tools per row
 with a checked circle and accent border on the selection. More options sits
 above Start and expands in place.
 
+On a computer without a profile, a question comes before the name: "A new
+profile, or one you have?" The new one is the main button and takes Return;
+Join a profile from another machine is a secondary button as wide and as tall
+under it, then one `meta` line says that joining takes a join code. The footer
+holds Skip for now. The name screen that follows has Back with its `esc`
+keycap at the bottom left, where the scene has Skip, until Continue is pressed.
+Join shows the page of Settings › Profiles in the same shape: the stage has its
+title and line, the card its fields under the label Join code, with Join as the
+main button under them and Back in the footer, whose steps are Terms and
+Profile alone, as a joined profile has its orchestrator. A joined profile that can't be opened yet has the
+reason as the line, Try again as the button and Continue with terminals as a
+text action.
+
+The question, the Join page in first run and the joined profile that can't be
+opened yet work by keyboard alone (`components::Stops`). Tab and Shift+Tab reach
+every button and field in the order they stand, Interface size last, and stay on
+the screen; what they land on scrolls into view and has a `focus_ring` border in
+`focus`, on an accent button in `on_accent`, as `focus` is the accent too.
+Return presses what has the keys, else the main button. Esc is Back where there
+is one, and never gives a running join up. A key still held from the screen
+before does nothing.
+
+In Settings, a machine whose one profile nobody used has an offer over the
+Join page's fields: a sentence and a secondary button ending in "…". It turns
+into a title, what goes with the sign-ins it takes along, a Danger button and
+Keep it. While the removal runs one
+line says so and nothing leaves the page, and Join and Back are drawn as not ready;
+then one line says where the folder lies. Why a removal didn't go through stands right under
+its buttons, in the attention colour.
+
 A divider separates the footer from the form. The first-run footer tracks
 Terms, Profile and Orchestrator with checks for completed steps, an accent
 ring and dot for the current step and empty rings for later steps. The
 opposite end holds Quit or Skip for now. New profile tracks just Profile
 and Orchestrator with Cancel or Skip for now.
 
-Errors are `meta` in `attention_text` under the button. What this computer lacks
-for the sandbox shows there as the step loads: one sentence, then on `field` the
+Errors are `meta` in `attention_text` under the button. On the Join page the
+reason Core gives for not taking a join on yet is no error: it is `muted` until
+the person cancels. What this computer lacks for the sandbox shows under the
+orchestrator's button as the step loads: one sentence, then on `field` the
 title and reason of each thing in Agent Interface Core's own words, its one
 command in the mono font with Copy, wrapped and never shortened, each `&&` at the
 start of a line, and what to do after it. The button is Copy the command until the command was copied, there or

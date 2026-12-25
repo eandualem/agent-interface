@@ -623,9 +623,10 @@ and do not count as completed setup. An explicit `--data-dir` launch opens that
 library directly.
 
 First run is the person's first profile. A profile is where agents, sign-ins,
-skills and policies live, so first run makes one with New profile's own screens
-and asks for nothing it can check or default instead. On a ready computer it
-takes two presses: Continue on the name, then Start on the orchestrator.
+skills and policies live, so first run makes one with New profile's own screens,
+or joins one another machine is home to, and asks for nothing it can check or
+default instead. On a ready computer a new one takes three presses: the
+question, Continue on the name, then Start on the orchestrator.
 
 On a fresh launch the Terms window plays the opening scene before showing
 Accept. A skip advances the scene and leaves acceptance pending. Replay is
@@ -674,7 +675,42 @@ setup named) lists, shows, connects and returns its roster; these reads change
 nothing. While waiting for the check, the app shows the icon and
 “Getting things ready…” above the workspace.
 
-Nothing is set up before the person names the first profile. Its Continue
+Which of the two it is, is asked once nothing is missing
+(`desktop/onboarding/new_or_join.rs`), and nothing is sent while it is asked. The
+question shows where Core lists no profile at all, or no list can be read: on a
+fresh computer Core's service doesn't run, and a stopped one with a profile
+looks the same. A new profile then keeps the one there is, and a join is
+answered by Core. A list with a profile in it, also a failed or locked one, asks
+nothing. Once the question shows, no later check changes the way; only the
+person does. Back from the name screen drops the flow, while nothing was sent
+(`Flow::unsent`).
+
+These screens are built inside `components::Stops`, which makes every ready
+button of the shared makers a tab stop of GPUI's, also those of the Pro card.
+GPUI walks the stops of the whole window, so Tab passes over what lies under
+first run, and it scrolls nothing, so the stop reached scrolls itself into view.
+It presses a focused button as the key is let go, if it went down there; first
+run drops a held Enter or Esc for the rest. When a focused button or field goes,
+the window gives the keys to the closest element around it that is still drawn
+(`Browser::keep_lost_focus`): the Join page, or first run itself, which
+therefore holds its focus also while it gets things ready.
+
+Join shows the Join page's own component (`profile_join::Pane`, below) and never
+sends `initialize`. Once Core has joined, first run saves the profile's ID as
+`setup_profile`, as it does for one it made, and opens it without a press and
+without a guide, since it has its agents (`desktop/onboarding/joined.rs`): the
+service is started if the list can't be read, the profile is waited for up to 30
+seconds, and a workspace is bound to it. First run ends, and forgets the saved
+ID, only once the saved library has that workspace, so closing the app before
+then carries on with the join. If the profile doesn't answer, its home is away,
+Core doesn't serve it here yet or the workspace can't be saved, the screen says
+so with Try again and Continue with terminals; the name screen never follows a
+join. A profile this computer only joined is told by `home: false` in Core's
+list, whatever its state: found without a saved ID, where the app closed before
+it heard of the join, or read for a saved one, it takes this same way. Where Core
+says nothing of its home, it is carried on with as this computer's own.
+
+Nothing is set up before the person names a new profile. Its Continue
 runs Agent Interface Core's own setup, `agent-interface setup --file REQUEST --jsonl` with
 a schema-4 `initialize` request (`profile_name` as typed, `service: user` and
 the `core-v1` starter), which decides what the computer is: it keeps a profile
@@ -712,9 +748,9 @@ two seconds, which first run doesn't use: `discovered` and
 shown in setup's own words. Try again sends the same action under the same ID
 while setup says `same_request` may follow, or when its answer was lost, and
 else begins with a new `start_service`. First run uses only the local list to
-find the saved ID. Once that list shows the ID is gone, first run asks for a
-name and sends `initialize`
-with the person's choice. If the saved profile still doesn't answer,
+find the saved ID. Once that list shows the ID is gone, first run reads the
+computer anew and begins as above: with the question if it has no profile, else
+with the one there is. If the saved profile still doesn't answer,
 "Agents can't start yet" offers Try again and Continue with terminals.
 Details shows the reason and the service log location. Without a `agent-interface` command nothing has failed: "Agent
 Interface Core isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
@@ -729,8 +765,7 @@ the app depends on it.
 
 The first profile's screens are New profile's `Flow` in first-run mode
 (`profile_management/flow.rs`): "Name your first profile", with Personal
-selected so typing replaces it, and no way back, since there is nothing to go
-back to. Under the name, a line shows the Git name and email the profile's
+selected so typing replaces it. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
 another profile's. Change is available when adding a separate profile.
 On a computer without both, the
@@ -849,7 +884,8 @@ The layer offers the same persistent interface-size setting as the workspace,
 including during the opening scene. Changes in the Terms window apply at
 once and are saved with acceptance. Progress is saved as `[setup]` in
 `settings.toml`: an interrupted first run resumes without the scene, and a
-profile made before the app closed (`profile`) goes straight to its orchestrator.
+profile made before the app closed (`profile`) goes straight to its orchestrator,
+a joined one to its workspace.
 **New Profile…** in the application menu shows the same two screens in the
 content area, titled "New profile" and "Start its orchestrator", with Cancel and Skip
 for now. An explicit library directory skips first run.
@@ -896,8 +932,8 @@ Subsequent settings saves include the accepted terms as usual.
   App and sign in from **Access › GitHub** (below), or run `gh auth login` in a
   profile shell if needed.
 - First run's setup makes the person's first profile (named on its first
-  screen, Personal unless they change it), or keeps the one this computer
-  already has, and its login service only, and restarts no service. Under WSL it needs systemd enabled in
+  screen, Personal unless they change it), keeps the one this computer
+  already has or joins another machine's, and its login service only, and restarts no service. Under WSL it needs systemd enabled in
   `/etc/wsl.conf`; without it setup can't start the login service and first run
   offers Continue with terminals. WSL has not been verified with this flow.
 
@@ -5948,7 +5984,8 @@ agent is up, which closes and goes to the agent.
 ### Joining a profile from this machine
 
 Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
-adds this machine to a profile another machine is home to. The join itself runs
+adds this machine to a profile another machine is home to. First run shows the
+same page, with its title and line (`profile_join/words.rs`) on the stage. The join itself runs
 as `agent-interface setup` requests, which the roster crate's `profiles::setup::join`
 module builds and reads: `join_profile` names the profile by a join code
 (`{"by":"code","code":…}`), and
@@ -5962,14 +5999,48 @@ from the profile's name in the code (`named_in`, base64url of a JSON object with
 `v` 2; a code of another form is sent as it is), until the person types or
 chooses one, even the suggested one. A chosen folder whose path can't be sent
 exactly (not UTF-8, a space at its end, a control character) is refused with a
-note, as setup cuts the space around a root off. The app never makes that
-folder. Core
+note, as setup cuts the space around a root off. Core makes that folder before
+it asks the profile's home. One from before 0.5.6 joins without it, so after
+`joined`, never after `already_joined`, the app makes it where nothing is there,
+with what is missing above it and for this user alone (0700,
+`profile_join/joined.rs`). The app asks for no version, as nothing answers for
+one on a fresh computer. If it can't be made, the page says that the join went
+through and which folder is missing, and first run waits there for the person to
+go on. Core
 refuses a join over a root with the result codes `dedicated_root_required`
 (`data.profile` is the profile that lacks one on `data.machine_name`, or null
 when it is the joined profile here), `workspace_root_invalid` and
 `core_internal_path`, each failed with `new_request`: the page asks for another
-folder, or says where a root is missing, and starts the join anew under a new
-ID with what was typed. Each result is read by its code, and its
+folder, in Core's own words where the root is invalid, or says where a root is missing, and starts the join anew under a new
+ID with what was typed. In Settings the page also reads this machine's own `GET /api/profiles`
+(`Machine::profiles`) and, where the one profile is `unused` and on the machine
+user's accounts, offers to remove it (`profile_join/unused.rs`,
+`DELETE /api/profiles/{id}`, up to two minutes). A missing or odd `unused` reads
+as used, after one more look, and a list that can't be read offers nothing, so an
+older Core changes nothing here. A 409 shows Core's sentences, a 404 means it is
+gone, and any other answer is settled by the list, in a read that may take as long
+as the removal: a profile being removed is listed as failed until its folder is set
+aside, so that is followed for up to two minutes, gone is removed, and served is
+kept. Meanwhile every window knows of the removal (`being_removed`): a workspace on
+the profile and the profile picker say that it is being removed, not that it
+failed, the workspace's menu offers no other profile for it, and one that is kept
+is looked for again. What the
+removal leaves is put right even where the page is gone by then
+(`workspace_profiles/removed.rs`): its workspaces lose the profile and keep their
+tabs, New profile's screens on it close, and first run goes back to its question.
+For the default library `setup_core` is cleared before the removal is sent, so
+closing Settings, or the next start, asks a computer that joined nothing, in
+the window Settings was over last and in no other. A 409, or a join on that page, sets
+it again. The
+joined profile opens in the workspace the removed one left, bound as Choose
+profile binds one. Every open window of the library remembers which that was, for
+Open and for a join from first run's question alike, but nothing is saved of it:
+a join after a restart makes a workspace beside it. Where the app ends before the
+workspace has lost the profile, it stays on one that is gone and offers **Change
+profile…**, as any profile that can't be reached does. The app doesn't guess
+from an empty list: it can't tell a removed profile from one of another Core
+folder, or in a state it doesn't know.
+Each result is read by its code, and its
 `data` only as that code defines it; a fingerprint for another join, or a
 cancellation of another request, poisons the run. The app's setup runner,
 `execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
@@ -5994,7 +6065,10 @@ change that arrives while a request runs is kept and asked about once it ends.
 A broken stream asks once and is followed again after a growing wait, up to 30
 seconds; with no service folder to follow, the page asks every five seconds. A
 request that gets no answer is asked again five seconds later, since a step the
-stream already showed is not shown again.
+stream already showed is not shown again. The page's line then says that this
+machine hasn't joined yet, or that the join isn't cancelled yet, and that the app
+keeps trying; the note under it has the reason. From Cancel until its answer the
+line says that it cancels, whatever the join's own request still brings.
 Where no login service can run, as in WSL without systemd, Core answers a join
 with `service_unavailable` and `new_request`: nothing began, so the join ends
 with Core's own sentence, which says how to start its service, and **Start
@@ -6006,7 +6080,9 @@ result of one the page has left changes nothing.
 Cancel, and Back while a join is in progress, record that the person gave the
 join up: every later ask is `cancel_join_profile` until it is answered, and
 Back leaves once it is, unless the join completed first, which the page then
-shows; Back again leaves at once. Esc goes
+shows; Back again leaves at once. After a cancellation that came back without an
+answer, however it was asked for, one Back leaves, and the note says so: the join
+is given up in the background, as for a page that closed. Esc goes
 back only once no join is in progress, and never closes Settings over one: nor
 does a press outside Settings, Close, or Settings moving to another window.
 A page closed with a join in progress, by Back again, another Settings tab,
@@ -6766,7 +6842,8 @@ check, and the bounded scan has a read budget. Catalog-facing pending reads are
 observations only: actual admission repeats the check atomically. This local
 journal rule does not replace the provider's own request serialization.
 
-First run makes the person's first profile with New profile's steps and binds a
+First run makes the person's first profile with New profile's steps, or joins
+one, and binds a
 workspace to it through the same handshake as any profile. A first profile
 this computer already has is kept rather than made again. tmux-only use, with no Agent Interface Core, stays
 unbound.

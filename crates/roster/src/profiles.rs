@@ -40,6 +40,7 @@ pub mod ssh;
 pub(crate) mod stream;
 pub mod swarm_preflight;
 pub mod terminal;
+pub mod unused;
 pub mod workspace;
 
 pub use stream::Change;
@@ -195,6 +196,15 @@ pub struct Item {
     pub failure: Option<Failure>,
     /// Whose accounts the profile's agents use.
     pub accounts: Accounts,
+    /// Whether this machine is the profile's home; none where the service
+    /// doesn't say.
+    pub home: Option<bool>,
+    /// The service says that nobody used it: only then can it be removed
+    /// ([`unused`]). False where it doesn't say, as in doubt.
+    pub unused: bool,
+    /// The agent CLIs signed in to in it, as the service names them; it names
+    /// them for an unused profile only.
+    pub signed_in: Vec<String>,
 }
 
 /// Whose CLI and GitHub accounts a profile's agents use, as the service

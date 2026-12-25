@@ -404,6 +404,7 @@ impl Browser {
         let profile = (!matches!(self.profile_client, Some(Err(_))))
             .then(|| match space.profile_id {
                 None => Some("Choose profile…"),
+                Some(_) if self.profile_going(cx).is_some() => None,
                 Some(_) => {
                     (self.profile_failure().is_some() || silent()).then_some("Change profile…")
                 }

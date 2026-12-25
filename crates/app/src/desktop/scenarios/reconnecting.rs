@@ -152,6 +152,52 @@ fn a_profile_served_from_another_socket_is_chosen_again_in_the_menu(cx: &mut Tes
     close_browser(window, &mut vcx);
 }
 
+/// While its profile is being removed, that is why it can't be reached, and the
+/// menu has no other to offer for it.
+#[gpui::test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "debug_bounds is recorded only with debug assertions"
+)]
+fn the_menu_offers_no_other_profile_while_this_one_is_being_removed(cx: &mut TestAppContext) {
+    let library = tempfile::tempdir().unwrap();
+    seed_library(library.path(), &[("Workspace", Some("profile-old"), true)]);
+    let client = crate::profiles::Client::for_test(
+        "/usr/bin/false".into(),
+        library.path().to_owned(),
+        Vec::new(),
+    );
+    let (window, mut vcx) = open_browser(
+        Some(library.path().to_owned()),
+        Err("no standalone tmux source".into()),
+        Some(client),
+        cx,
+    );
+    wait_for_browser_loaded(window, &mut vcx);
+    wait_until(&mut vcx, window, |browser, _| {
+        browser.profile_failure().is_some()
+    });
+    window
+        .update(&mut vcx, |browser, window, cx| {
+            browser.open_workspace_menu(point(px(600.0), px(400.0)), window, cx);
+        })
+        .unwrap();
+    // The page behind the menu has a button of the same name.
+    let offered = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        let menu = vcx.debug_bounds("popover").expect("the workspace's menu");
+        let change = vcx.debug_bounds("change-profile");
+        change.is_some_and(|change| menu.contains(&change.center()))
+    };
+    assert!(offered(&mut vcx));
+    TestAppContext::update(&vcx, |cx| {
+        crate::desktop::workspace_profiles::removal_began("profile-old", "Work", cx)
+    });
+    assert!(!offered(&mut vcx));
+    close_browser(window, &mut vcx);
+}
+
 /// Choose the workspace's own profile again, once `core` says `identity` of
 /// itself, and see that nothing the workspace shows is made anew.
 fn choose_the_own_profile_again(
