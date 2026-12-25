@@ -1662,7 +1662,7 @@ pub(super) fn card(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> 
         .border_color(if focused {
             ui::rule_strong()
         } else {
-            ui::rule()
+            ui::card_edge(c, crate::desktop::design::is_light())
         })
         .hover(|el| el.bg(lit()).border_color(ui::rule_strong()))
         .cursor_pointer()

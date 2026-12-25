@@ -46,7 +46,7 @@
     "mark_glyph": "#e7e8eb",
     "mark_eye": "#e8a85f",
     "mark_glow": "#e8a85f8c",
-    "pane_dim": 0.8
+    "pane_dim": 0.85
   },
   "terminal": {
     "text": "#1f2328",

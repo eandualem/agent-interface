@@ -66,7 +66,7 @@ pub(super) fn drag_preview(id: &'static str, name: String) -> gpui::Stateful<gpu
     ui::row(id, true)
         .bg(colors().panel)
         .text_color(colors().text)
-        .opacity(colors().pane_dim)
+        .opacity(colors().off_dim)
         .child(name)
 }
 

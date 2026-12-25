@@ -260,7 +260,7 @@ impl Browser {
                 let current = model.selected == id;
                 let needs_you = self.workspace_slot_needs_you(space, cx);
                 let glyph = icons::workspace(space.symbol.as_deref(), space.icon.as_deref());
-                let color = if current { c.accent } else { c.muted };
+                let color = if current { c.accent_text } else { c.muted };
                 let dragged = WorkspaceDrag {
                     browser: cx.entity_id(),
                     workspace: id.clone(),

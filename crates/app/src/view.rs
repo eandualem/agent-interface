@@ -27,6 +27,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
+use crate::desktop::reads::{contrast, luminance, step_that_reads};
 use crate::panes::{PaneLayout, Panes, Update};
 
 mod accessibility;
@@ -67,17 +68,10 @@ pub struct Appearance {
 
 impl Appearance {
     /// The ground and the words of a message over the grid: the terminal's
-    /// own red, with whichever of its text and background colours reads
-    /// better on it, so a message shows in any theme.
+    /// own red, and words that read on it, so a message shows in any theme.
     fn alert(&self) -> (Rgba, Rgba) {
         let red = self.palette[1];
-        let reads = |colour| crate::desktop::reads::contrast(colour, red);
-        let words = if reads(self.background) >= reads(self.foreground) {
-            self.background
-        } else {
-            self.foreground
-        };
-        (red, words)
+        (red, alert_words(red, self.background, self.foreground))
     }
 
     /// The same of a message that is no error: the terminal's own text and
@@ -93,6 +87,25 @@ impl Appearance {
         };
         (ground, text)
     }
+}
+
+/// Whichever of the terminal's `ground` and `text` reads better on its `red`. Where
+/// neither has 4.5:1 it goes on from the red, toward black or white, just as far
+/// as it needs, or to the end where that is not enough. It stays on its side:
+/// beyond a middling red, words can have more contrast and yet read worse.
+pub(crate) fn alert_words(red: Rgba, ground: Rgba, text: Rgba) -> Rgba {
+    let reads = |colour| contrast(colour, red);
+    let words = if reads(ground) >= reads(text) {
+        ground
+    } else {
+        text
+    };
+    let end = if luminance(words) < luminance(red) {
+        gpui::rgb(0x000000)
+    } else {
+        gpui::rgb(0xffffff)
+    };
+    step_that_reads(words, end, &[(red, 4.5)])
 }
 
 /// How much of the terminal's text colour the ground of a notice over it has.
@@ -4272,6 +4285,43 @@ mod tests {
             dark.background = gpui::rgb(0x18191d);
             dark.foreground = gpui::rgb(0xffffff);
             assert_eq!(dark.alert(), (dark.palette[1], dark.background));
+        }
+
+        /// In six themes neither the terminal's ground nor its text reads on its
+        /// red. In the others a message is drawn as it was.
+        #[test]
+        fn a_message_on_the_terminals_red_is_moved_only_where_it_must() {
+            use crate::desktop::{
+                reads::contrast,
+                terminal_appearance,
+                themes::{BUNDLED, resolve},
+            };
+            const MOVED: [&str; 6] = [
+                "nord",
+                "one-dark",
+                "solarized-dark",
+                "gruvbox-dark",
+                "solarized-light",
+                "one-light",
+            ];
+            let themes = ["dark", "light"].into_iter();
+            for id in themes.chain(BUNDLED.iter().map(|(id, _)| *id)) {
+                let theme = terminal_appearance(&resolve(id).unwrap());
+                let (red, words) = theme.alert();
+                if id == "one-light" {
+                    // The end of its side, with 3.67:1.
+                    assert_eq!(words, gpui::rgb(0xffffff));
+                } else {
+                    assert!(contrast(words, red) >= 4.5, "{id}");
+                }
+                let (ground, text) = (theme.background, theme.foreground);
+                let own = if contrast(ground, red) >= contrast(text, red) {
+                    ground
+                } else {
+                    text
+                };
+                assert_eq!(words != own, MOVED.contains(&id), "{id}");
+            }
         }
 
         /// Files on their way are work, no error. What went wrong meanwhile is one

@@ -41,12 +41,21 @@ in first, such as **Sign in to Claude Code**: finish on the provider's page in
 your browser, and the button then starts the agent. Where the app can't sign
 in for you, the agent starts and asks in its terminal. When no agent can start
 in a tool on this computer, for example because it is too old, the step says
-why under the tools. Put that right, then choose **Check again**.
+why under the tools. Put that right, then choose **Check tools again**.
 
-The agent starts in a sandbox. If this computer can't make one, the step says
-so and no agent is added. **How to fix it** lists the commands to run in a
-terminal, and **Details** shows Agent Interface Core's reason. Fix it, then
-choose **Try again**.
+The agent starts in a sandbox. If this computer can't make one yet, the step
+says what is missing and why, with one command that adds it. Choose **Copy**, run
+the command in a terminal, then choose **Check again**. Agent Interface never
+runs it for you. If the step then offers **Restart the service**, choose it: only
+then does Agent Interface Core notice the change. It asks first when agents are
+running. If the step says to restart the computer, do that and open Agent
+Interface again.
+
+An older Agent Interface Core can't say what is missing, only that it can't
+sandbox agents. **How to fix it** then lists the commands to run in a terminal,
+and **Details** shows Agent Interface Core's reason. The step shows the same when
+restarting the service didn't help. Fix it, then choose **Check again**, or **Try
+again** if a start was refused: no agent was added.
 
 With an Agent Interface Core that supports it, the step then also offers
 **Run without a sandbox**. Such an agent runs as you: it can reach every file
@@ -2321,6 +2330,15 @@ narrower than 900 points the way back is its arrow alone and the writer is
 left out. When a
 conversation in the view has a draft or a message not yet delivered, the view
 says so first; leave again to discard it. Authored records cannot be edited.
+
+Text written in Markdown, such as a message, an answer, a review, a skill or a
+policy, shows its code in the same colours as **Code** does when the fence names
+the language, as in ```` ```rust ````. Known are Rust, Python, JavaScript,
+TypeScript, JSON, TOML, YAML, shell and Markdown. Other code stays in one
+colour, and so does the code of an answer that an agent sent as separate blocks
+instead of Markdown. At most 16 KB of the code in one text is coloured: a block
+that would go past that stays in one colour from its first line to its last. In
+a text over 2 MB, all code stays in one colour.
 
 ### Responses
 
