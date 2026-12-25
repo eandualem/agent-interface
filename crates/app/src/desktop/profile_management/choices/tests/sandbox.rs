@@ -157,7 +157,8 @@ fn a_computer_that_is_ready_shows_nothing_and_starts(cx: &mut gpui::TestAppConte
     let mut guide = Guide::open("sandbox-ready", Some(ready()), cx);
     assert_eq!(guide.ran(), ["sandbox check"]);
     assert!(!guide.shows("sandbox-help"));
-    assert_eq!(guide.enter()[0], "setup --file");
+    // Refused all the same, it asks anew.
+    assert_eq!(guide.enter(), ["setup --file", "sandbox check"]);
 }
 
 #[gpui::test]
@@ -367,6 +368,26 @@ fn a_restart_asks_first_where_agents_run(cx: &mut gpui::TestAppContext) {
     guide.click("sandbox-restart-not-now");
     assert!(!guide.shows("sandbox-restart-ask"));
     assert_eq!(guide.enter(), [""; 0]);
+    assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
+}
+
+#[gpui::test]
+fn a_restart_asks_first_where_agents_run_in_another_profile(cx: &mut gpui::TestAppContext) {
+    let mut guide = Guide::behind("sandbox-agents-here", Some(ready()), cx);
+    let other = crate::desktop::tests::FakeCore::start("sandbox-agents-there");
+    let agents = json!({"items": [{"name": "worker", "state": "busy", "online": true}]});
+    let agents = crate::desktop::tests::FakeReply::ok(agents);
+    other.route("GET", "/api/agents", agents);
+    let mut served = other.identity_json();
+    served["state"] = json!("serving");
+    served["socket"] = json!(other.socket_path());
+    served["tmux_socket"] = json!(other.connection().tmux_socket());
+    served["credential_reference"] = json!({"type": "socket"});
+    std::fs::write(guide.root.join("profile.json"), served.to_string()).unwrap();
+    let listed = json!({"profiles": [served]});
+    std::fs::write(guide.root.join("profiles.json"), listed.to_string()).unwrap();
+    assert_eq!(guide.enter(), [""; 0]);
+    assert!(guide.shows("sandbox-restart-ask"));
     assert_eq!(guide.enter(), ["service restart", "sandbox check"]);
 }
 

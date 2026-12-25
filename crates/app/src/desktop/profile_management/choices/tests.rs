@@ -392,6 +392,10 @@ if [ "$*" = "profiles list --json" ] && [ -f profiles.json ]; then
     /bin/cat profiles.json
     exit 0
 fi
+if [ "$1 $2" = "profiles show" ] && [ -f profile.json ]; then
+    /bin/cat profile.json
+    exit 0
+fi
 if [ "$1" = "runtimes" ]; then
     /bin/cat "$RUNTIMES_FILE"
     exit 0

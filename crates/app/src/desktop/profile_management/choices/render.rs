@@ -791,7 +791,7 @@ impl Form {
         {
             body = body.child(
                 div().flex().justify_end().child(
-                    ui::text_action("recheck-tools", "Check again")
+                    ui::text_action("recheck-tools", "Check tools again")
                         .debug_selector(|| "recheck-tools".into())
                         .on_click(cx.listener(|form, _, _, cx| {
                             if !form.finished && !form.busy(cx) {

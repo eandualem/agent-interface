@@ -41,7 +41,7 @@ in first, such as **Sign in to Claude Code**: finish on the provider's page in
 your browser, and the button then starts the agent. Where the app can't sign
 in for you, the agent starts and asks in its terminal. When no agent can start
 in a tool on this computer, for example because it is too old, the step says
-why under the tools. Put that right, then choose **Check again**.
+why under the tools. Put that right, then choose **Check tools again**.
 
 The agent starts in a sandbox. If this computer can't make one yet, the step
 says what is missing and why, with one command that adds it. Choose **Copy**, run

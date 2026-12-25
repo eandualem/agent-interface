@@ -45,7 +45,7 @@ KERNEL = dict(what="kernel", title="A newer Linux kernel", needs_password=True,
 PERMISSION = dict(what="user_namespaces", title="Permission to make a sandbox", needs_password=True,
                   why="This system lets no program make the sandbox an agent runs in unless it is allowed to. The command allows it "
                       "for Agent Interface Core on this computer, and for no other program.",
-                  command="echo 'allow \"/home/example/.local/bin/agent-interface\"' | sudo tee /etc/example.d/agent-interface > /dev/null "
+                  command="echo 'allow \"/home/me/.local/bin/agent-interface\"' | sudo tee /etc/example.d/agent-interface > /dev/null "
                           "&& sudo example-reload /etc/example.d/agent-interface")
 HELPER = dict(what="network_helper", title="A newer network helper", needs_password=True,
               why="An agent in a sandbox reaches the network through this helper. The one this system has is too old for it.",
