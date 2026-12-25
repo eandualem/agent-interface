@@ -790,6 +790,8 @@ mod tests {
             failure: None,
             accounts: Default::default(),
             home: None,
+            unused: false,
+            signed_in: Vec::new(),
         }
     }
     #[test]
