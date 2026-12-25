@@ -2247,6 +2247,51 @@ fn a_name_left_empty_is_asked_for(cx: &mut gpui::TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn the_step_says_whose_sign_in_an_agent_uses(cx: &mut gpui::TestAppContext) {
+    const OWN: &str = "Agents use their own sign-in, not the one from your terminal.";
+    const NAMED: &str = "Signed in as name@example.com.";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (server, profile, connection, client) =
+        setup_guide_fixture("choices-whose-sign-in", &root, None, &[]);
+    // Beside the default there is another account, which is never the one named.
+    let accounts = |hint: Value, state: &str| {
+        let account = |id: &str, hint: Value| {
+            json!({"id": id, "runtime": "codex", "label": "Codex", "hint": hint,
+                   "is_default": id == "a", "quota": {"state": state}})
+        };
+        let items = [account("b", json!("other@example.com")), account("a", hint)];
+        crate::desktop::tests::FakeReply::ok(json!({
+            "schema_version": 1, "machine": "5f2c9e0d1b7a4e38", "revision": 1,
+            "config_revision": 1, "runtimes": [{"runtime": "codex", "default_account_id": "a",
+                "capabilities": {"sign_in": true, "managed_modes": ["sandboxed"]}, "items": items}]
+        }))
+    };
+    let address = || json!(" name@example.com ");
+    let none = || usable(json!(null));
+    server.route("GET", ACCOUNTS, pools(none(), none()));
+    let (form, cx) = opened_guide(&root, (profile, connection, client), cx);
+    for (row, reply, said) in [
+        ("no account", pools(none(), none()), Some(OWN)),
+        ("an address", accounts(address(), "healthy"), Some(NAMED)),
+        ("no address", accounts(json!(null), "healthy"), None),
+        ("a blank one", accounts(json!("  "), "healthy"), None),
+        ("its login over", accounts(address(), "signed_out"), None),
+    ] {
+        server.route("GET", ACCOUNTS, reply);
+        form.update_in(cx, |view, _, cx| view.load(true, cx));
+        settle(cx);
+        form.update_in(cx, |view, _, _| {
+            assert_eq!(view.runtime.as_deref(), Some("codex"), "{row}");
+        });
+        for words in [OWN, NAMED, "Signed in as other@example.com."] {
+            let shown = cx.debug_bounds(words).is_some();
+            assert_eq!(shown, said == Some(words), "{row}: {words}");
+        }
+    }
+}
+
 /// Open `help` under what holds the start.
 fn open_help(form: &Form, help: Help, cx: &mut Context<Form>) {
     let (sandbox, _) = form.sandbox.as_ref().unwrap();
