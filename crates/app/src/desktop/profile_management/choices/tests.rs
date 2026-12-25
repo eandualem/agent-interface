@@ -1590,7 +1590,8 @@ fn a_tool_core_never_sees_is_said_to_be_missing_only_after_a_while(cx: &mut gpui
         let Some(Needs::Other(why)) = view.needed() else {
             panic!("{:?}", view.needed());
         };
-        assert!(why.contains("installed on this machine"), "{why}");
+        // A Mac is called "this Mac" here.
+        assert!(why.contains("isn’t installed on this "), "{why}");
         assert!(!view.can_start(cx));
     });
     assert!(cx.debug_bounds("recheck-tools").is_some());
