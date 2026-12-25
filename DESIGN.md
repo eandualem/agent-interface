@@ -869,9 +869,10 @@ running join up. A key still held from the screen before does nothing, a held
 Space included where a button has the keys.
 
 Terms works the same way, the two links in its sentence included: Return opens
-the page there and accepts nothing. Return is Accept only where Accept shows: at the choice about an earlier
-library it presses nothing until Tab has reached a button, so no folder is ever
-moved by Return alone. Esc goes back to that choice, but not while saving.
+the page there and accepts nothing. Return is Accept only where Accept shows:
+at the choice about an earlier library it presses nothing until Tab has reached
+a button, so no folder is ever moved by Return alone. Esc goes back to that
+choice, but not while saving.
 
 Return presses the main button also where a low window has it below the edge.
 What comes of it, on Terms and on the orchestrator's screen, then scrolls into view

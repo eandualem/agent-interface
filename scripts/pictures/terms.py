@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Shoot the Terms, the first screen on a new computer: as they open, and after an
 Accept that can't be saved, in a folder with a long name that nobody may write in.
-Then its two links as Tab reaches them, and whether Return opens their pages.
+Then its two links as Tab reaches them, and whether Return opens their pages; in a
+low window also at the largest interface size.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 terms.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -39,6 +40,22 @@ def step(ui, name, word):
     ui.shot(name)
 
 
+def links(env, opened, log, size):
+    """Go to each link with Tab, save it with its ring, and open its page with Return."""
+    with window_manager(env, OUT), open_window(ROOT, env, None, OUT, (W, H), log=log) as ui:
+        ui.wait("Agent", tries=90)
+        ui.still()
+        ui.key("Tab")
+        for name, page in (("3-terms-link", "/terms/"), ("4-privacy-link", "/privacy/")):
+            ui.key("Tab")
+            ui.still()
+            ui.shot(name + size)
+            opened.write_text("")
+            ui.key("Return")
+            pages = opened.read_text().split()
+            print("opened" if len(pages) == 1 and pages[0].endswith(page) else "missing", page, pages)
+
+
 with tempfile.TemporaryDirectory(prefix="ai-terms-") as d:
     root = Path(d)
     env, *_ = prepare_profile_env(root)
@@ -66,14 +83,9 @@ with tempfile.TemporaryDirectory(prefix="ai-terms-") as d:
             step(ui, "2-not-saved", "denied")
         finally:
             settings.chmod(0o700)
-    with window_manager(env, OUT), open_window(ROOT, env, None, OUT, (W, H), log="app-links.txt") as ui:
-        ui.wait("preview", tries=90)
-        ui.key("Tab")
-        for name, page in (("3-terms-link", "/terms/"), ("4-privacy-link", "/privacy/")):
-            ui.key("Tab")
-            ui.still()
-            ui.shot(name)
-            ui.key("Return")
-            pages = opened.read_text().split() if opened.exists() else []
-            print("opened", pages[-1]) if pages and pages[-1].endswith(page) else print("missing", page, pages)
+    links(env, opened, "app-links.txt", "")
+    if H < 800:
+        with (settings / "settings.toml").open("a") as file:
+            file.write("interface_size = 200\n")
+        links(env, opened, "app-largest.txt", "-largest")
     print("done")
