@@ -8,6 +8,7 @@ pub mod controller;
 pub mod join;
 pub mod journal;
 pub mod lifecycle;
+pub mod sandbox;
 pub mod selection;
 mod service;
 pub mod setup;

@@ -1,7 +1,10 @@
-use super::*;
+use super::{sandbox::Help, *};
 use agent_interface_roster::profiles::setup::Action;
 use serde_json::{Value, json};
 use std::path::Path;
+
+mod sandbox;
+
 /// A profile the Rust service serves: the only kind setup schema 4 takes.
 fn profile() -> Profile {
     let entry = json!({
@@ -374,6 +377,25 @@ fn fake_runtimes_cli(
         std::fs::write(&setup_exit, code.to_string()).unwrap();
     }
     let script = r#"#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> calls
+if [ "$*" = "sandbox check --json" ] && [ -f sandbox.json ]; then
+    /bin/cat sandbox.json
+    exit 0
+fi
+if [ "$*" = "service restart" ]; then
+    [ ! -f restart_fails ] || exit 1
+    # The service looks at the machine again as it starts.
+    [ -f still_cannot_confine ] || : > cannot_confine
+    exit 0
+fi
+if [ "$*" = "profiles list --json" ] && [ -f profiles.json ]; then
+    /bin/cat profiles.json
+    exit 0
+fi
+if [ "$1 $2" = "profiles show" ] && [ -f profile.json ]; then
+    /bin/cat profile.json
+    exit 0
+fi
 if [ "$1" = "runtimes" ]; then
     /bin/cat "$RUNTIMES_FILE"
     exit 0
@@ -1540,7 +1562,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
             assert!(view.can_start(cx));
             let ticket = view.ticket.0.clone();
             view.submit(&ticket, cx);
-            assert_eq!(view.help, None);
+            assert_eq!(view.sandbox.help, None);
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -1550,7 +1572,7 @@ fn a_refused_sandbox_is_tried_again_as_a_new_request_and_goes_when_a_choice_chan
                 refused["message"].as_str()
             );
             assert!(!view.changed);
-            view.help = Some(Help::Fix);
+            view.sandbox.help = Some(Help::Fix);
             // This Core doesn't list the choice: not offered, nor ever sent.
             assert!(!view.offers_unsandboxed(cx));
             view.without_sandbox = true;
@@ -1762,8 +1784,7 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.help = Some(Help::Fix);
-            form.copied = Some(SANDBOX_FIX[0].1);
+            form.sandbox.help = Some(Help::Fix);
         });
     }
 
@@ -1774,7 +1795,7 @@ mod pictures {
             if frame == 0 {
                 start(form, cx);
             }
-            form.help = Some(Help::Details);
+            form.sandbox.help = Some(Help::Details);
         });
     }
 }

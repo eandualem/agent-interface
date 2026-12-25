@@ -549,4 +549,30 @@ fn document_streams_capability_is_scoped_to_each_connected_instance() {
     );
 }
 
+/// As Agent Interface Core 0.5.5 answered on Ubuntu 24.04, before its sandbox
+/// worked there and after.
+#[test]
+fn health_says_why_the_service_cannot_sandbox_an_agent() {
+    let cannot = br#"{"healthy":true,"components":{"home":{"healthy":true},"journal":{"healthy":true},"service":{"healthy":true}},"version":"0.5.5","started":"2026-12-24T23:36:30.917857248Z","cannot_confine":"the sandbox probe failed: agent-interface confine: the sandbox could not be applied: the new user namespace cannot be set up (/proc/self/setgroups: EACCES: Permission denied)"}"#;
+    let can = br#"{"healthy":true,"components":{"home":{"healthy":true},"journal":{"healthy":true},"service":{"healthy":true}},"version":"0.5.5","started":"2026-12-24T23:37:12.743784488Z"}"#;
+    let version = Some("0.5.5".to_owned());
+    assert_eq!(
+        Health::parse(cannot),
+        Ok(Health {
+            version: version.clone(),
+            cannot_confine: Some("the sandbox probe failed: agent-interface confine: the sandbox could not be applied: the new user namespace cannot be set up (/proc/self/setgroups: EACCES: Permission denied)".into()),
+        })
+    );
+    let sandboxes = Ok(Health {
+        version,
+        cannot_confine: None,
+    });
+    assert_eq!(Health::parse(can), sandboxes);
+    // Something else there never costs the version.
+    assert_eq!(
+        Health::parse(br#"{"version": "0.5.5", "cannot_confine": {"later": true}}"#),
+        sandboxes
+    );
+}
+
 mod files;
