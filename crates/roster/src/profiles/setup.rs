@@ -484,6 +484,16 @@ impl FirstAgentData {
     }
 }
 
+/// What only a first agent's result has.
+#[derive(Deserialize)]
+struct FirstAgentWire {
+    data: FirstAgentData,
+    /// More on the code. Whatever stands here can be read, as a word this app
+    /// doesn't know says no more than none.
+    #[serde(default)]
+    reason: Value,
+}
+
 /// What a cancellation's result reports: all of it from the one answer
 /// that confirms the cancellation, none from any other.
 #[derive(Deserialize)]
@@ -727,9 +737,8 @@ impl Decoder {
                         }
                     }
                     Action::FirstAgent => {
-                        let data = serde_json::from_slice::<DataWire<FirstAgentData>>(bytes)
-                            .map_err(|_| Error::Invalid)?
-                            .data;
+                        let FirstAgentWire { data, reason } =
+                            serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
                         let launch_id = data.launch_id.clone().flatten();
                         if !data.whole()
                             || [&data.ready, &launch_id]
@@ -738,6 +747,8 @@ impl Decoder {
                         {
                             return Err(Error::Invalid);
                         }
+                        event.tool_unusable =
+                            code == "sandbox_unavailable" && reason == "tool_unusable";
                         if completed && code == "agent_ready" {
                             // Ready only for this agent, whose CLI still ran after
                             // its launch; a launch is not always named.

@@ -102,6 +102,9 @@ pub(super) struct SandboxHelp {
     tools: Vec<ToolMissing>,
     /// The last start was refused for want of a sandbox. Only a new one ends it.
     refused: Option<Since>,
+    /// Core's word on that start: this computer can sandbox an agent, but a
+    /// tool that agents need there is missing or can't be used as installed.
+    tool_unusable: bool,
     /// The service was restarted since something was last missing, so another
     /// restart would change nothing.
     restarted: bool,
@@ -134,6 +137,7 @@ impl SandboxHelp {
             unserved: None,
             tools: Vec::new(),
             refused: None,
+            tool_unusable: false,
             restarted: false,
             working: None,
             ask: None,
@@ -213,9 +217,11 @@ impl SandboxHelp {
         }
     }
 
-    /// The start under way was refused for want of a sandbox: look anew.
-    pub fn start_refused(&mut self, cx: &mut Context<Self>) {
+    /// The start under way was refused for want of a sandbox, or because a tool
+    /// for it is `unusable`: look anew.
+    pub fn start_refused(&mut self, unusable: bool, cx: &mut Context<Self>) {
         self.refused = Some(Since::Refused);
+        self.tool_unusable = unusable;
         self.check(cx);
     }
 
@@ -223,6 +229,13 @@ impl SandboxHelp {
     pub fn start_begins(&mut self) {
         self.forget_help();
         self.refused = None;
+        self.tool_unusable = false;
+    }
+
+    /// Whether the last start was refused for a tool in the sandbox's way, also
+    /// after a restart since.
+    pub fn tool_unusable(&self) -> bool {
+        self.tool_unusable
     }
 
     /// The command that adds what is missing, until it was copied.
@@ -415,7 +428,8 @@ impl SandboxHelp {
 
     /// The same for a start that was refused with `reason`, as `said`. The
     /// reason stands in the open, as Core says in it what to do. The steps for
-    /// tools that may be why stand below it, in place of How to fix it.
+    /// tools that may be why stand below it, in place of How to fix it, which
+    /// says nothing of a tool: where one is unusable it is never there.
     pub fn refused(&self, said: SharedString, reason: String, cx: &mut Context<Self>) -> gpui::Div {
         let words = reason.clone();
         let why = (!reason.trim().is_empty()).then(|| {
@@ -432,9 +446,11 @@ impl SandboxHelp {
                 .children(why)
                 .child(self.steps())
         } else {
+            let column = column.child(sentence(said, self.left)).children(why);
+            if self.tool_unusable {
+                return shown(column);
+            }
             column
-                .child(sentence(said, self.left))
-                .children(why)
                 .child(self.actions().child(self.toggle(
                     "sandbox-fix",
                     "How to fix it",

@@ -912,7 +912,12 @@ to do about each such tool stands on a `field` below the reason, in place of How
 fix it, and no word of ours names a cause. The button is Restart the service where
 that is all that each of them asks for, with the question first as above. Otherwise
 it is Check again once, then Try again, so that a start is never out of reach. After
-a restart the button starts the agent, whatever is still named. Where Agent Interface Core isn't running the
+a restart the button starts the agent, whatever is still named. Where Agent Interface
+Core says with the refusal that a tool is in the way, on a computer that can make a
+sandbox, the sentence is: A tool that agents need in the sandbox is missing or can't
+be used as installed, so NAME didn't start. How to fix it is gone then, and so is Run
+without a sandbox, also after a restart, until a choice changes. Everything else stays
+as after any refusal. Where Agent Interface Core isn't running the
 profile, one sentence says that and its reason stands on `field` in its own words,
 in place of all of these, with Check again as the button. Where Agent Interface Core
 takes that choice, the switch Run without a sandbox comes last in all but that
