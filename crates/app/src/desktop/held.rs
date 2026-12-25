@@ -88,13 +88,16 @@ mod x11 {
             repeats
         }
 
-        /// A release is told, to which the server says whether the key `is_down`.
-        pub(super) fn let_go(&mut self, is_down: bool) {
-            *self = if is_down {
-                Self::LetGo { turned: false }
-            } else {
-                Self::Up
-            };
+        /// A release is told, to which the server says whether the key `is_down`. It
+        /// is asked only where a press was noted: any other release changes nothing.
+        pub(super) fn let_go(&mut self, is_down: impl FnOnce() -> bool) {
+            if *self != Self::Up {
+                *self = if is_down() {
+                    Self::LetGo { turned: false }
+                } else {
+                    Self::Up
+                };
+            }
         }
 
         pub(super) fn turned(&mut self) {
@@ -159,17 +162,17 @@ mod x11 {
             })
         }
 
-        /// The codes of the keys that are down. None of them without an answer: a
-        /// key that is taken for held would lose a press.
-        fn down(&self) -> [u8; 32] {
-            let asked = self.server.query_keymap().ok();
-            let said = asked.and_then(|asked| asked.reply().ok());
-            said.map(|said| said.keys).unwrap_or_default()
-        }
-
         fn key(&mut self, name: &str) -> Option<&mut Key> {
             self.keys.iter_mut().find(|key| key.name == name)
         }
+    }
+
+    /// The codes of the keys that are down. None of them without an answer: a key
+    /// that is taken for held would lose a press.
+    fn down(server: &RustConnection) -> [u8; 32] {
+        let asked = server.query_keymap().ok();
+        let said = asked.and_then(|asked| asked.reply().ok());
+        said.map(|said| said.keys).unwrap_or_default()
     }
 
     fn is_down(codes: &[u8], down: &[u8; 32]) -> bool {
@@ -212,8 +215,9 @@ mod x11 {
         cx.observe_window_activation(window, |_, window, _| {
             if window.is_window_active() {
                 with(|watch| {
-                    let down = watch.down();
+                    let down = down(&watch.server);
                     for key in &mut watch.keys {
+                        key.repeats = false;
                         key.mark.arrived(is_down(&key.codes, &down));
                     }
                 });
@@ -225,14 +229,12 @@ mod x11 {
     pub fn let_go(event: &KeyUpEvent, _: &mut Window, cx: &mut App) {
         let name = event.keystroke.key.clone();
         let doubtful = with(|watch| {
-            if !KEYS.iter().any(|(key, _)| *key == name) {
-                return false;
-            }
-            let down = watch.down();
-            let Some(key) = watch.key(&name) else {
+            let Watch { server, keys, .. } = watch;
+            let Some(key) = keys.iter_mut().find(|key| key.name == name) else {
                 return false;
             };
-            key.mark.let_go(is_down(&key.codes, &down));
+            key.repeats = false;
+            key.mark.let_go(|| is_down(&key.codes, &down(server)));
             key.mark != Mark::Up
         });
         if doubtful == Some(true) {
@@ -261,7 +263,7 @@ mod tests {
         let mut mark = Mark::default();
         assert!(!mark.press());
         assert!(mark.press() && mark.press());
-        mark.let_go(false);
+        mark.let_go(|| false);
         assert!(!mark.press());
     }
 
@@ -269,11 +271,11 @@ mod tests {
     fn a_repeats_release_at_the_end_of_a_go_is_none() {
         let mut mark = Mark::default();
         mark.press();
-        mark.let_go(true);
+        mark.let_go(|| true);
         mark.turned();
         assert!(mark.press());
         // Let go for good, and pressed again.
-        mark.let_go(false);
+        mark.let_go(|| false);
         mark.turned();
         assert!(!mark.press());
     }
@@ -283,9 +285,9 @@ mod tests {
     fn two_quick_presses_told_in_one_go_are_two() {
         let mut mark = Mark::default();
         assert!(!mark.press());
-        mark.let_go(true);
+        mark.let_go(|| true);
         assert!(!mark.press());
-        mark.let_go(false);
+        mark.let_go(|| false);
         assert!(!mark.press());
     }
 
@@ -301,12 +303,21 @@ mod tests {
         assert!(mark.press());
     }
 
+    /// Pressed in a window that doesn't tell of its keys, and down again by now.
+    #[test]
+    fn a_release_without_a_press_costs_none() {
+        let mut mark = Mark::default();
+        mark.let_go(|| unreachable!("the server is asked for nothing"));
+        mark.turned();
+        assert!(!mark.press());
+    }
+
     #[test]
     fn a_lost_release_costs_one_press_alone() {
         let mut mark = Mark::default();
         mark.press();
         assert!(mark.press(), "taken for a repeat");
-        mark.let_go(false);
+        mark.let_go(|| false);
         assert!(!mark.press());
     }
 }
