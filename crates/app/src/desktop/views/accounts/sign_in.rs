@@ -3061,17 +3061,17 @@ impl Dialog {
         )
     }
 
-    /// Whether a code was brought back into the app, sent or not.
+    /// Whether a code was brought back into the app, sent or not, also while
+    /// none can be given. Sending one is all that keeps the steps' sign-in busy.
     fn brought(&self, cx: &gpui::App) -> bool {
-        self.wants_code()
-            && (self.busy
-                || self.picked.is_some()
-                || self
-                    .typing
-                    .as_ref()
-                    .map_or(self.draft.is_some(), |(field, _)| {
-                        !field.read(cx).value().trim().is_empty()
-                    }))
+        self.busy
+            || self.picked.is_some()
+            || self
+                .typing
+                .as_ref()
+                .map_or(self.draft.is_some(), |(field, _)| {
+                    !field.read(cx).value().trim().is_empty()
+                })
     }
 
     /// A sign-in's three steps, each marked done, current or ahead.
