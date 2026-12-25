@@ -259,7 +259,7 @@ fn an_agent_that_is_up_takes_no_keys_from_a_code(cx: &mut TestAppContext) {
     let profile = two.core_a.profile_id().to_owned();
     two.window
         .update(&mut two.vcx, |browser, window, cx| {
-            assert!(browser.open_setup_agent("worker", &profile, "A", false, window, cx));
+            assert!(browser.open_setup_agent("worker", &profile, None, "A", false, window, cx));
         })
         .unwrap();
     settle(&mut two.vcx);

@@ -1278,6 +1278,7 @@ fn open_sign_in_from_setup_opens_usage_accounts(cx: &mut TestAppContext) {
                 Open::SignIn {
                     profile_id: profile.clone(),
                 },
+                None,
                 Some("Work".into()),
                 window,
                 cx,

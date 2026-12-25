@@ -432,12 +432,15 @@ impl Browser {
     /// Open a session setup points at, such as the agent first-run setup added, in
     /// a workspace bound to that setup's profile. On first run, a fresh window's
     /// untouched workspace takes the binding; reconcile then verifies the connection,
-    /// and the pane attaches once it is. `label` names a workspace this creates.
+    /// and the pane attaches once it is. `own` is the workspace setup was started
+    /// from, if any, and `label` names a workspace this creates.
     /// The window stays where it is: the person may be in another one by now.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn open_setup_agent(
         &mut self,
         name: &str,
         profile_id: &str,
+        own: Option<&str>,
         label: &str,
         first_run: bool,
         window: &mut Window,
@@ -454,7 +457,7 @@ impl Browser {
         };
         let claim_untouched = first_run && self.onboarding_first_run;
         let Some((base, proposed)) =
-            setup_agent_layout(layout, name, profile_id, label, claim_untouched)
+            setup_agent_layout(layout, name, profile_id, own, label, claim_untouched)
         else {
             // Already shown: go to it.
             let shown = layout
@@ -916,11 +919,13 @@ pub(super) fn in_profile(
 }
 
 /// The saved change that shows `name` in `profile_id`'s workspace, or `None` when
-/// that workspace already shows it. Only first run takes over an untouched window.
+/// one already shows it. Of several, that is `own` while it is there and on that
+/// profile, else the first. Only first run takes over an untouched window.
 pub(super) fn setup_agent_layout(
     layout: &WindowLayout,
     name: &str,
     profile_id: &str,
+    own: Option<&str>,
     label: &str,
     first_run: bool,
 ) -> Option<(Document, Layout)> {
@@ -945,11 +950,15 @@ pub(super) fn setup_agent_layout(
     if shows_agent {
         return None;
     }
-    let existing = layout
+    let mut spaces = layout
         .model()
         .workspaces
         .iter()
-        .find(|space| bound(space))
+        .filter(|space| bound(space));
+    let first = spaces.clone().next();
+    let existing = spaces
+        .find(|space| own == Some(space.id.as_str()))
+        .or(first)
         .map(|space| space.id.clone());
     let untouched = first_run
         && layout.model().workspaces.len() == 1

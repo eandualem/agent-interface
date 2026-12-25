@@ -5,7 +5,8 @@ is copied, one that Core knows no command for, the restart offered once nothing 
 missing, and an older Core, which can't say what is missing, only its service's
 reason. Then a profile the service doesn't serve, and on a computer that can, a
 tool that Core hasn't seen yet, the same once its service is known to miss it, and a
-start refused for want of an account.
+start refused for want of an account. Last the workspace that a skipped first run
+leaves, once its tab is closed.
 
 Usage: xvfb-run -a -s "-screen 0 1800x1200x24" dbus-run-session \
          python3 first.py ROOT OUT - [THEME] [WIDTH HEIGHT]
@@ -133,6 +134,16 @@ def refused(ui, core):
     step(ui, "9-account-required", "first")
 
 
+def without_tabs(ui, _):
+    # A first run that is skipped leaves one tab. Without it, and with no agent in
+    # the profile, its workspace offers the orchestrator.
+    ui.scroll(W // 2, H // 2, times=40)
+    ui.click("Skip")
+    ui.still()
+    ui.key("ctrl+shift+w")
+    step(ui, "11-workspace-without-tabs", "orchestrator")
+
+
 def first_run(draw, check, capabilities, *, cannot=CANNOT, held=accounts(), word="sandbox"):
     """`draw` over a first run that made its profile and carries on at the orchestrator,
     with a Core that answers `check`, or doesn't know the question, whose service says it
@@ -162,6 +173,7 @@ exit 2
         replies = {
             "/health": dict(healthy=True, version="0.5.5", **(dict(cannot_confine=cannot) if cannot else {})),
             "/api/profile": dict(served, capabilities=capabilities),
+            "/api/status/services": dict(machines=[dict(served["machine"], name="laptop", home=True, state="online")]),
             "/api/runtime-accounts": held,
         }
 
@@ -201,4 +213,5 @@ with tempfile.TemporaryDirectory(prefix="ai-first-wm-") as d:
         first_run(not_served, UNKNOWN, ["setup_agent_mode_v1"])
         first_run(unseen, READY, [], cannot=None, held=UNSEEN, word="Checking")
         first_run(refused, READY, [], cannot=None, word="Start")
+        first_run(without_tabs, READY, [])
         print("done")
